@@ -40900,15 +40900,28 @@ pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&Abi
 /// ability resolves (Victory Chimes, Valleymaker; see
 /// [`chosen_player_mana_production`]) is not a target, so that branch stays a
 /// mana ability.
+/// CR 605.1a / CR 605.1b: true when a single effect within an ability's
+/// own resolution declares a stack target — either a `ManaTargetRole` filter
+/// on `Effect::Mana` (including count sources) or any target slot surfaced by
+/// `effect_has_stack_target_declaration` (including `GiveControl`'s declared
+/// recipient opponent, e.g. Witch Engine).
+fn effect_declares_mana_ability_disqualifying_target(effect: &Effect) -> bool {
+    match effect {
+        Effect::Mana { target, .. } => target
+            .as_ref()
+            .and_then(|r| r.declared_filters().next())
+            .is_some(),
+        _ => effect_has_stack_target_declaration(effect),
+    }
+}
+
 pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
-    // CR 605.1a: A mana ability "doesn't require a target." For a root
-    // `Effect::Mana`, read the ROLE's declared filters: this classifier treats
-    // ANY declared role — recipient or count source — as a target, so the
-    // ability uses the stack (Jeska's Will
-    // mode 1: "Add {R} for each card in target opponent's hand").
-    // `declared_filters`, not `surfaced_filters`: a context-ref recipient still
-    // makes this not-a-mana-ability under today's behavior, and this change
-    // must not widen mana-ability status for any shipping card.
+    // CR 605.1a: A mana ability "doesn't require a target." For any effect in
+    // the ability's `OwnResolutionOnly` tree, read declared mana roles and
+    // stack-target declarations (CR 115.6), excluding `chosen_player_mana_production`
+    // (CR 115.10a: Victory Chimes / Valleymaker choose their recipient on
+    // resolution rather than targeting) and separately registered delayed or
+    // reflexive payloads (CR 603.7 / CR 603.12).
     //
     // CR 605.1a: "it could add mana to a player's mana pool when it resolves".
     // The production is the root `Effect::Mana`, or — CR 107.1c + CR 701.20a —
@@ -40920,46 +40933,40 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
     // Add X mana ...") also meets CR 605.1a. CR 608.2c: its instructions run in
     // written order, so the immediate resolver performs that leading chain
     // (`inline_mana_preamble`) before it produces mana.
-    let target_attached = match &*ability_def.effect {
-        Effect::Mana { target, .. } => target
-            .as_ref()
-            .and_then(|r| r.declared_filters().next())
-            .is_some(),
+    let produces_mana = match &*ability_def.effect {
         Effect::RevealHand {
             cardinality: ObjectSelectionCardinality::AnyNumber,
             ..
-        } => match ability_def.sub_ability.as_deref().map(|sub| &*sub.effect) {
-            Some(Effect::Mana { target, .. }) => {
-                extract_target_filter_from_effect(&ability_def.effect).is_some()
-                    || target
-                        .as_ref()
-                        .and_then(|r| r.declared_filters().next())
-                        .is_some()
-            }
-            _ => return false,
-        },
-        // CR 605.1a + CR 701.10f: doubling a pool's mana adds mana; it requires a
-        // target only when the shared target-slot authority surfaces one ("you" is a
-        // context reference — Doubling Cube).
-        effect if effect.adds_mana_on_resolution() => {
-            extract_target_filter_from_effect(effect).is_some()
-        }
+        } => matches!(
+            ability_def.sub_ability.as_deref().map(|sub| &*sub.effect),
+            Some(Effect::Mana { .. })
+        ),
+        effect if effect.adds_mana_on_resolution() => true,
         // CR 115.10a + CR 605.1a: The chosen recipient creates no target requirement.
-        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
+        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => true,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading
         // links were already checked target-free by `inline_mana_preamble`.
-        _ => match inline_mana_preamble(ability_def) {
-            Some(mana) => match &*mana.effect {
-                Effect::Mana { target, .. } => target
-                    .as_ref()
-                    .and_then(|r| r.declared_filters().next())
-                    .is_some(),
-                _ => return false,
-            },
-            None => return false,
-        },
+        _ => inline_mana_preamble(ability_def).is_some(),
     };
+    if !produces_mana {
+        return false;
+    }
+
+    let mut target_attached = false;
+    if chosen_player_mana_production(ability_def).is_none() {
+        let _ = visit_ability_def_scoped(
+            ability_def,
+            ResolutionScope::OwnResolutionOnly,
+            &mut |effect| {
+                if effect_declares_mana_ability_disqualifying_target(effect) {
+                    target_attached = true;
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            },
+        );
+    }
     // CR 605.1a: A targeted mana-producing ability is not a mana ability.
     // Reject both the explicit `multi_target` mechanism and the embedded
     // `Effect::Mana::target` field (Jeska's Will mode 1: "Add {R} for each
@@ -41061,15 +41068,7 @@ pub fn could_be_triggered_mana_ability_body(def: &AbilityDefinition) -> bool {
         if effect.adds_mana_on_resolution() {
             adds_mana = true;
         }
-        if let Effect::Mana { target, .. } = effect {
-            if target
-                .as_ref()
-                .is_some_and(|role| role.declared_filters().next().is_some())
-            {
-                targets = true;
-            }
-        }
-        if extract_target_filter_from_effect(effect).is_some() {
+        if effect_declares_mana_ability_disqualifying_target(effect) {
             targets = true;
         }
         ControlFlow::Continue(())
@@ -59841,5 +59840,236 @@ mod counter_removal_scope_tests {
             }
         ));
         assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mana_ability_sub_target_tests {
+    use super::*;
+
+    fn fixed_black_mana(count: usize) -> Effect {
+        Effect::Mana {
+            produced: ManaProduction::Fixed {
+                colors: vec![ManaColor::Black; count],
+                contribution: ManaContribution::Base,
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn witch_engine_give_control_sub_ability_disqualifies_mana_ability() {
+        let witch_engine = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(4))
+            .cost(AbilityCost::Tap)
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::GiveControl {
+                    target: TargetFilter::SelfRef,
+                    recipient: TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::Opponent),
+                        ..Default::default()
+                    }),
+                },
+            ));
+        assert!(
+            !produces_mana_on_activation(&witch_engine),
+            "CR 605.1a: Witch Engine declares a target opponent in GiveControl sub_ability"
+        );
+        assert!(!is_mana_ability(&witch_engine));
+
+        // Positive reach-guard: the same {T}: Add {B}{B}{B}{B} without a targeted sub-ability IS a mana ability.
+        let plain_mana = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(4))
+            .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&plain_mana));
+        assert!(is_mana_ability(&plain_mana));
+    }
+
+    #[test]
+    fn victory_chimes_delayed_triggers_preambles_and_doublers_stay_mana_abilities() {
+        // CR 115.10a: Victory Chimes / Valleymaker chosen recipient is not a target.
+        let victory_chimes = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Choose {
+                chooser: ControllerRef::You,
+                choice_type: ChoiceType::Player {
+                    distinctness: PlayerChoiceDistinctness::Independent,
+                },
+                persist: false,
+                selection: TargetSelectionMode::Chosen,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Mana {
+                produced: ManaProduction::Colorless {
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: Some(ManaTargetRole::Recipient {
+                    recipient: TargetFilter::ChosenPlayer(0),
+                }),
+            },
+        ));
+        assert!(produces_mana_on_activation(&victory_chimes));
+        assert!(is_mana_ability(&victory_chimes));
+
+        // CR 603.7: Ether-style delayed trigger targeting inside its inner body stays a mana ability.
+        let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1))
+            .cost(AbilityCost::Tap)
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::CreateDelayedTrigger {
+                    condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                    effect: Box::new(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::DealDamage {
+                            amount: QuantityExpr::Fixed { value: 1 },
+                            target: TargetFilter::Typed(TypedFilter::creature()),
+                            damage_source: None,
+                            excess: None,
+                        },
+                    )),
+                    uses_tracked_set: false,
+                },
+            ));
+        assert!(produces_mana_on_activation(&ether));
+        assert!(is_mana_ability(&ether));
+
+        // Adarkar Wastes-style self-damage (Controller context ref) stays a mana ability.
+        let adarkar = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1))
+            .cost(AbilityCost::Tap)
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                    damage_source: None,
+                    excess: None,
+                },
+            ));
+        assert!(produces_mana_on_activation(&adarkar));
+        assert!(is_mana_ability(&adarkar));
+
+        // Empowered Autogenerator preamble stays a mana ability.
+        let autogenerator = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::PutCounter {
+                counter_type: CounterType::Generic("charge".to_string()),
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            fixed_black_mana(1),
+        ));
+        assert!(produces_mana_on_activation(&autogenerator));
+        assert!(is_mana_ability(&autogenerator));
+
+        // Doubling Cube pool doubling stays a mana ability.
+        let doubling_cube = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Double {
+                target_kind: DoubleTarget::ManaPool { color: None },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&doubling_cube));
+        assert!(is_mana_ability(&doubling_cube));
+
+        // Millikin: produces_mana_on_activation stays true while is_mana_ability is false (library clause).
+        let millikin = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1)).cost(
+            AbilityCost::Composite {
+                costs: vec![AbilityCost::Tap, AbilityCost::Mill { count: 1 }],
+            },
+        );
+        assert!(produces_mana_on_activation(&millikin));
+        assert!(!is_mana_ability(&millikin));
+
+        // Chromatic Sphere: produces_mana_on_activation stays true while is_mana_ability is false.
+        let chromatic = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1))
+            .cost(AbilityCost::Tap)
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            ));
+        assert!(produces_mana_on_activation(&chromatic));
+        assert!(!is_mana_ability(&chromatic));
+
+        // RevealHand { AnyNumber } -> non-Mana still returns false.
+        let reveal_non_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                card_filter: TargetFilter::Any,
+                count: None,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::AnyNumber,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        ));
+        assert!(!produces_mana_on_activation(&reveal_non_mana));
+
+        // RevealHand { AnyNumber } -> Mana stays true.
+        let reveal_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                card_filter: TargetFilter::Any,
+                count: None,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::AnyNumber,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            fixed_black_mana(1),
+        ));
+        assert!(produces_mana_on_activation(&reveal_mana));
+    }
+
+    #[test]
+    fn triggered_mana_ability_body_rejects_give_control_recipient_target() {
+        let targeted_trigger = AbilityDefinition::new(AbilityKind::Spell, fixed_black_mana(1))
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::GiveControl {
+                    target: TargetFilter::SelfRef,
+                    recipient: TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::Opponent),
+                        ..Default::default()
+                    }),
+                },
+            ));
+        assert!(
+            !could_be_triggered_mana_ability_body(&targeted_trigger),
+            "CR 605.1b: triggered mana ability body must reject GiveControl recipient targets"
+        );
+
+        let untargeted_trigger = AbilityDefinition::new(AbilityKind::Spell, fixed_black_mana(1));
+        assert!(could_be_triggered_mana_ability_body(&untargeted_trigger));
     }
 }

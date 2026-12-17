@@ -23636,6 +23636,14 @@ fn optional_instruction_is_infeasible(
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
         Effect::TargetOnly { .. } => causative_optional_draw_is_infeasible(state, ability),
+        // CR 608.2b + CR 608.2d: if a targeted optional control handoff lost its
+        // recipient or its permanent (or an untargeted optional handoff's object
+        // left the battlefield), the choice is illegal/impossible and must not
+        // be offered.
+        Effect::GiveControl { .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            gain_control::optional_give_control_is_infeasible(state, effective.as_ref())
+        }
         _ => false,
     }
 }
@@ -32557,7 +32565,7 @@ fn resolve_chain_body(
     ) || (ability.optional_for.is_none()
         && matches!(
             &ability.effect,
-            Effect::PutCounter { .. } | Effect::LoseLife { .. }
+            Effect::PutCounter { .. } | Effect::LoseLife { .. } | Effect::GiveControl { .. }
         ));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling

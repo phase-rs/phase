@@ -568,6 +568,55 @@ fn give_control_recipient<'a>(
     Ok(ControlRecipient::Single(recipient_id))
 }
 
+/// CR 608.2d: "The player can't choose an option that's illegal or impossible."
+/// Returns `true` when an optional `GiveControl` (`you may have <recipient>
+/// gain control of <object>`) cannot transfer control of any live phased-in
+/// battlefield object to its required recipient at resolution:
+/// - `TargetFilter::Opponent` without an explicit stack-target slot (`Vislor
+///   Turlough`) defers recipient disambiguation to `resolve_give` as long as
+///   at least one opponent is alive, so multiplayer ambiguity still offers the
+///   choice (`R17`).
+/// - Otherwise (`Iroh`, `Assault Suit`, `Slicer`, `Tahngarth`), the recipient
+///   must resolve to a living player (`CR 800.4a` / `CR 608.2b` partial pruning).
+/// - Every path requires at least one live, phased-in battlefield object
+///   (`CR 702.26b`) yielded by `give_control_object_targets`.
+pub(crate) fn optional_give_control_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let Effect::GiveControl { target, recipient } = &ability.effect else {
+        return false;
+    };
+
+    let recipient_ok = if give_control_recipient_slot_filter(&ability.effect).is_none()
+        && matches!(recipient, TargetFilter::Opponent)
+    {
+        crate::game::players::opponents(state, ability.controller)
+            .into_iter()
+            .any(|pid| crate::game::players::is_alive(state, pid))
+    } else {
+        match give_control_recipient(state, ability, recipient) {
+            Ok(ControlRecipient::Single(pid)) => crate::game::players::is_alive(state, pid),
+            Ok(ControlRecipient::PerObject(entries)) => entries
+                .iter()
+                .any(|entry| crate::game::players::is_alive(state, entry.player)),
+            Err(_) => false,
+        }
+    };
+    if !recipient_ok {
+        return true;
+    }
+
+    !give_control_object_targets(state, ability, target)
+        .into_iter()
+        .any(|id| {
+            state
+                .objects
+                .get(&id)
+                .is_some_and(|obj| obj.zone == Zone::Battlefield && !obj.is_phased_out())
+        })
+}
+
 /// CR 110.2: Give control of target permanent to a specified recipient player.
 /// Unlike `resolve` (controller takes), this transfers to a different player
 /// specified by the recipient target: one player for every handed object

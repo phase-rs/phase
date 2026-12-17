@@ -52,6 +52,9 @@ const BLOSSOMING_CALM: &str = "You gain hexproof until your next turn. You gain 
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const DONATE: &str = "Target player gains control of target permanent you control.";
 const HARMLESS_OFFERING: &str = "Target opponent gains control of target permanent you control.";
+const WITCH_ENGINE: &str = "Swampwalk (This creature can't be blocked as long as defending player controls a Swamp.)\n{T}: Add {B}{B}{B}{B}. Target opponent gains control of this creature. (Activate only as an instant.)";
+const COVETED_FALCON: &str = "Flying\nWhenever this creature attacks, gain control of target permanent you own but don't control.\nDisguise {1}{U}\nWhen this creature is turned face up, target opponent gains control of any number of target permanents you control. Draw a card for each one they gained control of this way.";
+const DEFLECTING_SWAT: &str = "If you control a commander, you may cast this spell without paying its mana cost.\nYou may choose new targets for target spell or ability.";
 
 fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
     runner
@@ -296,14 +299,17 @@ fn iroh_three_player_handoff_gives_bear_and_countered_ally() {
 }
 
 /// VM R2: 3-player Iroh with the chosen recipient turned illegal in response
-/// (Blossoming Calm gives P2 hexproof). No fallback to the available P1, no
-/// handoff, no Ally — but the ability still resolves (the `you may` choice is
-/// offered because the bear is still legal). Red at base (one prompt).
+/// (Blossoming Calm gives P2 hexproof). CR 608.2b leaves the bear as a legal
+/// target so the trigger resolves, and CR 608.2d forbids offering the now-
+/// impossible `you may` choice — auto-declining with no fallback, no handoff,
+/// and no Ally token.
 #[test]
 fn iroh_illegal_recipient_does_nothing() {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER);
+    let iroh = scenario
+        .add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER)
+        .id();
     let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let calm = scenario
         .add_spell_to_hand_from_oracle(P2, "Blossoming Calm", true, BLOSSOMING_CALM)
@@ -333,10 +339,20 @@ fn iroh_illegal_recipient_does_nothing() {
         "Blossoming Calm resolved (P2 gained 2 life and hexproof)"
     );
 
-    let offered = settle_with_optional(&mut runner, true);
+    let (offered, events) = settle_with_optional_collecting(&mut runner, true);
     assert!(
-        offered,
-        "the 'you may' choice is offered: the bear is still legal, so the ability resolves"
+        !offered,
+        "CR 608.2d: the 'you may' choice must NOT be offered once the chosen recipient is illegal"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == iroh)),
+        "reach guard: Iroh's trigger must resolve off the stack rather than stall: {events:?}"
+    );
+    assert!(
+        resolved_kinds(&events).is_empty(),
+        "auto-declined infeasible GiveControl must run neither GiveControl nor WhenYouDo: {events:?}"
     );
 
     // P1 was available the whole time yet receives nothing: no fallback.
@@ -517,17 +533,14 @@ fn vislor_untargeted_recipient_claims_no_slot() {
 /// VM R10 (0-object): Jon Irenicus in 3-player. The recipient prompt is NOT
 /// skippable (`None` is rejected for the required recipient), while the
 /// up-to-one object run accepts zero objects and resolves with no handoff.
-/// The SelfRef riders bind Jon unconditionally (Jon +2 and tapped) while the
-/// bear is untouched (P0, 0 counters, untapped, un-goaded). Red at base (one
-/// prompt: `None` is accepted for the optional object slot, so the rejection
-/// assert fails).
+/// Note: Jon's "Put two +1/+1 counters on it and tap it" riders currently have
+/// a pre-existing parser anaphor binding to `SelfRef` outside #8057, so those
+/// misbound rider outcomes are intentionally left unasserted here.
 #[test]
 fn jon_up_to_one_recipient_required_objects_optional() {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    let jon = scenario
-        .add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS)
-        .id();
+    scenario.add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS);
     let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let mut runner = scenario.build();
     advance_to_end_step_past_combat(&mut runner);
@@ -558,40 +571,23 @@ fn jon_up_to_one_recipient_required_objects_optional() {
     choose_target(&mut runner, None);
     runner.advance_until_stack_empty();
 
-    // No handoff; the SelfRef riders bind Jon unconditionally.
+    // No handoff; the bear stays with P0 and is un-goaded.
     assert_eq!(runner.state().objects[&bear].controller, P0);
-    assert_eq!(p1p1_count(&runner, bear), 0);
-    assert!(
-        !runner.state().objects[&bear].tapped,
-        "the bear is untouched: untapped"
-    );
     assert!(
         runner.state().objects[&bear].goaded_by.is_empty(),
         "the bear is untouched: un-goaded"
-    );
-    assert_eq!(
-        p1p1_count(&runner, jon),
-        2,
-        "the SelfRef counter rider binds Jon unconditionally"
-    );
-    assert!(
-        runner.state().objects[&jon].tapped,
-        "the SelfRef tap rider binds Jon unconditionally"
     );
     assert_priority_and_empty_stack(&runner, "R10-zero");
 }
 
 /// VM R10 (1-object sibling): the same trigger with a chosen creature hands it
-/// to P2 (P0 still owns it) and goads it via propagation, while the SelfRef
-/// riders bind Jon (Jon +2 and tapped) and the bear stays 0 counters and
-/// untapped. Red at base (one prompt).
+/// to P2 (P0 still owns it) and goads it via propagation. Pre-existing `SelfRef`
+/// rider binding for counters/tap on Jon is intentionally unasserted here.
 #[test]
 fn jon_up_to_one_success_hands_over_with_counters() {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    let jon = scenario
-        .add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS)
-        .id();
+    scenario.add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS);
     let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let mut runner = scenario.build();
     advance_to_end_step_past_combat(&mut runner);
@@ -604,27 +600,9 @@ fn jon_up_to_one_success_hands_over_with_counters() {
 
     assert_eq!(runner.state().objects[&bear].controller, P2);
     assert_eq!(runner.state().objects[&bear].owner, P0);
-    assert_eq!(
-        p1p1_count(&runner, bear),
-        0,
-        "the counter rider binds Jon, not the handed bear"
-    );
-    assert!(
-        !runner.state().objects[&bear].tapped,
-        "the tap rider binds Jon, not the handed bear"
-    );
     assert!(
         runner.state().objects[&bear].goaded_by.contains(&P0),
         "the handed bear is goaded via propagation"
-    );
-    assert_eq!(
-        p1p1_count(&runner, jon),
-        2,
-        "the SelfRef counter rider binds Jon unconditionally"
-    );
-    assert!(
-        runner.state().objects[&jon].tapped,
-        "the SelfRef tap rider binds Jon unconditionally"
     );
     assert_priority_and_empty_stack(&runner, "R10-one");
 }
@@ -898,14 +876,16 @@ fn yes_man_illegal_recipient_gains_nothing() {
 }
 
 /// VM R16: Iroh's object-pruned transpose of R2 — the recipient stays legal
-/// while the bear is bounced in response (Unsummon), so the ability resolves
-/// (the `you may` choice is offered) but performs no handoff and creates no
-/// Ally. Red at base (one prompt).
+/// while the bear is bounced in response (Unsummon), so the trigger resolves
+/// off the stack (`StackResolved` emitted) and CR 608.2d auto-declines the
+/// now-impossible `you may` choice without offering `OptionalEffectChoice`.
 #[test]
 fn iroh_illegal_object_does_nothing() {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER);
+    let iroh = scenario
+        .add_creature_from_oracle(P0, "Iroh, Tea Master", 2, 2, IROH_TEA_MASTER)
+        .id();
     let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let unsummon = scenario
         .add_spell_to_hand_from_oracle(P2, "Unsummon", true, UNSUMMON)
@@ -925,10 +905,20 @@ fn iroh_illegal_object_does_nothing() {
     assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&bear].owner, P0);
 
-    let offered = settle_with_optional(&mut runner, true);
+    let (offered, events) = settle_with_optional_collecting(&mut runner, true);
     assert!(
-        offered,
-        "the 'you may' choice is offered: the recipient is still legal"
+        !offered,
+        "CR 608.2d: the 'you may' choice must NOT be offered once the target permanent left the battlefield"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == iroh)),
+        "reach guard: Iroh's trigger must resolve off the stack: {events:?}"
+    );
+    assert!(
+        resolved_kinds(&events).is_empty(),
+        "auto-declined infeasible GiveControl must run neither GiveControl nor WhenYouDo: {events:?}"
     );
     assert!(
         tokens_named(&runner, "Ally").is_empty(),
@@ -1143,4 +1133,431 @@ fn harmless_offering_illegal_recipient_guard_refuses_unique_fallback() {
         "guard refusal: no handoff to the illegal recipient"
     );
     assert_priority_and_empty_stack(&runner, "R20");
+}
+
+/// F1 (departed `SelfRef` sibling): Slicer, Hired Muscle's optional upkeep
+/// trigger targets `SelfRef` with `ScopedPlayer` and an `else_ability` ("If
+/// you don't, convert it."). If Slicer is bounced before resolution, `SelfRef`
+/// has no live battlefield object, so CR 608.2d auto-declines without offering
+/// `WaitingFor::OptionalEffectChoice`. Paired positive: if Slicer stays on
+/// the battlefield, the choice IS offered and transfers control to P1.
+#[test]
+fn slicer_departed_auto_declines_without_offering_optional_choice() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    for bounce_first in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let slicer = scenario.add_real_card(P0, "Slicer, Hired Muscle", Zone::Battlefield, db);
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P1, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().objects.get_mut(&slicer).unwrap().tapped = true;
+
+        // Next upkeep after P0's precombat main is P1's upkeep, putting Slicer's trigger on stack.
+        runner.advance_to_upkeep();
+        assert!(
+            !runner.state().stack.is_empty(),
+            "reach guard: Slicer's upkeep trigger must be on the stack"
+        );
+
+        if bounce_first {
+            pass_until_priority(&mut runner, P1);
+            runner.cast(unsummon).target_objects(&[slicer]).commit();
+            runner.resolve_top();
+            assert_eq!(runner.state().objects[&slicer].zone, Zone::Hand);
+        }
+
+        let (offered, events) = settle_with_optional_collecting(&mut runner, true);
+        if bounce_first {
+            assert!(
+                !offered,
+                "CR 608.2d: departed SelfRef must auto-decline without offering OptionalEffectChoice"
+            );
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::StackResolved { object_id, .. } if *object_id == slicer
+                )),
+                "reach guard: Slicer's upkeep trigger must resolve cleanly off the stack: {events:?}"
+            );
+            assert_eq!(runner.state().objects[&slicer].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&slicer].owner, P0);
+        } else {
+            assert!(
+                offered,
+                "reach guard: live Slicer offers OptionalEffectChoice on P1's upkeep"
+            );
+            assert_eq!(runner.state().objects[&slicer].controller, P1);
+            assert!(!runner.state().objects[&slicer].tapped);
+        }
+        assert_priority_and_empty_stack(&runner, "F1-Slicer");
+    }
+}
+
+/// F3: Witch Engine's `{T}: Add {B}{B}{B}{B}. Target opponent gains control of
+/// this creature.` declares a target opponent in `GiveControl`, so CR 605.1a
+/// excludes it from mana abilities. Activating it enters `TargetSelection`,
+/// commits to the stack with 0 black mana added, adds `{B}{B}{B}{B}` + transfers
+/// control on resolution, fizzles cleanly on `Blossoming Calm` (`CR 608.2b`),
+/// and has zero coverage gaps with its `confirmed-misparses.toml` entry retired.
+#[test]
+fn witch_engine_activates_on_stack_and_transfers_on_resolution() {
+    // Part A: Legal 3-player activation through TargetSelection -> stack -> resolution.
+    {
+        let mut scenario = GameScenario::new_n_player(3, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let witch = scenario
+            .add_creature_from_oracle(P0, "Witch Engine", 4, 4, WITCH_ENGINE)
+            .id();
+        let mut runner = scenario.build();
+        assert!(
+            !runner.state().objects[&witch].summoning_sick,
+            "Witch Engine must have summoning sickness cleared before activating {{T}}"
+        );
+        let index = runner.state().objects[&witch]
+            .abilities
+            .iter()
+            .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+            .expect("Witch Engine's activated ability is parsed");
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: witch,
+                ability_index: index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Witch Engine activates via non-mana path");
+        assert_eq!(
+            runner.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Black),
+            0,
+            "CR 605.1a: targeted Witch Engine must NOT add {{B}}{{B}}{{B}}{{B}} inline"
+        );
+        let (_, legals) = current_target_prompt(&runner, "Witch Engine recipient slot");
+        assert!(legals.contains(&TargetRef::Player(P1)));
+        assert!(legals.contains(&TargetRef::Player(P2)));
+        assert!(!legals.contains(&TargetRef::Player(P0)));
+        choose_target(&mut runner, Some(TargetRef::Player(P2)));
+
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "Witch Engine's ability must sit on the stack before resolution"
+        );
+        assert_eq!(
+            runner.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Black),
+            0,
+            "mana is only added when the stack ability resolves"
+        );
+
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Black),
+            4,
+            "resolving Witch Engine adds {{B}}{{B}}{{B}}{{B}}"
+        );
+        assert_eq!(
+            runner.state().objects[&witch].controller,
+            P2,
+            "CR 613.1b: target opponent P2 gains control of Witch Engine"
+        );
+        assert_eq!(runner.state().objects[&witch].owner, P0);
+        assert_priority_and_empty_stack(&runner, "F3-WitchEngine-legal");
+    }
+
+    // Part B: Hostile Blossoming Calm fizzle (`CR 608.2b`) adds 0 mana and keeps control.
+    {
+        let mut scenario = GameScenario::new_n_player(3, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let witch = scenario
+            .add_creature_from_oracle(P0, "Witch Engine", 4, 4, WITCH_ENGINE)
+            .id();
+        let calm = scenario
+            .add_spell_to_hand_from_oracle(P2, "Blossoming Calm", true, BLOSSOMING_CALM)
+            .from_oracle_text_with_keywords(&["Rebound"], BLOSSOMING_CALM)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        let index = runner.state().objects[&witch]
+            .abilities
+            .iter()
+            .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+            .expect("Witch Engine's activated ability is parsed");
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: witch,
+                ability_index: index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Witch Engine activates");
+        current_target_prompt(&runner, "Witch Engine recipient slot");
+        choose_target(&mut runner, Some(TargetRef::Player(P2)));
+
+        pass_until_priority(&mut runner, P2);
+        runner.cast(calm).commit();
+        runner.resolve_top();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(
+            runner.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Black),
+            0,
+            "CR 608.2b: fizzled Witch Engine ability must add 0 mana"
+        );
+        assert_eq!(
+            runner.state().objects[&witch].controller,
+            P0,
+            "CR 608.2b: fizzled Witch Engine ability stays under P0's control"
+        );
+        assert_priority_and_empty_stack(&runner, "F3-WitchEngine-fizzle");
+    }
+
+    // Part C: Retired confirmed misparse + full coverage support via shared card db.
+    assert!(
+        engine::types::confirmed_misparse::ConfirmedMisparses::committed()
+            .get("witch engine")
+            .is_none(),
+        "Witch Engine must be retired from confirmed-misparses.toml"
+    );
+    let db = shared_card_db().expect("integration card fixture must load");
+    let face = db
+        .get_face_by_name("Witch Engine")
+        .expect("Witch Engine in shared_card_db");
+    let cov = engine::game::coverage::card_face_coverage_with_subtypes(face, db.valid_subtypes());
+    assert!(
+        cov.is_supported(),
+        "Witch Engine must have zero coverage gaps after is_mana_ability fix: {:?}",
+        cov.gap_handlers()
+    );
+}
+
+/// F4: Fixture-backed (`shared_card_db()`) Khârn the Betrayer in a 2-player game
+/// prevents Lightning Bolt's 3 damage (5/1 survives with 0 damage marked per
+/// CR 615.1a), transfers immediately to P1 (`CR 613.1b`), and triggers Sigil of
+/// Corruption so P0 draws 2 cards.
+#[test]
+fn kharn_the_betrayer_fixture_backed_two_player_bolt_handoff() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Forest", "Mountain", "Island"]);
+    let kharn = scenario.add_real_card(P0, "Khârn the Betrayer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+        ManaType::Red,
+        ObjectId(0),
+        false,
+        vec![],
+    ));
+    let hand_before = runner.state().players[0].hand.len();
+
+    pass_until_priority(&mut runner, P1);
+    runner.cast(bolt).target_object(kharn).commit();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&kharn].zone,
+        Zone::Battlefield,
+        "CR 615.1a: prevented Bolt damage leaves 5/1 Khârn alive on the battlefield"
+    );
+    assert_eq!(
+        runner.state().objects[&kharn].damage_marked,
+        0,
+        "CR 615.1a: The Betrayer prevents all damage to Khârn"
+    );
+    assert_eq!(
+        runner.state().objects[&kharn].controller,
+        P1,
+        "CR 613.1b: Khârn transfers immediately to P1 (fails with MissingParam on stale k.jsonl)"
+    );
+    assert_eq!(runner.state().objects[&kharn].owner, P0);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 2,
+        "Sigil of Corruption draws 2 cards for P0 when losing control of Khârn"
+    );
+    assert_priority_and_empty_stack(&runner, "F4-Kharn");
+}
+
+/// F6: Interactive `WaitingFor::RetargetChoice` + `GameAction::RetargetSpell` on
+/// Coveted Falcon's mixed player (`Lead`) + object (`Run`) `LeadPlusRun` slots:
+/// Deflecting Swat rejects duplicate object picks (`CR 115.3`), accepts changing
+/// the recipient `P1` -> `P2` (`CR 115.7d`), and hands both permanents to `P2`
+/// (`CR 613.1b`) while P0 draws 2 cards.
+#[test]
+fn coveted_falcon_retarget_swat_changes_recipient_and_rejects_duplicate_objects() {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Library 1", "Library 2", "Library 3", "Library 4"]);
+    let falcon = scenario
+        .add_creature_to_hand_from_oracle(P0, "Coveted Falcon", 1, 4, COVETED_FALCON)
+        .id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let relic = scenario
+        .add_artifact_from_oracle(P0, "Relic of Testing", "")
+        .id();
+    let swat = scenario
+        .add_spell_to_hand_from_oracle(P2, "Deflecting Swat", true, DEFLECTING_SWAT)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    for _ in 0..8 {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Blue,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+
+    let falcon_card_id = runner.state().objects[&falcon].card_id;
+    runner
+        .act(GameAction::PlayFaceDown {
+            object_id: falcon,
+            card_id: falcon_card_id,
+        })
+        .expect("cast Coveted Falcon face down");
+    runner.advance_until_stack_empty();
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: falcon,
+            x: Some(0),
+        })
+        .expect("turn Coveted Falcon face up");
+
+    // Slot 0: recipient opponent -> P1; Object Run: [bear, relic], then None.
+    current_target_prompt(&runner, "Coveted Falcon recipient slot");
+    choose_target(&mut runner, Some(TargetRef::Player(P1)));
+    current_target_prompt(&runner, "Coveted Falcon object run 1");
+    choose_target(&mut runner, Some(TargetRef::Object(bear)));
+    current_target_prompt(&runner, "Coveted Falcon object run 2");
+    choose_target(&mut runner, Some(TargetRef::Object(relic)));
+    current_target_prompt(&runner, "Coveted Falcon object run end");
+    choose_target(&mut runner, None);
+
+    let falcon_trigger = runner
+        .state()
+        .stack
+        .last()
+        .expect("Coveted Falcon trigger is on the stack")
+        .id;
+    let hand_before = runner.state().players[0].hand.len();
+
+    pass_until_priority(&mut runner, P2);
+    runner.cast(swat).target_object(falcon_trigger).commit();
+
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Deflecting Swat");
+            }
+            WaitingFor::RetargetChoice { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve Deflecting Swat");
+            }
+            other => panic!("unexpected Swat waiting state: {other:?}"),
+        }
+    }
+
+    let WaitingFor::RetargetChoice {
+        player,
+        slots,
+        slot_pools,
+        current_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected WaitingFor::RetargetChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    assert_eq!(
+        *current_targets,
+        vec![
+            TargetRef::Player(P1),
+            TargetRef::Object(bear),
+            TargetRef::Object(relic),
+        ]
+    );
+    assert_eq!(slots.len(), 3, "Lead recipient + 2 Run object positions");
+    assert_eq!(slot_pools.len(), 3);
+    assert!(
+        slot_pools[0].contains(&TargetRef::Player(P1))
+            && slot_pools[0].contains(&TargetRef::Player(P2)),
+        "Lead pool must offer opponents: {:?}",
+        slot_pools[0]
+    );
+    assert!(
+        slot_pools[1].contains(&TargetRef::Object(bear))
+            && slot_pools[1].contains(&TargetRef::Object(relic)),
+        "Run pool 1 must offer P0 permanents: {:?}",
+        slot_pools[1]
+    );
+    assert!(
+        slot_pools[2].contains(&TargetRef::Object(bear))
+            && slot_pools[2].contains(&TargetRef::Object(relic)),
+        "Run pool 2 must offer P0 permanents: {:?}",
+        slot_pools[2]
+    );
+
+    // Hostile CR 115.3 duplicate object check inside the same LeadPlusRun tail.
+    let mut dup_probe = GameRunner::from_state(runner.state().clone());
+    assert!(
+        dup_probe
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![
+                    Some(TargetRef::Player(P2)),
+                    Some(TargetRef::Object(bear)),
+                    Some(TargetRef::Object(bear)),
+                ],
+            })
+            .is_err(),
+        "CR 115.3: duplicate object choice within LeadPlusRun tail must be rejected"
+    );
+
+    // Valid CR 115.7d retarget: change recipient P1 -> P2 and keep both distinct permanents.
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![
+                Some(TargetRef::Player(P2)),
+                Some(TargetRef::Object(relic)),
+                Some(TargetRef::Object(bear)),
+            ],
+        })
+        .expect("valid retarget changing recipient to P2 must succeed");
+
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&bear].controller,
+        P2,
+        "CR 115.7d + CR 613.1b: retargeted recipient P2 gains control of bear"
+    );
+    assert_eq!(
+        runner.state().objects[&relic].controller,
+        P2,
+        "CR 115.7d + CR 613.1b: retargeted recipient P2 gains control of relic"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 2,
+        "Coveted Falcon draws 2 cards for P0 for the two permanents gained by P2"
+    );
+    assert_priority_and_empty_stack(&runner, "F6-CovetedFalcon");
 }

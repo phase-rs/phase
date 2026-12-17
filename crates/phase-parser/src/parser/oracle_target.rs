@@ -5796,6 +5796,21 @@ fn classify_negation(negated: &str) -> NegationResult {
                 prop: Box::new(FilterProp::IsCommander),
             })
         }),
+        // CR 508.1k / CR 509.1g: "nonattacking" and "nonblocking" negate combat
+        // status (`FilterProp::Attacking` / `FilterProp::Blocking`), never subtypes.
+        map(tag("attacking"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::Attacking {
+                    defender: None,
+                    scope: AttackDefenderMatch::default(),
+                }),
+            })
+        }),
+        map(tag("blocking"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::Blocking),
+            })
+        }),
     )))
     .parse(negated)
     {
@@ -6678,13 +6693,24 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             // "exiled") qualify only the noun they precede.
             | FilterProp::FaceDown
             | FilterProp::InZone { zone: Zone::Exile }
-    ) || is_face_up_adjective_prop(prop)
+    ) || is_negated_adjective_prefix_prop(prop)
 }
 
-/// CR 406.3: "face-up" is read as "not face down"; like its "face-down"
-/// sibling it qualifies only the noun it precedes.
-fn is_face_up_adjective_prop(prop: &FilterProp) -> bool {
-    matches!(prop, FilterProp::Not { prop } if **prop == FilterProp::FaceDown)
+/// CR 406.3 + CR 508.1k + CR 509.1g + CR 903.3: negated adjective prefixes
+/// ("face-up", "noncommander", "nonattacking", "nonblocking") qualify only the
+/// noun they precede.
+fn is_negated_adjective_prefix_prop(prop: &FilterProp) -> bool {
+    matches!(
+        prop,
+        FilterProp::Not { prop }
+            if matches!(
+                &**prop,
+                FilterProp::FaceDown
+                    | FilterProp::IsCommander
+                    | FilterProp::Attacking { defender: None, .. }
+                    | FilterProp::Blocking
+            )
+    )
 }
 
 /// Returns true when `prop` reads a creature's power and/or toughness.
@@ -21492,6 +21518,186 @@ mod tests {
             "FilterProp::Goaded must register as a leg-local adjective prefix, or it \
              distributes across earlier Or legs and silently breaks 'goaded X or Y' filters"
         );
+    }
+
+    #[test]
+    fn nonattacking_and_nonblocking_are_registered_as_leg_local_adjective_prefixes() {
+        let not_attacking = FilterProp::Not {
+            prop: Box::new(FilterProp::Attacking {
+                defender: None,
+                scope: AttackDefenderMatch::default(),
+            }),
+        };
+        let not_blocking = FilterProp::Not {
+            prop: Box::new(FilterProp::Blocking),
+        };
+        let not_commander = FilterProp::Not {
+            prop: Box::new(FilterProp::IsCommander),
+        };
+        for prop in [&not_attacking, &not_blocking, &not_commander] {
+            assert!(
+                is_adjective_prefix_prop(prop),
+                "{prop:?} must stay leg-local in is_adjective_prefix_prop"
+            );
+        }
+    }
+
+    #[test]
+    fn nonattacking_and_nonblocking_parse_without_subtype_fallback() {
+        let not_attacking = FilterProp::Not {
+            prop: Box::new(FilterProp::Attacking {
+                defender: None,
+                scope: AttackDefenderMatch::default(),
+            }),
+        };
+        let not_blocking = FilterProp::Not {
+            prop: Box::new(FilterProp::Blocking),
+        };
+
+        let assert_typed = |filter: &TargetFilter,
+                            expected_props: &[FilterProp],
+                            expected_controller: Option<ControllerRef>,
+                            label: &str| {
+            let TargetFilter::Typed(tf) = filter else {
+                panic!("{label}: expected Typed filter, got {filter:?}");
+            };
+            assert!(
+                tf.type_filters.contains(&TypeFilter::Creature),
+                "{label}: expected Creature type filter in {tf:?}"
+            );
+            assert!(
+                !tf.type_filters
+                    .iter()
+                    .any(|t| matches!(t, TypeFilter::Non(_))),
+                "{label}: must not lower combat status to Non(Subtype): {tf:?}"
+            );
+            for prop in expected_props {
+                assert!(
+                    tf.properties.contains(prop),
+                    "{label}: expected property {prop:?} in {tf:?}"
+                );
+            }
+            assert_eq!(tf.controller, expected_controller, "{label}: controller");
+        };
+
+        // Domineering Will
+        let domineering = crate::parser::parse_oracle_text(
+            "Target player gains control of up to three target nonattacking creatures until end of turn. Untap those creatures. They block this turn if able.",
+            "Domineering Will",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            domineering.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Domineering Will",
+        );
+
+        // Alarum
+        let alarum = crate::parser::parse_oracle_text(
+            "Untap target nonattacking creature. It gets +1/+3 until end of turn.",
+            "Alarum",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            alarum.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Alarum",
+        );
+
+        // Ruthless Instincts (first bullet)
+        let ruthless = crate::parser::parse_oracle_text(
+            "Choose one —\n• Target nonattacking creature gains reach and deathtouch until end of turn. Untap it.\n• Target attacking creature gets +2/+2 and gains trample until end of turn.",
+            "Ruthless Instincts",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_typed(
+            ruthless.abilities[0].effect.target_filter().unwrap(),
+            std::slice::from_ref(&not_attacking),
+            None,
+            "Ruthless Instincts mode 1",
+        );
+
+        // Spider-Man, To the Rescue (reflexive trigger)
+        let spider_man = crate::parser::parse_oracle_text(
+            "Flash\nReach, vigilance\nNo One Dies! — When Spider-Man enters, you may tap him. When you do, another target nonattacking creature you control gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+            "Spider-Man, To the Rescue",
+            &["Flash".to_string(), "Reach".to_string(), "Vigilance".to_string()],
+            &["Creature".to_string()],
+            &["Spider".to_string(), "Human".to_string(), "Hero".to_string()],
+        );
+        let reflexive_target = spider_man.triggers[0]
+            .execute
+            .as_deref()
+            .and_then(|e| e.sub_ability.as_deref())
+            .and_then(|s| s.effect.target_filter())
+            .expect("Spider-Man reflexive target");
+        assert_typed(
+            reflexive_target,
+            &[not_attacking.clone(), FilterProp::Another],
+            Some(ControllerRef::You),
+            "Spider-Man, To the Rescue",
+        );
+
+        // Unlikely Alliance (stacked comma adjectives)
+        let alliance = crate::parser::parse_oracle_text(
+            "{1}{W}: Target nonattacking, nonblocking creature gets +0/+2 until end of turn.",
+            "Unlikely Alliance",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        assert_typed(
+            alliance.abilities[0].effect.target_filter().unwrap(),
+            &[not_attacking.clone(), not_blocking],
+            None,
+            "Unlikely Alliance",
+        );
+
+        // Hyphenated variant
+        let (hyphenated, rest) = parse_type_phrase_folding("non-attacking creature");
+        assert_eq!(rest.trim(), "");
+        assert_typed(
+            &hyphenated,
+            std::slice::from_ref(&not_attacking),
+            None,
+            "non-attacking creature",
+        );
+
+        // Disjunction locality: right_is_article_led, left_head_noun, and right-leg harvest
+        for (phrase, creature_idx, enchantment_idx) in [
+            ("nonattacking creature, or an enchantment", 0, 1),
+            ("nonattacking creature card or enchantment card", 0, 1),
+            ("enchantment or nonattacking creature", 1, 0),
+        ] {
+            let (parsed, rest) = parse_type_phrase_folding(phrase);
+            assert_eq!(rest.trim(), "", "{phrase}: expected full parse");
+            let TargetFilter::Or { filters } = parsed else {
+                panic!("{phrase}: expected Or filter, got {parsed:?}");
+            };
+            assert_eq!(filters.len(), 2, "{phrase}: expected 2 legs");
+            let TargetFilter::Typed(creature_tf) = &filters[creature_idx] else {
+                panic!("{phrase}: expected Typed creature leg");
+            };
+            let TargetFilter::Typed(enchantment_tf) = &filters[enchantment_idx] else {
+                panic!("{phrase}: expected Typed enchantment leg");
+            };
+            assert!(
+                creature_tf.properties.contains(&not_attacking),
+                "{phrase}: creature leg must carry Not(Attacking): {creature_tf:?}"
+            );
+            assert!(
+                !enchantment_tf.properties.contains(&not_attacking),
+                "{phrase}: Not(Attacking) must stay local and not leak onto enchantment leg: {enchantment_tf:?}"
+            );
+        }
     }
 
     #[test]
