@@ -658,7 +658,10 @@ fn activation_preview_follows_the_retained_looter_slot_and_current_face() {
         assert_eq!(copy.printed_ref.as_ref(), Some(&image));
         assert!(copy.has_keyword(&Keyword::Flying));
         if target == bears {
-            assert_eq!((copy.power, copy.toughness), (Some(2), Some(2)));
+            assert_eq!(
+                (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+                (Some(2), Some(2))
+            );
             assert_eq!(retained_copy_ability(&runner, looter), Some(0));
             let expected = serde_json::json!({"0": COPY});
             assert_eq!(activation_preview(runner.state(), looter, &[0]), expected);
@@ -734,12 +737,15 @@ fn activation_preview_keeps_volrath_text_on_a_soldier_image() {
     assert_priority(&runner, P0);
     assert_eq!(
         runner.state().objects[&soldier]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
     let copy = &runner.state().objects[&volrath];
-    assert_eq!((copy.power, copy.toughness), (Some(7), Some(5)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(7), Some(5))
+    );
     assert_eq!(copy.card_types.subtypes, ["Soldier"]);
     assert_eq!(copy.display_source, DisplaySource::Token);
     assert_eq!(copy.token_image_ref.as_ref(), Some(&image));
