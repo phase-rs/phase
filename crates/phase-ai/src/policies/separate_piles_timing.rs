@@ -308,8 +308,8 @@ mod tests {
             core_types: vec![CoreType::Creature],
             subtypes: Vec::new(),
         };
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         oid
     }
 

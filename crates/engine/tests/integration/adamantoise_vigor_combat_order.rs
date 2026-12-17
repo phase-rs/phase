@@ -19,6 +19,7 @@
 //! damaged.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -97,7 +98,7 @@ fn run_combat(
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -135,7 +136,7 @@ fn twinflame_unblocked_hit_pauses_and_the_adamantoise_grows() {
         "the hit is redirected, never dealt to the player"
     );
     assert_eq!(
-        runner.state().objects[&turtle].damage_marked,
+        runner.state().objects[&turtle].damage_marked(Reader::Outside),
         0,
         "Vigor prevents the redirected damage"
     );
@@ -169,8 +170,14 @@ fn blocker_damage_with_redirection_and_vigor_pauses_and_becomes_counters() {
         choices, 1,
         "the Bear's damage is claimed by two replacements"
     );
-    assert_eq!(runner.state().objects[&bear].damage_marked, 0);
-    assert_eq!(runner.state().objects[&turtle].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&turtle].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         p1p1(&runner, turtle) + p1p1(&runner, bear),
         3,

@@ -70,6 +70,21 @@ impl<'a> StackTriggerContext<'a> {
     }
 }
 
+/// CR 603.2 + CR 115.7d: the trigger event a trigger-relative read answers
+/// from. A bound stack entry answers with its own event (none when it has
+/// none), so changing its targets judges them against the event that put it
+/// on the stack; with no bound entry, the resolving trigger's
+/// `current_trigger_event`.
+pub(crate) fn bound_or_current_trigger_event<'x>(
+    state: &'x GameState,
+    stack_trigger_context: Option<StackTriggerContext<'x>>,
+) -> Option<&'x GameEvent> {
+    match stack_trigger_context {
+        Some(context) => context.event,
+        None => state.current_trigger_event.as_ref(),
+    }
+}
+
 /// CR 115.1d + CR 400.7: bind the event object while enumerating targets for a
 /// triggered ability. Target filters use the existing
 /// `FilterProp::OtherThanTriggerObject` marker for trigger-relative "another";
@@ -536,12 +551,15 @@ fn find_legal_targets_with_context(
             {
                 continue;
             }
-            if super::filter::player_matches_target_filter_in_state(
+            // CR 115.7d + CR 603.2: a trigger-relative predicate reads the
+            // bound stack entry's own event while its targets are changed.
+            if super::filter::player_matches_target_filter_in_trigger_context(
                 state,
                 filter,
                 player.id,
                 Some(source_controller),
                 Some(source_id),
+                target_ctx.stack_trigger_context,
             ) {
                 targets.push(TargetRef::Player(player.id));
             }
@@ -2694,12 +2712,11 @@ fn target_ref_matches_resolved_filter_with_context(
             ),
             None => false,
         },
-        TargetRef::Player(player) => super::filter::player_matches_target_filter_in_state(
+        TargetRef::Player(player) => super::filter::player_matches_target_filter_in_context(
             state,
             target_filter,
             *player,
-            ctx.source_controller,
-            Some(ctx.source_id),
+            ctx,
         ),
     }
 }
@@ -4496,47 +4513,60 @@ pub fn extract_player_from_event(
     }
 }
 
-/// CR 603.7c: Extract a numeric amount from a trigger event.
-/// Returns the quantity relevant to the event type (damage dealt, life changed, etc.).
+/// The i32 reading of a trigger event's amount: the exact amount
+/// (`extract_amount_from_event_exact`), saturated at the i32 limits (CR 107.1).
 pub(crate) fn extract_amount_from_event(event: &crate::types::events::GameEvent) -> Option<i32> {
+    extract_amount_from_event_exact(event).map(crate::game::arithmetic::i64_to_i32_saturating)
+}
+
+/// CR 603.2c: the amount a trigger event carries ("that many" / "that much"),
+/// read at the width of the event's own field, so a u32 amount past i32::MAX
+/// is whole.
+/// Returns the quantity relevant to the event type (damage dealt, life
+/// changed, etc.).
+pub(crate) fn extract_amount_from_event_exact(
+    event: &crate::types::events::GameEvent,
+) -> Option<i64> {
     use crate::types::events::GameEvent;
     match event {
-        GameEvent::DamageDealt { amount, .. } => Some(*amount as i32),
+        // CR 120.1: the whole amount dealt.
+        GameEvent::DamageDealt { amount, .. } => Some(i64::from(*amount)),
         // CR 615.5: Prevention effects' additional effects refer to the amount of
         // damage that was prevented. Exposing the prevented amount here lets
         // `EventContextAmount` resolve the "for each 1 damage prevented this way"
         // class (Phyrexian Hydra, Vigor, Stormwild Capridor, Hostility) when the
         // post-replacement follow-up resolves.
-        GameEvent::DamagePrevented { amount, .. } => Some(*amount as i32),
-        GameEvent::LifeChanged { amount, .. } => Some(amount.abs()),
-        GameEvent::CardsDrawn { count, .. } => Some(*count as i32),
+        GameEvent::DamagePrevented { amount, .. } => Some(i64::from(*amount)),
+        GameEvent::LifeChanged { amount, .. } => Some(i64::from(*amount).abs()),
+        GameEvent::CardsDrawn { count, .. } => Some(i64::from(*count)),
         // CR 122.1 + CR 107.1: counter counts are `u32` with no rules maximum;
-        // the event keeps the true count and "that many" saturates at
-        // `i32::MAX` rather than wrapping negative.
+        // "that many" is the true count.
         GameEvent::CounterAdded { count, .. } | GameEvent::CounterRemoved { count, .. } => {
-            Some(crate::game::arithmetic::u32_to_i32_saturating(*count))
+            Some(i64::from(*count))
         }
         // CR 106.4 + CR 608.2i: Use the mana actually added in this resolution.
         GameEvent::ManaAbilityProduced {
             resolution: crate::types::events::ManaResolutionShare::WholeResolution { total },
             ..
-        } => Some(crate::game::arithmetic::u32_to_i32_saturating(*total)),
+        } => Some(i64::from(*total)),
         GameEvent::Discarded { .. } => Some(1),
         // CR 603.2c: one milled card per event.
         GameEvent::Milled { .. } => Some(1),
         // CR 508.1m + CR 603.2c: Batched attack-trigger context stores the
         // attackers that satisfied the trigger subject, so "that many" reads
         // the size of that contextual attack event.
-        GameEvent::AttackersDeclared { attacker_ids, .. } => Some(attacker_ids.len() as i32),
+        GameEvent::AttackersDeclared { attacker_ids, .. } => {
+            Some(i64::try_from(attacker_ids.len()).unwrap_or(i64::MAX))
+        }
         // CR 706.2 / CR 706.7: the final number of a die roll is its result. Lets
         // `EventContextAmount` resolve "where X is the result" pump effects. The
         // symbolic planar die has no numeric result (`None`, CR 901.9d), so such
         // effects ignore it.
-        GameEvent::DieRolled { result, .. } => result.map(i32::from),
-        // CR 120.1 + CR 603.7c: total combat damage dealt to this player by the
-        // matching source set. For DamageDoneOnceByController triggers, this is
+        GameEvent::DieRolled { result, .. } => result.map(i64::from),
+        // CR 120.1 + CR 510.2: total combat damage dealt simultaneously to this
+        // player by the matching source set. For DamageDoneOnceByController triggers, this is
         // the filtered total stamped by matching_damage_done_once_by_controller_event.
-        GameEvent::CombatDamageDealtToPlayer { total_damage, .. } => Some(*total_damage as i32),
+        GameEvent::CombatDamageDealtToPlayer { total_damage, .. } => Some(i64::from(*total_damage)),
         _ => None,
     }
 }
@@ -4545,7 +4575,8 @@ pub(crate) fn extract_amount_from_event(event: &crate::types::events::GameEvent)
 
 /// Find activated/triggered (non-mana) abilities on the stack as legal targets.
 /// Mana abilities never go on the stack, so all ActivatedAbility/TriggeredAbility
-/// entries are valid. Excludes the source ability itself.
+/// entries are valid. Excludes the stack objects choosing these targets
+/// (CR 115.5; see `TargetingStackObjects`).
 fn add_stack_abilities(
     state: &GameState,
     filter: &TargetFilter,
@@ -4554,9 +4585,9 @@ fn add_stack_abilities(
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
-    let targeting_entry = targeting_stack_entry_id(state, source_id, target_ctx);
+    let targeting = TargetingStackObjects::for_enumeration(state, source_id, target_ctx);
     for entry in &state.stack {
-        if Some(entry.id) == targeting_entry {
+        if targeting.excludes(entry.id) {
             continue;
         }
         if stack_ability_matches_filter(state, entry, filter, source_controller, source_id) {
@@ -4851,27 +4882,63 @@ fn stack_spell_target_candidates<'a>(
     source_id: ObjectId,
     target_ctx: &super::filter::FilterContext,
 ) -> impl Iterator<Item = &'a StackEntry> {
-    let targeting_entry = targeting_stack_entry_id(state, source_id, target_ctx);
-    targetable_stack_spell_entries(state).filter(move |entry| Some(entry.id) != targeting_entry)
+    let targeting = TargetingStackObjects::for_enumeration(state, source_id, target_ctx);
+    targetable_stack_spell_entries(state).filter(move |entry| !targeting.excludes(entry.id))
 }
 
-/// CR 115.5 + CR 115.7d: Exclude the stack object whose targets are being chosen.
-/// CR 400.7: An ability's source may have moved and become a different object.
-fn targeting_stack_entry_id(
-    state: &GameState,
-    source_id: ObjectId,
-    target_ctx: &super::filter::FilterContext,
-) -> Option<ObjectId> {
-    match target_ctx.stack_trigger_context {
-        Some(context) => Some(context.entry_id),
-        None if target_ctx.trigger_source.is_none()
+/// CR 115.5: "A spell or ability on the stack is an illegal target for itself."
+/// The stack objects this enumeration never offers.
+#[derive(Clone, Copy)]
+struct TargetingStackObjects {
+    /// The stack entry named by the enumeration's source: CR 115.7d, a stack
+    /// entry whose targets are being changed; CR 601.2a, a spell being cast
+    /// (its object id is its entry id); CR 603.12 + CR 608.2n, the instant or
+    /// sorcery spell whose resolution created a reflexive trigger (the
+    /// trigger's source), which leaves the stack as the final part of its
+    /// resolution, before that trigger is put on the stack.
+    /// CR 400.7: if the ability's source has moved zones, `source_id` names a
+    /// new object, so no entry is named.
+    announced: Option<ObjectId>,
+    /// CR 603.3 + CR 603.3d: a triggered ability is the topmost stack object
+    /// while its targets are chosen (push-first construction).
+    constructing_trigger: Option<ObjectId>,
+}
+
+impl TargetingStackObjects {
+    fn for_enumeration(
+        state: &GameState,
+        source_id: ObjectId,
+        target_ctx: &super::filter::FilterContext,
+    ) -> Self {
+        if let Some(context) = target_ctx.stack_trigger_context {
+            return Self {
+                announced: Some(context.entry_id),
+                constructing_trigger: None,
+            };
+        }
+        let announced = (target_ctx.trigger_source.is_none()
             && target_ctx
                 .ability
-                .is_none_or(|ability| ability.source_is_current(state)) =>
-        {
-            Some(source_id)
+                .is_none_or(|ability| ability.source_is_current(state)))
+        .then_some(source_id);
+        // CR 603.3 + CR 603.3d + CR 115.5: the trigger under construction is
+        // already the topmost stack object while its own targets are chosen; it
+        // is excluded only from enumerations for its own source, never from
+        // another source's.
+        let constructing_trigger = super::triggers::trigger_entry_under_construction(state)
+            .filter(|entry| {
+                matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    && entry.source_id == source_id
+            })
+            .map(|entry| entry.id);
+        Self {
+            announced,
+            constructing_trigger,
         }
-        None => None,
+    }
+
+    fn excludes(self, id: ObjectId) -> bool {
+        self.announced == Some(id) || self.constructing_trigger == Some(id)
     }
 }
 
@@ -6611,6 +6678,7 @@ mod tests {
                 event_source: Some(c0),
                 event_target: None,
                 event_amount: None,
+                damage_offered: None,
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
@@ -6661,6 +6729,7 @@ mod tests {
                 event_target: Some(TargetRef::Object(c1)),
                 event_source: None,
                 event_amount: None,
+                damage_offered: None,
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
@@ -8279,6 +8348,250 @@ mod tests {
         let targets = find_legal_targets(&state, &TargetFilter::StackSpell, PlayerId(0), counter);
         assert!(targets.contains(&TargetRef::Object(opponent_spell)));
         assert!(!targets.contains(&TargetRef::Object(counter)));
+    }
+
+    fn any_stack_ability() -> TargetFilter {
+        TargetFilter::StackAbility {
+            controller: None,
+            tag: None,
+            kind: None,
+        }
+    }
+
+    fn textless_ability(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            crate::types::ability::Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    /// Pushes an ability entry the way production does: a fresh entry id that
+    /// is not inserted into `state.objects`.
+    fn push_ability_entry(
+        state: &mut GameState,
+        source: ObjectId,
+        controller: PlayerId,
+        kind: fn(ObjectId, Box<ResolvedAbility>) -> StackEntryKind,
+    ) -> ObjectId {
+        let id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        state.stack.push_back(StackEntry {
+            id,
+            source_id: source,
+            controller,
+            kind: kind(source, Box::new(textless_ability(source))),
+        });
+        id
+    }
+
+    fn triggered_kind(source_id: ObjectId, ability: Box<ResolvedAbility>) -> StackEntryKind {
+        StackEntryKind::TriggeredAbility {
+            source_id,
+            ability,
+            condition: None,
+            trigger_event: None,
+            description: None,
+            source_name: String::new(),
+            subject_match_count: None,
+            damage_total: None,
+            die_result: None,
+            provenance: None,
+        }
+    }
+
+    fn activated_kind(source_id: ObjectId, ability: Box<ResolvedAbility>) -> StackEntryKind {
+        StackEntryKind::ActivatedAbility { source_id, ability }
+    }
+
+    fn push_spell_entry(state: &mut GameState, name: &str, controller: PlayerId) -> ObjectId {
+        let id = create_object(state, CardId(0), controller, name.to_string(), Zone::Stack);
+        state.stack.push_back(StackEntry {
+            id,
+            source_id: id,
+            controller,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(0),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        id
+    }
+
+    /// Stack bottom → top: a spell, an activated ability, an emblem's trigger
+    /// (its source is in the command zone, CR 114.4), then two triggers of the
+    /// same source S — the shape of a doubled Tishana's Tidebinder enters
+    /// trigger ("counter up to one target activated or triggered ability"),
+    /// whose second instance is under construction (CR 603.3d).
+    struct ConstructionStack {
+        state: GameState,
+        source: ObjectId,
+        other_source: ObjectId,
+        spell: ObjectId,
+        activated: ObjectId,
+        emblem_trigger: ObjectId,
+        first: ObjectId,
+        second: ObjectId,
+    }
+
+    fn construction_stack() -> ConstructionStack {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Trigger Source".to_string(),
+            Zone::Battlefield,
+        );
+        let other_source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Ability Source".to_string(),
+            Zone::Battlefield,
+        );
+        let emblem = crate::game::effects::create_emblem::grant_emblem(
+            &mut state,
+            PlayerId(1),
+            vec![],
+            vec![],
+            vec![],
+        );
+        assert_eq!(state.objects[&emblem].zone, Zone::Command);
+        let spell = push_spell_entry(&mut state, "Opponent Spell", PlayerId(1));
+        let activated = push_ability_entry(&mut state, other_source, PlayerId(1), activated_kind);
+        let emblem_trigger = push_ability_entry(&mut state, emblem, PlayerId(1), triggered_kind);
+        let first = push_ability_entry(&mut state, source, PlayerId(0), triggered_kind);
+        let second = push_ability_entry(&mut state, source, PlayerId(0), triggered_kind);
+        state.pending_trigger_entry = Some(second);
+        ConstructionStack {
+            state,
+            source,
+            other_source,
+            spell,
+            activated,
+            emblem_trigger,
+            first,
+            second,
+        }
+    }
+
+    /// CR 115.5 + CR 603.3 + CR 603.3d: the trigger whose targets are being
+    /// chosen is already the topmost stack object and is not offered itself.
+    /// Every other ability stays legal: an activated ability, an emblem's
+    /// trigger, and the same source's other trigger.
+    #[test]
+    fn trigger_under_construction_is_not_offered_itself() {
+        let mut fixture = construction_stack();
+        let ability = textless_ability(fixture.source);
+        let targets =
+            find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &ability);
+        for legal in [fixture.activated, fixture.emblem_trigger, fixture.first] {
+            assert!(targets.contains(&TargetRef::Object(legal)), "{legal:?}");
+        }
+        assert!(
+            !targets.contains(&TargetRef::Object(fixture.second)),
+            "CR 115.5: the trigger under construction is not its own target"
+        );
+
+        // The construction cursor is what refuses: without it the same entry
+        // is an ordinary stack object.
+        fixture.state.pending_trigger_entry = None;
+        let targets =
+            find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &ability);
+        assert!(targets.contains(&TargetRef::Object(fixture.second)));
+    }
+
+    /// The exclusion keys on the cursor's identity, not on its presence: an
+    /// ability of another source, or a cursor that no longer names the stack
+    /// top, excludes nothing; the stack-spell leg is unaffected.
+    #[test]
+    fn trigger_under_construction_exclusion_needs_its_own_identity() {
+        let mut fixture = construction_stack();
+        let own = textless_ability(fixture.source);
+        let targets = find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &own);
+        assert!(!targets.contains(&TargetRef::Object(fixture.second)));
+
+        // (i) Another source's ability enumerating during the construction.
+        let foreign = textless_ability(fixture.other_source);
+        let targets =
+            find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &foreign);
+        assert!(targets.contains(&TargetRef::Object(fixture.second)));
+
+        // (iii) Spell and ability legs together.
+        let either = TargetFilter::Or {
+            filters: vec![TargetFilter::StackSpell, any_stack_ability()],
+        };
+        let targets = find_legal_targets_for_ability(&fixture.state, &either, &own);
+        assert!(targets.contains(&TargetRef::Object(fixture.spell)));
+        assert!(targets.contains(&TargetRef::Object(fixture.first)));
+        assert!(!targets.contains(&TargetRef::Object(fixture.second)));
+
+        // (ii) A cursor that does not name the stack top excludes nothing.
+        fixture.state.pending_trigger_entry = Some(fixture.first);
+        let targets = find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &own);
+        assert!(targets.contains(&TargetRef::Object(fixture.first)));
+        assert!(targets.contains(&TargetRef::Object(fixture.second)));
+    }
+
+    /// CR 603.12 + CR 608.2n: a reflexive trigger created while its spell
+    /// resolves never targets that spell, and (CR 603.3d + CR 115.5) never
+    /// itself. Both exclusions hold at once.
+    #[test]
+    fn reflexive_trigger_excludes_its_resolving_spell_and_itself() {
+        let mut state = GameState::new_two_player(42);
+        let resolving = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Resolving Spell".to_string(),
+            Zone::Stack,
+        );
+        state.resolving_stack_entry = Some(StackEntry {
+            id: resolving,
+            source_id: resolving,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        let opponent_spell = push_spell_entry(&mut state, "Opponent Spell", PlayerId(1));
+        let reflexive = push_ability_entry(&mut state, resolving, PlayerId(0), triggered_kind);
+        let ability = textless_ability(resolving);
+
+        let assert_spell_exclusion = |state: &GameState| {
+            let spells = find_legal_targets_for_ability(state, &TargetFilter::StackSpell, &ability);
+            assert!(spells.contains(&TargetRef::Object(opponent_spell)));
+            assert!(
+                !spells.contains(&TargetRef::Object(resolving)),
+                "the resolving spell is not a target of its own reflexive trigger"
+            );
+        };
+        let abilities_offered = |state: &GameState| {
+            find_legal_targets_for_ability(state, &any_stack_ability(), &ability)
+        };
+
+        state.pending_trigger_entry = Some(reflexive);
+        assert_spell_exclusion(&state);
+        assert!(
+            !abilities_offered(&state).contains(&TargetRef::Object(reflexive)),
+            "CR 115.5: the reflexive trigger is not its own target"
+        );
+
+        // Without the construction cursor the spell exclusion is unchanged and
+        // the entry is an ordinary stack object.
+        state.pending_trigger_entry = None;
+        assert_spell_exclusion(&state);
+        assert!(abilities_offered(&state).contains(&TargetRef::Object(reflexive)));
     }
 
     #[test]
@@ -12007,7 +12320,8 @@ mod inferred_source_anaphor_tests {
 
 #[cfg(test)]
 mod counter_event_amount_tests {
-    use super::extract_amount_from_event;
+    use super::{extract_amount_from_event, extract_amount_from_event_exact};
+    use crate::types::ability::TargetRef;
     use crate::types::counter::CounterType;
     use crate::types::events::GameEvent;
     use crate::types::identifiers::ObjectId;
@@ -12040,5 +12354,73 @@ mod counter_event_amount_tests {
         assert_eq!(extract_amount_from_event(&added(u32::MAX)), Some(i32::MAX));
         assert_eq!(extract_amount_from_event(&removed(7)), Some(7));
         assert_eq!(extract_amount_from_event(&added(7)), Some(7));
+    }
+
+    fn damage_dealt(amount: u32) -> GameEvent {
+        GameEvent::DamageDealt {
+            source_id: ObjectId(10),
+            target: TargetRef::Player(PlayerId(1)),
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        }
+    }
+
+    /// CR 107.1 + CR 603.2c: every u32 event amount is whole in the exact
+    /// reading and i32::MAX in the i32 reading; at or below i32::MAX they agree.
+    #[test]
+    fn wide_event_amounts_are_whole_in_the_exact_reading() {
+        const W: u32 = 3_000_000_000;
+        let wide = [
+            damage_dealt(W),
+            GameEvent::DamagePrevented {
+                source_id: ObjectId(10),
+                target: TargetRef::Player(PlayerId(1)),
+                amount: W,
+            },
+            added(W),
+            removed(W),
+            GameEvent::CardsDrawn {
+                player_id: PlayerId(0),
+                count: W,
+            },
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: PlayerId(1),
+                source_amounts: vec![(ObjectId(10), W)],
+                total_damage: W,
+                source_incarnations: vec![],
+            },
+        ];
+        for event in &wide {
+            assert_eq!(
+                extract_amount_from_event_exact(event),
+                Some(3_000_000_000),
+                "{event:?}"
+            );
+            assert_eq!(
+                extract_amount_from_event(event),
+                Some(i32::MAX),
+                "{event:?}"
+            );
+        }
+
+        // In range, both readings agree.
+        assert_eq!(extract_amount_from_event_exact(&damage_dealt(7)), Some(7));
+        assert_eq!(extract_amount_from_event(&damage_dealt(7)), Some(7));
+
+        // CR 119.3: the amount of a life change is its magnitude.
+        let life_changed = GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount: i32::MIN,
+            new_total: Default::default(),
+            damage_source: Default::default(),
+        };
+        assert_eq!(
+            extract_amount_from_event_exact(&life_changed),
+            Some(2_147_483_648)
+        );
+        assert_eq!(extract_amount_from_event(&life_changed), Some(i32::MAX));
     }
 }

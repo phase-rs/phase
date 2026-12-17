@@ -13,6 +13,7 @@
 use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_poison_total;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -169,8 +170,14 @@ fn double_major(name: &str, legendary: bool, colors: &[ManaType]) {
         .supertypes
         .contains(&Supertype::Legendary));
     assert_eq!(
-        (copies[0].power, copies[0].toughness),
-        (original.power, original.toughness)
+        (
+            copies[0].power(Reader::Outside),
+            copies[0].toughness(Reader::Outside)
+        ),
+        (
+            original.power(Reader::Outside),
+            original.toughness(Reader::Outside)
+        )
     );
 }
 
@@ -207,8 +214,10 @@ fn vraska(mut scenario: GameScenario, poison: &[u32], target: PlayerId) -> (u32,
     );
     let mut runner = scenario.build();
     let object = runner.state_mut().objects.get_mut(&source).unwrap();
-    object.loyalty = Some(10);
-    object.counters.insert(CounterType::Loyalty, 10);
+    object.set_loyalty(Some(10));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 10);
     let index = object
         .abilities
         .iter()
@@ -225,7 +234,7 @@ fn vraska(mut scenario: GameScenario, poison: &[u32], target: PlayerId) -> (u32,
     settled(&runner);
     // CR 606.4 + CR 608.1: payment and an empty stack establish resolution reach.
     assert_eq!(
-        runner.state().objects[&source].counters[&CounterType::Loyalty],
+        runner.state().objects[&source].counters(Reader::Outside)[&CounterType::Loyalty],
         1
     );
     let after = runner

@@ -17,6 +17,7 @@
 
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
@@ -115,7 +116,7 @@ fn elf_warrior_token_count(runner: &GameRunner) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -811,7 +812,10 @@ fn destroy_the_evidence_mills_the_whole_revealed_pile_as_one_event() {
     // Discriminating assertion: one event, one trigger (+1/+1, not +2/+2).
     let devourer_obj = &runner.state().objects[&devourer];
     assert_eq!(
-        (devourer_obj.power, devourer_obj.toughness),
+        (
+            devourer_obj.power(Reader::Outside),
+            devourer_obj.toughness(Reader::Outside)
+        ),
         (Some(3), Some(4)),
         "Devourer of Memory must trigger exactly once for the one milled pile"
     );

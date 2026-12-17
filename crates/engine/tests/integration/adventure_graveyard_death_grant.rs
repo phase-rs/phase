@@ -10,6 +10,7 @@ use engine::game::casting::{
 };
 use engine::game::engine::apply;
 use engine::game::keywords::stack_has_split_second;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CastingPermission, PlayFromExileProvenance};
@@ -303,7 +304,13 @@ fn cast_adventure_and_resolve(
         assert_eq!(token.color, [ManaColor::Black]);
         assert_eq!(token.card_types.core_types, [CoreType::Creature]);
         assert_eq!(token.card_types.subtypes, ["Zombie"]);
-        assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
     } else {
         assert_eq!(runner.state().players[0].hand.len(), hand_before + 1);
         assert_eq!(runner.state().players[0].life, life_before - 1);

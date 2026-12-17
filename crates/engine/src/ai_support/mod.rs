@@ -60,8 +60,9 @@ pub use combat_withdrawal::{
     CombatWithdrawalFact, CombatWithdrawalTargetRole,
 };
 pub use context::{
-    apply_ai_action_proposal, build_decision_context, build_decision_context_for_semantic_owner,
-    AiDecisionContext, AiDecisionContract, AiProposalApplication,
+    ai_decision_state, apply_ai_action_proposal, build_decision_context,
+    build_decision_context_for_semantic_owner, AiDecisionContext, AiDecisionContract,
+    AiProposalApplication,
 };
 pub use copy::{
     copy_effect_adds_flying, copy_target_filter, copy_target_mana_value_ceiling,
@@ -511,6 +512,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                         source: crate::types::identifiers::ObjectIncarnationRef { object_id, .. },
                         ..
                     },
+                    ..
             },
         )
         | (
@@ -1071,19 +1073,26 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 ..
             },
             GameAction::SelectCards { cards: chosen },
-        )
-        | (
+        ) => {
+            let exact = if *up_to { None } else { Some(*count) };
+            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+        }
+        (
             WaitingFor::DiscardChoice {
                 player: _,
                 cards,
                 count,
                 up_to,
+                min_count,
                 ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // An "up to" choice spans `min_count..=count` (0 for "any number", CR 107.1c; 1 for "one or more").
             let exact = if *up_to { None } else { Some(*count) };
-            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+            selection_mismatch(chosen, cards, exact)
+                || (*up_to && chosen.len() > *count)
+                || (*up_to && chosen.len() < *min_count)
         }
         // Turtle Team-Up: like DiscardChoice, plus the contribution floor
         // (Krang's minimum) when `up_to`.
@@ -1174,12 +1183,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     Some(1)
                 },
             ) || min_total_power.is_some_and(|threshold| {
-                chosen
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
-                    .sum::<i32>()
-                    < threshold
+                crate::game::sacrifice::selected_total_power(state, chosen) < threshold
             })
         }
         (
@@ -1422,7 +1426,7 @@ fn grouped_mana_requires_priority(state: &GameState, player: PlayerId) -> bool {
     mana_sources::mana_actions_for_player(state, player, ManaActivationPurpose::Explicit)
         .iter()
         .any(|action| match action {
-            GameAction::TapLandForMana { selection } => {
+            GameAction::TapLandForMana { selection, .. } => {
                 tap_land_action_would_queue_non_mana_trigger(
                     state,
                     player,
@@ -1586,6 +1590,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -1992,7 +1997,7 @@ fn beneficial_mana_tap_trigger_hold(
         // component is trivially satisfied); an `ActivateAbility` may be a
         // non-tap mana ability, so consult the ability's cost.
         let mana_source = match action {
-            GameAction::TapLandForMana { selection } => selection.source.object_id,
+            GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
@@ -3562,7 +3567,7 @@ mod tests {
         assert_eq!(serde_json::to_value(runner.state()).unwrap(), original);
         let (_, _, grouped) = legal_actions_full(runner.state());
         let action = grouped[&forest].iter().find(|action| matches!(action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.taps_for_mana.iter().any(|selected|
                     selected.source.object_id == aura
                     && selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
@@ -3675,7 +3680,7 @@ mod tests {
             assert_eq!(probe.players[0].mana_pool.count_color(ManaType::Green), 2);
             let (_, _, grouped) = legal_actions_full(runner.state());
             let action = grouped[&forest].iter().find(|action| matches!(action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.taps_for_mana.iter().any(|selected|
                         selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
                 .unwrap().clone();
@@ -3799,7 +3804,7 @@ mod tests {
                 }
                 let (_, _, grouped) = legal_actions_full(runner.state());
                 let action = grouped[&nykthos].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == ManaType::Green
                         && selection.taps_for_mana.iter().any(|selected|
                             selected.source.object_id == aura
@@ -4084,7 +4089,7 @@ mod tests {
     ) -> bool {
         grouped.get(&object_id).is_some_and(|actions| {
             actions.iter().any(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == object_id)
             })
         })
@@ -4737,19 +4742,19 @@ mod tests {
             "subtype-only basic land fallback must remain tappable"
         );
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(blue_idx))
         )));
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(black_idx))
         )));
         assert!(
             !flat
                 .iter()
-                .any(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == forest)),
+                .any(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == forest)),
             "flat legal actions stay free of land mana actions"
         );
         assert!(
@@ -4779,7 +4784,7 @@ mod tests {
         let sources: Vec<_> = shortcut
             .iter()
             .map(|action| match action {
-                GameAction::TapLandForMana { selection } => selection.source.object_id,
+                GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
                 other => panic!("unexpected shortcut action: {other:?}"),
             })
             .collect();
@@ -4903,7 +4908,7 @@ mod tests {
 
         assert!(
             grouped.get(&skycloud).is_some_and(|actions| actions.iter().any(
-                |action| matches!(action, GameAction::TapLandForMana { selection }
+                |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == skycloud
                         && selection.ability_index == Some(0))
             )),
@@ -5322,6 +5327,62 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// An up-to `DiscardChoice` over two cards with floor `min_count`.
+    fn up_to_discard_prompt(min_count: usize, cards: Vec<ObjectId>) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards,
+            source_id: ObjectId(100),
+            effect_kind: EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        }
+    }
+
+    /// A floored "discard one or more" prompt (a minimum set by the card's own
+    /// text) offers the AI only selections of at least `min_count` cards and
+    /// the cheap validity check rejects the empty answer; the floor-0 control
+    /// ("any number", CR 107.1c) keeps the empty selection.
+    #[test]
+    fn floored_discard_choice_candidates_and_validity_honor_min_count() {
+        let mut state = GameState::new_two_player(42);
+        let a = create_object(&mut state, CardId(1), PlayerId(0), "A".into(), Zone::Hand);
+        let b = create_object(&mut state, CardId(2), PlayerId(0), "B".into(), Zone::Hand);
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { cards } => Some(cards),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        state.waiting_for = up_to_discard_prompt(1, vec![a, b]);
+        let floored = selections(&state);
+        assert!(!floored.is_empty(), "the floored prompt has candidates");
+        assert!(
+            floored.iter().all(|cards| !cards.is_empty()),
+            "no empty selection below the floor: {floored:?}"
+        );
+        assert!(floored.iter().any(|cards| cards.len() == 2));
+        let empty = GameAction::SelectCards { cards: vec![] };
+        assert!(cheap_reject_candidate(&state, &empty));
+        assert!(!cheap_reject_candidate(
+            &state,
+            &GameAction::SelectCards { cards: vec![a] }
+        ));
+
+        state.waiting_for = up_to_discard_prompt(0, vec![a, b]);
+        assert!(selections(&state).iter().any(|cards| cards.is_empty()));
+        assert!(!cheap_reject_candidate(&state, &empty));
     }
 
     #[test]
@@ -7809,7 +7870,7 @@ mod tests {
         assert!(
             land_actions.iter().any(|action| matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == land_id
             )),
             "expected TapLandForMana in grouped actions, got {land_actions:?}"
@@ -7835,7 +7896,7 @@ mod tests {
         let tap_action = land_actions
             .iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == land_id)
             })
             .cloned()
@@ -7865,6 +7926,9 @@ mod tests {
         // A "choose a player" prompt (CR 601.2b) with NO offered options — the
         // engine can produce no legal `ChooseOption`, so no submitter can act.
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),

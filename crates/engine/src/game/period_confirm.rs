@@ -7,6 +7,7 @@
 //! The trace (`play_trace`) records and names; this module decides whether a named span is a
 //! period a shortcut may repeat.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use crate::game::play_trace::{
     self, AnswerOptionality, CostChoices, CostMove, EntryKind, NamedSpan, PeriodReach, PlayLocus,
     PromptClass, TraceEntry,
 };
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
 use crate::types::events::{GameEvent, LossReason};
@@ -829,6 +831,64 @@ pub(crate) struct Confirmation {
     /// unbounded road's offer states no more than this; a bounded offer already did, and a counted
     /// one performed only what fit.
     pub(crate) representable: Option<u32>,
+    /// CR 732.2a: the first compared repetition, on every road.
+    pub(crate) stated: StatedRepetition,
+}
+
+/// CR 732.2a: one repetition of a confirmed period, `before → after`, with the sources it carried
+/// out, measured only for an offer being installed.
+#[derive(Debug, Clone)]
+pub(crate) struct StatedRepetition {
+    before: GameState,
+    after: GameState,
+    /// The repetition after `after`, kept only where the unbounded signature reads its growth.
+    next: Option<GameState>,
+    sources: SourceScan,
+    holder: PlayerId,
+}
+
+impl StatedRepetition {
+    /// CR 732.2a: the unbounded road's per-repetition signature, read against `frame`.
+    pub(crate) fn signature(
+        &self,
+        frame: &GameState,
+    ) -> crate::analysis::resource::PeriodSignature {
+        crate::analysis::resource::PeriodSignature {
+            period: period_signature(
+                frame,
+                [&self.before, &self.after],
+                self.next.as_ref().map(|next| [&self.after, next]),
+                self.holder,
+            ),
+            scope: crate::analysis::resource::SignatureScope::Unbounded,
+        }
+    }
+
+    /// CR 732.2a: what this repetition names among `frame`'s objects, keeping what it moves only
+    /// under a signature of one counted repetition, the one offer whose net change reads it.
+    pub(crate) fn objects(
+        &self,
+        frame: &GameState,
+        signature: Option<&crate::analysis::resource::PeriodSignature>,
+    ) -> crate::analysis::resource::PeriodObjects {
+        use crate::analysis::resource::SignatureScope;
+        let mut objects = crate::analysis::resource::PeriodObjects::measure(
+            frame,
+            &self.sources.first(),
+            &self.before,
+            &self.after,
+        );
+        objects.delta = match signature.map(|signature| signature.scope) {
+            Some(SignatureScope::OneRepetition) => Some(Box::new(period_signature(
+                frame,
+                [&self.before, &self.after],
+                None,
+                self.holder,
+            ))),
+            Some(SignatureScope::EveryRepetition | SignatureScope::Unbounded) | None => None,
+        };
+        objects
+    }
 }
 
 impl Confirmation {
@@ -1024,8 +1084,12 @@ fn renamed(
             ability_index: *ability_index,
             payment_mode: *payment_mode,
         },
-        GameAction::TapLandForMana { selection } => GameAction::TapLandForMana {
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode,
+        } => GameAction::TapLandForMana {
             selection: selected(selection),
+            payment_mode: *payment_mode,
         },
         GameAction::ActivateManaSource { selection } => GameAction::ActivateManaSource {
             selection: selected(selection),
@@ -1342,8 +1406,14 @@ impl Written {
                 written.created.insert(*id);
                 continue;
             };
-            for counter in object.counters.keys().chain(prior.counters.keys()) {
-                if object.counters.get(counter) != prior.counters.get(counter) {
+            for counter in object
+                .counters(Reader::Outside)
+                .keys()
+                .chain(prior.counters(Reader::Outside).keys())
+            {
+                if object.counters(Reader::Outside).get(counter)
+                    != prior.counters(Reader::Outside).get(counter)
+                {
                     written.countered.insert((*id, counter.clone()));
                 }
             }
@@ -3868,7 +3938,7 @@ fn normalize_period_frame(state: &GameState, items: &[PeriodItem], written: &Wri
     let mut normalized = normalize_cast_frame(state, &stripped);
     for (id, counter) in &written.countered {
         if let Some(object) = normalized.objects.get_mut(id) {
-            object.counters.remove(counter);
+            object.counters_mut(Reader::Bookkeeping).remove(counter);
         }
     }
     normalized
@@ -3892,13 +3962,13 @@ struct ReplayedPeriod {
     second: CycleEnd,
     /// The outcome position each compared cycle starts from, when the replay drew an outcome.
     pinned: Option<u128>,
-    /// The sources the replayed cycles carried out.
-    executed: ExecutedSources,
     /// The replayed cycles' events; the first compared cycle's start at `first_from`, the
     /// second's at `second_from`.
     events: Vec<GameEvent>,
     first_from: usize,
     second_from: usize,
+    /// The first compared repetition's frames among those the caller recorded.
+    first_frames: std::ops::Range<usize>,
     /// Every frame above is read inside the probe.
     _probe: SimulationProbeGuard,
 }
@@ -3988,11 +4058,13 @@ impl ReplayedPeriod {
 
 /// CR 732.2a: replays the span `span` of the current trace twice from `frame`, a priority frame;
 /// the first cycle's refusal refuses, and the second's is kept for the reader. `confirming` is the
-/// confirmer's cleanup verdict, whose runs select (`FrameEnd::confirming`).
+/// confirmer's cleanup verdict, whose runs select (`FrameEnd::confirming`); `frames`, when given,
+/// records the replay's priority frames.
 fn replay_period(
     frame: &GameState,
     span: NamedSpan,
     confirming: Option<CleanupBound>,
+    mut frames: Option<&mut Vec<GameState>>,
 ) -> Result<ReplayedPeriod, OfferRefusal> {
     let WaitingFor::Priority { player: holder } = frame.waiting_for else {
         return Err(OfferRefusal::UnanswerablePrompt);
@@ -4022,23 +4094,26 @@ fn replay_period(
     };
     let mut replay = s_n.clone();
     let mut choices = Vec::new();
-    let (mut frames, mut events) = (Vec::new(), Vec::new());
+    let mut events = Vec::new();
+    let recorded = |frames: &Option<&mut Vec<GameState>>| frames.as_ref().map_or(0, |f| f.len());
     let lead_in = replay_cycle_ordered(
         &mut replay,
         &items,
         &end,
         &mut choices,
-        Some(&mut frames),
+        frames.as_deref_mut(),
         &mut events,
         None,
         None,
     );
-    frames.push(replay.clone());
+    if let Some(frames) = frames.as_deref_mut() {
+        frames.push(replay.clone());
+    }
     // CR 705.1 + CR 706.1 + CR 400.7: cycles that drew different outcomes differ in what those
     // outcomes made, so the compared cycles start after a lead-in, under one outcome sequence.
     let pinned = (outcomes_admitted() && replay.rng.outcome_draws() != s_n.rng.outcome_draws())
         .then(|| s_n.rng.get_word_pos());
-    let mut first_from = 0;
+    let (mut first_from, mut first_frame) = (0, 0);
     #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
     let performed = match (lead_in, pinned) {
         (Ok(performed), None) => performed,
@@ -4058,18 +4133,20 @@ fn replay_period(
             s_n.rng.set_word_pos(at);
             replay = s_n.clone();
             choices.clear();
-            first_from = events.len();
+            (first_from, first_frame) = (events.len(), recorded(&frames));
             let performed = replay_cycle_ordered(
                 &mut replay,
                 &items,
                 &end,
                 &mut choices,
-                Some(&mut frames),
+                frames.as_deref_mut(),
                 &mut events,
                 None,
                 None,
             )?;
-            frames.push(replay.clone());
+            if let Some(frames) = frames.as_deref_mut() {
+                frames.push(replay.clone());
+            }
             performed
         }
     };
@@ -4082,17 +4159,18 @@ fn replay_period(
     if let Some(at) = pinned {
         replay.rng.set_word_pos(at);
     }
-    let second_from = events.len();
+    let (second_from, second_frame) = (events.len(), recorded(&frames));
     let second = end.repeat(
         &mut replay,
         &items,
         &mut Vec::new(),
-        Some(&mut frames),
+        frames.as_deref_mut(),
         &mut events,
         None,
     );
-    frames.push(replay.clone());
-    let executed = executed_sources(&frames, &events);
+    if let Some(frames) = frames {
+        frames.push(replay.clone());
+    }
     Ok(ReplayedPeriod {
         holder,
         items,
@@ -4107,34 +4185,78 @@ fn replay_period(
         replay,
         second,
         pinned,
-        executed,
         events,
         first_from,
         second_from,
+        first_frames: first_frame..second_frame,
         _probe: probe,
     })
 }
 
-/// CR 732.2a: the sources a replay carried out: each stack entry's source that left the stack
-/// between two of its priority frames, and each source an activation, replacement or mana ability
-/// event names.
-fn executed_sources(frames: &[GameState], events: &[GameEvent]) -> ExecutedSources {
-    let resolved = frames.windows(2).flat_map(|pair| {
-        pair[0]
-            .stack
-            .iter()
-            .filter(|entry| !pair[1].stack.iter().any(|next| next.id == entry.id))
-            .map(|entry| entry.source_id)
-    });
-    let named = events.iter().filter_map(|event| match event {
-        GameEvent::AbilityActivated { source_id, .. }
-        | GameEvent::KeywordAbilityActivated { source_id, .. }
-        | GameEvent::NinjutsuActivated { source_id, .. }
-        | GameEvent::ReplacementApplied { source_id, .. }
-        | GameEvent::ManaAbilityProduced { source_id, .. } => Some(*source_id),
-        _ => None,
-    });
-    ExecutedSources(resolved.chain(named).collect())
+/// CR 732.2a: every source a replay carried out, in the order the scan found it, with the
+/// stretches the first compared repetition's frame pairs and events fill, which its statement names.
+#[derive(Debug, Clone, Default)]
+struct SourceScan {
+    sources: Vec<ObjectId>,
+    first: [std::ops::Range<usize>; 2],
+}
+
+impl SourceScan {
+    /// Each stack entry's source that left the stack between two of `frames`, and each source an
+    /// activation, replacement or mana ability event names, bookmarking the stretches the frame
+    /// pairs inside `first_frames` and the events inside `first_events` fill.
+    fn of(
+        frames: &[GameState],
+        events: &[GameEvent],
+        first_frames: std::ops::Range<usize>,
+        first_events: std::ops::Range<usize>,
+    ) -> Self {
+        let mut scan = Self::default();
+        let (mut pairs, mut named) = (None, None);
+        for (at, pair) in frames.windows(2).enumerate() {
+            let from = scan.sources.len();
+            scan.sources.extend(
+                (pair[0].stack.iter())
+                    .filter(|entry| !pair[1].stack.iter().any(|next| next.id == entry.id))
+                    .map(|entry| entry.source_id),
+            );
+            if first_frames.start <= at && at + 1 < first_frames.end {
+                pairs.get_or_insert(from..from).end = scan.sources.len();
+            }
+        }
+        for (at, event) in events.iter().enumerate() {
+            let (GameEvent::AbilityActivated { source_id, .. }
+            | GameEvent::KeywordAbilityActivated { source_id, .. }
+            | GameEvent::NinjutsuActivated { source_id, .. }
+            | GameEvent::ReplacementApplied { source_id, .. }
+            | GameEvent::ManaAbilityProduced { source_id, .. }) = event
+            else {
+                continue;
+            };
+            let from = scan.sources.len();
+            scan.sources.push(*source_id);
+            if first_events.contains(&at) {
+                named.get_or_insert(from..from).end = scan.sources.len();
+            }
+        }
+        scan.first = [pairs.unwrap_or_default(), named.unwrap_or_default()];
+        scan
+    }
+
+    /// Every source carried out, once each, as certification reads them.
+    fn all(&self) -> ExecutedSources {
+        ExecutedSources(self.sources.iter().copied().collect())
+    }
+
+    /// The first compared repetition's sources, once each, as its statement reads them.
+    fn first(&self) -> ExecutedSources {
+        ExecutedSources(
+            (self.first.iter())
+                .flat_map(|stretch| &self.sources[stretch.clone()])
+                .copied()
+                .collect(),
+        )
+    }
 }
 
 /// How [`confirm`]'s sign match admitted the replayed pair.
@@ -4154,10 +4276,12 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
 
 fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
     // The recorded span keeps no frames, so the cleanup verdict is read on the confirming frame.
+    let mut frames = Vec::new();
     let replayed = replay_period(
         frame,
         span,
         Some(crate::analysis::resource::cleanup_discard_bound(frame)),
+        Some(&mut frames),
     )?;
     let representable = replayed.representable_repetitions(frame);
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
@@ -4176,10 +4300,10 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         replay,
         second,
         pinned: _,
-        executed,
         events,
         first_from,
         second_from,
+        first_frames,
         _probe,
     } = replayed;
     // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
@@ -4187,30 +4311,48 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     for pin in end.announced.borrow().iter() {
         record_choice(&mut choices, Some(pin.clone()))?;
     }
+    let ended_points = s_n1
+        .game_end
+        .is_some()
+        .then(|| {
+            pinned_decisions_to_points(&choices, frame, holder)
+                .ok_or(OfferRefusal::UnanswerablePrompt)
+        })
+        .transpose()?;
+    let scan = SourceScan::of(&frames, &events, first_frames, first_from..second_from);
+    let executed = scan.all();
+    let (before, after) = (&s_n, &s_n1);
+    let stated_as = move |next: Option<GameState>| StatedRepetition {
+        before: before.clone(),
+        after: after.clone(),
+        next,
+        sources: scan,
+        holder,
+    };
     // CR 104.2a + CR 732.2a: the holder won in the first repetition, so that one repetition is the
     // count the offer states.
-    if s_n1.game_end.is_some() {
-        let points = pinned_decisions_to_points(&choices, frame, holder)
-            .ok_or(OfferRefusal::UnanswerablePrompt)?;
+    if let Some(points) = ended_points {
         let mut count = Count::default();
         count.note(seats(&s_n), &s_n1, &second, 0);
         let ending = counted_ending(holder, &s_n, &events[..second_from], &second)
             .map(|kind| (kind, holder));
+        let stated = stated_as(None);
         let pair = Box::new([s_n, s_n1]);
         let (suggested, repetitions) = (count.survived(holder), count.repetitions);
         let parts = counted_offer(&pair[..], points, suggested, repetitions, ending, holder);
-        return Ok(counted_confirmation(
+        return Ok(Counted {
             items,
             choices,
             performance,
-            span.reach,
-            count.departures,
+            reach: span.reach,
+            departures: count.departures,
             pair,
-            Vec::new(),
+            records: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             performed,
             parts,
-        ));
+        }
+        .stated(stated));
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
     // CR 800.4a: so has one a seat left in, whose pair spans a board change.
@@ -4407,7 +4549,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     // states no other.
     let count_by_replay = |choices: &[PinnedDecision],
                            limit: u32|
-     -> Result<Confirmation, OfferRefusal> {
+     -> Result<Counted, OfferRefusal> {
         let mut choices = choices.to_vec();
         let mut frames = Vec::new();
         replay_cycle(
@@ -4529,18 +4671,18 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             })
         });
         if let Some((parts, record)) = kept.offer {
-            return Ok(counted_confirmation(
-                items.clone(),
-                kept.declared,
+            return Ok(Counted {
+                items: items.clone(),
+                choices: kept.declared,
                 performance,
-                span.reach,
-                record.departures.clone(),
+                reach: span.reach,
+                departures: record.departures.clone(),
                 pair,
-                vec![record],
+                records: vec![record],
                 #[cfg(any(test, feature = "test-support"))]
-                performed.clone(),
+                performed: performed.clone(),
                 parts,
-            ));
+            });
         }
         let parts = counted_offer(
             &frames,
@@ -4550,18 +4692,18 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             counted_ending(holder, &s_n, &last_events, &last).map(|kind| (kind, holder)),
             holder,
         );
-        Ok(counted_confirmation(
-            items.clone(),
-            choices.to_vec(),
+        Ok(Counted {
+            items: items.clone(),
+            choices: choices.to_vec(),
             performance,
-            span.reach,
-            count.departures,
+            reach: span.reach,
+            departures: count.departures,
             pair,
-            Vec::new(),
+            records: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
-            performed.clone(),
+            performed: performed.clone(),
             parts,
-        ))
+        })
     };
     let mut performed_reaches = Vec::new();
     let mut recorded = None;
@@ -4770,11 +4912,13 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     None,
                 );
                 let counted = count_by_replay(&choices, limit)
-                    .map(|counted| (counted.bounded.as_ref().map_or(0, reach), counted));
+                    .map(|counted| (reach(&counted.parts), counted));
                 match (&best, counted) {
-                    (None, counted) if explained => return counted.map(|(_, counted)| counted),
+                    (None, counted) if explained => {
+                        return counted.map(|(_, counted)| counted.stated(stated_as(None)));
+                    }
                     (Some(kept), Ok((count, counted))) if count > kept.reach && count <= limit => {
-                        return Ok(counted);
+                        return Ok(counted.stated(stated_as(None)));
                     }
                     _ => {}
                 }
@@ -4800,6 +4944,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         }
         Ok(PeriodSign::Spend) => {
             return count_by_replay(&choices, crate::game::engine::MAX_SHORTCUT_CYCLES)
+                .map(|counted| counted.stated(stated_as(None)));
         }
     };
     let added_per_repetition = if bounded.is_none() {
@@ -4827,18 +4972,20 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             };
         if counts {
             let counted = count_by_replay(&choices, budget)?;
-            let stated = counted
-                .bounded
-                .as_ref()
-                .map(|parts| match parts.schema.iteration_count {
-                    crate::analysis::decision_template::IterationCount::Fixed(n) => n,
-                    crate::analysis::decision_template::IterationCount::WithoutEnd => 0,
-                });
-            if stated.is_some_and(|stated| stated < budget) {
-                return Ok(counted);
+            let reached = match counted.parts.schema.iteration_count {
+                crate::analysis::decision_template::IterationCount::Fixed(n) => n,
+                crate::analysis::decision_template::IterationCount::WithoutEnd => 0,
+            };
+            if reached < budget {
+                return Ok(counted.stated(stated_as(None)));
             }
         }
     }
+    // CR 707.2 + CR 732.2a: a multiplying period's repetitions each move more than the last, so
+    // no fixed per-repetition delta states it.
+    let stated = stated_as(
+        (bounded.is_none() && multiplying.is_none() && both_cycles).then(|| replay.clone()),
+    );
     Ok(Confirmation {
         period: ConfirmedPeriod {
             items,
@@ -4861,14 +5008,34 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         bounded,
         multiplying,
         representable,
+        stated,
     })
+}
+
+/// CR 732.2a: one repetition's published signature terms — `first` the offer's first repetition's
+/// frames and `second`, when it came round, the next one's, whose difference is the growth.
+fn period_signature(
+    state: &GameState,
+    first: [&GameState; 2],
+    second: Option<[&GameState; 2]>,
+    holder: PlayerId,
+) -> crate::analysis::resource::PeriodicDelta {
+    crate::analysis::resource::PeriodicDelta {
+        delta: ResourceVector::published_period(first[0], first[1], holder),
+        growth: second
+            .map(|second| crate::analysis::resource::repetition_growth(&first, &second, holder).0)
+            .unwrap_or_default(),
+        instructed_mills: crate::analysis::resource::period_instructed_mills(
+            state, first[0], first[1],
+        ),
+        ..Default::default()
+    }
 }
 
 /// CR 732.2a + CR 118.3: a period the counting replay counted, offered as `parts` states, with
 /// `pair` the frames its delta is read across and `records` the performances of the declaration it
-/// publishes.
-#[allow(clippy::too_many_arguments)]
-fn counted_confirmation(
+/// publishes; a confirmation only once its first compared repetition is stated.
+struct Counted {
     items: Vec<PeriodItem>,
     choices: Vec<PinnedDecision>,
     performance: Option<PeriodPerformance>,
@@ -4876,31 +5043,49 @@ fn counted_confirmation(
     departures: Vec<PredictedDeparture>,
     pair: Box<[GameState; 2]>,
     records: Vec<PerformedReach>,
-    #[cfg(any(test, feature = "test-support"))] performed: Vec<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    performed: Vec<String>,
     parts: BoundedOfferParts,
-) -> Confirmation {
-    Confirmation {
-        period: ConfirmedPeriod {
+}
+
+impl Counted {
+    fn stated(self, stated: StatedRepetition) -> Confirmation {
+        let Counted {
             items,
-            reach,
             choices,
-            counted_by: CountedBy::Replay { departures },
             performance,
-            performed: records,
-            recorded: None,
-            outcomes: Outcomes::Refused,
-            receipts: AnswerReceipts::default(),
-            standing: StandingAnswers::default(),
-        },
-        delta: ResourceVector::period(&pair[0], &pair[1]),
-        growth: ResourceVector::default(),
-        frames: pair,
-        departure: None,
-        #[cfg(any(test, feature = "test-support"))]
-        performed,
-        bounded: Some(parts),
-        multiplying: None,
-        representable: None,
+            reach,
+            departures,
+            pair,
+            records,
+            #[cfg(any(test, feature = "test-support"))]
+            performed,
+            parts,
+        } = self;
+        Confirmation {
+            period: ConfirmedPeriod {
+                items,
+                reach,
+                choices,
+                counted_by: CountedBy::Replay { departures },
+                performance,
+                performed: records,
+                recorded: None,
+                outcomes: Outcomes::Refused,
+                receipts: AnswerReceipts::default(),
+                standing: StandingAnswers::default(),
+            },
+            delta: ResourceVector::period(&pair[0], &pair[1]),
+            growth: ResourceVector::default(),
+            frames: pair,
+            departure: None,
+            #[cfg(any(test, feature = "test-support"))]
+            performed,
+            bounded: Some(parts),
+            multiplying: None,
+            representable: None,
+            stated,
+        }
     }
 }
 
@@ -4960,7 +5145,7 @@ fn crossing_explains(first: &[GameState], second: &[GameState]) -> bool {
 /// fixed by the instance that produced it (CR 400.7) nor a count of distinct qualities (CR 201.2a,
 /// CR 205.2a, CR 700.8).
 fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
-    use crate::types::ability::{CyclingHistoryWindow, QuantityRef as Q, TurnWindow};
+    use crate::types::ability::{HistoryWindow, QuantityRef as Q, TurnWindow};
     match qty {
         Q::HandSize { .. }
         | Q::LifeTotal { .. }
@@ -4984,17 +5169,23 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::UnspentMana { .. }
         | Q::Speed { .. }
         | Q::DungeonsCompleted => true,
-        Q::LifeLost { window, .. } | Q::SpellsCast { window, .. } => match window {
+        // CR 500.1 + CR 514.2 + CR 603.4: a `ThisTurn` tally steps with each repetition's writes;
+        // a `LastTurn` snapshot is fixed at the prior turn's cleanup and cannot step within a turn.
+        Q::LifeLost { window, .. }
+        | Q::SpellsCast { window, .. }
+        | Q::DamageDealtThisTurn { window, .. } => match window {
             TurnWindow::ThisTurn => true,
             TurnWindow::LastTurn => false,
         },
         // CR 702.29a: each cycling activation counts, this turn or this game.
         Q::CardsCycled { window, .. } => match window {
-            CyclingHistoryWindow::ThisTurn | CyclingHistoryWindow::ThisGame => true,
+            HistoryWindow::ThisTurn | HistoryWindow::ThisGame => true,
         },
         // CR 701.54c + CR 701.54d: each tempt counts.
         Q::RingTemptCount
-        | Q::LifeGainedThisTurn { .. }
+        | Q::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        }
         | Q::EnteredThisTurn { .. }
         | Q::SacrificedThisTurn { .. }
         | Q::CrimesCommittedThisTurn
@@ -5006,7 +5197,6 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::TurnsTaken
         | Q::ZoneChangeCountThisTurn { .. }
         | Q::ZoneChangeAggregateThisTurn { .. }
-        | Q::DamageDealtThisTurn { .. }
         | Q::AttackedThisTurn { .. }
         | Q::DescendedThisTurn
         | Q::LoyaltyAbilitiesActivatedThisTurn { .. }
@@ -5038,6 +5228,10 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::InstructionResultAmount { .. }
         | Q::PreviousEffectCount
         | Q::EventContextAmount
+        | Q::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
+        | Q::PreventionDamageAmount { .. }
         | Q::EventContextPlayerCount { .. }
         | Q::AttachmentsOnLeavingObject { .. }
         | Q::EventContextSourceCostX
@@ -5100,7 +5294,7 @@ pub(crate) fn mandatory_period_holds(
             second: CycleEnd::CameRound,
             ..
         },
-    ) = replay_period(frame, span, None)
+    ) = replay_period(frame, span, None, None)
     else {
         return None;
     };
@@ -5175,6 +5369,75 @@ pub(crate) struct MandatoryReading {
     pub(crate) certificate: Option<OutcomeCertificate>,
     /// The count the span's offer names, read only for a period offered.
     pub(crate) offered: OfferedCount,
+    /// How the second cycle ended.
+    second: CycleEnd,
+}
+
+impl MandatoryReading {
+    /// CR 732.2a + CR 401.2: what an offer of this reading of `span` at `frame` publishes — one
+    /// repetition's signature and objects, read on a replay of its holder's view with no random
+    /// outcome admitted (CR 705.1, CR 706.1); nothing where that replay refuses or ends otherwise.
+    pub(crate) fn statement(
+        &self,
+        frame: &GameState,
+        span: NamedSpan,
+    ) -> (
+        Option<crate::analysis::resource::PeriodSignature>,
+        crate::analysis::resource::PeriodObjects,
+    ) {
+        let read = || {
+            let WaitingFor::Priority { player: holder } = frame.waiting_for else {
+                return None;
+            };
+            let items = period_items(play_trace::span_entries(frame, span)?, span, frame);
+            let _probe = SimulationProbeGuard::enter();
+            let s0 = replay_base(frame, holder);
+            let end = FrameEnd::of(&s0, holder, span.reach);
+            let mut replay = s0.clone();
+            let (mut frames, mut events) = (Vec::new(), Vec::new());
+            replay_cycle(
+                &mut replay,
+                &items,
+                &end,
+                &mut Vec::new(),
+                Some(&mut frames),
+                &mut events,
+            )
+            .ok()?;
+            let s1 = replay.clone();
+            let second = end.repeat(
+                &mut replay,
+                &items,
+                &mut Vec::new(),
+                None,
+                &mut Vec::new(),
+                None,
+            );
+            if second != self.second {
+                return None;
+            }
+            let period = period_signature(
+                &s0,
+                [&s0, &s1],
+                (second == CycleEnd::CameRound).then_some([&s1, &replay]),
+                holder,
+            );
+            let objects = crate::analysis::resource::PeriodObjects::measure(
+                &s0,
+                &SourceScan::of(&frames, &events, 0..frames.len(), 0..events.len()).first(),
+                &s0,
+                &s1,
+            );
+            Some((
+                Some(crate::analysis::resource::PeriodSignature {
+                    period,
+                    scope: crate::analysis::resource::SignatureScope::Unbounded,
+                }),
+                objects,
+            ))
+        };
+        read().unwrap_or_default()
+    }
 }
 
 /// The outcomes a mandatory reading kept that open a named choice, and whether the replay showed
@@ -5314,6 +5577,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
             choices,
             unforceable,
         },
+        second,
     })
 }
 
@@ -7083,6 +7347,45 @@ mod tests {
         state
     }
 
+    /// CR 732.2a: a scan lists every pair's and event's sources in order, and its bookmarks span
+    /// exactly the frame pairs and events inside its first ranges.
+    #[test]
+    fn a_source_scan_bookmarks_the_pairs_and_events_of_its_first_ranges() {
+        let frame = |ids: &[u64]| {
+            let mut state = with_stack(ids);
+            for entry in state.stack.iter_mut() {
+                entry.source_id = ObjectId(entry.id.0 + 500);
+            }
+            state
+        };
+        let frames = [frame(&[1, 2, 3]), frame(&[1, 2]), frame(&[1]), frame(&[])];
+        let events = [
+            GameEvent::NinjutsuActivated {
+                player_id: PlayerId(0),
+                source_id: ObjectId(601),
+            },
+            GameEvent::ReplacementApplied {
+                source_id: ObjectId(602),
+                event_type: String::new(),
+            },
+            GameEvent::NinjutsuActivated {
+                player_id: PlayerId(0),
+                source_id: ObjectId(603),
+            },
+        ];
+        let sources = |ids: &[u64]| ExecutedSources(ids.iter().map(|&id| ObjectId(id)).collect());
+        let scan = SourceScan::of(&frames, &events, 1..3, 1..2);
+        let listed: Vec<_> = [503, 502, 501, 601, 602, 603].map(ObjectId).into();
+        assert_eq!(scan.sources, listed);
+        assert_eq!(scan.first, [1..2, 4..5]);
+        assert_eq!(scan.first(), sources(&[502, 602]));
+        assert_eq!(
+            scan.first(),
+            SourceScan::of(&frames[1..3], &events[1..2], 0..0, 0..0).all()
+        );
+        assert_eq!(scan.all(), sources(&[501, 502, 503, 601, 602, 603]));
+    }
+
     /// CR 603.3b + CR 732.2a: a prompt past the record with no departure takes the first recorded
     /// order naming every trigger it asks about, in that order; a trigger no recorded order names,
     /// or an equal trigger ranked past every recorded one, leaves it uncovered. A is Intruder
@@ -7450,7 +7753,7 @@ mod tests {
         let projections = loop_detect_cost().projected_clones as usize;
         assert!(held.is_some(), "the period holds over the buried reader");
         // Replayed after the measured window so its projections are not counted above.
-        let period = replay_period(&frame, span, None).expect("the period replays");
+        let period = replay_period(&frame, span, None, None).expect("the period replays");
         assert_eq!(
             period
                 .performed
@@ -7842,6 +8145,7 @@ mod tests {
             source_id,
             source_name: source_name.to_string(),
             description: String::new(),
+            damage: None,
         };
         let prompt =
             |kind, candidates: Vec<ReplacementCandidateSummary>| WaitingFor::ReplacementChoice {
@@ -8605,6 +8909,96 @@ mod tests {
         assert!(crossing_explains(&[five], &[six]));
     }
 
+    /// CR 500.1 + CR 514.2 + CR 603.4: `DamageDealtThisTurn` is in-class only for
+    /// `TurnWindow::ThisTurn` (Wall of Resistance on the battlefield), not for
+    /// `TurnWindow::LastTurn` (Command the Stage in the graveyard, whose last-turn snapshot is
+    /// fixed at cleanup and cannot step across within-turn repetitions).
+    #[test]
+    fn in_class_reads_damage_dealt_this_turn_but_excludes_last_turn() {
+        use crate::game::ability_scan::{ComparatorRead, ConditionComparator};
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{QuantityExpr, QuantityRef, TurnWindow};
+
+        const COMMAND_THE_STAGE: &str = "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\nAt the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.";
+        const WALL_OF_RESISTANCE: &str = "Defender (This creature can't attack.)\nFlying\nAt the beginning of each end step, if this creature was dealt damage this turn, put a +0/+1 counter on it.";
+
+        let mut command_scenario = GameScenario::new();
+        command_scenario
+            .add_spell_to_graveyard(P0, "Command the Stage", false)
+            .from_oracle_text(COMMAND_THE_STAGE);
+        let command_state = command_scenario.build().state().clone();
+
+        let command_comparators =
+            crate::analysis::resource::functioning_comparators(&command_state);
+        let last_turn_qty = command_comparators
+            .iter()
+            .find_map(|record| match &record.read {
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: qty @ QuantityRef::DamageDealtThisTurn { window, .. },
+                        },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                }) if *window == TurnWindow::LastTurn => Some(qty),
+                ComparatorRead::Stated(_) | ComparatorRead::Unstated => None,
+            })
+            .expect(
+                "reach: Command the Stage in the graveyard must surface a DamageDealtThisTurn(LastTurn) comparator",
+            );
+        assert!(
+            !in_class(last_turn_qty),
+            "DamageDealtThisTurn with TurnWindow::LastTurn must not be in_class"
+        );
+        assert!(
+            in_class_reads(std::iter::once(&command_state)).is_empty(),
+            "in_class_reads must exclude Command the Stage's LastTurn damage-history comparator"
+        );
+
+        let mut wall_scenario = GameScenario::new();
+        wall_scenario.add_creature_from_oracle(P0, "Wall of Resistance", 0, 3, WALL_OF_RESISTANCE);
+        let wall_state = wall_scenario.build().state().clone();
+
+        let wall_comparators = crate::analysis::resource::functioning_comparators(&wall_state);
+        let this_turn_qty = wall_comparators
+            .iter()
+            .find_map(|record| match &record.read {
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: qty @ QuantityRef::DamageDealtThisTurn { window, .. },
+                        },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                }) if *window == TurnWindow::ThisTurn => Some(qty),
+                ComparatorRead::Stated(_) | ComparatorRead::Unstated => None,
+            })
+            .expect(
+                "reach: Wall of Resistance on the battlefield must surface a DamageDealtThisTurn(ThisTurn) comparator",
+            );
+        assert!(
+            in_class(this_turn_qty),
+            "DamageDealtThisTurn with TurnWindow::ThisTurn must be in_class"
+        );
+        let wall_in_class = in_class_reads(std::iter::once(&wall_state));
+        assert!(
+            wall_in_class.iter().any(|record| matches!(
+                &record.read,
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::DamageDealtThisTurn {
+                            window: TurnWindow::ThisTurn,
+                            ..
+                        }
+                    },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                })
+            )),
+            "in_class_reads must include Wall of Resistance's ThisTurn damage-history comparator"
+        );
+    }
+
     /// CR 608.2c: a spell waiting on the stack reads its own conditions — Dispatch's
     /// "Metalcraft — If you control three or more artifacts" crosses between two Sol Rings and
     /// three, though no permanent reads the count.
@@ -9116,6 +9510,9 @@ mod tests {
         let named = |options: &[&str], free_entry: Option<FreeEntry>| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::NamedChoice {
+                purpose: None,
+                prior_quality_choices: vec![],
+                substituted_quality: None,
                 decision_subject_id: None,
                 free_entry,
                 player: PlayerId(0),
@@ -9129,6 +9526,7 @@ mod tests {
         let zone = |cards: Vec<ObjectId>, count: usize, up_to: bool, is_cost_payment: bool| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: PlayerId(0),
                 cards,

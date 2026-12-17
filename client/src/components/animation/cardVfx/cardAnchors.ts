@@ -1,4 +1,5 @@
 import type { ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import { carryFace } from "../../../animation/cardCarry.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
@@ -57,7 +58,14 @@ export function measureSurface(
   el: HTMLElement,
   origin: DOMRectReadOnly,
 ): { pose: CardPose; opacity: number } {
-  const rect = el.getBoundingClientRect();
+  // Register and veil the slot, but measure the child that actually carries the
+  // face of a hand or wing card. Its transform already includes the fan angle.
+  const carried = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
+  // A hand card also slides aside inside its carry while another is reordered.
+  const face = carried?.querySelector<HTMLElement>("[data-hand-card-face]")?.parentElement ?? carried;
+  let rect = face?.getBoundingClientRect();
+  if (face && rect?.width && rect.height) el = face;
+  else rect = el.getBoundingClientRect();
   // Accumulated 2D linear map [[a c], [b d]]; an ancestor applies after its descendant.
   let a = 1;
   let b = 0;

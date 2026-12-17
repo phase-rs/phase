@@ -1,5 +1,6 @@
 use engine::ai_support::legal_actions_full;
 use engine::game::engine::apply_as_current_for_simulation;
+use engine::game::object_reads::Reader;
 use engine::game::static_abilities::object_crew_power_contribution;
 use engine::types::ability::{ActivationRestriction, StaticCondition, TriggerCondition};
 use engine::types::actions::GameAction;
@@ -315,7 +316,7 @@ fn station_activation_score(ctx: &PolicyContext<'_>) -> Option<f64> {
 fn next_station_threshold_remaining(state: &GameState, spacecraft_id: ObjectId) -> Option<u32> {
     let spacecraft = state.objects.get(&spacecraft_id)?;
     let current = spacecraft
-        .counters
+        .counters(Reader::Outside)
         .get(&station_counter())
         .copied()
         .unwrap_or(0);
@@ -630,10 +631,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(power);
-        obj.power = Some(power);
-        obj.base_toughness = Some(power);
-        obj.toughness = Some(power);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_power(Some(power));
+        obj.set_copiable_base_toughness(Some(power));
+        obj.set_toughness(Some(power));
         id
     }
 
@@ -679,7 +680,7 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(
+        obj.counters_mut(Reader::Outside).insert(
             CounterType::Generic("charge".to_string()),
             current_charge_counters,
         );
@@ -1262,7 +1263,7 @@ mod tests {
             .objects
             .get_mut(&inspirit)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(station_counter(), 1);
         assert_eq!(
             next_station_threshold_remaining(runner.state(), inspirit),

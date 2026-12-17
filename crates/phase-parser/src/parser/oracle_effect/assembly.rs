@@ -54,9 +54,9 @@ use super::lower::{
     cast_cost_modifier_rider, chain_references_chosen_card, clone_would_transplant_gated_referent,
     consolidate_die_and_coin_defs, definition_targets_self_source,
     effect_publishes_revealed_subject, ensure_remember_card_after_object_choice,
-    exclude_this_way_cards_from_other_linked_pile, extract_bounded_target_multi_target,
-    extract_exact_target_multi_target, extract_verb_up_to_multi_target,
-    fold_copy_spell_gains_haste_and_quoted_grant,
+    exclude_created_tokens_from_other_population, exclude_this_way_cards_from_other_linked_pile,
+    extract_bounded_target_multi_target, extract_exact_target_multi_target,
+    extract_verb_up_to_multi_target, fold_copy_spell_gains_haste_and_quoted_grant,
     fold_deal_damage_then_prevent_into_computed_amount, fold_enters_this_way_counter_rider,
     fold_exile_resolving_rider, fold_search_choose_type_conditional_destination,
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
@@ -3835,46 +3835,24 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // distributive quantifier), so it folds unconditionally —
         // no source-type gate — via `is_distributive_prevented_this_way_rider`
         // (#8777).
-        let prevented_this_way_gate = if defs
+        let has_prevention = defs
             .iter()
-            .any(|d| matches!(&*d.effect, Effect::PreventDamage { .. }))
-        {
+            .any(|d| matches!(&*d.effect, Effect::PreventDamage { .. }));
+        let explicit_prevention_gate = if has_prevention {
             let fragment = clause_ir.source.fragment().unwrap_or_default();
-            let gate =
-                crate::parser::oracle_replacement::prevented_this_way_rider_source_gate(fragment);
-            if gate.is_some() {
-                // Arm 1, unchanged: explicit when/whenever/if prelude,
-                // shape-unrestricted.
-                gate
-            } else if is_oneshot_target_source_prevent_chain(&defs) {
-                // Arm 2, unchanged verdict (Awe Strike's bare rider) — now
-                // consuming the extracted combinator instead of an open-coded
-                // scan. The combinator's name records that `fragment` is
-                // ORIGINAL-case; do not lower it here.
-                if crate::parser::oracle_nom::prevention::scan_original_case_prevented_this_way_back_reference(
-                    fragment,
-                ) {
-                    Some(None)
-                } else {
-                    None
-                }
-            } else if is_distributive_prevented_this_way_rider(clause_ir) {
-                // CR 615.5: Arm 3 — the distributive rider printed as its
-                // own sentence (Inkshield, Brace for Impact, Temper, Test of
-                // Faith). The Sentence boundary marks it `SequentialSibling`,
-                // which the prevention resolver never installs as the shield's
-                // `runtime_execute`, so the payoff silently does nothing
-                // (#8777). No source-type gate applies, so the value is
-                // `Some(None)` — the bare unconditional rider, consumed below
-                // without adding a `PostReplacementDamageSourceMatchesFilter`.
-                Some(None)
-            } else {
-                None
-            }
+            crate::parser::oracle_replacement::prevented_this_way_rider_source_gate(fragment)
         } else {
             None
         };
-        let is_prevented_this_way_rider = prevented_this_way_gate.is_some();
+        let is_prevented_this_way_rider = has_prevention
+            && (explicit_prevention_gate.is_some()
+                || if is_oneshot_target_source_prevent_chain(&defs) {
+                    crate::parser::oracle_nom::prevention::scan_original_case_prevented_this_way_back_reference(
+                        clause_ir.source.fragment().unwrap_or_default(),
+                    )
+                } else {
+                    is_distributive_prevented_this_way_rider(clause_ir)
+                });
         // The Sentence boundary would mark the rider `SequentialSibling`, which the
         // prevention resolver never installs as the shield's `runtime_execute` (the
         // payoff silently does nothing — New Way Forward, Phyrexian Vindicator,
@@ -4487,29 +4465,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     current,
                 );
             }
-            // CR 615.5 + CR 120.1: A source-type-qualified rider ("if damage from
-            // a creature source is prevented this way, …" — Comeuppance) gates the
-            // reflection on the prevented event's source type and reflects to that
-            // source object. Attach the gate as
-            // `PostReplacementDamageSourceMatchesFilter` and rewrite the "that
-            // creature"/"that source" anaphor (`TriggeringSource`) to
-            // `PostReplacementDamageSource`. The bare rider (`Some(None)`) keeps
-            // its existing unconditional behavior.
-            if let Some(Some(gate_filter)) = &prevented_this_way_gate {
+            // CR 615.5 + CR 615.12: an explicit "if damage [from a <type> source]
+            // is prevented this way" rider runs only when its shield prevented
+            // damage (unpreventable damage reaches it with zero prevented). A
+            // source-type gate (Comeuppance) also rebinds "that creature" to the
+            // prevented event's source. CR 608.2c: the gate is conjoined with any
+            // existing rider condition through `merge_ability_condition`.
+            if let Some(source_filter) = &explicit_prevention_gate {
                 for current in &mut current_defs {
-                    crate::parser::oracle_replacement::rewrite_triggering_source_to_post_replacement_damage_source(
-                        current,
-                    );
-                    // CR 608.2c: The reflection gate is conjoined with any
-                    // co-existing rider condition, not substituted for it — a rider
-                    // that already carries a game-state condition (e.g. an embedded
-                    // "if you control …") must satisfy BOTH. Compose through the
-                    // single-authority `merge_ability_condition` building block so
-                    // the gate is never silently dropped when a condition is present.
-                    let gate =
-                        crate::types::ability::AbilityCondition::PostReplacementDamageSourceMatchesFilter {
-                            filter: gate_filter.clone(),
-                        };
+                    let gate = match source_filter {
+                        Some(filter) => {
+                            crate::parser::oracle_replacement::rewrite_triggering_source_to_post_replacement_damage_source(
+                                current,
+                            );
+                            AbilityCondition::PostReplacementDamageSourceMatchesFilter {
+                                filter: filter.clone(),
+                            }
+                        }
+                        None => crate::parser::oracle_replacement::damage_was_prevented_condition(),
+                    };
                     current.condition = Some(crate::parser::oracle::merge_ability_condition(
                         current.condition.take(),
                         gate,
@@ -5628,6 +5602,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `Not { LastZoneChanged }` leg on the linked pile's `And` (Mysterious
     // Limousine) instead of leaving it to the pile reader.
     exclude_this_way_cards_from_other_linked_pile(&mut result);
+    // CR 608.2c + CR 111.1 + CR 701.7a: "each/all other <filter>" on a mass-population
+    // sub-ability immediately following a token-creating instruction excludes the
+    // token(s) just created (`DistinctFrom { LastCreated }`) rather than the ability
+    // source (Command the Stage, Abyssal Harvester, Martial Coup, White Sun's Twilight),
+    // while leaving intervening-choice chains (Brudiclad) and unmodeled creator-provenance
+    // qualifiers ("created with <source>", e.g. Faerie Artisans) untouched.
+    let chain_has_unmodeled_creator_qualifier = ir.clauses.iter().any(|clause| {
+        clause.source.fragment().is_some_and(|frag| {
+            super::scan_contains_phrase(&frag.to_ascii_lowercase(), "created with")
+        })
+    });
+    if !chain_has_unmodeled_creator_qualifier {
+        exclude_created_tokens_from_other_population(&mut result);
+    }
     // CR 608.2c: a leading "If it's a [type] card" rider on a single-card
     // library-edge move names the moved card. Bare "it" lowers to `ParentTarget`,
     // which a `Mill` head cannot resolve. Rebind it before trigger lowering can

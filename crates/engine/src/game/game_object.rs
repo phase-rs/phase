@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     additional_cost_instance_payment_count, additional_cost_instance_payment_count_for_ordinal,
     materialize_legacy_printed_trigger_entries, AbilityBlockEntry, AbilityDefinition,
@@ -967,7 +968,7 @@ pub struct GameObject {
     pub cast_face_committed: bool,
 
     // Combat
-    pub damage_marked: u32,
+    damage_marked: u32,
     pub dealt_deathtouch_damage: bool,
     /// CR 120.2a / CR 120.2b + CR 400.7: kinds of damage this permanent has
     /// dealt since entering the battlefield. Backs
@@ -1054,7 +1055,7 @@ pub struct GameObject {
 
     // Counters
     #[serde(with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    counters: HashMap<CounterType, u32>,
 
     /// Alchemy Intensity — a per-card escalating value (digital-only, no CR
     /// entry). Initialized from the card's "Starting intensity N" at first
@@ -1073,20 +1074,20 @@ pub struct GameObject {
 
     // Characteristics
     pub name: String,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    power: Option<i32>,
+    toughness: Option<i32>,
     /// CR 208.4b + CR 613.4a-b: Current base power after layer 7a/7b set effects.
     /// `base_power` remains the printed/copiable baseline; this derived carrier
     /// is reset from it at the start of each layer pass and is updated by
     /// layer-7a/7b setters, before layer-7c modifications are applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_base_power: Option<i32>,
+    layer_base_power: Option<i32>,
     /// CR 208.4b + CR 613.4a-b: Current base toughness after layer 7a/7b set
     /// effects. `base_toughness` remains the printed/copiable baseline; this
     /// carrier stays paired with `layer_base_power` through layer evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_base_toughness: Option<i32>,
-    pub loyalty: Option<u32>,
+    layer_base_toughness: Option<i32>,
+    loyalty: Option<u32>,
     /// CR 306.5b: Printed loyalty is the entry-counter baseline; battlefield
     /// loyalty itself is counter-derived (CR 306.5c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1094,7 +1095,7 @@ pub struct GameObject {
     /// CR 310.4c: Defense of a battle on the battlefield — derived from defense
     /// counters. Kept in sync with `CounterType::Defense` by layer evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defense: Option<u32>,
+    defense: Option<u32>,
     /// CR 111.10: printed rules text for predefined tokens (Lander, etc.).
     /// Populated at token creation so the frontend can render alt-text / an
     /// `aria-label` when the Scryfall token image is unavailable. `None` for
@@ -1264,8 +1265,8 @@ pub struct GameObject {
     pub specialized_color: Option<ManaColor>,
 
     // Base characteristics (for layer system)
-    pub base_power: Option<i32>,
-    pub base_toughness: Option<i32>,
+    base_power: Option<i32>,
+    base_toughness: Option<i32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2403,6 +2404,127 @@ impl GameObject {
     }
 }
 
+/// The typed read authority for a live object's power, toughness, loyalty,
+/// defense, marked damage and counters (`game::object_reads`).
+impl GameObject {
+    #[inline]
+    pub fn power(&self, _by: Reader) -> Option<i32> {
+        self.power
+    }
+
+    #[inline]
+    pub fn set_power(&mut self, power: Option<i32>) {
+        self.power = power;
+    }
+
+    #[inline]
+    pub fn toughness(&self, _by: Reader) -> Option<i32> {
+        self.toughness
+    }
+
+    #[inline]
+    pub fn set_toughness(&mut self, toughness: Option<i32>) {
+        self.toughness = toughness;
+    }
+
+    /// CR 707.2: the copiable baseline each layer pass starts from.
+    #[inline]
+    pub fn copiable_base_power(&self, _by: Reader) -> Option<i32> {
+        self.base_power
+    }
+
+    #[inline]
+    pub fn set_copiable_base_power(&mut self, power: Option<i32>) {
+        self.base_power = power;
+    }
+
+    /// CR 707.2: the copiable baseline each layer pass starts from.
+    #[inline]
+    pub fn copiable_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.base_toughness
+    }
+
+    #[inline]
+    pub fn set_copiable_base_toughness(&mut self, toughness: Option<i32>) {
+        self.base_toughness = toughness;
+    }
+
+    #[inline]
+    pub fn layer_base_power(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_power
+    }
+
+    #[inline]
+    pub fn set_layer_base_power(&mut self, power: Option<i32>) {
+        self.layer_base_power = power;
+    }
+
+    #[inline]
+    pub fn layer_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_toughness
+    }
+
+    #[inline]
+    pub fn set_layer_base_toughness(&mut self, toughness: Option<i32>) {
+        self.layer_base_toughness = toughness;
+    }
+
+    /// CR 208.4b + CR 613.4a + CR 613.4b: base power is the value after layers
+    /// 7a and 7b, which is the copiable baseline when no layer pass set it.
+    #[inline]
+    pub fn effective_base_power(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_power.or(self.base_power)
+    }
+
+    /// CR 208.4b + CR 613.4a + CR 613.4b: base toughness is the value after
+    /// layers 7a and 7b, which is the copiable baseline when no layer pass set it.
+    #[inline]
+    pub fn effective_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_toughness.or(self.base_toughness)
+    }
+
+    #[inline]
+    pub fn loyalty(&self, _by: Reader) -> Option<u32> {
+        self.loyalty
+    }
+
+    #[inline]
+    pub fn set_loyalty(&mut self, loyalty: Option<u32>) {
+        self.loyalty = loyalty;
+    }
+
+    #[inline]
+    pub fn defense(&self, _by: Reader) -> Option<u32> {
+        self.defense
+    }
+
+    #[inline]
+    pub fn set_defense(&mut self, defense: Option<u32>) {
+        self.defense = defense;
+    }
+
+    #[inline]
+    pub fn damage_marked(&self, _by: Reader) -> u32 {
+        self.damage_marked
+    }
+
+    #[inline]
+    pub fn set_damage_marked(&mut self, damage: u32) {
+        self.damage_marked = damage;
+    }
+
+    #[inline]
+    pub fn counters(&self, _by: Reader) -> &HashMap<CounterType, u32> {
+        &self.counters
+    }
+
+    /// Tagged because the returned map can be read as well as written.
+    #[inline]
+    pub fn counters_mut(&mut self, _by: Reader) -> &mut HashMap<CounterType, u32> {
+        &mut self.counters
+    }
+}
+
 /// CR 205.2 + CR 205.2a: Resolve a stored card-type choice from a chosen-attribute
 /// slice. The generic "choose a card type" persists as a `CardType` attribute; a
 /// restricted card-type choice ("Choose creature or land", Winding Way) parses as
@@ -3399,19 +3521,20 @@ impl GameObject {
                 kickers_paid: self.kickers_paid.clone(),
                 additional_cost_payment_count: self.additional_cost_payment_count,
                 additional_cost_payments: self.additional_cost_payments.clone(),
+                gift_recipient: self.gift_recipient,
                 cast_cost_paid_object: self.cast_cost_paid_object.clone(),
                 granting_object: None,
                 subject_scope: crate::types::game_state::SubjectIncarnationScope::Live,
             }),
-            power: self.power,
-            toughness: self.toughness,
+            power: (self.power).into(),
+            toughness: (self.toughness).into(),
             // CR 208.4b + CR 613.4b: Snapshot the layer-7b base values the same
             // way `power`/`toughness` capture the post-layer-7 current values,
             // so `PtComparison { scope: Base }` look-back filters read the
             // event-time base (a base-1/1 with a +1/+1 counter records base 1,
             // current 2).
-            base_power: self.layer_base_power.or(self.base_power),
-            base_toughness: self.layer_base_toughness.or(self.base_toughness),
+            base_power: (self.effective_base_power(Reader::Bookkeeping)).into(),
+            base_toughness: (self.effective_base_toughness(Reader::Bookkeeping)).into(),
             // CR 709.4b: Off the stack, a split card's colors are the combined
             // colors of both halves (`effective_colors` no-ops for single-face).
             colors: self.effective_colors(),
@@ -3772,12 +3895,12 @@ impl GameObject {
         LKISnapshot {
             name: self.name.clone(),
             token_image_ref: self.token_image_ref.clone(),
-            power: self.power,
-            toughness: self.toughness,
+            power: (self.power).into(),
+            toughness: (self.toughness).into(),
             // CR 208.4b + CR 613.4b: Layer-7b base values, mirroring how
             // `power`/`toughness` capture the post-layer-7 current values.
-            base_power: self.layer_base_power.or(self.base_power),
-            base_toughness: self.layer_base_toughness.or(self.base_toughness),
+            base_power: (self.effective_base_power(Reader::Bookkeeping)).into(),
+            base_toughness: (self.effective_base_toughness(Reader::Bookkeeping)).into(),
             // CR 202.3d + CR 709.4b: combined mana value / colors for a split card
             // off the stack (no-op for single-face, on-stack, and battlefield
             // Rooms, which gate out) so look-back queries read the CR-correct
@@ -3791,7 +3914,7 @@ impl GameObject {
             keywords: self.keywords.clone(),
             colors: self.effective_colors(),
             chosen_attributes: self.chosen_attributes.clone(),
-            counters: self.counters.clone(),
+            counters: (self.counters.clone()).into(),
             // CR 110.5: Capture live tap status. This snapshot is taken while the
             // object is still in its public zone (mana-spent / attack-declaration
             // captures), so `self.tapped` is authoritative.
@@ -3851,10 +3974,10 @@ impl GameObject {
         self.token_image_ref = lki.token_image_ref.clone();
         // Public characteristics (layer-applied at observation time).
         self.name = lki.name.clone();
-        self.power = lki.power;
-        self.toughness = lki.toughness;
-        self.layer_base_power = lki.base_power;
-        self.layer_base_toughness = lki.base_toughness;
+        self.power = lki.power.read(Reader::Bookkeeping);
+        self.toughness = lki.toughness.read(Reader::Bookkeeping);
+        self.layer_base_power = lki.base_power.read(Reader::Bookkeeping);
+        self.layer_base_toughness = lki.base_toughness.read(Reader::Bookkeeping);
         self.controller = lki.controller;
         self.owner = lki.owner;
         self.card_types.core_types = lki.card_types.clone();
@@ -3863,7 +3986,7 @@ impl GameObject {
         self.keywords = lki.keywords.clone();
         self.color = lki.colors.clone();
         self.chosen_attributes = lki.chosen_attributes.clone();
-        self.counters = lki.counters.clone();
+        self.counters = lki.counters.read(Reader::Bookkeeping).clone();
         self.tapped = lki.tapped;
         self.is_suspected = lki.is_suspected;
         self.intensity = lki.intensity;
@@ -3908,6 +4031,7 @@ impl GameObject {
         self.kickers_paid = context.kickers_paid.clone();
         self.additional_cost_payment_count = context.additional_cost_payment_count;
         self.additional_cost_payments = context.additional_cost_payments.clone();
+        self.gift_recipient = context.gift_recipient;
         self.cast_cost_paid_object = context.cast_cost_paid_object.clone();
     }
 
@@ -7142,12 +7266,24 @@ mod tests {
             .map(|(body, _)| body)
             .expect("GameObject definition");
         let mut skipped = std::collections::BTreeSet::new();
+        let mut walked = std::collections::BTreeSet::new();
         let mut attributes = String::new();
         for line in body.lines().map(str::trim) {
-            let Some((field, _)) = line.strip_prefix("pub ").and_then(|f| f.split_once(':')) else {
+            // A field line is `[pub ]name: Type`; private fields count too.
+            let Some((field, _)) = line
+                .strip_prefix("pub ")
+                .unwrap_or(line)
+                .split_once(':')
+                .filter(|(name, rest)| {
+                    !rest.starts_with(':')
+                        && !name.is_empty()
+                        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                })
+            else {
                 attributes.push_str(line);
                 continue;
             };
+            walked.insert(field.to_string());
             if attributes
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|token| token == "skip" || token == "skip_deserializing")
@@ -7156,6 +7292,10 @@ mod tests {
             }
             attributes.clear();
         }
+        assert!(
+            walked.contains("damage_marked"),
+            "reach guard: private fields must be walked"
+        );
         let carried = serde_json::to_value(UndecodedObjectRules::default()).unwrap();
         let expected: std::collections::BTreeSet<String> = DERIVED
             .iter()

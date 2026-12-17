@@ -24,16 +24,18 @@ use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_return_to_hand_destination,
 };
 use super::super::oracle_quantity::{
-    parse_cda_quantity, parse_cda_quantity_with_context, parse_event_context_quantity,
-    parse_event_context_quantity_with_context, parse_for_each_clause, parse_for_each_clause_expr,
-    parse_for_each_clause_expr_with_context, parse_for_each_grouped_clause_expr,
-    parse_for_each_short_of_clause_expr, parse_player_attribute_attr_clause, parse_quantity_ref,
+    parse_cda_quantity, parse_cda_quantity_with_context, parse_damage_kind_literal,
+    parse_damage_source, parse_event_context_quantity, parse_event_context_quantity_with_context,
+    parse_for_each_clause, parse_for_each_clause_expr, parse_for_each_clause_expr_with_context,
+    parse_for_each_grouped_clause_expr, parse_for_each_short_of_clause_expr,
+    parse_player_attribute_attr_clause, parse_quantity_ref,
 };
 use super::super::oracle_target::{
-    parse_bare_was_dealt_damage_suffix, parse_block_history_clause,
-    parse_controller_predicate_leaves, parse_except_for_qualified_subset, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_that_clause_suffix,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, TargetSyntax,
+    exclude_last_created_from_others, parse_bare_was_dealt_damage_suffix,
+    parse_block_history_clause, parse_controller_predicate_leaves,
+    parse_except_for_qualified_subset, parse_target, parse_target_with_ctx,
+    parse_target_with_syntax, parse_that_clause_suffix, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, TargetSyntax,
 };
 use super::super::oracle_util::{
     parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
@@ -75,9 +77,10 @@ use crate::types::zones::{EtbTapState, Zone};
 use super::subject;
 use super::{
     declared_player_controller_ref, each_target_filter_mut, has_typed_target,
-    is_broadcast_population_filter, parse_effect_clause, parse_event_context_ref_with_ctx,
-    parse_for_each_object_copy_parts, refine_damage_target_remainder, replace_player_anaphor,
-    scan_contains_phrase, target_filter_controller_ref, ParsedEffectClause,
+    is_broadcast_population_filter, mass_population_filter_mut, parse_effect_clause,
+    parse_event_context_ref_with_ctx, parse_for_each_object_copy_parts,
+    refine_damage_target_remainder, replace_player_anaphor, scan_contains_phrase,
+    target_filter_controller_ref, ParsedEffectClause,
 };
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::generic_effect_population_filter;
@@ -1899,7 +1902,7 @@ mod linked_exile_cleanup_tests {
 /// True for a `TargetFilter` carrying the `IsChosenCreatureType` discriminator.
 fn filter_has_chosen_creature_type(filter: &TargetFilter) -> bool {
     matches!(filter, TargetFilter::Typed(f)
-        if f.properties.contains(&FilterProp::IsChosenCreatureType))
+        if f.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE))
 }
 
 /// The destination gate for "put onto the battlefield instead of putting it into
@@ -3823,6 +3826,49 @@ pub(super) fn exclude_this_way_cards_from_other_linked_pile(def: &mut AbilityDef
     }
     if let Some(els) = def.else_ability.as_deref_mut() {
         exclude_this_way_cards_from_other_linked_pile(els);
+    }
+}
+
+/// CR 608.2c + CR 111.1 + CR 701.7a: when a token-creating instruction
+/// (`Effect::is_token_creator`: `Token`, `CopyTokenOf`, `Populate`) is
+/// immediately followed by a mass-population effect whose filter carries
+/// `"other"` (`FilterProp::Another`), `"other"` excludes the token(s) just
+/// created (`FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`),
+/// not the resolving ability's source (Command the Stage, Abyssal Harvester,
+/// Martial Coup, White Sun's Twilight).
+///
+/// Restricted to the direct `sub_ability` boundary: an intervening selection
+/// step (Brudiclad, Telchor Engineer: create token → choose a token → each
+/// other token becomes a copy of that token; Gatherer ruling 2018-07-13)
+/// separates token creation from the mass-copy clause, so `"other"` there
+/// excludes the chosen token rather than the created token.
+pub(super) fn exclude_created_tokens_from_other_population(def: &mut AbilityDefinition) {
+    if is_token_creating_effect(def.effect.as_ref()) {
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            // Reuse `super::mass_population_filter_mut` (which also covers
+            // `Effect::SetTapState { scope: EffectScope::All, .. }` automatically)
+            // with a local `ChangeZoneAll`/`GoadAll` match arm (single mutable borrow)
+            // rather than widening `mass_population_filter_arms!` globally —
+            // widening the shared macro would also widen `clause_ir_mass_population`,
+            // `oracle.rs::producer_population`, and
+            // `oracle_trigger.rs::retarget_each_other_to_attached_host_in_effect`
+            // across unrelated `ChangeZoneAll` cards.
+            let filter = match sub.effect.as_mut() {
+                Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target, .. } => {
+                    Some(target)
+                }
+                effect => mass_population_filter_mut(effect),
+            };
+            if let Some(filter) = filter {
+                exclude_last_created_from_others(filter);
+            }
+        }
+    }
+    if let Some(sub) = def.sub_ability.as_deref_mut() {
+        exclude_created_tokens_from_other_population(sub);
+    }
+    if let Some(els) = def.else_ability.as_deref_mut() {
+        exclude_created_tokens_from_other_population(els);
     }
 }
 
@@ -7622,16 +7668,17 @@ pub(crate) fn strip_player_scope_subject(
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     strip_player_scope_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+        .unwrap_or_else(|_| (None, text.to_owned()))
 }
 
 pub(super) fn strip_player_scope_subject_with_discard_antecedent(
     text: &str,
     target_anchor_in_scope: bool,
     discard_antecedent_in_scope: bool,
-) -> (Option<PlayerFilter>, String) {
+) -> Result<(Option<PlayerFilter>, String), &'static str> {
     let (scope, stripped) = strip_linked_exile_owner_subject(text);
     if scope.is_some() {
-        return (scope, stripped);
+        return Ok((scope, stripped));
     }
     strip_each_player_subject_with_discard_antecedent(
         text,
@@ -7727,9 +7774,70 @@ pub(super) fn strip_each_player_subject(
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     strip_each_player_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+        .unwrap_or_else(|_| (None, text.to_owned()))
 }
 
 fn strip_each_player_subject_with_discard_antecedent(
+    text: &str,
+    target_anchor_in_scope: bool,
+    discard_antecedent_in_scope: bool,
+) -> Result<(Option<PlayerFilter>, String), &'static str> {
+    if let Some((kind, rest)) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        preceded(tag("each opponent dealt "), parse_damage_kind_literal).parse(i)
+    }) {
+        return strip_player_damage_history_subject(rest, kind)
+            .map(|(scope, body)| (Some(scope), body))
+            .ok_or("player_damage_history_subject");
+    }
+    Ok(strip_each_player_subject_fallback(
+        text,
+        target_anchor_in_scope,
+        discard_antecedent_in_scope,
+    ))
+}
+
+/// CR 608.2i + CR 201.2a: "each opponent dealt <kind> damage this game by a
+/// creature named <name> <predicate>" (Gollum, Obsessed Stalker), read in its
+/// printed window-then-source order. Only the damage-time creature-and-name
+/// source is admitted; any other source after this head is a strict gap.
+fn strip_player_damage_history_subject(
+    text: &str,
+    kind: crate::types::ability::DamageKindFilter,
+) -> Option<(PlayerFilter, String)> {
+    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
+
+    let ((), source_text) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        value(
+            (),
+            terminated(tag(" this game by "), peek(tag("a creature named "))),
+        )
+        .parse(i)
+    })?;
+    let (predicate, source) = parse_damage_source(source_text).ok()?;
+    let supported_source = lifetime_damage_source_name(Some(&source), 1).is_some();
+    if !supported_source {
+        return None;
+    }
+    // The stripped subject must be followed by its conjugated verb. A
+    // remaining controller clause begins with its own subject instead.
+    let predicate = predicate.trim();
+    let body = subject::deconjugate_verb(predicate);
+    if body == predicate || !super::sequence::starts_clause_text(&body) {
+        return None;
+    }
+    Some((
+        PlayerFilter::OpponentDealtDamage {
+            window: HistoryWindow::ThisGame,
+            kind,
+            source: Some(Box::new(source)),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        },
+        body,
+    ))
+}
+
+fn strip_each_player_subject_fallback(
     text: &str,
     target_anchor_in_scope: bool,
     discard_antecedent_in_scope: bool,
@@ -12753,7 +12861,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     return Some((
                         Effect::DealDamage {
                             amount: qty,
-                            target: TargetFilter::SourceChosenPlayer,
+                            target: chosen_player_damage_recipient(ctx),
                             damage_source: None,
                             excess: None,
                         },
@@ -13045,13 +13153,14 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
-    // CR 607.2d: Resolve source-linked persisted "the chosen player" before
+    // CR 607.2d + CR 608.2c: Resolve "the chosen player" (this ability's
+    // announced player target, else the source-linked persisted choice) before
     // generic target parsing, where that phrase has different meanings.
     if parse_source_chosen_player_damage_target(after_to) {
         return Some((
             Effect::DealDamage {
                 amount: amount.clone(),
-                target: TargetFilter::SourceChosenPlayer,
+                target: chosen_player_damage_recipient(ctx),
                 damage_source: None,
                 excess: None,
             },
@@ -13317,10 +13426,11 @@ fn resolve_player_anaphor_damage_recipient(
     }
 }
 
-/// CR 607.2d + CR 608.2c + CR 120.1: In damage-recipient grammar, singular
-/// "the chosen player" refers to the source object's linked persisted choice
-/// (Stuffy Doll class). Kept local to damage parsing so generic target parsing
-/// preserves selected-set and resolution-scoped chosen-player meanings.
+/// CR 607.2d + CR 608.2c + CR 120.1: Recognizes singular "the chosen player" in
+/// damage-recipient grammar. What it names is decided by
+/// `chosen_player_damage_recipient`. Kept local to damage parsing so generic
+/// target parsing preserves selected-set and resolution-scoped chosen-player
+/// meanings.
 fn parse_source_chosen_player_damage_target(input: &str) -> bool {
     let lower = input.trim().trim_end_matches('.').to_lowercase();
     let parsed = nom::combinator::all_consuming(value(
@@ -13330,6 +13440,20 @@ fn parse_source_chosen_player_damage_target(input: &str) -> bool {
     .parse(lower.as_str())
     .is_ok();
     parsed
+}
+
+/// CR 607.2d + CR 608.2c: the player "the chosen player" names as a damage
+/// recipient. When an earlier clause of this same ability announced a player
+/// target (`chain_prior_targeted_player`), the phrase names that target (The
+/// Lord of Pain: "choose another target player. ~ deals damage ... to the
+/// chosen player"). Otherwise it is the source's linked persisted choice from
+/// a separate ability (Stuffy Doll).
+fn chosen_player_damage_recipient(ctx: &ParseContext) -> TargetFilter {
+    if ctx.chain_prior_targeted_player {
+        TargetFilter::ParentTarget
+    } else {
+        TargetFilter::SourceChosenPlayer
+    }
 }
 
 /// CR 115.1: `parse_target_with_ctx` consumes "another " but leaves the bare
@@ -14173,12 +14297,12 @@ impl<'a> WhereXBinding<'a> {
     }
 
     #[inline(never)]
-    pub(crate) fn resolve_player_population(
+    pub(crate) fn resolve_player_quantity(
         &self,
         expression: &str,
     ) -> Option<Result<QuantityExpr, nom_quantity::InvalidWhereXPlayerPopulation>> {
         let empty = PlayerAntecedents::default();
-        nom_quantity::bind_where_x_player_population(
+        nom_quantity::bind_where_x_player_quantity(
             &expression.to_lowercase(),
             self.antecedents.unwrap_or(&empty),
         )
@@ -14311,10 +14435,10 @@ fn parse_where_x_quantity_with_owner(
     .map_or((expression, lower.as_str()), |(_, quantity)| {
         (&expression[..quantity.len()], quantity)
     });
-    // A recognized player population must bind before the generic readers
-    // can apply an implicit controller or drop the zone's owner.
+    // A recognized player quantity owns its failure before the generic
+    // readers can apply an implicit controller or lose the event window.
     if let Some(bound) =
-        nom_quantity::bind_where_x_player_population(expression_lower, player_antecedents)
+        nom_quantity::bind_where_x_player_quantity(expression_lower, player_antecedents)
     {
         return bound.ok().map(|qty| QuantityExpr::Ref { qty });
     }
@@ -19908,7 +20032,9 @@ mod where_x_tests {
 
     #[test]
     fn where_x_damage_dealt_preserves_suffix_meaning() {
-        use crate::types::ability::{AggregateFunction, DamageChannel, DamageKindFilter};
+        use crate::types::ability::{
+            AggregateFunction, DamageChannel, DamageKindFilter, TurnWindow,
+        };
 
         assert_eq!(
             parse_where_x_quantity_expression("the damage dealt to target opponent this turn"),
@@ -19927,6 +20053,7 @@ mod where_x_tests {
                     group_by: None,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 },
             })
         );
@@ -20257,6 +20384,7 @@ mod where_x_tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             // "three or more Pirates" → the count threshold is
@@ -20341,6 +20469,7 @@ mod where_x_tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             min_sources: 1,
@@ -21344,6 +21473,90 @@ mod where_x_tests {
         );
         // An already-floored X is not wrapped twice.
         assert_eq!(WhereXSlot::PtAdjustment.bind(clamped.clone()), clamped);
+    }
+
+    #[test]
+    fn where_x_life_gain_needs_the_named_event_or_an_explicit_window() {
+        use super::parse_pump_clause_with_context as pump;
+        use crate::parser::oracle_ir::context::ParseContext;
+        use crate::types::ability::PlayerScope;
+
+        let gain = ParseContext {
+            life_gain_player: Some(PlayerScope::Controller),
+            ..Default::default()
+        };
+        let bare = "gets +X/+X until end of turn, where X is the amount of life you gained";
+        let unrelated = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        for ctx in [
+            ParseContext::default(),
+            unrelated,
+            gain.clone_for_independent_body(),
+        ] {
+            assert!(pump(bare, &ctx).is_none());
+        }
+        let mut delayed = gain.clone();
+        delayed.enter_delayed_trigger_body();
+        assert!(pump(bare, &delayed).is_none());
+        // CR 107.1b + CR 608.2c: both signed slots share the same clamped X.
+        for (text, qty) in [
+            (
+                bare.to_owned(),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+                },
+            ),
+            (
+                format!("{bare} this turn"),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller),
+                },
+            ),
+        ] {
+            let (power, toughness, _) = pump(&text, &gain).unwrap();
+            let expected = PtValue::Quantity(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Ref { qty }),
+                minimum: 0,
+            });
+            assert_eq!(power, expected);
+            assert_eq!(toughness, expected);
+        }
+        assert!(pump(&format!("{bare} last week"), &gain).is_none());
+        assert!(pump(
+            bare,
+            &ParseContext {
+                life_gain_player: Some(PlayerScope::Target),
+                ..Default::default()
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn where_x_count_cannot_retry_an_unlicensed_gain_as_a_turn_total() {
+        use crate::parser::oracle_ir::context::ParseContext;
+        use crate::parser::oracle_util::{parse_count_expr, parse_count_slot};
+        use crate::types::ability::PlayerScope;
+
+        // Well of Lost Dreams is the nearest printed case. It caps a payment
+        // before drawing, so this isolates the count grammar's fallback.
+        let text = "X cards, where X is the life you gained";
+        assert!(parse_count_expr("X, where X is the life you gained").is_err());
+        assert!(parse_count_slot(text, &mut ParseContext::default()).is_none());
+        let mut gain = ParseContext {
+            life_gain_player: Some(PlayerScope::Controller),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_count_slot(text, &mut gain).unwrap().count,
+            QuantityExpr::Ref {
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent
+                }
+            }
+        );
     }
 
     /// CR 613.4c + CR 107.1b + CR 608.2k: the pump-clause consumer marks its X

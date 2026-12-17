@@ -3434,6 +3434,13 @@ impl PartialEq for SpentManaUnit {
 
 impl Eq for SpentManaUnit {}
 
+/// Ordinals a persisted journal must still have free in each allocator for restore to admit it.
+///
+/// An admission policy, not a rules bound: restore repairs and play both allocate further
+/// ordinals, so a journal this close to a limit was not written by play and is treated as
+/// exhausted.
+pub const RESTORE_ORDINAL_RESERVE: u64 = 1 << 32;
+
 /// Checked allocation and authority-validation failures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedRulesJournalError {
@@ -4275,8 +4282,25 @@ impl ResolvedRulesJournal {
     /// Records one exact bounded resolution-frame transition under its causal node.
     pub fn record_frame_transition(
         &mut self,
-        command: ResolvedFrameTransitionCommand,
+        mut command: ResolvedFrameTransitionCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        // The journal keeps only the rules operands that replay and CR 733.1
+        // reversal need. A private look is presentation for its live frame and
+        // never enters history.
+        match &mut command.transition {
+            ResolvedFrameTransition::Push { frame }
+            | ResolvedFrameTransition::InsertParentOfActive { frame }
+            | ResolvedFrameTransition::ParkBeneathLivePrompt { frame }
+            | ResolvedFrameTransition::ReplaceActive { frame } => match frame {
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    frame.pending.pending_look = Default::default();
+                    frame.pending.predecessor_look = Default::default();
+                }
+                ResolutionFrame::OptionalEffect(frame) => frame.completed_look = Default::default(),
+                _ => {}
+            },
+            ResolvedFrameTransition::PopExpected { .. } => {}
+        }
         self.append_command(
             command.cause,
             ResolvedRulesCommand::FrameTransition(Box::new(command)),
@@ -4506,6 +4530,15 @@ impl ResolvedRulesJournal {
         self.entries.push_back(Arc::new(entry));
         self.nodes[node_index].journal_ordinals.push(ordinal);
         Ok(ordinal)
+    }
+
+    /// Refuses a journal with fewer than [`RESTORE_ORDINAL_RESERVE`] ordinals left in either
+    /// allocator. The command allocator is checked first.
+    pub fn ensure_restore_reserve(&self) -> Result<(), ResolvedRulesJournalError> {
+        self.ensure_command_capacity_for(RESTORE_ORDINAL_RESERVE)?;
+        (self.next_settlement_node_ordinal <= u64::MAX - RESTORE_ORDINAL_RESERVE)
+            .then_some(())
+            .ok_or(ResolvedRulesJournalError::SettlementNodeOrdinalOverflow)
     }
 
     fn ensure_command_capacity(&self) -> Result<(), ResolvedRulesJournalError> {
@@ -7866,7 +7899,7 @@ mod tests {
         scope(&mut scoped);
         assert!(record != scoped && rendered_eq(&record, &scoped));
 
-        assert!(row_rewrite(rows, index, |row| row.power = Some(9)).is_some());
+        assert!(row_rewrite(rows, index, |row| row.power = (Some(9)).into()).is_some());
         assert!(row_rewrite(rows, index, scope).is_none());
         let is_zone_record =
             |command: &ResolvedRulesCommand| matches!(command, ResolvedRulesCommand::ZoneRecord(_));
@@ -7892,7 +7925,7 @@ mod tests {
             }
         };
         let mut powered = record.clone();
-        powered.power = Some(9);
+        powered.power = (Some(9)).into();
         let replay = ResolvedZoneRecordCommand {
             edit: rewrite(&scoped, &powered),
             cause: a_cause(&state),

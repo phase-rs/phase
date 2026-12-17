@@ -10,6 +10,7 @@
 //! Reverting either edit drops the condition, so the spell would deal 2 damage
 //! even when blight was paid — failing `assert_eq!(paid, 4)`.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -28,7 +29,7 @@ Cinder Strike deals 2 damage to target creature. It deals 4 damage to that \
 creature instead if this spell's additional cost was paid.";
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn run(pay_blight: bool) -> u32 {

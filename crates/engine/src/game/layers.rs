@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -36,6 +37,7 @@ use crate::game::quantity::{
 use crate::game::speed::{effective_speed, has_max_speed};
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_grammar_any, player_filter_grammar_any, quantity_expr_uses_recipient, AbilityCost,
     AbilityDefinition, AbilityKind, ActivationRestriction, AttachmentKind, AttachmentReferent,
@@ -3755,13 +3757,13 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
     obj.layer1_name_origin = obj.base_name_origin;
-    obj.power = obj.base_power;
-    obj.toughness = obj.base_toughness;
+    obj.set_power(obj.copiable_base_power(Reader::Bookkeeping));
+    obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     // CR 208.4b + CR 613.4b: layer 7b starts from the printed/copiable base;
     // later 7b setters update this carrier while 7c leaves it unchanged.
-    obj.layer_base_power = obj.base_power;
-    obj.layer_base_toughness = obj.base_toughness;
-    obj.loyalty = obj.base_loyalty;
+    obj.set_layer_base_power(obj.copiable_base_power(Reader::Bookkeeping));
+    obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
     obj.reset_keywords_to_base();
@@ -3925,10 +3927,10 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
         }
         object.card_types = object.base_card_types.clone();
         object.color = object.base_color.clone();
-        object.power = object.base_power;
-        object.toughness = object.base_toughness;
-        object.layer_base_power = object.base_power;
-        object.layer_base_toughness = object.base_toughness;
+        object.set_power(object.copiable_base_power(Reader::Bookkeeping));
+        object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
+        object.set_layer_base_power(object.copiable_base_power(Reader::Bookkeeping));
+        object.set_layer_base_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
         // After both restores: it re-adds the fused right half's types and colours.
         object.restore_fused_split_characteristics();
         reset_ids.push(id);
@@ -4363,7 +4365,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     for &id in &bf_ids {
         if let Some(obj) = state.objects.get_mut(&id) {
             let granted: Vec<Keyword> = obj
-                .counters
+                .counters(Reader::Bookkeeping)
                 .keys()
                 .filter_map(|ct| match ct {
                     CounterType::Keyword(kind) => Keyword::promote_keyword_kind(*kind),
@@ -4399,8 +4401,10 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     // genuinely-tracked walker so this re-derive can see it.
     for &id in &bf_ids {
         if let Some(obj) = state.objects.get_mut(&id) {
-            if let Some(&loyalty_counters) = obj.counters.get(&CounterType::Loyalty) {
-                obj.loyalty = Some(loyalty_counters);
+            if let Some(&loyalty_counters) =
+                obj.counters(Reader::Bookkeeping).get(&CounterType::Loyalty)
+            {
+                obj.set_loyalty(Some(loyalty_counters));
             }
         }
     }
@@ -5074,6 +5078,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::ControlledByEachPlayer { .. }
@@ -5119,7 +5124,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -5417,9 +5422,9 @@ fn quantity_ref_reads_player_state(
         QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. } => {
-            dimension == LayerInvalidationDimension::LifeTotal
-        }
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        } => dimension == LayerInvalidationDimension::LifeTotal,
         // CR 122.1 + CR 107.14: player counters, energy included, are player state.
         QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
@@ -5533,6 +5538,7 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::Variable { .. }
@@ -5561,6 +5567,9 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::PartySize { .. }
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -5777,9 +5786,9 @@ fn filter_prop_reads_player_state(
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -7547,7 +7556,7 @@ fn entered_object_blocks_incremental(
     //     genuine new entry are sourced by statics already covered by (1)/(2).
     //     A controller differing from the base controller indicates a Layer-2
     //     override the incremental path does not reset for the rest of the board.
-    if has_positive_counters(&obj.counters) {
+    if has_positive_counters(obj.counters(Reader::Bookkeeping)) {
         return true;
     }
     if obj.attached_to.is_some() || !obj.attachments.is_empty() {
@@ -8190,7 +8199,7 @@ fn apply_layers_incremental(
     for &id in &recipient_ids {
         if let Some(obj) = state.objects.get_mut(&id) {
             let granted: Vec<Keyword> = obj
-                .counters
+                .counters(Reader::Bookkeeping)
                 .keys()
                 .filter_map(|ct| match ct {
                     CounterType::Keyword(kind) => Keyword::promote_keyword_kind(*kind),
@@ -8203,8 +8212,10 @@ fn apply_layers_incremental(
                 }
             }
 
-            if let Some(&loyalty_counters) = obj.counters.get(&CounterType::Loyalty) {
-                obj.loyalty = Some(loyalty_counters);
+            if let Some(&loyalty_counters) =
+                obj.counters(Reader::Bookkeeping).get(&CounterType::Loyalty)
+            {
+                obj.set_loyalty(Some(loyalty_counters));
             }
         }
     }
@@ -8272,8 +8283,8 @@ pub(crate) fn apply_prototype_characteristics(
             continue;
         };
         obj.mana_cost = form.mana_cost;
-        obj.power = Some(form.power);
-        obj.toughness = Some(form.toughness);
+        obj.set_power(Some(form.power));
+        obj.set_toughness(Some(form.toughness));
         obj.color = form.colors;
     }
 }
@@ -8287,11 +8298,11 @@ pub(crate) fn apply_prototype_characteristics(
 fn apply_pt_counter_modifications(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
     for id in ids {
         if let Some(obj) = state.objects.get_mut(&id) {
-            if !has_positive_counters(&obj.counters) {
+            if !has_positive_counters(obj.counters(Reader::Bookkeeping)) {
                 continue;
             }
 
-            let (power_delta, toughness_delta) = obj.counters.iter().fold(
+            let (power_delta, toughness_delta) = obj.counters(Reader::Bookkeeping).iter().fold(
                 (0i32, 0i32),
                 |(power_total, toughness_total), (counter_type, count)| {
                     let Some((power, toughness)) = counter_type.power_toughness_delta() else {
@@ -8305,13 +8316,13 @@ fn apply_pt_counter_modifications(state: &mut GameState, ids: impl IntoIterator<
                 },
             );
             if power_delta != 0 {
-                if let Some(ref mut p) = obj.power {
-                    *p = saturating_pt_add(*p, power_delta);
+                if let Some(p) = obj.power(Reader::Bookkeeping) {
+                    obj.set_power(Some(saturating_pt_add(p, power_delta)));
                 }
             }
             if toughness_delta != 0 {
-                if let Some(ref mut t) = obj.toughness {
-                    *t = saturating_pt_add(*t, toughness_delta);
+                if let Some(t) = obj.toughness(Reader::Bookkeeping) {
+                    obj.set_toughness(Some(saturating_pt_add(t, toughness_delta)));
                 }
             }
         }
@@ -12582,6 +12593,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         // Exhaustive: each new StaticMode must decide here whether its "you"
         // refers to the installing player (CR 109.5).
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack
@@ -12784,10 +12796,14 @@ fn target_filter_controller_is_relative(filter: &TargetFilter) -> bool {
 fn target_filter_uses_chosen_color(filter: &TargetFilter) -> bool {
     use crate::types::ability::FilterProp;
     match filter {
-        TargetFilter::Typed(tf) => tf
-            .properties
-            .iter()
-            .any(|p| matches!(p, FilterProp::IsChosenColor)),
+        TargetFilter::Typed(tf) => tf.properties.iter().any(|p| {
+            matches!(
+                p,
+                FilterProp::IsChosenColor {
+                    chosen_by: crate::types::ability::ChosenColorBy::Source
+                }
+            )
+        }),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(target_filter_uses_chosen_color)
         }
@@ -12826,9 +12842,14 @@ fn resolve_chosen_color_in_filter(
     match filter {
         TargetFilter::Typed(tf) => {
             let mut resolved = tf.clone();
-            resolved
-                .properties
-                .retain(|p| !matches!(p, FilterProp::IsChosenColor));
+            resolved.properties.retain(|p| {
+                !matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if let Some(color) = chosen_color {
                 resolved.properties.push(FilterProp::HasColor { color });
             }
@@ -14323,25 +14344,25 @@ fn apply_continuous_effect_filtered(
             // CR 612.1: exhaustiveness only, since the Layer 3 pre-pass applies `SubstituteTextWord` before this loop.
             ContinuousModification::SubstituteTextWord { .. } => {}
             ContinuousModification::AddPower { value } => {
-                if let Some(ref mut p) = obj.power {
-                    *p = saturating_pt_add(*p, *value);
+                if let Some(p) = obj.power(Reader::Bookkeeping) {
+                    obj.set_power(Some(saturating_pt_add(p, *value)));
                 }
             }
             ContinuousModification::AddToughness { value } => {
-                if let Some(ref mut t) = obj.toughness {
-                    *t = saturating_pt_add(*t, *value);
+                if let Some(t) = obj.toughness(Reader::Bookkeeping) {
+                    obj.set_toughness(Some(saturating_pt_add(t, *value)));
                 }
             }
             ContinuousModification::SetPower { value } => {
-                obj.power = Some(*value);
+                obj.set_power(Some(*value));
                 // CR 613.4b: a fixed set effect changes current base power,
                 // not only the post-layer live power field.
-                obj.layer_base_power = Some(*value);
+                obj.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                obj.toughness = Some(*value);
+                obj.set_toughness(Some(*value));
                 // CR 613.4b: a fixed set effect changes current base toughness.
-                obj.layer_base_toughness = Some(*value);
+                obj.set_layer_base_toughness(Some(*value));
             }
             // CR 702.16g: "Protection from [A] and from [B]" behaves as two
             // separate protection abilities. Parameterized keywords like
@@ -14588,47 +14609,47 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicPower { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.power = Some(val);
+                    obj.set_power(Some(val));
                     // CR 613.4a: a characteristic-defining power sets the
                     // current base power before layer-7b set effects run.
-                    obj.layer_base_power = Some(val);
+                    obj.set_layer_base_power(Some(val));
                 }
             }
             ContinuousModification::SetDynamicToughness { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.toughness = Some(val);
+                    obj.set_toughness(Some(val));
                     // CR 613.4a: a dynamic characteristic-defining toughness sets
                     // the current base toughness before layer-7b effects.
-                    obj.layer_base_toughness = Some(val);
+                    obj.set_layer_base_toughness(Some(val));
                 }
             }
             // CR 613.4b: Layer 7b — set base power to dynamic value (e.g., Biomass Mutation).
             ContinuousModification::SetPowerDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.power = Some(val);
+                    obj.set_power(Some(val));
                     // CR 613.4b: dynamic layer-7b setters share the same
                     // authoritative current-base carrier as fixed setters.
-                    obj.layer_base_power = Some(val);
+                    obj.set_layer_base_power(Some(val));
                 }
             }
             // CR 613.4b: Layer 7b — set base toughness to dynamic value.
             ContinuousModification::SetToughnessDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.toughness = Some(val);
+                    obj.set_toughness(Some(val));
                     // CR 613.4b: dynamic layer-7b setters update the authoritative
                     // current-base carrier just like fixed setters.
-                    obj.layer_base_toughness = Some(val);
+                    obj.set_layer_base_toughness(Some(val));
                 }
             }
             // CR 613.4c: Additive dynamic P/T modification (layer 7c).
             ContinuousModification::AddDynamicPower { .. } => {
-                if let (Some(ref mut p), Some(val)) = (&mut obj.power, dynamic_pt) {
-                    *p += val;
+                if let (Some(p), Some(val)) = (obj.power(Reader::Bookkeeping), dynamic_pt) {
+                    obj.set_power(Some(p + val));
                 }
             }
             ContinuousModification::AddDynamicToughness { .. } => {
-                if let (Some(ref mut t), Some(val)) = (&mut obj.toughness, dynamic_pt) {
-                    *t += val;
+                if let (Some(t), Some(val)) = (obj.toughness(Reader::Bookkeeping), dynamic_pt) {
+                    obj.set_toughness(Some(t + val));
                 }
             }
             ContinuousModification::AddDynamicKeyword { kind, .. } => {
@@ -14823,9 +14844,12 @@ fn apply_continuous_effect_filtered(
             }
             // CR 613.4d: Switch power and toughness values.
             ContinuousModification::SwitchPowerToughness => {
-                let (p, t) = (obj.power, obj.toughness);
-                obj.power = t;
-                obj.toughness = p;
+                let (p, t) = (
+                    obj.power(Reader::Bookkeeping),
+                    obj.toughness(Reader::Bookkeeping),
+                );
+                obj.set_power(t);
+                obj.set_toughness(p);
             }
             ContinuousModification::AssignDamageFromToughness
             | ContinuousModification::AssignDamageAsThoughUnblocked
@@ -16711,10 +16735,10 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.timestamp = ts;
         id
     }
@@ -16816,7 +16840,7 @@ mod tests {
         // source is derived 2 + 1 = 3 power; no bystander gained anything.
         for &id in &sources {
             assert_eq!(
-                state.objects[&id].power,
+                state.objects[&id].power(Reader::Outside),
                 Some(3),
                 "the SelfRef anthem must still apply to its own source"
             );
@@ -16826,7 +16850,7 @@ mod tests {
                 .battlefield
                 .iter()
                 .filter(|id| !sources.contains(id))
-                .all(|id| state.objects[id].power == Some(2)),
+                .all(|id| state.objects[id].power(Reader::Outside) == Some(2)),
             "and must still reach nobody else"
         );
     }
@@ -16880,7 +16904,7 @@ mod tests {
              population, so the identity shortcut must yield NO candidate for it"
         );
         assert_eq!(
-            state.objects[&target].power,
+            state.objects[&target].power(Reader::Outside),
             Some(2),
             "and the grant must not reach it"
         );
@@ -16898,7 +16922,7 @@ mod tests {
             "phased in, the same filter names exactly one candidate"
         );
         assert_eq!(
-            state.objects[&target].power,
+            state.objects[&target].power(Reader::Outside),
             Some(3),
             "phased in, the identity-filtered grant applies"
         );
@@ -17027,12 +17051,12 @@ mod tests {
 
         // BEHAVIOUR PRESERVED, on every one of the four.
         assert_eq!(
-            state.objects[&selfish].power,
+            state.objects[&selfish].power(Reader::Outside),
             Some(3),
             "the SelfRef pump still reaches its own source"
         );
         assert_eq!(
-            state.objects[&anthem_source].toughness,
+            state.objects[&anthem_source].toughness(Reader::Outside),
             Some(2),
             "and the 'other creatures' anthem still exempts its own source"
         );
@@ -17041,7 +17065,7 @@ mod tests {
                 .battlefield
                 .iter()
                 .filter(|id| **id != anthem_source)
-                .all(|id| state.objects[id].toughness == Some(3)),
+                .all(|id| state.objects[id].toughness(Reader::Outside) == Some(3)),
             "while still reaching every OTHER creature — the declined scan is a \
              real whole-board population, not an empty one"
         );
@@ -17093,7 +17117,11 @@ mod tests {
         // alike.
         assert_eq!(state.battlefield.len(), 7, "3 Colonies + 4 plain Rats");
         for &id in &colonies {
-            assert_eq!(state.objects[&id].power, Some(7), "1 base + 6 other Rats");
+            assert_eq!(
+                state.objects[&id].power(Reader::Outside),
+                Some(7),
+                "1 base + 6 other Rats"
+            );
         }
 
         // A NON-Rat entrant joins no counted population: incremental, and every
@@ -17109,7 +17137,7 @@ mod tests {
             "a non-Rat entrant must NOT escalate a board of dynamic Rat counts"
         );
         for &id in &colonies {
-            assert_eq!(state.objects[&id].power, Some(7));
+            assert_eq!(state.objects[&id].power(Reader::Outside), Some(7));
         }
 
         // A RAT entrant perturbs every Colony's count: escalation, and the derived
@@ -17126,7 +17154,7 @@ mod tests {
         );
         for &id in &colonies {
             assert_eq!(
-                state.objects[&id].power,
+                state.objects[&id].power(Reader::Outside),
                 Some(8),
                 "1 base + 7 other Rats — the escalation is load-bearing, not \
                  conservatism"
@@ -17212,7 +17240,10 @@ mod tests {
         evaluate_layers(&mut state);
         for &id in &[first, second] {
             assert_eq!(
-                (state.objects[&id].power, state.objects[&id].toughness),
+                (
+                    state.objects[&id].power(Reader::Outside),
+                    state.objects[&id].toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "1 base + 1 other Insect"
             );
@@ -17232,7 +17263,10 @@ mod tests {
         );
         for &id in &[first, second, third] {
             assert_eq!(
-                (state.objects[&id].power, state.objects[&id].toughness),
+                (
+                    state.objects[&id].power(Reader::Outside),
+                    state.objects[&id].toughness(Reader::Outside)
+                ),
                 (Some(3), Some(3)),
                 "1 base + 2 other Insects — the pre-existing creatures must not keep \
                  stale power/toughness"
@@ -17260,12 +17294,18 @@ mod tests {
         );
         for &id in &[first, second, third] {
             assert_eq!(
-                (state.objects[&id].power, state.objects[&id].toughness),
+                (
+                    state.objects[&id].power(Reader::Outside),
+                    state.objects[&id].toughness(Reader::Outside)
+                ),
                 (Some(3), Some(3))
             );
         }
         assert_eq!(
-            (state.objects[&bear].power, state.objects[&bear].toughness),
+            (
+                state.objects[&bear].power(Reader::Outside),
+                state.objects[&bear].toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "no OTHER creature shares a type with the Bear, so Coat of Arms gives it +0/+0"
         );
@@ -17343,7 +17383,10 @@ mod tests {
         assert_eq!(state.battlefield.len(), 8, "3 Giants + 5 lands");
         for &id in &giants {
             assert_eq!(
-                (state.objects[&id].power, state.objects[&id].toughness),
+                (
+                    state.objects[&id].power(Reader::Outside),
+                    state.objects[&id].toughness(Reader::Outside)
+                ),
                 (Some(5), Some(5)),
                 "the land census must really be live and non-zero"
             );
@@ -17375,11 +17418,14 @@ mod tests {
         // the entrant is derived correctly.
         for &id in &giants {
             assert_eq!(
-                (state.objects[&id].power, state.objects[&id].toughness),
+                (
+                    state.objects[&id].power(Reader::Outside),
+                    state.objects[&id].toughness(Reader::Outside)
+                ),
                 (Some(5), Some(5))
             );
         }
-        assert_eq!(state.objects[&entrant].power, Some(2));
+        assert_eq!(state.objects[&entrant].power(Reader::Outside), Some(2));
     }
 
     /// CR 702.16i: expanding a color set is a battlefield-hunting read. An
@@ -17523,7 +17569,7 @@ mod tests {
         }
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&lord].power,
+            state.objects[&lord].power(Reader::Outside),
             Some(6),
             "2 base + 4 Rats — the fixture's census is live and non-zero"
         );
@@ -17548,7 +17594,7 @@ mod tests {
             "the lord's effect DOES reach the entrant, so its census must run"
         );
         assert_eq!(
-            state.objects[&entrant].power,
+            state.objects[&entrant].power(Reader::Outside),
             Some(6),
             "2 base + 4 Rats: the entrant must be derived with the live count"
         );
@@ -17708,8 +17754,8 @@ mod tests {
         // Positive reach-guard: layer 1a really ran.
         let obj = &state.objects[&recipient];
         assert_eq!(obj.name, "Donor", "reach-guard: the copy effect applied");
-        assert_eq!(obj.power, Some(7));
-        assert_eq!(obj.toughness, Some(7));
+        assert_eq!(obj.power(Reader::Outside), Some(7));
+        assert_eq!(obj.toughness(Reader::Outside), Some(7));
         // CR 611.2c: and the carried shield is still there, runtime state intact.
         let carried = obj
             .replacement_definitions
@@ -17737,7 +17783,10 @@ mod tests {
         evaluate_layers(&mut state);
 
         // Reach-guard: the face-down profile really was re-seeded this pass.
-        assert_eq!(state.objects[&fd].power, state.objects[&fd].base_power);
+        assert_eq!(
+            state.objects[&fd].power(Reader::Outside),
+            state.objects[&fd].copiable_base_power(Reader::Outside)
+        );
         assert!(
             state.objects[&fd]
                 .replacement_definitions
@@ -18915,8 +18964,8 @@ mod tests {
         evaluate_layers(&mut state);
         let as_creature = state.objects.get(&prototype).unwrap();
         assert_eq!(as_creature.mana_cost.mana_value(), 3);
-        assert_eq!(as_creature.power, Some(1));
-        assert_eq!(as_creature.toughness, Some(1));
+        assert_eq!(as_creature.power(Reader::Outside), Some(1));
+        assert_eq!(as_creature.toughness(Reader::Outside), Some(1));
         assert_eq!(as_creature.color, vec![ManaColor::White]);
 
         let type_changer = create_object(
@@ -18942,8 +18991,8 @@ mod tests {
         evaluate_layers(&mut state);
         let noncreature = state.objects.get(&prototype).unwrap();
         assert_eq!(noncreature.mana_cost.mana_value(), 3);
-        assert_eq!(noncreature.power, Some(1));
-        assert_eq!(noncreature.toughness, Some(1));
+        assert_eq!(noncreature.power(Reader::Outside), Some(1));
+        assert_eq!(noncreature.toughness(Reader::Outside), Some(1));
         assert_eq!(noncreature.color, vec![ManaColor::White]);
         assert!(!noncreature
             .card_types
@@ -19135,8 +19184,12 @@ mod tests {
         evaluate_layers(&mut state);
 
         let obj = &state.objects[&id];
-        assert_eq!(obj.power, Some(3), "animated to 3 power");
-        assert_eq!(obj.toughness, Some(3), "animated to 3 toughness");
+        assert_eq!(obj.power(Reader::Outside), Some(3), "animated to 3 power");
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(3),
+            "animated to 3 toughness"
+        );
         assert!(
             obj.card_types.core_types.contains(&CoreType::Creature),
             "must be a creature, got {:?}",
@@ -19200,17 +19253,17 @@ mod tests {
 
         let obj = &state.objects[&id];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(i32::MAX),
             "power must saturate at i32::MAX rather than wrapping"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(i32::MAX),
             "toughness must saturate at i32::MAX rather than wrapping"
         );
         assert!(
-            obj.toughness.unwrap() > 0,
+            obj.toughness(Reader::Outside).unwrap() > 0,
             "toughness must stay positive so CR 704.5f SBAs don't kill the creature",
         );
     }
@@ -19223,15 +19276,16 @@ mod tests {
         let id = make_creature(&mut state, "Counter Pile", 1, 1, PlayerId(0));
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.counters.insert(CounterType::Plus1Plus1, u32::MAX);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, u32::MAX);
         }
 
         evaluate_layers(&mut state);
 
         let obj = &state.objects[&id];
-        assert_eq!(obj.power, Some(i32::MAX));
-        assert_eq!(obj.toughness, Some(i32::MAX));
-        assert!(obj.toughness.unwrap() > 0);
+        assert_eq!(obj.power(Reader::Outside), Some(i32::MAX));
+        assert_eq!(obj.toughness(Reader::Outside), Some(i32::MAX));
+        assert!(obj.toughness(Reader::Outside).unwrap() > 0);
     }
 
     /// CR 122.1a + CR 613.4c: Asymmetric P/T counters modify only the axis
@@ -19242,35 +19296,36 @@ mod tests {
         let id = make_creature(&mut state, "Legacy Counter Host", 4, 4, PlayerId(0));
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.counters.insert(
+            obj.counters_mut(Reader::Outside).insert(
                 CounterType::PowerToughness {
                     power: 0,
                     toughness: -1,
                 },
                 1,
             );
-            obj.counters.insert(
+            obj.counters_mut(Reader::Outside).insert(
                 CounterType::PowerToughness {
                     power: 0,
                     toughness: -2,
                 },
                 1,
             );
-            obj.counters.insert(
+            obj.counters_mut(Reader::Outside).insert(
                 CounterType::PowerToughness {
                     power: -1,
                     toughness: 0,
                 },
                 2,
             );
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
 
         evaluate_layers(&mut state);
 
         let obj = &state.objects[&id];
-        assert_eq!(obj.power, Some(3));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(3));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     /// CR 613.4c + CR 613.4d: P/T counters (layer 7c) must be applied BEFORE the
@@ -19289,7 +19344,7 @@ mod tests {
             .modifications(vec![ContinuousModification::SwitchPowerToughness]);
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.counters.insert(
+            obj.counters_mut(Reader::Outside).insert(
                 CounterType::PowerToughness {
                     power: 0,
                     toughness: 1,
@@ -19305,12 +19360,12 @@ mod tests {
         // 7c counter first: 2/2 -> 2/3. Then 7d switch: 2/3 -> 3/2.
         let obj = &state.objects[&id];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(3),
             "power must be the post-counter toughness"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(2),
             "toughness must be the post-counter power"
         );
@@ -19593,8 +19648,8 @@ mod tests {
         evaluate_layers(&mut state);
 
         let target = &state.objects[&target_id];
-        assert_eq!(target.power, Some(2));
-        assert_eq!(target.toughness, Some(3));
+        assert_eq!(target.power(Reader::Outside), Some(2));
+        assert_eq!(target.toughness(Reader::Outside), Some(3));
         assert!(
             target.assigns_damage_from_toughness,
             "post-layer rule effect must match the target after layer 7c toughness changes"
@@ -20021,14 +20076,14 @@ mod tests {
             .push(def);
 
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&bear].power, Some(2));
-        assert_eq!(state.objects[&bear].toughness, Some(2));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&bear].toughness(Reader::Outside), Some(2));
 
         state.players[0].life = 27;
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&bear].power, Some(4));
-        assert_eq!(state.objects[&bear].toughness, Some(4));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(4));
+        assert_eq!(state.objects[&bear].toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -20043,18 +20098,22 @@ mod tests {
 
         let bear_obj = state.objects.get(&bear).unwrap();
         assert_eq!(
-            bear_obj.power,
+            bear_obj.power(Reader::Outside),
             Some(3),
             "Bear computed power should be 2+1=3"
         );
         assert_eq!(
-            bear_obj.toughness,
+            bear_obj.toughness(Reader::Outside),
             Some(3),
             "Bear computed toughness should be 2+1=3"
         );
-        assert_eq!(bear_obj.base_power, Some(2), "Bear base power unchanged");
         assert_eq!(
-            bear_obj.base_toughness,
+            bear_obj.copiable_base_power(Reader::Outside),
+            Some(2),
+            "Bear base power unchanged"
+        );
+        assert_eq!(
+            bear_obj.copiable_base_toughness(Reader::Outside),
             Some(2),
             "Bear base toughness unchanged"
         );
@@ -20077,10 +20136,10 @@ mod tests {
             let obj = state.objects.get_mut(&artifact).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(0);
-            obj.toughness = Some(0);
-            obj.base_power = Some(0);
-            obj.base_toughness = Some(0);
+            obj.set_power(Some(0));
+            obj.set_toughness(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_copiable_base_toughness(Some(0));
             obj.timestamp = art_ts;
         }
 
@@ -20112,8 +20171,16 @@ mod tests {
         let art_obj = state.objects.get(&artifact).unwrap();
         // The artifact should now be a creature (type change layer 4) and get the buff (layer 7c)
         assert!(art_obj.card_types.core_types.contains(&CoreType::Creature));
-        assert_eq!(art_obj.power, Some(1), "Artifact+creature gets +1/+1");
-        assert_eq!(art_obj.toughness, Some(1), "Artifact+creature gets +1/+1");
+        assert_eq!(
+            art_obj.power(Reader::Outside),
+            Some(1),
+            "Artifact+creature gets +1/+1"
+        );
+        assert_eq!(
+            art_obj.toughness(Reader::Outside),
+            Some(1),
+            "Artifact+creature gets +1/+1"
+        );
     }
 
     #[test]
@@ -20132,8 +20199,8 @@ mod tests {
 
         let bear_obj = state.objects.get(&bear).unwrap();
         // Both lords apply: 2 + 1 + 1 = 4
-        assert_eq!(bear_obj.power, Some(4));
-        assert_eq!(bear_obj.toughness, Some(4));
+        assert_eq!(bear_obj.power(Reader::Outside), Some(4));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(4));
     }
 
     /// Creates an enchantment in hand whose static sets `victim`'s color. The
@@ -20269,10 +20336,10 @@ mod tests {
             let obj = state.objects.get_mut(&artifact).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(0);
-            obj.toughness = Some(0);
-            obj.base_power = Some(0);
-            obj.base_toughness = Some(0);
+            obj.set_power(Some(0));
+            obj.set_toughness(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_copiable_base_toughness(Some(0));
             obj.timestamp = art_ts;
         }
 
@@ -20313,8 +20380,8 @@ mod tests {
         // Type change (layer 4) makes artifact a creature
         assert!(art_obj.card_types.core_types.contains(&CoreType::Creature));
         // ModifyPT (layer 7c) gives it +2/+2
-        assert_eq!(art_obj.power, Some(2));
-        assert_eq!(art_obj.toughness, Some(2));
+        assert_eq!(art_obj.power(Reader::Outside), Some(2));
+        assert_eq!(art_obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -20437,7 +20504,7 @@ mod tests {
         evaluate_layers(&mut state);
 
         let bear_obj = state.objects.get(&bear).unwrap();
-        assert_eq!(bear_obj.power, Some(1));
+        assert_eq!(bear_obj.power(Reader::Outside), Some(1));
     }
 
     /// CR 613.8a: A conditional `ModifyPT` lord must apply after unconditional
@@ -20470,8 +20537,8 @@ mod tests {
         evaluate_layers(&mut state);
 
         let bear_obj = state.objects.get(&bear).unwrap();
-        assert_eq!(bear_obj.power, Some(7));
-        assert_eq!(bear_obj.toughness, Some(3));
+        assert_eq!(bear_obj.power(Reader::Outside), Some(7));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -20483,14 +20550,22 @@ mod tests {
             .objects
             .get_mut(&creature)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         evaluate_layers(&mut state);
 
         let obj = state.objects.get(&creature).unwrap();
-        assert_eq!(obj.power, Some(4), "2 base + 2 counters = 4");
-        assert_eq!(obj.toughness, Some(4), "2 base + 2 counters = 4");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(4),
+            "2 base + 2 counters = 4"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(4),
+            "2 base + 2 counters = 4"
+        );
     }
 
     #[test]
@@ -20550,16 +20625,32 @@ mod tests {
         evaluate_layers(&mut state);
 
         let a = state.objects.get(&bear_a).unwrap();
-        assert_eq!(a.power, Some(4), "Enchanted bear: 2 base + 2 from aura");
-        assert_eq!(a.toughness, Some(2), "Aura adds no toughness");
+        assert_eq!(
+            a.power(Reader::Outside),
+            Some(4),
+            "Enchanted bear: 2 base + 2 from aura"
+        );
+        assert_eq!(
+            a.toughness(Reader::Outside),
+            Some(2),
+            "Aura adds no toughness"
+        );
         assert!(
             a.has_keyword(&Keyword::Trample),
             "Enchanted bear gets trample"
         );
 
         let b = state.objects.get(&bear_b).unwrap();
-        assert_eq!(b.power, Some(2), "Non-enchanted bear unchanged");
-        assert_eq!(b.toughness, Some(2), "Non-enchanted bear unchanged");
+        assert_eq!(
+            b.power(Reader::Outside),
+            Some(2),
+            "Non-enchanted bear unchanged"
+        );
+        assert_eq!(
+            b.toughness(Reader::Outside),
+            Some(2),
+            "Non-enchanted bear unchanged"
+        );
         assert!(
             !b.has_keyword(&Keyword::Trample),
             "Non-enchanted bear has no trample"
@@ -20687,7 +20778,10 @@ mod tests {
         );
         let enchanted = state.objects.get(&bear).unwrap();
         assert_eq!(
-            (enchanted.power, enchanted.toughness),
+            (
+                enchanted.power(Reader::Outside),
+                enchanted.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "an unofferable CR 118.12a payment gate must leave the grant INACTIVE — \
              the creature must stay 2/2, not become 4/4"
@@ -20715,7 +20809,10 @@ mod tests {
         assert_eq!(def.condition, None, "control line must carry no gate");
         let enchanted = state.objects.get(&bear).unwrap();
         assert_eq!(
-            (enchanted.power, enchanted.toughness),
+            (
+                enchanted.power(Reader::Outside),
+                enchanted.toughness(Reader::Outside)
+            ),
             (Some(4), Some(4)),
             "the harness must actually apply an ungated Aura grant"
         );
@@ -20932,7 +21029,7 @@ mod tests {
             .objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Keyword(KeywordKind::FirstStrike), 1);
 
         // Baseline: the keyword counter grants first strike with no denial present.
@@ -21049,12 +21146,16 @@ mod tests {
             "denial must strip Flying at the end of Layer 6"
         );
         assert_eq!(
-            b.power,
+            b.power(Reader::Outside),
             Some(2),
             "Layer 7 'flying creatures get +1/+1' must NOT apply — the denial removed \
              Flying before Layer 7, so the keyword-conditional buff sees no Flying"
         );
-        assert_eq!(b.toughness, Some(2), "toughness likewise unbuffed");
+        assert_eq!(
+            b.toughness(Reader::Outside),
+            Some(2),
+            "toughness likewise unbuffed"
+        );
     }
 
     /// CR 613.1f: The incremental layer path must mirror the full pass's
@@ -21118,10 +21219,10 @@ mod tests {
             obj.zone = Zone::Battlefield;
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.timestamp = ts;
         }
         state.battlefield.push_back(entered);
@@ -21265,24 +21366,24 @@ mod tests {
         // +2/+2 × 2 = +4/+4 over base 2/2 → final 6/6.
         let final_bear = state.objects.get(&bear).unwrap();
         assert_eq!(
-            final_bear.power,
+            final_bear.power(Reader::Outside),
             Some(6),
             "expected 2 base + (2 attachments × 2) = 6 power; got {:?}",
-            final_bear.power
+            final_bear.power(Reader::Outside)
         );
         assert_eq!(
-            final_bear.toughness,
+            final_bear.toughness(Reader::Outside),
             Some(6),
             "expected 2 base + (2 attachments × 2) = 6 toughness; got {:?}",
-            final_bear.toughness
+            final_bear.toughness(Reader::Outside)
         );
 
         // The other bear has its own attachment but is not the static's
         // recipient (it isn't enchanted by Strong Back) — it must remain at
         // base 2/2.
         let final_other = state.objects.get(&other).unwrap();
-        assert_eq!(final_other.power, Some(2));
-        assert_eq!(final_other.toughness, Some(2));
+        assert_eq!(final_other.power(Reader::Outside), Some(2));
+        assert_eq!(final_other.toughness(Reader::Outside), Some(2));
     }
 
     /// CR 205.4a + CR 613.4c: Jodah-style static anthem — "Legendary creatures
@@ -21319,14 +21420,20 @@ mod tests {
 
         evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&jodah].power, Some(7));
-        assert_eq!(state.objects[&jodah].toughness, Some(7));
-        assert_eq!(state.objects[&ally].power, Some(4));
-        assert_eq!(state.objects[&ally].toughness, Some(4));
-        assert_eq!(state.objects[&ordinary].power, Some(2));
-        assert_eq!(state.objects[&ordinary].toughness, Some(2));
-        assert_eq!(state.objects[&opponent_legend].power, Some(2));
-        assert_eq!(state.objects[&opponent_legend].toughness, Some(2));
+        assert_eq!(state.objects[&jodah].power(Reader::Outside), Some(7));
+        assert_eq!(state.objects[&jodah].toughness(Reader::Outside), Some(7));
+        assert_eq!(state.objects[&ally].power(Reader::Outside), Some(4));
+        assert_eq!(state.objects[&ally].toughness(Reader::Outside), Some(4));
+        assert_eq!(state.objects[&ordinary].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&ordinary].toughness(Reader::Outside), Some(2));
+        assert_eq!(
+            state.objects[&opponent_legend].power(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            state.objects[&opponent_legend].toughness(Reader::Outside),
+            Some(2)
+        );
     }
 
     #[test]
@@ -21361,8 +21468,8 @@ mod tests {
         evaluate_layers(&mut state);
 
         let frogantua = state.objects.get(&frogantua).unwrap();
-        assert_eq!(frogantua.power, Some(23));
-        assert_eq!(frogantua.toughness, Some(23));
+        assert_eq!(frogantua.power(Reader::Outside), Some(23));
+        assert_eq!(frogantua.toughness(Reader::Outside), Some(23));
     }
 
     #[test]
@@ -21477,14 +21584,31 @@ mod tests {
 
         let final_bear = state.objects.get(&bear).unwrap();
         assert_eq!(
-            final_bear.power,
+            final_bear.power(Reader::Outside),
             Some(6),
             "Bear should get +2/+2 for other Bear and Changeling only"
         );
-        assert_eq!(final_bear.toughness, Some(6));
-        assert_eq!(state.objects.get(&other_bear).unwrap().power, Some(2));
-        assert_eq!(state.objects.get(&elf).unwrap().power, Some(2));
-        assert_eq!(state.objects.get(&changeling).unwrap().power, Some(2));
+        assert_eq!(final_bear.toughness(Reader::Outside), Some(6));
+        assert_eq!(
+            state
+                .objects
+                .get(&other_bear)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            state.objects.get(&elf).unwrap().power(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            state
+                .objects
+                .get(&changeling)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
     }
 
     /// CR 301.5 + CR 303.4: Negative regression — Wild Growth on a different
@@ -21592,11 +21716,11 @@ mod tests {
         // Only Strong Back itself is attached to the bear → +2/+2 once.
         let final_bear = state.objects.get(&bear).unwrap();
         assert_eq!(
-            final_bear.power,
+            final_bear.power(Reader::Outside),
             Some(4),
             "Wild Growth on a land must not contribute to the bear's boost"
         );
-        assert_eq!(final_bear.toughness, Some(4));
+        assert_eq!(final_bear.toughness(Reader::Outside), Some(4));
     }
 
     /// CR 303.4m + CR 613.4c: Righteous Authority-style Aura statics read the
@@ -21668,11 +21792,11 @@ mod tests {
 
         let final_bear = state.objects.get(&bear).unwrap();
         assert_eq!(
-            final_bear.power,
+            final_bear.power(Reader::Outside),
             Some(6),
             "expected 2 base + P1 hand size 4, not P0 hand size 1"
         );
-        assert_eq!(final_bear.toughness, Some(6));
+        assert_eq!(final_bear.toughness(Reader::Outside), Some(6));
     }
 
     /// CR 201.1 + CR 201.2 + CR 303.4m + CR 613.4c: Wordmail-style Aura
@@ -21725,11 +21849,11 @@ mod tests {
 
         let final_bear = state.objects.get(&bear).unwrap();
         assert_eq!(
-            final_bear.power,
+            final_bear.power(Reader::Outside),
             Some(5),
             "expected 2 base + 3 words in recipient name, not 1 word in source name"
         );
-        assert_eq!(final_bear.toughness, Some(5));
+        assert_eq!(final_bear.toughness(Reader::Outside), Some(5));
     }
 
     /// CR 613.4c: Attached continuous-effect conditions that use recipient
@@ -21779,13 +21903,19 @@ mod tests {
             .push(equipment);
 
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&bear).unwrap().power, Some(4));
+        assert_eq!(
+            state.objects.get(&bear).unwrap().power(Reader::Outside),
+            Some(4)
+        );
 
         let bear_obj = state.objects.get_mut(&bear).unwrap();
-        bear_obj.base_power = Some(4);
-        bear_obj.power = Some(4);
+        bear_obj.set_copiable_base_power(Some(4));
+        bear_obj.set_power(Some(4));
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&bear).unwrap().power, Some(4));
+        assert_eq!(
+            state.objects.get(&bear).unwrap().power(Reader::Outside),
+            Some(4)
+        );
     }
 
     #[test]
@@ -21986,16 +22116,16 @@ mod tests {
         evaluate_layers(&mut state);
 
         let white = state.objects.get(&white_bear).unwrap();
-        assert_eq!(white.power, Some(4));
-        assert_eq!(white.toughness, Some(4));
+        assert_eq!(white.power(Reader::Outside), Some(4));
+        assert_eq!(white.toughness(Reader::Outside), Some(4));
 
         let hybrid = state.objects.get(&hybrid_bear).unwrap();
-        assert_eq!(hybrid.power, Some(5));
-        assert_eq!(hybrid.toughness, Some(5));
+        assert_eq!(hybrid.power(Reader::Outside), Some(5));
+        assert_eq!(hybrid.toughness(Reader::Outside), Some(5));
 
         let blue = state.objects.get(&blue_bear).unwrap();
-        assert_eq!(blue.power, Some(2));
-        assert_eq!(blue.toughness, Some(2));
+        assert_eq!(blue.power(Reader::Outside), Some(2));
+        assert_eq!(blue.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -22052,16 +22182,16 @@ mod tests {
         evaluate_layers(&mut state);
 
         let opponent_flyer_obj = state.objects.get(&opponent_flyer).unwrap();
-        assert_eq!(opponent_flyer_obj.power, Some(3));
-        assert_eq!(opponent_flyer_obj.toughness, Some(3));
+        assert_eq!(opponent_flyer_obj.power(Reader::Outside), Some(3));
+        assert_eq!(opponent_flyer_obj.toughness(Reader::Outside), Some(3));
 
         let my_flyer_obj = state.objects.get(&my_flyer).unwrap();
-        assert_eq!(my_flyer_obj.power, Some(2));
-        assert_eq!(my_flyer_obj.toughness, Some(2));
+        assert_eq!(my_flyer_obj.power(Reader::Outside), Some(2));
+        assert_eq!(my_flyer_obj.toughness(Reader::Outside), Some(2));
 
         let opponent_ground_obj = state.objects.get(&opponent_ground).unwrap();
-        assert_eq!(opponent_ground_obj.power, Some(2));
-        assert_eq!(opponent_ground_obj.toughness, Some(2));
+        assert_eq!(opponent_ground_obj.power(Reader::Outside), Some(2));
+        assert_eq!(opponent_ground_obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -22094,7 +22224,7 @@ mod tests {
 
         let obj = state.objects.get(&bear).unwrap();
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(5),
             "3 base + 2 from effect = 5, NOT 7 (double-applied)"
         );
@@ -22110,7 +22240,10 @@ mod tests {
         add_lord_static(&mut state, lord, creature_you_ctrl(), 1, 1);
 
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&bear).unwrap().power, Some(3));
+        assert_eq!(
+            state.objects.get(&bear).unwrap().power(Reader::Outside),
+            Some(3)
+        );
 
         // Remove lord from battlefield
         state.battlefield.retain(|&id| id != lord);
@@ -22121,11 +22254,11 @@ mod tests {
 
         let bear_obj = state.objects.get(&bear).unwrap();
         assert_eq!(
-            bear_obj.power,
+            bear_obj.power(Reader::Outside),
             Some(2),
             "Bear returns to base P/T after lord leaves"
         );
-        assert_eq!(bear_obj.toughness, Some(2));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -22197,7 +22330,7 @@ mod tests {
 
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&bear).unwrap().power,
+            state.objects.get(&bear).unwrap().power(Reader::Outside),
             Some(2),
             "RemoveAllAbilities must suppress the CDA during the full pass"
         );
@@ -22217,7 +22350,7 @@ mod tests {
         assert_eq!(counters.layers_escalated, 0);
         assert_eq!(counters.layers_full_eval, 0);
         assert_eq!(
-            state.objects.get(&bear).unwrap().power,
+            state.objects.get(&bear).unwrap().power(Reader::Outside),
             Some(5),
             "incremental pass must rebuild suppression locally and re-apply the CDA"
         );
@@ -22247,7 +22380,11 @@ mod tests {
 
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&other_creature).unwrap().power,
+            state
+                .objects
+                .get(&other_creature)
+                .unwrap()
+                .power(Reader::Outside),
             Some(2),
             "suppressed recipient-sourced anthem must not affect other creatures"
         );
@@ -22266,12 +22403,20 @@ mod tests {
         assert_eq!(counters.layers_full_eval, 1);
         assert_eq!(counters.layers_incremental, 0);
         assert_eq!(
-            state.objects.get(&other_creature).unwrap().power,
+            state
+                .objects
+                .get(&other_creature)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "full escalation must restore the board-wide effect on non-recipient creatures"
         );
         assert_eq!(
-            state.objects.get(&other_creature).unwrap().toughness,
+            state
+                .objects
+                .get(&other_creature)
+                .unwrap()
+                .toughness(Reader::Outside),
             Some(3)
         );
     }
@@ -22331,8 +22476,12 @@ mod tests {
 
         let obj = state.objects.get(&bear).unwrap();
         // CR 613.4b: base P/T set to 0/1.
-        assert_eq!(obj.power, Some(0), "power should be 0");
-        assert_eq!(obj.toughness, Some(1), "toughness should be 1");
+        assert_eq!(obj.power(Reader::Outside), Some(0), "power should be 0");
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(1),
+            "toughness should be 1"
+        );
         // CR 613.1f + CR 613.7: indestructible granted, and it survives the
         // RemoveAllAbilities wipe via the written-order (mod_index) tiebreak.
         assert!(
@@ -22450,16 +22599,16 @@ mod tests {
         let obj = state.objects.get(&target).unwrap();
         // CR 613.4b: base power and toughness set to 2/2.
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(2),
             "target power must be 2, got {:?}",
-            obj.power
+            obj.power(Reader::Outside)
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(2),
             "target toughness must be 2, got {:?}",
-            obj.toughness
+            obj.toughness(Reader::Outside)
         );
         // CR 613.1f: all abilities and keywords removed.
         assert!(
@@ -22552,12 +22701,12 @@ mod tests {
         // The creature-gated base-P/T set must NOT fire: the artifact keeps its
         // base 0/0 (a fired SetPower/SetToughness would make it 2/2).
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(0),
             "artifact target must not gain power from the creature-gated clause"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(0),
             "artifact target must not gain toughness from the creature-gated clause"
         );
@@ -22601,20 +22750,20 @@ mod tests {
         // creatures, so the opponent's vanilla is buffed to 4/4.
         let v = state.objects.get(&opp_vanilla).unwrap();
         assert_eq!(
-            v.power,
+            v.power(Reader::Outside),
             Some(4),
             "abilityless creature should be buffed to 4/4"
         );
-        assert_eq!(v.toughness, Some(4));
+        assert_eq!(v.toughness(Reader::Outside), Some(4));
 
         // CR 113.3: the flyer HAS an ability, so it is excluded — stays 2/2.
         let f = state.objects.get(&flyer).unwrap();
         assert_eq!(
-            f.power,
+            f.power(Reader::Outside),
             Some(2),
             "ability-bearing creature must not be buffed"
         );
-        assert_eq!(f.toughness, Some(2));
+        assert_eq!(f.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -22667,7 +22816,8 @@ mod tests {
             let obj = state.objects.get_mut(&impending).unwrap();
             obj.timestamp = 5;
             obj.cast_variant_paid = Some((CastVariantPaid::Impending, 1));
-            obj.counters.insert(CounterType::Time, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Time, 1);
             obj.static_definitions.push(
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SelfRef)
@@ -23385,11 +23535,11 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = state.objects.get(&abomination).unwrap();
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(1),
             "1 Elf you control (itself), 0 graveyard"
         );
-        assert_eq!(obj.toughness, Some(1));
+        assert_eq!(obj.toughness(Reader::Outside), Some(1));
 
         // Add 2 more Elf creatures you control (total 3 Elves you control) and a
         // non-Elf creature that must NOT be counted.
@@ -23458,11 +23608,11 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = state.objects.get(&abomination).unwrap();
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(7),
             "3 Elves you control + 4 Elf cards in graveyard = 7"
         );
-        assert_eq!(obj.toughness, Some(7));
+        assert_eq!(obj.toughness(Reader::Outside), Some(7));
     }
 
     #[test]
@@ -23509,8 +23659,16 @@ mod tests {
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         let obj = state.objects.get(&goyf).unwrap();
-        assert_eq!(obj.power, Some(0), "No card types in graveyards → power 0");
-        assert_eq!(obj.toughness, Some(1), "No card types → toughness 0+1=1");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(0),
+            "No card types in graveyards → power 0"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(1),
+            "No card types → toughness 0+1=1"
+        );
 
         // Add a creature to graveyard: 1 card type → P/T = 1/2
         let gy_creature = create_object(
@@ -23532,9 +23690,13 @@ mod tests {
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         let obj = state.objects.get(&goyf).unwrap();
-        assert_eq!(obj.power, Some(1), "Creature in graveyard → power 1");
         assert_eq!(
-            obj.toughness,
+            obj.power(Reader::Outside),
+            Some(1),
+            "Creature in graveyard → power 1"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
             Some(2),
             "Creature in graveyard → toughness 2"
         );
@@ -23559,8 +23721,16 @@ mod tests {
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         let obj = state.objects.get(&goyf).unwrap();
-        assert_eq!(obj.power, Some(2), "Creature + Instant → power 2");
-        assert_eq!(obj.toughness, Some(3), "Creature + Instant → toughness 3");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(2),
+            "Creature + Instant → power 2"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(3),
+            "Creature + Instant → toughness 3"
+        );
 
         // Add an artifact creature to graveyard: still 2 types (creature already counted), + artifact = 3
         let gy_artcreature = create_object(
@@ -23581,12 +23751,12 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = state.objects.get(&goyf).unwrap();
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(3),
             "Creature + Instant + Artifact → power 3"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(4),
             "Creature + Instant + Artifact → toughness 4"
         );
@@ -23629,7 +23799,11 @@ mod tests {
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&dragon_man).unwrap().power,
+            state
+                .objects
+                .get(&dragon_man)
+                .unwrap()
+                .power(Reader::Outside),
             Some(0),
             "no noncreature permanents/cards → power 0"
         );
@@ -23653,7 +23827,11 @@ mod tests {
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&dragon_man).unwrap().power,
+            state
+                .objects
+                .get(&dragon_man)
+                .unwrap()
+                .power(Reader::Outside),
             Some(5),
             "battlefield-only max → power 5"
         );
@@ -23693,7 +23871,11 @@ mod tests {
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&dragon_man).unwrap().power,
+            state
+                .objects
+                .get(&dragon_man)
+                .unwrap()
+                .power(Reader::Outside),
             Some(7),
             "graveyard noncreature 7 beats bf 5; creature 9 excluded → power 7"
         );
@@ -23703,12 +23885,16 @@ mod tests {
             .objects
             .get_mut(&dragon_man)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state.layers_dirty.mark_full();
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&dragon_man).unwrap().power,
+            state
+                .objects
+                .get(&dragon_man)
+                .unwrap()
+                .power(Reader::Outside),
             Some(8),
             "CDA 7 + one +1/+1 counter → power 8"
         );
@@ -23725,7 +23911,8 @@ mod tests {
         {
             use crate::types::counter::CounterType;
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.counters.insert(CounterType::Loyalty, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 3);
         }
         let cond = StaticCondition::HasCounters {
             counters: CounterMatch::OfType(CounterType::Loyalty),
@@ -23759,7 +23946,7 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             // Any counter type should satisfy CounterMatch::Any — use a
             // generic counter here to prove it is not +1/+1-specific.
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("page".to_string()), 1);
         }
         let cond = StaticCondition::HasCounters {
@@ -23803,7 +23990,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 9);
         assert!(!evaluate_condition(&state, &cond, PlayerId(0), id));
 
@@ -23812,7 +23999,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 10);
         assert!(evaluate_condition(&state, &cond, PlayerId(0), id));
 
@@ -23821,7 +24008,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 11);
         assert!(evaluate_condition(&state, &cond, PlayerId(0), id));
     }
@@ -23837,7 +24024,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Loyalty, 3);
         }
         let cond = StaticCondition::And {
@@ -23864,7 +24051,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Loyalty, 3);
         }
         let cond = StaticCondition::And {
@@ -23910,7 +24097,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Loyalty, 3);
         }
         // Not your turn, but has loyalty counters → Or should be true
@@ -23941,11 +24128,12 @@ mod tests {
             obj.card_types.core_types.clear();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
-            obj.counters.insert(CounterType::Loyalty, 3);
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 3);
         }
 
         // Add compound static: during your turn + has loyalty counters → animate as 3/4 Ninja creature with hexproof
@@ -23985,8 +24173,16 @@ mod tests {
         evaluate_layers(&mut state);
 
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.power, Some(3), "animated power should be 3");
-        assert_eq!(obj.toughness, Some(4), "animated toughness should be 4");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(3),
+            "animated power should be 3"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(4),
+            "animated toughness should be 4"
+        );
         assert!(
             obj.card_types.core_types.contains(&CoreType::Creature),
             "should have Creature type"
@@ -24017,11 +24213,12 @@ mod tests {
             obj.card_types.core_types.clear();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
-            obj.counters.insert(CounterType::Loyalty, 3);
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 3);
         }
 
         let def = StaticDefinition::continuous()
@@ -24061,9 +24258,14 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         // Should NOT be animated on opponent's turn
-        assert_eq!(obj.power, None, "should not have power on opponent's turn");
         assert_eq!(
-            obj.toughness, None,
+            obj.power(Reader::Outside),
+            None,
+            "should not have power on opponent's turn"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            None,
             "should not have toughness on opponent's turn"
         );
         assert!(
@@ -25831,7 +26033,7 @@ mod tests {
             .objects
             .get_mut(&countered)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         // A creature you control WITHOUT counters — excluded by the affected
@@ -26705,21 +26907,25 @@ mod tests {
         // Player 0's Ninja should get +1/+1
         let ninja = state.objects.get(&ninja_id).unwrap();
         assert_eq!(
-            ninja.power,
+            ninja.power(Reader::Outside),
             Some(3),
             "Ninja should have 3 power (+1/+1 from emblem)"
         );
         assert_eq!(
-            ninja.toughness,
+            ninja.toughness(Reader::Outside),
             Some(3),
             "Ninja should have 3 toughness (+1/+1 from emblem)"
         );
 
         // Player 0's Bear should NOT get the bonus
         let bear = state.objects.get(&bear_id).unwrap();
-        assert_eq!(bear.power, Some(2), "Bear should still have 2 power");
         assert_eq!(
-            bear.toughness,
+            bear.power(Reader::Outside),
+            Some(2),
+            "Bear should still have 2 power"
+        );
+        assert_eq!(
+            bear.toughness(Reader::Outside),
             Some(2),
             "Bear should still have 2 toughness"
         );
@@ -26727,12 +26933,12 @@ mod tests {
         // Player 1's Ninja should NOT get the bonus (not "you control")
         let opp_ninja = state.objects.get(&opp_ninja_id).unwrap();
         assert_eq!(
-            opp_ninja.power,
+            opp_ninja.power(Reader::Outside),
             Some(2),
             "Opponent's Ninja should still have 2 power"
         );
         assert_eq!(
-            opp_ninja.toughness,
+            opp_ninja.toughness(Reader::Outside),
             Some(2),
             "Opponent's Ninja should still have 2 toughness"
         );
@@ -26985,7 +27191,9 @@ mod tests {
             object.base_color = object.color.clone();
             object.keywords.push(Keyword::Flying);
             object.base_keywords = object.keywords.clone();
-            object.counters.insert(CounterType::Plus1Plus1, 2);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
 
         let aura = create_object(
@@ -27018,8 +27226,8 @@ mod tests {
         assert_eq!(enchanted.card_types.subtypes, vec!["Citizen".to_string()]);
         assert_eq!(enchanted.color, vec![ManaColor::Green, ManaColor::White]);
         assert!(!enchanted.keywords.contains(&Keyword::Flying));
-        assert_eq!(enchanted.power, Some(3));
-        assert_eq!(enchanted.toughness, Some(3));
+        assert_eq!(enchanted.power(Reader::Outside), Some(3));
+        assert_eq!(enchanted.toughness(Reader::Outside), Some(3));
 
         state.battlefield.retain(|id| *id != aura);
         state.objects.get_mut(&aura).unwrap().zone = Zone::Graveyard;
@@ -27038,8 +27246,8 @@ mod tests {
         );
         assert_eq!(restored.color, vec![ManaColor::Blue]);
         assert!(restored.keywords.contains(&Keyword::Flying));
-        assert_eq!(restored.power, Some(3));
-        assert_eq!(restored.toughness, Some(4));
+        assert_eq!(restored.power(Reader::Outside), Some(3));
+        assert_eq!(restored.toughness(Reader::Outside), Some(4));
     }
 
     // CR 113.6b + CR 408: SourceInZone evaluator — used by the Eminence /
@@ -28472,10 +28680,10 @@ mod tests {
             obj.card_types.subtypes.push("Forest".to_string());
             obj.card_types.subtypes.push("Dryad".to_string());
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
         }
 
         let source_id = create_object(
@@ -28601,7 +28809,7 @@ mod tests {
             .objects
             .get_mut(&land_with)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("everything".to_string()), 1);
         // Land WITHOUT the counter (mutation control — gains nothing).
         let land_without = make_land(&mut state, "Bare Land", p0);
@@ -28612,7 +28820,7 @@ mod tests {
             .objects
             .get_mut(&creature_with)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("everything".to_string()), 1);
         // Nonland creature WITHOUT the counter (mutation control).
         let creature_without = make_creature(&mut state, "Bare Beast", 2, 2, p0);
@@ -28785,12 +28993,12 @@ mod tests {
 
         let bear_obj = state.objects.get(&bear).unwrap();
         assert_eq!(
-            bear_obj.power,
+            bear_obj.power(Reader::Outside),
             Some(2),
             "Anthem with false IsMonarch condition must not modify power"
         );
         assert_eq!(
-            bear_obj.toughness,
+            bear_obj.toughness(Reader::Outside),
             Some(2),
             "Anthem with false IsMonarch condition must not modify toughness"
         );
@@ -28801,8 +29009,8 @@ mod tests {
         state.monarch = Some(PlayerId(0));
         evaluate_layers(&mut state);
         let bear_obj = state.objects.get(&bear).unwrap();
-        assert_eq!(bear_obj.power, Some(3));
-        assert_eq!(bear_obj.toughness, Some(3));
+        assert_eq!(bear_obj.power(Reader::Outside), Some(3));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -28896,12 +29104,12 @@ mod tests {
         let p1_creature = make_creature(&mut state, "P1 Bear", 2, 2, PlayerId(1));
         state.monarch = Some(PlayerId(1));
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&p0_creature].power, Some(2));
-        assert_eq!(state.objects[&p1_creature].power, Some(3));
+        assert_eq!(state.objects[&p0_creature].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&p1_creature].power(Reader::Outside), Some(3));
         state.monarch = Some(PlayerId(0));
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&p0_creature].power, Some(3));
-        assert_eq!(state.objects[&p1_creature].power, Some(2));
+        assert_eq!(state.objects[&p0_creature].power(Reader::Outside), Some(3));
+        assert_eq!(state.objects[&p1_creature].power(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -28958,7 +29166,10 @@ mod tests {
             }
             let bear = make_creature(&mut state, "Bear", 2, 2, PlayerId(0));
             evaluate_layers(&mut state);
-            assert_eq!(state.objects[&bear].power, Some(expected_power));
+            assert_eq!(
+                state.objects[&bear].power(Reader::Outside),
+                Some(expected_power)
+            );
         }
     }
 
@@ -29029,11 +29240,15 @@ mod tests {
 
             let bear_obj = state.objects.get(&bear).unwrap();
             assert_eq!(
-                bear_obj.power,
+                bear_obj.power(Reader::Outside),
                 Some(2),
                 "{label}: an unanswerable monarch subject must not apply"
             );
-            assert_eq!(bear_obj.toughness, Some(2), "{label}: toughness unchanged");
+            assert_eq!(
+                bear_obj.toughness(Reader::Outside),
+                Some(2),
+                "{label}: toughness unchanged"
+            );
         }
     }
 
@@ -30763,7 +30978,7 @@ mod tests {
 
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&bear].power,
+            state.objects[&bear].power(Reader::Outside),
             Some(2),
             "CR 709.5: the locked half's anthem must not apply"
         );
@@ -30774,7 +30989,7 @@ mod tests {
         });
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&bear].power,
+            state.objects[&bear].power(Reader::Outside),
             Some(3),
             "CR 709.5c: the unlocked half's anthem applies"
         );
@@ -30782,7 +30997,7 @@ mod tests {
         state.objects.get_mut(&room).unwrap().room_unlocks = Some(RoomUnlockState::default());
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&bear].power,
+            state.objects[&bear].power(Reader::Outside),
             Some(2),
             "CR 709.5g: the re-locked half's anthem stops applying"
         );
@@ -31487,7 +31702,7 @@ mod tests {
             ),
             (
                 TargetFilter::Typed(
-                    TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 ),
                 true,
             ),
@@ -31577,8 +31792,8 @@ mod tests {
             let types = &object.card_types;
             types.core_types.contains(&CoreType::Land)
                 && types.core_types.contains(&CoreType::Creature)
-                && object.power == Some(2)
-                && object.toughness == Some(2)
+                && object.power(Reader::Outside) == Some(2)
+                && object.toughness(Reader::Outside) == Some(2)
                 && ["Goblin", "Merfolk"]
                     .iter()
                     .all(|subtype| types.subtypes.iter().any(|s| s == subtype))
@@ -31854,8 +32069,8 @@ mod tests {
 
         let is_equipped_every_type = |state: &GameState| {
             let bears = &state.objects[&bears];
-            bears.power == Some(6)
-                && bears.toughness == Some(3)
+            bears.power(Reader::Outside) == Some(6)
+                && bears.toughness(Reader::Outside) == Some(3)
                 && bears.card_types.core_types.contains(&CoreType::Creature)
                 && ["Bear", "Merfolk"]
                     .iter()
@@ -32951,7 +33166,7 @@ mod tests {
         );
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&bear].controller, P0);
-        assert_eq!(state.objects[&bear].power, Some(2));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(2));
         state.layers_dirty = LayersDirty::Clean;
 
         // Crown P1: control follows the designation, P1's gate flips ON.
@@ -32962,7 +33177,7 @@ mod tests {
         );
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&bear].controller, P1);
-        assert_eq!(state.objects[&bear].power, Some(4));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(4));
         state.layers_dirty = LayersDirty::Clean;
 
         // Crown passes back to P0: control follows, P1's gate flips OFF.
@@ -32973,7 +33188,7 @@ mod tests {
         );
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&bear].controller, P0);
-        assert_eq!(state.objects[&bear].power, Some(2));
+        assert_eq!(state.objects[&bear].power(Reader::Outside), Some(2));
     }
 
     /// CR 613.1b row 3: layer-2 join with timestamp ordering — the LATER
@@ -33250,9 +33465,13 @@ mod tests {
             bear.keywords.contains(&Keyword::Undying),
             "Bear should have Undying"
         );
-        assert_eq!(bear.power, Some(3), "Bear should have +1/+1 from Mikaeus");
         assert_eq!(
-            bear.toughness,
+            bear.power(Reader::Outside),
+            Some(3),
+            "Bear should have +1/+1 from Mikaeus"
+        );
+        assert_eq!(
+            bear.toughness(Reader::Outside),
             Some(3),
             "Bear should have +1/+1 from Mikaeus"
         );
@@ -33331,7 +33550,7 @@ mod tests {
 
         // Kill the bear by dealing lethal damage
         let mut events = Vec::new();
-        state.objects.get_mut(&bear).unwrap().damage_marked = 3;
+        state.objects.get_mut(&bear).unwrap().set_damage_marked(3);
         crate::game::sba::check_state_based_actions(&mut state, &mut events);
 
         // Process triggers from the death event
@@ -33413,7 +33632,7 @@ mod tests {
         );
 
         let mut events = Vec::new();
-        state.objects.get_mut(&bear).unwrap().damage_marked = 2;
+        state.objects.get_mut(&bear).unwrap().set_damage_marked(2);
         crate::game::sba::check_state_based_actions(&mut state, &mut events);
         crate::game::triggers::process_triggers(&mut state, &events);
 
@@ -34234,10 +34453,10 @@ mod tests {
             LKISnapshot {
                 name: "Mortician Beetle".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 1,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -34247,7 +34466,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: std::collections::HashMap::new(),
+                counters: (std::collections::HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -34630,8 +34849,16 @@ mod tests {
 
         // (b) The other commander you control is buffed +2/+2 and has lifelink.
         let oc = state.objects.get(&other_cmdr).unwrap();
-        assert_eq!(oc.power, Some(5), "Other commander: 3 base + 2 granted");
-        assert_eq!(oc.toughness, Some(5), "Other commander: 3 base + 2 granted");
+        assert_eq!(
+            oc.power(Reader::Outside),
+            Some(5),
+            "Other commander: 3 base + 2 granted"
+        );
+        assert_eq!(
+            oc.toughness(Reader::Outside),
+            Some(5),
+            "Other commander: 3 base + 2 granted"
+        );
         assert!(
             oc.has_keyword(&Keyword::Lifelink),
             "Other commander must have lifelink from granted static"
@@ -34640,12 +34867,12 @@ mod tests {
         // (c) The recipient itself is NOT buffed by the inner static
         // (`FilterProp::Another` excludes self).
         assert_eq!(
-            recipient.power,
+            recipient.power(Reader::Outside),
             Some(1),
             "Recipient is excluded by `Another` — power unchanged"
         );
         assert_eq!(
-            recipient.toughness,
+            recipient.toughness(Reader::Outside),
             Some(1),
             "Recipient toughness unchanged"
         );
@@ -34656,8 +34883,16 @@ mod tests {
 
         // (d) Non-commander you control: not buffed (filter mismatch).
         let nc = state.objects.get(&non_cmdr).unwrap();
-        assert_eq!(nc.power, Some(2), "Non-commander unaffected");
-        assert_eq!(nc.toughness, Some(2), "Non-commander unaffected");
+        assert_eq!(
+            nc.power(Reader::Outside),
+            Some(2),
+            "Non-commander unaffected"
+        );
+        assert_eq!(
+            nc.toughness(Reader::Outside),
+            Some(2),
+            "Non-commander unaffected"
+        );
         assert!(
             !nc.has_keyword(&Keyword::Lifelink),
             "Non-commander no lifelink"
@@ -34665,8 +34900,16 @@ mod tests {
 
         // (e) Opponent's commander: not buffed (controller mismatch).
         let opc = state.objects.get(&opp_cmdr).unwrap();
-        assert_eq!(opc.power, Some(4), "Opponent commander unaffected");
-        assert_eq!(opc.toughness, Some(4), "Opponent commander unaffected");
+        assert_eq!(
+            opc.power(Reader::Outside),
+            Some(4),
+            "Opponent commander unaffected"
+        );
+        assert_eq!(
+            opc.toughness(Reader::Outside),
+            Some(4),
+            "Opponent commander unaffected"
+        );
         assert!(
             !opc.has_keyword(&Keyword::Lifelink),
             "Opponent commander no lifelink"
@@ -35100,7 +35343,7 @@ mod tests {
         // CR 613.7a (1st sentence): granted effect ts = max(host=10, recipient=30) =
         // 30 > competing=20, so the granted `SetPower {1}` applies last and wins.
         assert_eq!(
-            recipient_obj.power,
+            recipient_obj.power(Reader::Outside),
             Some(1),
             "granted SetPower must use max(host, recipient) timestamp (30) and win \
              over the competing setter at ts=20; reverting to host_timestamp (10) \
@@ -35221,17 +35464,25 @@ mod tests {
         evaluate_layers(&mut state);
 
         let zombie_obj = &state.objects[&zombie];
-        assert_eq!(zombie_obj.power, Some(3), "Zombie recipient is buffed");
-        assert_eq!(zombie_obj.toughness, Some(3), "Zombie recipient is buffed");
+        assert_eq!(
+            zombie_obj.power(Reader::Outside),
+            Some(3),
+            "Zombie recipient is buffed"
+        );
+        assert_eq!(
+            zombie_obj.toughness(Reader::Outside),
+            Some(3),
+            "Zombie recipient is buffed"
+        );
 
         let bear_obj = &state.objects[&bear];
         assert_eq!(
-            bear_obj.power,
+            bear_obj.power(Reader::Outside),
             Some(2),
             "Non-Zombie recipient must NOT be buffed (per-recipient gate)"
         );
         assert_eq!(
-            bear_obj.toughness,
+            bear_obj.toughness(Reader::Outside),
             Some(2),
             "Non-Zombie recipient must NOT be buffed (per-recipient gate)"
         );
@@ -35316,8 +35567,16 @@ mod tests {
         evaluate_layers(&mut state);
 
         let c = state.objects.get(&creature).unwrap();
-        assert_eq!(c.power, Some(1), "Frogify sets base power to 1");
-        assert_eq!(c.toughness, Some(1), "Frogify sets base toughness to 1");
+        assert_eq!(
+            c.power(Reader::Outside),
+            Some(1),
+            "Frogify sets base power to 1"
+        );
+        assert_eq!(
+            c.toughness(Reader::Outside),
+            Some(1),
+            "Frogify sets base toughness to 1"
+        );
         assert_eq!(
             c.color,
             vec![ManaColor::Blue],
@@ -35524,11 +35783,11 @@ mod tests {
         );
         let bear_obj = state.objects.get(&bear).unwrap();
         assert_eq!(
-            bear_obj.power,
+            bear_obj.power(Reader::Outside),
             Some(4),
             "fresh bear must receive both anthem A and anthem B despite the pre-flush index missing B"
         );
-        assert_eq!(bear_obj.toughness, Some(4));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -35549,8 +35808,8 @@ mod tests {
             "no-copy/no-sticker incremental flush should use the prepared active-effect set"
         );
         let bear_obj = state.objects.get(&bear).unwrap();
-        assert_eq!(bear_obj.power, Some(3));
-        assert_eq!(bear_obj.toughness, Some(3));
+        assert_eq!(bear_obj.power(Reader::Outside), Some(3));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -35570,8 +35829,8 @@ mod tests {
             "all object-affecting layer effects in the pass should share one raw battlefield ID materialization"
         );
         let bear_obj = state.objects.get(&bear).unwrap();
-        assert_eq!(bear_obj.power, Some(4));
-        assert_eq!(bear_obj.toughness, Some(4));
+        assert_eq!(bear_obj.power(Reader::Outside), Some(4));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -35621,11 +35880,11 @@ mod tests {
             "layer 6 grant must apply before the layer 7 flying-creature filter is evaluated"
         );
         assert_eq!(
-            bear_obj.power,
+            bear_obj.power(Reader::Outside),
             Some(3),
             "layer 7 must re-run the flying filter against the post-layer-6 board, not reuse filtered IDs"
         );
-        assert_eq!(bear_obj.toughness, Some(3));
+        assert_eq!(bear_obj.toughness(Reader::Outside), Some(3));
     }
 
     /// GAP-1 / GAP-B discriminating regression test (FIX B): a SECOND anthem that
@@ -35661,8 +35920,12 @@ mod tests {
              fallback is disarmed (FIX B)"
         );
         let after_a = state.objects.get(&creature).unwrap();
-        assert_eq!(after_a.power, Some(3), "anthem A alone gives +1/+1");
-        assert_eq!(after_a.toughness, Some(3));
+        assert_eq!(
+            after_a.power(Reader::Outside),
+            Some(3),
+            "anthem A alone gives +1/+1"
+        );
+        assert_eq!(after_a.toughness(Reader::Outside), Some(3));
 
         // Enter a SECOND anthem B via the real entry path. B is itself a
         // generator, so `entered_object_blocks_incremental` escalates the flush
@@ -35674,13 +35937,13 @@ mod tests {
         // BOTH anthems' buffs must apply: 2/2 base + A(+1/+1) + B(+1/+1) = 4/4.
         let after_b = state.objects.get(&creature).unwrap();
         assert_eq!(
-            after_b.power,
+            after_b.power(Reader::Outside),
             Some(4),
             "creature must receive BOTH anthem A's and the just-entered anthem \
              B's +1/+1 (the entered generator must be in the index for its own \
              pass — top-of-pass rebuild)"
         );
-        assert_eq!(after_b.toughness, Some(4));
+        assert_eq!(after_b.toughness(Reader::Outside), Some(4));
     }
 
     /// Sticker-granted continuous statics must participate in the same source
@@ -35738,8 +36001,8 @@ mod tests {
              same pass, even when another generator keeps the fallback disabled"
         );
         let creature_obj = state.objects.get(&creature).unwrap();
-        assert_eq!(creature_obj.power, Some(6));
-        assert_eq!(creature_obj.toughness, Some(6));
+        assert_eq!(creature_obj.power(Reader::Outside), Some(6));
+        assert_eq!(creature_obj.toughness(Reader::Outside), Some(6));
     }
 
     /// FIX-B counterpart: the SAME scenario under the buggy end-of-pass rebuild
@@ -35762,7 +36025,7 @@ mod tests {
             let b = make_anthem(&mut state, "Anthem B", PlayerId(0));
             mark_layers_entered(&mut state, b);
             flush_layers(&mut state);
-            state.objects.get(&creature).unwrap().power
+            state.objects.get(&creature).unwrap().power(Reader::Outside)
         });
         REBUILD_STATIC_INDEX_AT_TOP.with(|t| t.set(true));
 
@@ -35945,12 +36208,12 @@ mod tests {
         // Assert: multicolored (GW) creature gets both clauses.
         let gw = state.objects.get(&gw_creature).unwrap();
         assert_eq!(
-            gw.power,
+            gw.power(Reader::Outside),
             Some(6),
             "GW creature: 4 base + 1 (white) + 1 (green) = 6"
         );
         assert_eq!(
-            gw.toughness,
+            gw.toughness(Reader::Outside),
             Some(6),
             "GW creature: 4 base + 1 (white) + 1 (green) = 6"
         );
@@ -35965,9 +36228,13 @@ mod tests {
 
         // Assert: mono-green creature gets only the green clause.
         let g = state.objects.get(&g_creature).unwrap();
-        assert_eq!(g.power, Some(2), "Mono-G creature: 1 base + 1 (green) = 2");
         assert_eq!(
-            g.toughness,
+            g.power(Reader::Outside),
+            Some(2),
+            "Mono-G creature: 1 base + 1 (green) = 2"
+        );
+        assert_eq!(
+            g.toughness(Reader::Outside),
             Some(2),
             "Mono-G creature: 1 base + 1 (green) = 2"
         );
@@ -35982,8 +36249,16 @@ mod tests {
 
         // Assert: mono-red creature gets nothing.
         let r = state.objects.get(&r_creature).unwrap();
-        assert_eq!(r.power, Some(2), "Mono-R creature: 2 base, no bonus");
-        assert_eq!(r.toughness, Some(2), "Mono-R creature: 2 base, no bonus");
+        assert_eq!(
+            r.power(Reader::Outside),
+            Some(2),
+            "Mono-R creature: 2 base, no bonus"
+        );
+        assert_eq!(
+            r.toughness(Reader::Outside),
+            Some(2),
+            "Mono-R creature: 2 base, no bonus"
+        );
         assert!(
             !r.has_keyword(&Keyword::Flying),
             "Mono-R creature must NOT gain flying"
@@ -36069,11 +36344,11 @@ mod tests {
 
         let m = &state.objects[&morph];
         assert_eq!(
-            m.power,
+            m.power(Reader::Outside),
             Some(2),
             "Layer 1b re-seeds the face-down 2/2 over the copy"
         );
-        assert_eq!(m.toughness, Some(2));
+        assert_eq!(m.toughness(Reader::Outside), Some(2));
         assert_eq!(m.name, "", "a face-down permanent has no name (CR 708.2a)");
         assert!(m.face_down);
 
@@ -36091,8 +36366,8 @@ mod tests {
             c.name, "Big Beast",
             "a face-up creature still becomes the copy"
         );
-        assert_eq!(c.power, Some(4));
-        assert_eq!(c.toughness, Some(5));
+        assert_eq!(c.power(Reader::Outside), Some(4));
+        assert_eq!(c.toughness(Reader::Outside), Some(5));
     }
 
     // Plan test 2: a cloaked (ward {2}) face-down permanent that becomes a copy of
@@ -36154,8 +36429,12 @@ mod tests {
         evaluate_layers(&mut state);
 
         let o = &state.objects[&fd];
-        assert_eq!(o.power, o.base_power, "Layer 1b restores live to base_*");
-        assert_eq!(o.power, Some(2));
+        assert_eq!(
+            o.power(Reader::Outside),
+            o.copiable_base_power(Reader::Outside),
+            "Layer 1b restores live to base_*"
+        );
+        assert_eq!(o.power(Reader::Outside), Some(2));
         assert_eq!(o.name, "");
 
         // EMPTY-SET: a fresh state with NO face-down objects — Layer 1b is a no-op
@@ -36177,7 +36456,7 @@ mod tests {
         );
         evaluate_layers(&mut state2);
         assert_eq!(
-            state2.objects[&plain].power,
+            state2.objects[&plain].power(Reader::Outside),
             Some(7),
             "non-face-down copy still applies (1b no-op)"
         );
@@ -36216,7 +36495,7 @@ mod tests {
         let opp = opp_view.objects.get(&morph).unwrap();
         assert_eq!(opp.name, "Hidden Card");
         assert_eq!(
-            opp.power,
+            opp.power(Reader::Outside),
             Some(2),
             "opponent sees the face-down 2/2, not the copied 4/5"
         );
@@ -36455,8 +36734,8 @@ mod tests {
         menace: bool,
     ) {
         let object = &state.objects[&elenda];
-        assert_eq!(object.power, Some(power_toughness));
-        assert_eq!(object.toughness, Some(power_toughness));
+        assert_eq!(object.power(Reader::Outside), Some(power_toughness));
+        assert_eq!(object.toughness(Reader::Outside), Some(power_toughness));
         assert_eq!(object.keywords.contains(&Keyword::Menace), menace);
     }
 
@@ -36499,8 +36778,8 @@ mod tests {
             LayerInvalidationDimension::LifeTotal
         ));
         assert!(quantity_ref_reads_player_state(
-            &QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            &QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             },
             LayerInvalidationDimension::LifeTotal
         ));
@@ -36553,6 +36832,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: crate::types::ability::TurnWindow::ThisTurn,
             },
             LayerInvalidationDimension::LifeTotal
         ));
@@ -36569,6 +36849,7 @@ mod tests {
         // CR 120.9: the damage-history source filter routes.
         assert!(player_filter_reads_player_state(
             &PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::Any,
                 source: Some(Box::new(life_filter.clone())),
                 min_sources: 1,
@@ -36749,7 +37030,10 @@ mod tests {
             .find(|p| p.id == controller)
             .unwrap()
             .life;
-        assert_eq!(state.objects.get(&id).unwrap().power, Some(1 + start_life));
+        assert_eq!(
+            state.objects.get(&id).unwrap().power(Reader::Outside),
+            Some(1 + start_life)
+        );
 
         // Simulate a life change, then run ONLY the guard (as the guarded site
         // does) and flush.
@@ -36774,7 +37058,7 @@ mod tests {
             "one full pass on the guarded flush"
         );
         assert_eq!(
-            state.objects.get(&id).unwrap().power,
+            state.objects.get(&id).unwrap().power(Reader::Outside),
             Some(1 + start_life + 5),
             "derived power must track the new life after the guarded flush"
         );
@@ -36967,7 +37251,7 @@ mod tests {
         assert_full_escalation_on_guard(&mut state);
     }
 
-    /// Per-turn-counter-gated static — `LifeGainedThisTurn` in a condition.
+    /// Per-turn-counter-gated static — `LifeGained` in a condition.
     #[test]
     fn per_turn_life_counter_gate_escalates() {
         let mut state = setup();
@@ -36977,8 +37261,10 @@ mod tests {
             ))
             .condition(StaticCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 },
                 comparator: Comparator::GE,
@@ -37095,8 +37381,14 @@ mod tests {
         let guarded = state.objects.get(&bear).unwrap();
         let forced = control.objects.get(&bear).unwrap();
         assert_eq!(
-            (guarded.power, guarded.toughness),
-            (forced.power, forced.toughness),
+            (
+                guarded.power(Reader::Outside),
+                guarded.toughness(Reader::Outside)
+            ),
+            (
+                forced.power(Reader::Outside),
+                forced.toughness(Reader::Outside)
+            ),
             "skipping escalation must leave a board byte-identical to a forced full pass"
         );
     }
@@ -37269,8 +37561,8 @@ mod tests {
         // from the clone.
         assert_eq!(
             (
-                state.objects[&entrant].power,
-                state.objects[&entrant].toughness
+                state.objects[&entrant].power(Reader::Outside),
+                state.objects[&entrant].toughness(Reader::Outside)
             ),
             (Some(2), Some(1)),
             "the entrant must still receive the clone's copy-granted anthem"
@@ -37507,12 +37799,18 @@ mod tests {
         );
         // CR 707.2: each half took its donor's copiable P/T.
         assert_eq!(
-            (state.objects[&right].power, state.objects[&right].toughness),
+            (
+                state.objects[&right].power(Reader::Outside),
+                state.objects[&right].toughness(Reader::Outside)
+            ),
             (Some(4), Some(4)),
             "the right half must be a copy of donor P"
         );
         assert_eq!(
-            (state.objects[&left].power, state.objects[&left].toughness),
+            (
+                state.objects[&left].power(Reader::Outside),
+                state.objects[&left].toughness(Reader::Outside)
+            ),
             (Some(5), Some(5)),
             "the left half must be a copy of donor Q"
         );
@@ -38024,7 +38322,10 @@ mod state_duration_retirement_recording_tests {
                 )
                 .expect("the fixture's duration begins");
             flush_layers(runner.state_mut());
-            assert_eq!(runner.state().objects[&recipient].power, Some(3));
+            assert_eq!(
+                runner.state().objects[&recipient].power(Reader::Outside),
+                Some(3)
+            );
             let installed = runner
                 .state()
                 .transient_continuous_effects
@@ -38070,7 +38371,7 @@ mod state_duration_retirement_recording_tests {
             let start = runner.state().resolved_rules_journal.entries().len();
             runner.act(GameAction::PassPriority).unwrap();
             assert_eq!(
-                runner.state().objects[&recipient].power,
+                runner.state().objects[&recipient].power(Reader::Outside),
                 Some(2),
                 "{boundary}, host-bound: {host_bound}"
             );
@@ -38403,10 +38704,10 @@ mod controller_change_combat_removal_tests {
             let obj = state.objects.get_mut(&loaned).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         state.objects.get_mut(&blocker).unwrap().tapped = true;
         let subject = ObjectIncarnationRef::from_object(&state.objects[&blocker]);
@@ -39020,7 +39321,7 @@ mod declared_zone_self_static_tests {
         obj.base_card_types = obj.card_types.clone();
         obj.color = vec![ManaColor::Black, ManaColor::Green];
         obj.base_color = obj.color.clone();
-        obj.loyalty = Some(3);
+        obj.set_loyalty(Some(3));
         obj.base_loyalty = Some(3);
         obj.sync_missing_base_characteristics();
         install_statics(state, id, parsed.statics);
@@ -39042,10 +39343,10 @@ mod declared_zone_self_static_tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.color = vec![color];
         obj.base_color = vec![color];
         obj.sync_missing_base_characteristics();
@@ -39111,14 +39412,21 @@ mod declared_zone_self_static_tests {
             vec!["Grist".to_string(), "Insect".to_string()],
             "{zone:?}"
         );
-        assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)), "{zone:?}");
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(1), Some(1)),
+            "{zone:?}"
+        );
     }
 
     fn assert_grist_is_only_a_planeswalker(state: &GameState, id: ObjectId) {
         let obj = &state.objects[&id];
         assert_eq!(obj.card_types.core_types, vec![CoreType::Planeswalker]);
         assert_eq!(obj.card_types.subtypes, vec!["Grist".to_string()]);
-        assert_eq!((obj.power, obj.toughness), (None, None));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (None, None)
+        );
     }
 
     /// L1: the static applies to its own source in every declared zone and
@@ -39208,7 +39516,10 @@ mod declared_zone_self_static_tests {
         );
         full_pass(&mut state);
         assert_eq!(
-            (state.objects[&bear].power, state.objects[&bear].toughness),
+            (
+                state.objects[&bear].power(Reader::Outside),
+                state.objects[&bear].toughness(Reader::Outside)
+            ),
             (Some(4), Some(7)),
             "reach guard: the effect applies on the battlefield"
         );
@@ -39218,7 +39529,10 @@ mod declared_zone_self_static_tests {
         full_pass(&mut state);
         let obj = &state.objects[&bear];
         assert_eq!(obj.zone, Zone::Graveyard);
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
     }
 
     fn graveyard_static_source(state: &mut GameState, def: StaticDefinition) -> ObjectId {
@@ -39358,14 +39672,20 @@ mod declared_zone_self_static_tests {
         full_pass(&mut state);
         let obj = &state.objects[&id];
         assert!(is_creature(&state, id), "reach guard: static applied");
-        assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
         assert_eq!(obj.color, vec![ManaColor::Blue, ManaColor::Red]);
 
         state.players[0].life = 5;
         full_pass(&mut state);
         let obj = &state.objects[&id];
         assert_eq!(obj.card_types.core_types, vec![CoreType::Planeswalker]);
-        assert_eq!((obj.power, obj.toughness), (None, None));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (None, None)
+        );
         assert_eq!(obj.color, vec![ManaColor::Blue]);
     }
 
@@ -39390,7 +39710,10 @@ mod declared_zone_self_static_tests {
                 "reach guard: Maskwood Nexus applied, got {:?}",
                 obj.card_types.subtypes
             );
-            assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+            assert_eq!(
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+                (Some(2), Some(2))
+            );
             assert_eq!(obj.color, vec![ManaColor::Red]);
         }
     }
@@ -39400,8 +39723,8 @@ mod declared_zone_self_static_tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             // Base is deliberately different from the prototype form so a strip shows.
-            obj.base_power = Some(6);
-            obj.base_toughness = Some(6);
+            obj.set_copiable_base_power(Some(6));
+            obj.set_copiable_base_toughness(Some(6));
             obj.base_color = vec![ManaColor::Blue];
             obj.prototype_form = Some(PrototypeFormState {
                 mana_cost: ManaCost::Cost {
@@ -39448,14 +39771,20 @@ mod declared_zone_self_static_tests {
                 "pass {pass}"
             );
             assert_eq!(
-                (obj.power, obj.toughness),
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
                 (Some(2), Some(2)),
                 "pass {pass}"
             );
             // Hostile sibling: the re-application is gated on the prototype marker.
             let other = &state.objects[&plain];
             assert_eq!(other.color, vec![ManaColor::Blue, ManaColor::Green]);
-            assert_eq!((other.power, other.toughness), (Some(6), Some(6)));
+            assert_eq!(
+                (
+                    other.power(Reader::Outside),
+                    other.toughness(Reader::Outside)
+                ),
+                (Some(6), Some(6))
+            );
         }
 
         // (b) Maskwood Nexus.
@@ -39471,7 +39800,7 @@ mod declared_zone_self_static_tests {
             );
             assert_eq!(obj.color, vec![ManaColor::Red], "pass {pass}");
             assert_eq!(
-                (obj.power, obj.toughness),
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
                 (Some(2), Some(2)),
                 "pass {pass}"
             );
@@ -39505,8 +39834,8 @@ mod declared_zone_self_static_tests {
                 toughness: 5,
                 timestamp: 0,
             });
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
         }
         for pass in 0..3 {
             full_pass(&mut state);
@@ -39516,12 +39845,18 @@ mod declared_zone_self_static_tests {
                 "reach guard (pass {pass}): recipient"
             );
             assert_eq!(
-                (obj.power, obj.toughness),
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
                 (Some(5), Some(5)),
                 "pass {pass}"
             );
             let other = &state.objects[&plain];
-            assert_eq!((other.power, other.toughness), (Some(2), Some(2)));
+            assert_eq!(
+                (
+                    other.power(Reader::Outside),
+                    other.toughness(Reader::Outside)
+                ),
+                (Some(2), Some(2))
+            );
         }
     }
 
@@ -39581,7 +39916,10 @@ mod declared_zone_self_static_tests {
     }
 
     fn pt_of(state: &GameState, id: ObjectId) -> (Option<i32>, Option<i32>) {
-        (state.objects[&id].power, state.objects[&id].toughness)
+        (
+            state.objects[&id].power(Reader::Outside),
+            state.objects[&id].toughness(Reader::Outside),
+        )
     }
 
     fn add_vehicle_subtype(state: &mut GameState, id: ObjectId) {
@@ -40149,7 +40487,7 @@ mod declared_zone_self_static_tests {
         for _ in 0..2 {
             full_pass(&mut state);
             assert_eq!(
-                state.objects[&remote].power,
+                state.objects[&remote].power(Reader::Outside),
                 Some(7),
                 "genuine granted-static child must apply"
             );
@@ -40165,7 +40503,7 @@ mod declared_zone_self_static_tests {
                 assert!(restored.remote_type_layer_recipients.is_empty());
                 restored.layers_dirty.mark_full();
             });
-            assert_eq!(restored.objects[&remote].power, Some(7));
+            assert_eq!(restored.objects[&remote].power(Reader::Outside), Some(7));
             assert_eq!(pt_of(&restored, coexist), (Some(7), Some(5)));
             assert!(restored.remote_type_layer_recipients.contains(&coexist));
             assert!(restored.remote_type_layer_recipients.contains(&remote));
@@ -40188,7 +40526,7 @@ mod declared_zone_self_static_tests {
                 .modifications(vec![ContinuousModification::SetPower { value: 6 }])],
         );
         full_pass(&mut state);
-        assert_eq!(state.objects[&remote].power, Some(6));
+        assert_eq!(state.objects[&remote].power(Reader::Outside), Some(6));
         assert_eq!(pt_of(&state, coexist), (Some(6), Some(5)));
         assert!(state.remote_type_layer_recipients.contains(&remote));
         assert!(!state.attribution[&remote].by_layer.is_empty());
@@ -40215,7 +40553,7 @@ mod declared_zone_self_static_tests {
         assert!(transient_stamp > sticker_stamp);
         full_pass(&mut state);
         assert_eq!(
-            state.objects[&remote].power,
+            state.objects[&remote].power(Reader::Outside),
             Some(8),
             "transient SetPT producer is a genuine remote effect"
         );

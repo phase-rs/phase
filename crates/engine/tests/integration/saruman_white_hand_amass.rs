@@ -9,6 +9,7 @@
 //! created but never received its +1/+1 counters, matching the Discord report
 //! that the ability "wasn't amassing orcs."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -41,7 +42,7 @@ fn army_plus1_counters(runner: &GameRunner, player: PlayerId) -> Option<u32> {
         .filter_map(|id| runner.state().objects.get(id))
         .find(|obj| obj.controller == player && obj.card_types.subtypes.iter().any(|s| s == "Army"))
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

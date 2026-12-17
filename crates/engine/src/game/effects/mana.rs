@@ -2179,7 +2179,7 @@ mod tests {
             "Firebender".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(4);
+        state.objects.get_mut(&source).unwrap().set_power(Some(4));
         let mut ability = ResolvedAbility::new(
             Effect::Mana {
                 produced: ManaProduction::AnyOneColor {
@@ -3925,7 +3925,7 @@ mod tests {
             crate::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection }
                     if selection.source.object_id == chamber)
                 })

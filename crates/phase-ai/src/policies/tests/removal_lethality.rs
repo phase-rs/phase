@@ -83,9 +83,9 @@ fn shape_body(state: &mut GameState, object_id: ObjectId, body: Body) {
         core_types: vec![CoreType::Creature],
         subtypes: Vec::new(),
     };
-    obj.power = Some(body.power);
-    obj.toughness = Some(body.toughness);
-    obj.damage_marked = body.damage_marked;
+    obj.set_power(Some(body.power));
+    obj.set_toughness(Some(body.toughness));
+    obj.set_damage_marked(body.damage_marked);
     if body.indestructible {
         obj.keywords.push(Keyword::Indestructible);
     }

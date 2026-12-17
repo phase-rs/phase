@@ -35,9 +35,9 @@ use crate::types::ability::mana_multi_role;
 #[cfg(test)]
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    ChainStep, DistributionScope, DistributionUnit, GameState, PtDirection, RetargetSlotAddress,
-    StackEntryKind, TargetEffectDetail, TargetSelectionConstraint, TargetSelectionProgress,
-    TargetSelectionSlot,
+    ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
+    RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
+    TargetSelectionProgress, TargetSelectionSlot,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -4991,20 +4991,24 @@ pub(crate) fn resolution_time_division(
 
 /// Which of the legal recipients a submitted division must name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DistributionCoverage {
+pub(crate) enum DistributionCoverage<'a> {
     /// CR 601.2d: "Each of these targets must receive at least one of whatever
     /// is being divided" — an announce-time division names every target.
     EveryRecipient,
     /// CR 608.2d: a resolution-time division among candidates the chooser may
     /// leave unchosen, so any subset of the legal recipients is a division.
     AnySubset,
+    /// CR 614.9 + CR 614.5: separate incoming portions can have the same
+    /// recipient but different replacement histories. Keep even zero shares.
+    Occurrences(&'a [DamageRow]),
 }
 
-impl DistributionCoverage {
-    pub(crate) fn of(scope: &crate::types::game_state::DistributionScope) -> Self {
+impl<'a> DistributionCoverage<'a> {
+    pub(crate) fn of(scope: &'a DistributionScope) -> Self {
         match scope {
             DistributionScope::AnnouncedTargets => Self::EveryRecipient,
             DistributionScope::ResolutionCandidates { .. } => Self::AnySubset,
+            DistributionScope::DamageReplacement { rows, .. } => Self::Occurrences(rows),
         }
     }
 }
@@ -5019,16 +5023,15 @@ pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> 
 }
 
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
-/// division, shared by both `DistributionScope`s. Each entry names a distinct
-/// legal recipient and receives at least one, the portions sum to the whole
-/// amount, and `coverage` says whether every legal recipient must be named.
+/// division. Target and subset divisions require distinct, positive entries.
+/// CR 614.9: a redirection instead assigns bounded shares in occurrence order.
 /// An empty submission for a positive total fails the sum check. The sum is
 /// checked so a submitted budget cannot wrap past the required total.
 pub(crate) fn validate_distribution(
     distribution: &[(TargetRef, u32)],
     total: u32,
     legal: &[TargetRef],
-    coverage: DistributionCoverage,
+    coverage: DistributionCoverage<'_>,
 ) -> Result<(), crate::types::ability::EffectError> {
     let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
@@ -5036,6 +5039,27 @@ pub(crate) fn validate_distribution(
         return Err(EffectError::InvalidParam(format!(
             "Distribution total {actual_total} != required {total}"
         )));
+    }
+    if let DistributionCoverage::Occurrences(rows) = coverage {
+        if distribution.len() != rows.len() || legal.len() != rows.len() {
+            return Err(EffectError::InvalidParam(
+                "Expected one share per damage occurrence".to_string(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(rows.len());
+        for ((row, target), (recipient, amount)) in rows.iter().zip(legal).zip(distribution) {
+            if !seen.insert(row.occurrence) || target != &row.recipient || recipient != target {
+                return Err(EffectError::InvalidParam(
+                    "Distribution does not match the damage occurrences".to_string(),
+                ));
+            }
+            if *amount > row.max || *amount > row.incoming {
+                return Err(EffectError::InvalidParam(
+                    "Share exceeds the damage occurrence limit".to_string(),
+                ));
+            }
+        }
+        return Ok(());
     }
     let mut seen = std::collections::HashSet::with_capacity(distribution.len());
     for (recipient, amount) in distribution {
@@ -7897,9 +7921,9 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -14315,20 +14339,21 @@ fn validate_occurrence_constraints(
                 };
                 // CR 107.1b + CR 208.1 + CR 604.3: use signed, current
                 // characteristics or the departing incarnation's own snapshot.
-                let sum = constraint_members(state, occurrences)?
-                    .iter()
-                    .filter_map(|member| {
-                        match &member.characteristics {
-                            Some(view) => view.property_value(*property),
-                            None if *property == ObjectProperty::ManaValue => {
-                                member.legacy_mana_value
+                let sum = crate::game::arithmetic::sum_saturating_i32(
+                    constraint_members(state, occurrences)?
+                        .iter()
+                        .filter_map(|member| {
+                            match &member.characteristics {
+                                Some(view) => view.property_value(*property),
+                                None if *property == ObjectProperty::ManaValue => {
+                                    member.legacy_mana_value
+                                }
+                                // CR 107.2: a characteristic without a surviving
+                                // incarnation or exit record contributes zero.
+                                None => None,
                             }
-                            // CR 107.2: a characteristic without a surviving
-                            // incarnation or exit record contributes zero.
-                            None => None,
-                        }
-                    })
-                    .sum();
+                        }),
+                );
                 if !comparator.evaluate(sum, cap) {
                     return Err(EngineError::InvalidAction(format!(
                         "Selected targets do not satisfy the allowed total {property:?}"
@@ -15264,6 +15289,14 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
             )
         });
         let event_controller = filter_needs_trigger_source_for_retarget(&filter);
+        // CR 603.2: a predicate anchored on the trigger event (The Lord of
+        // Pain's "another target player" — not the caster; Oath of Druids'
+        // "more creatures than they do") names nobody without it, so its
+        // legality cannot be judged.
+        let event_player = crate::types::ability::filter_grammar_any(
+            &filter,
+            &crate::game::effects::filter_grammar_node_reads_trigger_event,
+        );
         let event_quantity =
             crate::types::ability::filter_contains_filter_prop(&filter, &|prop| match prop {
                 FilterProp::Counters { count, .. }
@@ -15281,7 +15314,7 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
                 }
                 _ => false,
             }) || (!cost_or_effect_snapshot_present && filter.references_cost_paid_object());
-        event_subject || event_controller || event_quantity
+        event_subject || event_controller || event_player || event_quantity
     })
 }
 
@@ -16569,6 +16602,7 @@ fn build_mode_sequences(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use crate::types::ability::TurnWindow;
     use std::cell::RefCell;
 
@@ -19572,11 +19606,17 @@ mod tests {
             outcome.final_waiting_for(),
             WaitingFor::Priority { .. }
         ));
-        assert_eq!(runner.state().objects[&own].damage_marked, 2);
-        assert_eq!(runner.state().objects[&opponent].damage_marked, 4);
+        assert_eq!(
+            runner.state().objects[&own].damage_marked(Reader::Outside),
+            2
+        );
+        assert_eq!(
+            runner.state().objects[&opponent].damage_marked(Reader::Outside),
+            4
+        );
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore),
             Some(&2)
         );
@@ -21562,6 +21602,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(token)],
             ObjectId(99),
@@ -21770,6 +21811,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         mode2.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -22054,6 +22096,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         let abilities = vec![mode_destroy, mode_draw, mode_discard];
@@ -24564,10 +24607,10 @@ mod tests {
                 create_creature(&mut state, PlayerId(1), CardId(3), "Opponent Creature");
             for (id, toughness) in [(yours, 2), (opponents, 3)] {
                 let creature = state.objects.get_mut(&id).expect("test creature");
-                creature.power = Some(1);
-                creature.toughness = Some(toughness);
-                creature.base_power = Some(1);
-                creature.base_toughness = Some(toughness);
+                creature.set_power(Some(1));
+                creature.set_toughness(Some(toughness));
+                creature.set_copiable_base_power(Some(1));
+                creature.set_copiable_base_toughness(Some(toughness));
             }
             let parsed = crate::parser::oracle::parse_oracle_text(
                 "Whenever chaos ensues, choose up to one target creature you control and up to one target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
@@ -24616,8 +24659,8 @@ mod tests {
                 .expect("Great Aerie target combination must resolve");
             assert_eq!(
                 [
-                    state.objects[&yours].damage_marked,
-                    state.objects[&opponents].damage_marked,
+                    state.objects[&yours].damage_marked(Reader::Outside),
+                    state.objects[&opponents].damage_marked(Reader::Outside),
                 ],
                 expected_damage,
                 "pairwise damage mismatch for choices ({choose_yours}, {choose_opponents})"
@@ -24639,10 +24682,10 @@ mod tests {
         let opponents = create_creature(&mut state, PlayerId(1), CardId(3), "Opponent Creature");
         for (id, toughness) in [(yours, 2), (opponents, 4)] {
             let creature = state.objects.get_mut(&id).expect("test creature");
-            creature.power = Some(1);
-            creature.toughness = Some(toughness);
-            creature.base_power = Some(1);
-            creature.base_toughness = Some(toughness);
+            creature.set_power(Some(1));
+            creature.set_toughness(Some(toughness));
+            creature.set_copiable_base_power(Some(1));
+            creature.set_copiable_base_toughness(Some(toughness));
         }
         let parsed = crate::parser::oracle::parse_oracle_text(
             "Choose target creature you control and target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
@@ -24690,8 +24733,8 @@ mod tests {
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("Grim Contest resolves");
-        assert_eq!(state.objects[&yours].damage_marked, 4);
-        assert_eq!(state.objects[&opponents].damage_marked, 2);
+        assert_eq!(state.objects[&yours].damage_marked(Reader::Outside), 4);
+        assert_eq!(state.objects[&opponents].damage_marked(Reader::Outside), 2);
     }
 
     /// CR 608.2b + CR 608.2c: in a recorded chain, the illegal-slot stamp and
@@ -25032,15 +25075,21 @@ mod tests {
             0,
         )
         .expect("invalidated pair resolves as a no-op");
-        assert_eq!(invalidated.objects[&first].damage_marked, 0);
-        assert_eq!(invalidated.objects[&second].damage_marked, 0);
+        assert_eq!(
+            invalidated.objects[&first].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            invalidated.objects[&second].damage_marked(Reader::Outside),
+            0
+        );
 
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("pairwise chain resolves");
-        assert_eq!(state.objects[&unrelated].damage_marked, 0);
-        assert_eq!(state.objects[&first].damage_marked, 1);
-        assert_eq!(state.objects[&second].damage_marked, 1);
+        assert_eq!(state.objects[&unrelated].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&first].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&second].damage_marked(Reader::Outside), 1);
     }
 
     #[test]
@@ -28387,9 +28436,13 @@ mod tests {
         let small = create_creature(&mut state, PlayerId(0), CardId(1), "Small");
         let large = create_creature(&mut state, PlayerId(0), CardId(2), "Large");
         let reference = create_creature(&mut state, PlayerId(1), CardId(3), "Reference");
-        state.objects.get_mut(&small).unwrap().power = Some(2);
-        state.objects.get_mut(&large).unwrap().power = Some(5);
-        state.objects.get_mut(&reference).unwrap().power = Some(3);
+        state.objects.get_mut(&small).unwrap().set_power(Some(2));
+        state.objects.get_mut(&large).unwrap().set_power(Some(5));
+        state
+            .objects
+            .get_mut(&reference)
+            .unwrap()
+            .set_power(Some(3));
 
         let filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
             FilterProp::PtComparison {
@@ -28508,6 +28561,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert!(quantity_expr_references_target_creature(&damage));
@@ -28666,6 +28720,7 @@ mod tests {
             damage_kind: DamageKindFilter::Any,
 
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         let spec = quantity_ref_target_slot_spec(&targeted_damage)
             .expect("targeted DamageDealtThisTurn must surface a slot")
@@ -28691,6 +28746,7 @@ mod tests {
             damage_kind: DamageKindFilter::Any,
 
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         assert_eq!(
             quantity_ref_target_slot_spec(&opponents_damage),
@@ -30559,10 +30615,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -30572,7 +30628,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: std::collections::HashMap::new(),
+                counters: (std::collections::HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -32405,8 +32461,8 @@ mod tests {
         for (id, power) in [(mine, 5), (big, 7), (small, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
         let ability = spawnbroker_ability(ObjectId(100));
         let slots = build_target_slots(&state, &ability).expect("both slots must build");
@@ -32446,8 +32502,8 @@ mod tests {
         for (id, power) in [(mine, 5), (theirs, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
         let mut ability = spawnbroker_ability(ObjectId(100));
         ability.targets = vec![TargetRef::Object(mine), TargetRef::Object(theirs)];
@@ -32460,7 +32516,7 @@ mod tests {
         );
 
         // Pump the opponent's creature out of range in response.
-        state.objects.get_mut(&theirs).unwrap().power = Some(9);
+        state.objects.get_mut(&theirs).unwrap().set_power(Some(9));
         let validated_pumped = validate_targets_in_chain(&state, &ability);
         assert_eq!(
             validated_pumped.targets,
@@ -32596,8 +32652,8 @@ mod tests {
         for (id, size) in [(a, 3), (b, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(size);
-            obj.toughness = Some(size);
+            obj.set_power(Some(size));
+            obj.set_toughness(Some(size));
         }
         (state, a, b)
     }
@@ -33187,7 +33243,7 @@ mod tests {
             .card_types
             .core_types
             .push(CoreType::Creature);
-        state.objects.get_mut(&mine).unwrap().power = Some(3);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(3));
 
         // A single Typed slot whose OWN prop references ObjectScope::Target —
         // Saruman-shaped: no prior object slot exists in this ability at all.
@@ -34287,6 +34343,34 @@ mod tests {
         assert!(
             validate_distribution(&partial, 3, &legal, DistributionCoverage::AnySubset).is_ok()
         );
+
+        // CR 614.5 + CR 614.9: a redirected child can converge on the same
+        // recipient as an original portion. Only the occurrence must be unique.
+        let recipient = legal[0].clone();
+        let row = DamageRow {
+            occurrence: 1,
+            source: Some(ObjectId(1)),
+            origin: recipient.clone(),
+            additional_origins: vec![],
+            recipient: recipient.clone(),
+            via: vec![],
+            incoming: 2,
+            max: 2,
+        };
+        let mut rows = [row.clone(), row];
+        let repeated = [recipient.clone(), recipient.clone()];
+        let shares = [(recipient.clone(), 0), (recipient, 2)];
+        let validate = |rows: &[DamageRow]| {
+            validate_distribution(
+                &shares,
+                2,
+                &repeated,
+                DistributionCoverage::Occurrences(rows),
+            )
+        };
+        assert!(validate(&rows).is_err());
+        rows[1].occurrence = 2;
+        assert!(validate(&rows).is_ok());
     }
 
     thread_local! {

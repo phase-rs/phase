@@ -86,7 +86,10 @@ fn a_non_pass_action_clears_the_witness() {
             .expect("the Forest exposes its mana ability");
 
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("P1 taps the Forest");
 
     assert_eq!(witness(runner.state()), None);
@@ -155,7 +158,7 @@ fn lethally_damaged() -> (GameRunner, ObjectId) {
         .objects
         .get_mut(&mate)
         .expect("Pridemate is on the battlefield")
-        .damage_marked = 2;
+        .set_damage_marked(2);
     (runner, mate)
 }
 

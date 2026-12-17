@@ -7,7 +7,7 @@ use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
     history_covers_for_tests, CounterClass, FodderCoverRefusal, ObjectClass, ObjectGrowthVerdict,
-    PeriodSignature, RecurrenceCover, ResourceAxis,
+    RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -22,6 +22,7 @@ use engine::game::keywords::effective_foretell_cost;
 use engine::game::log::resolve_log_entries;
 use engine::game::mana_abilities::is_mana_ability;
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{self, play_trace_counters};
 use engine::game::period_confirm::{
     confirm_for_tests, performed_for_tests, OfferRefusal, PeriodPerformance,
@@ -3392,7 +3393,10 @@ fn a_second_seats_order_the_offer_does_not_name_is_never_answered_from_the_first
         "the declaration is handed back, no reply window"
     );
     assert_eq!(lives(handed_back.state()), [21, 18, 20, 20]);
-    assert_eq!(handed_back.state().objects[&p3_giant].damage_marked, 0);
+    assert_eq!(
+        handed_back.state().objects[&p3_giant].damage_marked(Reader::Outside),
+        0
+    );
 
     let mut performed = re_aimed(P2);
     assert!(
@@ -4713,7 +4717,9 @@ fn a_hellkite_charger_period_is_offered_at_its_next_combat_and_taken() {
         "{mode:?}"
     );
     assert_eq!(combats_begun(state), 2, "{mode:?}");
-    let power = state.objects[&charger].power.expect("the Charger's power");
+    let power = state.objects[&charger]
+        .power(Reader::Outside)
+        .expect("the Charger's power");
     let life = state.players[1].life;
     let n = fixed(&count);
     assert_eq!(n, ((life + power - 1) / power) as u32, "{mode:?}");
@@ -4763,7 +4769,11 @@ fn a_hellkite_charger_period_beside_moraug_is_counted_over_its_growing_damage_an
     // The Charger has attacked in each combat begun: 5 printed, 2 from Bear Umbra, and one
     // per attack from Moraug.
     let first = 7 + combats_begun(state) as i32;
-    assert_eq!(state.objects[&charger].power, Some(first), "{mode:?}");
+    assert_eq!(
+        state.objects[&charger].power(Reader::Outside),
+        Some(first),
+        "{mode:?}"
+    );
     let life = state.players[1].life;
     let n = (1..)
         .find(|&n: &i32| (0..n).map(|k| first + k).sum::<i32>() >= life)
@@ -4818,7 +4828,7 @@ fn a_hellkite_charger_period_beside_moraug_on_three_seats_attacks_the_last_defen
     let (mut runner, charger) = charger_moraug_offer(3, db);
     let state = runner.state();
     assert_eq!(combats_begun(state), 2);
-    assert_eq!(state.objects[&charger].power, Some(9));
+    assert_eq!(state.objects[&charger].power(Reader::Outside), Some(9));
     assert_eq!(lives(state), [20, 192, 200]);
     let WaitingFor::LoopShortcut {
         schema,
@@ -5504,7 +5514,9 @@ fn charger_defender_offer(
     for (id, (.., loyalty)) in placed_ids.iter().zip(placed) {
         if let Some(loyalty) = loyalty {
             let object = runner.state_mut().objects.get_mut(id).expect("placed");
-            object.counters.insert(CounterType::Loyalty, *loyalty);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, *loyalty);
         }
     }
     let aura = place(runner.state_mut(), P0, "Bear Umbra", db);
@@ -6906,12 +6918,19 @@ fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     let state = runner.state();
     assert!(state.objects[&myr].has_keyword(&Keyword::Indestructible));
     assert_eq!(offered_fixed(state), 1000, "{mode:?}");
-    let (damage, made) = (state.objects[&myr].damage_marked, tokens(state, P0).len());
+    let (damage, made) = (
+        state.objects[&myr].damage_marked(Reader::Outside),
+        tokens(state, P0).len(),
+    );
     assert!(damage > 0, "{mode:?}: the hand-driven cycle marked damage");
     take(&mut runner, 1000);
     let state = runner.state();
     assert_eq!(state.objects[&myr].zone, Zone::Battlefield, "{mode:?}");
-    assert_eq!(state.objects[&myr].damage_marked, damage + 1000, "{mode:?}");
+    assert_eq!(
+        state.objects[&myr].damage_marked(Reader::Outside),
+        damage + 1000,
+        "{mode:?}"
+    );
     assert_eq!(tokens(state, P0).len(), made + 1000, "{mode:?}");
     assert!(marks_tokens(state, P0), "{mode:?}");
 }
@@ -6926,7 +6945,11 @@ fn a_period_damaging_an_opponents_permanent_is_performed() {
     let (mut runner, wall) = altar_devil_offered(mode, P1, "Steel Wall", db);
     let state = runner.state();
     let made = tokens(state, P0).len();
-    assert_eq!(state.objects[&wall].damage_marked, 1, "{mode:?}");
+    assert_eq!(
+        state.objects[&wall].damage_marked(Reader::Outside),
+        1,
+        "{mode:?}"
+    );
     assert_eq!(offered_fixed(state), 3, "{mode:?}");
     let points = announced_points(state);
     assert_eq!(points.len(), 1, "{points:?}");
@@ -6952,7 +6975,11 @@ fn a_period_damaging_the_proposers_zilortha_ends_at_its_power_lethal_damage() {
     let (mut runner, zilortha) = altar_devil_offered(mode, P0, "Zilortha, Strength Incarnate", db);
     let state = runner.state();
     let made = tokens(state, P0).len();
-    assert_eq!(state.objects[&zilortha].damage_marked, 1, "{mode:?}");
+    assert_eq!(
+        state.objects[&zilortha].damage_marked(Reader::Outside),
+        1,
+        "{mode:?}"
+    );
     assert_eq!(offered_fixed(state), 6, "{mode:?}");
     take(&mut runner, 6);
     let state = runner.state();
@@ -7413,7 +7440,11 @@ fn an_aggravated_assault_period_paid_by_a_population_it_untaps_is_offered_and_ta
             let state = runner.state();
             let n = carried_combat_offer(state, &case);
             assert_eq!(combats_begun(state), 2, "{case}");
-            assert_eq!(state.objects[&drive.attacker].power, Some(power), "{case}");
+            assert_eq!(
+                state.objects[&drive.attacker].power(Reader::Outside),
+                Some(power),
+                "{case}"
+            );
             assert_eq!(
                 n,
                 ((state.players[1].life + power - 1) / power) as u32,
@@ -7647,7 +7678,7 @@ fn a_period_beside_cards_it_never_uses_is_offered_as_it_is_without_them() {
         let state = runner.state();
         let (_, without @ (_, _, life, count)) = carried_offer(state, &control);
         let power = state.objects[&drive.attacker]
-            .power
+            .power(Reader::Outside)
             .expect("the attacker's power");
         assert_eq!(count, ((life + power - 1) / power) as u32, "{control}");
         for &(idle, reach) in beside {
@@ -7696,7 +7727,9 @@ fn a_hellkite_charger_period_beside_cards_it_never_uses_is_offered_as_it_is_with
     let (runner, charger) = offered(None, mode);
     let state = runner.state();
     let (_, without @ (_, _, life, count)) = carried_offer(state, &control);
-    let power = state.objects[&charger].power.expect("the Charger's power");
+    let power = state.objects[&charger]
+        .power(Reader::Outside)
+        .expect("the Charger's power");
     assert_eq!(count, ((life + power - 1) / power) as u32, "{control}");
     for idle in [
         Idle("World at War", Zone::Graveyard, false),
@@ -7766,7 +7799,7 @@ fn a_period_paying_life_its_own_trigger_regains_is_offered_and_taken() {
     );
     assert_eq!(state.players[0].life, 20, "{case}");
     let lost_each_cycle = state.objects[&drive.attacker]
-        .power
+        .power(Reader::Outside)
         .expect("the attacker's power")
         + 1;
     assert_eq!(
@@ -7815,7 +7848,9 @@ fn an_aggravated_assault_period_paid_by_neheb_and_lands_is_offered_and_taken() {
             ),
             "{case}"
         );
-        let power = state.objects[&drive.attacker].power.expect("Neheb's power");
+        let power = state.objects[&drive.attacker]
+            .power(Reader::Outside)
+            .expect("Neheb's power");
         assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
         let differs = assault_take_differs(state, drive, 2);
         assert!(differs.is_empty(), "{case}: {differs:?}");
@@ -7895,7 +7930,9 @@ fn an_aggravated_assault_period_paid_by_neheb_alone_is_offered_and_taken() {
                 "{case}"
             );
             assert!(!mana_ability_outside_library(state), "{case}");
-            let power = state.objects[&drive.attacker].power.expect("a power");
+            let power = state.objects[&drive.attacker]
+                .power(Reader::Outside)
+                .expect("a power");
             assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
             let differs = assault_take_differs(state, drive, 3);
             assert!(differs.is_empty(), "{case}: {differs:?}");
@@ -8086,7 +8123,9 @@ fn a_retraced_waves_of_aggression_period_paid_by_neheb_is_offered_and_taken() {
             ),
             "{case}"
         );
-        let power = state.objects[&attacker].power.expect("a power");
+        let power = state.objects[&attacker]
+            .power(Reader::Outside)
+            .expect("a power");
         assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
 
         let taken = taken(&state, 3);
@@ -8949,11 +8988,11 @@ fn a_period_spending_its_counters_or_energy_is_offered_at_its_hand_count() {
         let WaitingFor::LoopShortcut { certificate, .. } = &offered.waiting_for else {
             unreachable!("assert_counted_offer returns offers")
         };
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            certificate
-                .per_cycle
-                .as_ref()
-                .expect("the offer carries its period");
+        let period = &certificate
+            .per_cycle
+            .as_ref()
+            .expect("the offer carries its period")
+            .period;
         let energy = &period.delta.energy;
         assert_eq!(energy.keys().copied().collect::<Vec<_>>(), vec![P0]);
         assert!(energy[&P0] < 0, "{energy:?}");
@@ -9479,7 +9518,7 @@ fn take_change(
             .iter()
             .map(|id| {
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .values()
                     .map(|n| i64::from(*n))
                     .sum::<i64>()
@@ -10453,7 +10492,7 @@ fn a_life_gaining_period_is_offered_within_the_representable_life_total() {
             .objects
             .get_mut(&feeder)
             .expect("Spike Feeder")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let index = runner.state().objects[&feeder]
             .abilities
@@ -10577,6 +10616,189 @@ fn offered_board(make: &dyn Fn(LoopDetectionMode) -> HandBoard) -> GameState {
     board.runner.state().clone()
 }
 
+fn gollum_board() -> (GameScenario, ObjectId, ObjectId) {
+    use engine::types::mana::parse_mtgjson_mana_cost;
+    let db = shared_card_db().expect("card db");
+    let stalker_db = CardDatabase::from_mtgjson(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/player_damage/gollum.json"),
+    )
+    .unwrap();
+    let mut board = GameScenario::new_n_player(3, 331);
+    board.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        board.with_life(player, 20);
+        board.with_library_top(player, &["Island"; 6]);
+    }
+    let stalker = board.add_real_card(
+        P0,
+        "Gollum, Obsessed Stalker",
+        Zone::Battlefield,
+        &stalker_db,
+    );
+    for _ in 0..2 {
+        board.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let gain = board
+        .add_spell_to_hand_from_oracle(P0, "Sacred Nectar", false, "You gain 4 life.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+        .id();
+    (board, stalker, gain)
+}
+
+fn gollum_after_combat(board: GameScenario, stalker: ObjectId) -> GameRunner {
+    let mut runner = board.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for _ in 0..40 {
+        if runner.state().phase == Phase::PostCombatMain {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .declare_attackers(&[(stalker, AttackTarget::Player(P2))])
+                    .unwrap();
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            ref prompt => panic!("unexpected combat prompt: {prompt:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert_eq!(runner.life(P2), 19);
+    assert_eq!(runner.state().player_damage_history.len(), 1);
+    let combat = &runner.state().player_damage_history[0];
+    assert_eq!(
+        (combat.source_id, combat.recipient, combat.is_combat()),
+        (stalker, P2, true)
+    );
+
+    runner
+}
+
+fn assert_gollum_payoff(taken: GameState, stalker: ObjectId, gain: ObjectId) {
+    let mut runner = GameRunner::from_state(taken);
+    let before = (runner.life(P0), runner.life(P1), runner.life(P2));
+    runner.cast(gain).resolve();
+    assert_eq!(runner.life(P0), before.0 + 4);
+    runner.advance_to_end_step();
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == stalker));
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!((runner.life(P1), runner.life(P2)), (before.1, before.2 - 4));
+}
+
+/// CR 702.79a + CR 400.7 + CR 732.2c: Vizier prevents the persist counter.
+/// Each returned Redcap deals damage as a new object, including in applied laps.
+#[test]
+fn redcap_take_records_each_returned_damage_source() {
+    let db = shared_card_db().expect("card db");
+    let (mut board, stalker, gain) = gollum_board();
+    let altar = board.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let redcap = board.add_real_card(P0, "Murderous Redcap", Zone::Battlefield, db);
+    board.add_real_card(P0, "Vizier of Remedies", Zone::Battlefield, db);
+    let mut runner = gollum_after_combat(board, stalker);
+    let index = ability(runner.state(), altar, true);
+    let score = |action: &GameAction| match action {
+        GameAction::ChooseTarget { target } => i32::from(*target == Some(TargetRef::Player(P1))),
+        _ => names(&[redcap])(action) + chooses_color(ManaType::Black)(action),
+    };
+    for _ in 0..2 {
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+    }
+    let offer = runner.state();
+    assert!(
+        is_offer(offer),
+        "{:?}, {:?}",
+        offer.waiting_for,
+        latest_verdict(offer)
+    );
+    assert_eq!(offer.players[1].life, 18);
+    assert_eq!(offer.player_damage_history.len(), 2);
+    let (taken, batch) = take_both_ways(offer, 6);
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(taken.players[1].life, offer.players[1].life - 12);
+    assert_eq!(
+        taken.player_damage_history.len(),
+        offer.player_damage_history.len() + 6
+    );
+    let mut incarnations = std::collections::BTreeSet::new();
+    for entry in taken.player_damage_history.iter().skip(1) {
+        assert_eq!(
+            (entry.source_id, entry.recipient, entry.is_combat()),
+            (redcap, P1, false)
+        );
+        assert_eq!(entry.source_name, "Murderous Redcap");
+        assert_eq!(entry.source_core_types, [CoreType::Creature]);
+        assert!(incarnations.insert(entry.source_incarnation.expect("returned Redcap")));
+    }
+    let mut resumed = GameRunner::from_state(taken);
+    settle(&mut resumed, &score);
+    assert!(
+        resumed.state().stack.is_empty(),
+        "{:?}",
+        resumed.state().waiting_for
+    );
+    assert_eq!(resumed.life(P1), 4);
+    assert_gollum_payoff(resumed.state().clone(), stalker, gain);
+}
+
+/// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first
+/// occurrence already wrote the fact. The earlier combat hit must survive.
+#[test]
+fn ballista_take_preserves_gollums_combat_recipient() {
+    let db = shared_card_db().expect("card db");
+    let (mut board, stalker, gain) = gollum_board();
+    let ballista = board.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
+    board.with_counter(ballista, CounterType::Plus1Plus1, 8);
+    let mut runner = gollum_after_combat(board, stalker);
+    let combat = runner.state().player_damage_history[0].clone();
+    let index = ping_ability(runner.state(), ballista);
+    let made = std::cell::Cell::new(0);
+    in_step_activation(&mut runner, ballista, index, &made);
+    let offer = runner.state();
+    let WaitingFor::LoopShortcut { schema, .. } = &offer.waiting_for else {
+        panic!(
+            "expected the offer after one ping, got {:?}",
+            offer.waiting_for
+        );
+    };
+    assert_eq!(schema.deliverable_capacity, 7);
+    assert_eq!(offer.players[1].life, 19);
+    let (taken, batch) = take_both_ways(offer, 5);
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(taken.players[1].life, 14);
+    assert_eq!(taken.players[2].life, 19);
+    assert_eq!(taken.damage_dealt_this_turn.len(), 7);
+    for (i, row) in taken.damage_dealt_this_turn.iter().enumerate() {
+        let (source, target) = if i == 0 {
+            (stalker, P2)
+        } else {
+            (ballista, P1)
+        };
+        assert_eq!(
+            (row.source_id, &row.target, row.is_combat, row.amount),
+            (source, &TargetRef::Player(target), i == 0, 1)
+        );
+    }
+    assert_eq!(taken.player_damage_history.len(), 2);
+    assert_eq!(taken.player_damage_history[0], combat);
+    let ping = &taken.player_damage_history[1];
+    assert_eq!(
+        (ping.source_id, ping.recipient, ping.is_combat()),
+        (ballista, P1, false)
+    );
+
+    assert_gollum_payoff(taken, stalker, gain);
+}
+
 /// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
 /// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
 /// any target.") with eight counters is offered the seven pings its counters still pay for, its
@@ -10658,7 +10880,7 @@ fn spike_thune_slice_reapplies_its_counter_records() {
         .objects
         .get_mut(&feeder)
         .expect("Spike Feeder")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     let index = runner.state().objects[&feeder]
         .abilities
@@ -10741,7 +10963,7 @@ fn spike_feeder_offer(p1_life: i32, with: &[(PlayerId, &str)]) -> GameState {
         .objects
         .get_mut(&feeder)
         .expect("Spike Feeder")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     let index = runner.state().objects[&feeder]
         .abilities
@@ -10851,7 +11073,7 @@ fn a_stretch_whose_counter_records_read_layered_values_settles_at_each_point() {
     let feeder = battlefield_id(&offer, "Spike Feeder");
     let plus = |state: &GameState, id: ObjectId| {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -10913,8 +11135,8 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
         Some(malignus)
     );
     assert_eq!(
-        starts[0].objects[&malignus].power,
-        starts[1].objects[&malignus].power
+        starts[0].objects[&malignus].power(Reader::Outside),
+        starts[1].objects[&malignus].power(Reader::Outside)
     );
     assert_eq!(settles, Settles::AtEachPoint);
     let (offer, _) = heliod_offer(400);
@@ -10935,8 +11157,8 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
         let (taken, counted) = take_both_ways(&offer, n);
         assert!(counted.applied > 0, "take of {n}");
         assert_ne!(
-            taken.objects[&malignus].power,
-            offer.objects[&malignus].power
+            taken.objects[&malignus].power(Reader::Outside),
+            offer.objects[&malignus].power(Reader::Outside)
         );
         counted.settled
     });
@@ -10997,7 +11219,7 @@ fn an_observer_of_an_explore_before_a_paused_explore_triggers_in_every_repetitio
     let offer = runner.state().clone();
     let plus = |state: &GameState| {
         state.objects[&walker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -12875,7 +13097,7 @@ fn feeder_frames(life: i32, p0: &[&str], p1: &[&str], db: &CardDatabase) -> [Gam
         .objects
         .get_mut(&feeder)
         .expect("Spike Feeder")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     let index = runner.state().objects[&feeder]
         .abilities
@@ -13028,7 +13250,7 @@ fn survival_precedes_the_spend_pool() {
         .copied()
         .find(|id| frames[2].objects[id].name == "Walking Ballista")
         .expect("Walking Ballista");
-    let counters = frames[2].objects[&ballista].counters[&CounterType::Plus1Plus1];
+    let counters = frames[2].objects[&ballista].counters(Reader::Outside)[&CounterType::Plus1Plus1];
     assert!(
         counters < 20,
         "reach: the counters run out before P1's life"
@@ -13423,7 +13645,7 @@ fn an_extremum_read_inside_a_measured_repetition_performs_the_take() {
     );
     assert_eq!(lives(&offer), [22, 198], "reach: the offer's lives");
     assert_eq!(
-        offer.objects[&pridemate].toughness,
+        offer.objects[&pridemate].toughness(Reader::Outside),
         Some(4),
         "reach: Pridemate"
     );
@@ -13461,7 +13683,15 @@ fn a_gate_on_an_ability_that_adds_no_mana_is_not_read_for_mana() {
         .find(|selection| selection.source.object_id == knoll)
         .expect("Spinerock Knoll taps for mana");
     let pool = runner.state().players[0].mana_pool.total();
-    let read = reads(|| act(&mut runner, GameAction::TapLandForMana { selection }));
+    let read = reads(|| {
+        act(
+            &mut runner,
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+    });
     assert_eq!(runner.state().players[0].mana_pool.total(), pool + 1);
     assert!(!read);
 }
@@ -13617,7 +13847,7 @@ fn an_extremum_read_is_noted_at_its_evaluation() {
     });
     assert_eq!(
         runner.state().objects[&sponge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2)
     );
@@ -13682,7 +13912,10 @@ fn an_extremum_read_is_noted_at_its_evaluation() {
         17,
         "reach: Lightning Bolt hit P1"
     );
-    assert_eq!(runner.state().objects[&malignus].power, Some(9));
+    assert_eq!(
+        runner.state().objects[&malignus].power(Reader::Outside),
+        Some(9)
+    );
 
     assert_eq!(
         [spell, replacement, trigger, one_mana, x_mana, layers],
@@ -13710,7 +13943,7 @@ fn a_bolster_recipient_is_an_extremum_read() {
     });
     let counters = |id: ObjectId| {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
     };
@@ -14015,7 +14248,7 @@ and/or players, then give each another counter of each kind already there. Then 
     assert_eq!(choices, 2, "reach: each proliferate asks its choice");
     assert_eq!(
         runner.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3)
     );
@@ -14049,7 +14282,7 @@ and/or players, then give each another counter of each kind already there. Then 
     }
     assert_eq!(
         replay.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3)
     );
@@ -14220,16 +14453,20 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     let (runner, swiftspear) = isochron_drive(true, db);
     let offered = runner.state();
     assert!(is_offer(offered), "{:?}", latest_verdict(offered));
-    let power = offered.objects[&swiftspear].power.expect("a creature");
-    let toughness = offered.objects[&swiftspear].toughness.expect("a creature");
+    let power = offered.objects[&swiftspear]
+        .power(Reader::Outside)
+        .expect("a creature");
+    let toughness = offered.objects[&swiftspear]
+        .toughness(Reader::Outside)
+        .expect("a creature");
     let pool = offered.players[0].mana_pool.total();
     let (state, counted) = take_both_ways(offered, 5);
     assert_eq!(counted.applied, 2, "{counted:?}");
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(
         (
-            state.objects[&swiftspear].power,
-            state.objects[&swiftspear].toughness
+            state.objects[&swiftspear].power(Reader::Outside),
+            state.objects[&swiftspear].toughness(Reader::Outside)
         ),
         (Some(power + 5), Some(toughness + 5))
     );
@@ -14618,7 +14855,7 @@ const VENGEANCE_MISSION: &str = "Whenever a creature dies, put a quest counter o
 
 fn quest_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("quest".into()))
         .copied()
         .unwrap_or(0)
@@ -14646,7 +14883,7 @@ fn a_vengeance_mission_death_costs_the_targeted_opponent_two_from_its_seventh_co
         .objects
         .get_mut(&mission)
         .expect("the Mission")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".into()), 5);
     let aims_p1 = |action: &GameAction| {
         i32::from(matches!(
@@ -14916,7 +15153,7 @@ impl AltarLoop {
             .objects
             .get_mut(&mission)
             .expect("the Mission")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("quest".into()), count);
         self
     }
@@ -15308,7 +15545,7 @@ fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
     assert_eq!(winner(&after), Some(P0));
     assert_eq!(quest_counters(&after, mission), quest + count);
     assert!(!after.objects[&mission]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 }
 
@@ -15336,7 +15573,7 @@ fn a_support_mission_offer_the_crossing_re_signs_is_performed() {
     assert_eq!(winner(&after), Some(P0));
     assert_eq!(quest_counters(&after, mission), 3 + 19);
     assert!(!after.objects[&mission]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
     board.decline();
     board.offers(1);
@@ -15363,7 +15600,7 @@ fn a_support_mission_from_card_data_puts_two_counters_from_its_fifth_quest_count
             .objects
             .get_mut(&mission)
             .expect("the Mission")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("quest".into()), quest);
         cast(&mut runner, corpse, vec![], CastPaymentMode::Auto);
         settle(&mut runner, &|_| 0);
@@ -15372,14 +15609,14 @@ fn a_support_mission_from_card_data_puts_two_counters_from_its_fifth_quest_count
         assert_eq!(quest_counters(state, mission), quest + 1);
         assert_eq!(
             state.objects[&corpse]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(plus),
             "from {quest} quest counters"
         );
         assert!(!state.objects[&mission]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
     }
 }
@@ -15997,7 +16234,7 @@ fn card_counters(state: &GameState, name: &str, counter: CounterType) -> u32 {
         .find(|id| state.objects[*id].name == name && !state.objects[*id].is_token)
         .unwrap_or_else(|| panic!("no {name}"));
     state.objects[id]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)
@@ -17619,4 +17856,664 @@ fn a_standing_passing_mode_keeps_the_take_batched_and_survives_it() {
             "{mode:?}"
         );
     }
+}
+
+/// The proposer's draft declaration of `count` at the offer a state stands on: the first targets
+/// or defender point allocating `(candidate index, amount)` pairs, naming nothing when there are
+/// none, and every other open point its first candidate.
+pub(super) struct Draft {
+    proposer: PlayerId,
+    bound: GameState,
+    submission: InteractionSubmission,
+    /// The allocated point's candidate ids, in published order.
+    pub(super) ids: Vec<engine::types::interaction::InteractionChoiceId>,
+    pub(super) published: Vec<engine::types::interaction::InteractionShortcutPreview>,
+    pub(super) period: Option<engine::types::interaction::InteractionShortcutPeriod>,
+    pub(super) answer: engine::types::interaction::InteractionPreview,
+}
+
+impl Draft {
+    pub(super) fn at(state: &GameState, count: u32, allocation: &[(usize, u32)]) -> Self {
+        use engine::game::interaction::preview_interaction;
+        use engine::types::interaction::{
+            AmountAssignment, InteractionPreviewRequest, PreviewRequestId,
+        };
+        let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for else {
+            panic!("reach: an offer, got {:?}", state.waiting_for);
+        };
+        let mut bound = state.clone();
+        bind_interaction_authority(&mut bound, InteractionSessionId("draft".into()))
+            .expect("valid interaction authority binding");
+        let filtered = filter_state_for_viewer(&bound, proposer);
+        let view = derive_viewer_interaction(&bound, &filtered, proposer);
+        let (interaction_id, points, published, period) = view
+            .opportunities
+            .iter()
+            .find_map(|opportunity| match &opportunity.response {
+                InteractionOpportunityResponse::Schema {
+                    spec:
+                        InteractionResponseSpec::Shortcut {
+                            points,
+                            preview,
+                            period,
+                            ..
+                        },
+                    ..
+                } => Some((
+                    opportunity.interaction_id.clone(),
+                    points.clone(),
+                    preview.clone(),
+                    period.clone(),
+                )),
+                InteractionOpportunityResponse::Schema { .. }
+                | InteractionOpportunityResponse::ExactChoices { .. } => None,
+            })
+            .expect("reach: the offer publishes a shortcut schema");
+        let allocated = points
+            .iter()
+            .find(|point| {
+                matches!(
+                    point.kind,
+                    InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender
+                )
+            })
+            .expect("reach: the offer publishes an allocation point");
+        let pins = (points.iter().filter(|point| !point.read_only))
+            .map(|point| {
+                if point.group != allocated.group {
+                    return InteractionShortcutPin {
+                        group: point.group,
+                        choice_ids: point.candidate_ids.first().cloned().into_iter().collect(),
+                        amounts: Vec::new(),
+                    };
+                }
+                let amounts: Vec<AmountAssignment> = allocation
+                    .iter()
+                    .map(|&(at, amount)| AmountAssignment {
+                        choice_id: point.candidate_ids[at].clone(),
+                        amount,
+                    })
+                    .collect();
+                InteractionShortcutPin {
+                    group: point.group,
+                    choice_ids: amounts.iter().map(|a| a.choice_id.clone()).collect(),
+                    amounts,
+                }
+            })
+            .collect();
+        let submission = InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Shortcut {
+                decision: InteractionShortcutDecision::Fixed { iterations: count },
+                pins,
+            },
+        };
+        let answer = preview_interaction(
+            &bound,
+            proposer,
+            &InteractionPreviewRequest {
+                request_id: PreviewRequestId("draft".into()),
+                interaction_id: submission.interaction_id.clone(),
+                response: submission.response.clone(),
+            },
+        );
+        Self {
+            proposer,
+            ids: allocated.candidate_ids.clone(),
+            bound,
+            submission,
+            published,
+            period,
+            answer,
+        }
+    }
+
+    /// The element the proposer's confirmable preview states.
+    pub(super) fn element(&self) -> &engine::types::interaction::InteractionShortcutPreview {
+        assert_eq!(
+            self.answer.status,
+            engine::types::interaction::InteractionPreviewStatus::Confirmable
+        );
+        (self.answer.shortcut_preview.as_ref()).expect("a confirmable draft states its element")
+    }
+
+    pub(super) fn published_at(
+        &self,
+        count: u32,
+    ) -> &engine::types::interaction::InteractionShortcutPreview {
+        (self.published.iter().find(|element| element.count == count))
+            .expect("reach: the count is published")
+    }
+
+    /// The draft submitted: the first responder, the element it is shown, and the state once
+    /// every responder accepts.
+    pub(super) fn take(
+        &self,
+    ) -> (
+        PlayerId,
+        Option<engine::types::interaction::InteractionShortcutPreview>,
+        GameState,
+    ) {
+        let mut state = self.bound.clone();
+        submit_interaction(&mut state, self.proposer, self.submission.clone())
+            .expect("the draft is admitted");
+        let mut reply = None;
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+            if reply.is_none() {
+                let filtered = filter_state_for_viewer(&state, player);
+                let view = derive_viewer_interaction(&state, &filtered, player);
+                let declared = (view.opportunities.iter())
+                    .find_map(|opportunity| match &opportunity.response {
+                        InteractionOpportunityResponse::Schema {
+                            spec: InteractionResponseSpec::ShortcutReply { declared, .. },
+                            ..
+                        } => Some(declared.clone()),
+                        InteractionOpportunityResponse::Schema { .. }
+                        | InteractionOpportunityResponse::ExactChoices { .. } => None,
+                    })
+                    .expect("reach: the responder is shown the proposal");
+                reply = Some((player, declared));
+            }
+            let mut runner = GameRunner::from_state(state);
+            act(
+                &mut runner,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            );
+            state = runner.state().clone();
+        }
+        let (responder, declared) = reply.expect("reach: a responder window opens");
+        (responder, declared, state)
+    }
+}
+
+pub(super) fn life_entry(
+    seat: PlayerId,
+    amount: i32,
+) -> engine::types::interaction::InteractionShortcutPreviewEntry {
+    engine::types::interaction::InteractionShortcutPreviewEntry {
+        family: InteractionShortcutPreviewFamily::Life,
+        player: Some(seat.0),
+        amount,
+    }
+}
+
+fn damage_on(state: &GameState, name: &str) -> u32 {
+    (state.battlefield.iter())
+        .map(|id| &state.objects[id])
+        .find(|object| object.name == name)
+        .unwrap_or_else(|| panic!("{name} on the battlefield"))
+        .damage_marked(Reader::Outside)
+}
+
+/// CR 601.2c + CR 119.3: on the Devil board the candidates include objects, so no seat split
+/// attributes Mayhem Devil's 1 damage over a declaration: a draft naming an object or the
+/// controller states its partition alone, beside the published statement for the suggested P1.
+#[test]
+fn a_declaration_no_split_attributes_states_its_partition_only() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Mayhem Devil"), db);
+    drain_to_offer(&mut runner, altar, gravecrawler, &[P1]);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 19]);
+
+    // Candidates: P0, P1, Walking Corpse, Mayhem Devil.
+    for (label, at, after, corpse_damage) in [
+        // CR 120.3e: damage to a creature is marked on it.
+        ("Walking Corpse", 2, vec![20, 19], 1),
+        // CR 120.3a: damage to a player costs that player life.
+        ("P0", 0, vec![19, 19], 0),
+    ] {
+        let draft = Draft::at(&offer, 1, &[(at, 1)]);
+        let element = draft.element();
+        assert_eq!(element.entries, vec![], "{label}");
+        assert_eq!(element.allocation[0].choice_id, draft.ids[at], "{label}");
+        assert_eq!(
+            draft
+                .period
+                .as_ref()
+                .and_then(|period| period.entries.clone()),
+            Some(vec![life_entry(P1, -1)]),
+            "{label}: the statement is still published"
+        );
+        let (responder, reply, taken) = draft.take();
+        assert_eq!(responder, P1, "{label}");
+        assert_eq!(
+            reply.expect("the reply states the partition").entries,
+            vec![],
+            "{label}"
+        );
+        assert_eq!(lives(&taken), after, "{label}");
+        assert_eq!(
+            damage_on(&taken, "Walking Corpse"),
+            corpse_damage,
+            "{label}"
+        );
+    }
+
+    // The proposer's domain holds objects; P1's reply's announced subjects are seats alone.
+    let draft = Draft::at(&offer, 1, &[(1, 1)]);
+    assert_eq!(draft.element().entries, vec![]);
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the split").entries,
+        vec![life_entry(P1, -1)]
+    );
+    assert_eq!(lives(&taken), vec![20, 18]);
+}
+
+/// CR 508.1b + CR 510.1b: Hellkite Charger already attacks P1, so moving the count's one defender
+/// to P2 is stated as its partition alone, and the statement stays the suggested P1's.
+#[test]
+fn a_defender_split_with_no_charge_states_its_partition_only() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 192, 200, 200]);
+
+    // Candidates: P1, P2, P3.
+    let draft = Draft::at(&offer, 1, &[(1, 1)]);
+    let element = draft.element();
+    assert_eq!(element.entries, vec![]);
+    assert_eq!(element.allocation[0].choice_id, draft.ids[1]);
+    let suggested = draft.published_at(1);
+    assert_eq!(suggested.allocation[0].choice_id, draft.ids[0]);
+    assert_eq!(
+        draft
+            .period
+            .as_ref()
+            .and_then(|period| period.entries.clone()),
+        Some(suggested.entries.clone())
+    );
+    assert!(suggested.entries.contains(&life_entry(P1, -9)));
+
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the partition").entries,
+        vec![]
+    );
+    // 9 = Hellkite Charger's 5, Bear Umbra's +2 and Moraug's +2 for its second attack.
+    assert_eq!(lives(&taken), vec![20, 183, 200, 200]);
+}
+
+/// CR 732.2a: the Devil board's suggestion is a one-seat `Constant` on P1 (the recorded
+/// declaration, through `ShortcutDecisionSchema::suggestion`), and no split resolves, so the
+/// default declaration aims Mayhem Devil at P1.
+#[test]
+fn the_default_declaration_on_a_constant_suggestion_is_the_suggested_seats() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Mayhem Devil"), db);
+    drain_to_offer(&mut runner, altar, gravecrawler, &[P1]);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 19]);
+
+    let draft = Draft::at(&offer, 1, &[]);
+    let p1 = draft.ids[1].clone();
+    let published = draft.published_at(1);
+    assert_eq!(published.entries, vec![life_entry(P1, -1)]);
+    assert_eq!(published.allocation[0].choice_id, p1);
+    assert_eq!(draft.element().allocation[0].choice_id, p1);
+    assert_eq!(
+        draft
+            .period
+            .as_ref()
+            .and_then(|period| period.entries.clone()),
+        Some(vec![life_entry(P1, -1)])
+    );
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the split").entries,
+        vec![life_entry(P1, -1)]
+    );
+    assert_eq!(lives(&taken), vec![20, 18]);
+
+    let (_, _, taken) = Draft::at(&offer, 2, &[]).take();
+    assert_eq!(lives(&taken), vec![20, 17]);
+}
+
+/// Geist of Saint Traft, Mirror-Style Master and Tilonalli's Summoner, printed, from MTGJSON.
+fn tokens_made_attacking_cards() -> &'static CardDatabase {
+    static DB: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tokens_made_attacking_atomic.json");
+        CardDatabase::from_mtgjson(&path).expect("parse the printed token makers")
+    })
+}
+
+/// [`charger_board_on`] with each of `companions` on P0's battlefield, able to attack; the
+/// Charger and the companions.
+fn charger_beside(
+    seats: u8,
+    companions: &[&str],
+    mode: LoopDetectionMode,
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("card db");
+    let atomic = tokens_made_attacking_cards();
+    let (mut runner, charger) = charger_board_on(seats, 7, true, &[], LoopDetectionMode::Off, db);
+    let state = runner.state_mut();
+    let before = state.turn_number.saturating_sub(1);
+    let ids = companions
+        .iter()
+        .map(|name| {
+            let source = if atomic.get_face_by_name(name).is_some() {
+                atomic
+            } else {
+                db
+            };
+            let id = place(state, P0, name, source);
+            let object = state.objects.get_mut(&id).expect("companion");
+            object.entered_battlefield_turn = Some(before);
+            object.summoning_sick = false;
+            id
+        })
+        .collect();
+    state.loop_detection = mode;
+    (runner, charger, ids)
+}
+
+/// The Charger drive with `companions` attacking P1 beside it, a token entering attacking sent at
+/// the first destination `entry` admits, and each optional effect of a source in `declined`
+/// declined.
+fn charger_beside_action(
+    state: &GameState,
+    charger: ObjectId,
+    companions: &[ObjectId],
+    entry: impl Fn(&AttackTarget) -> bool,
+    declined: &[ObjectId],
+) -> GameAction {
+    match &state.waiting_for {
+        WaitingFor::DeclareAttackers { player, .. } if *player == P0 => {
+            GameAction::DeclareAttackers {
+                attacks: std::iter::once(charger)
+                    .chain(companions.iter().copied())
+                    .map(|id| (id, AttackTarget::Player(P1)))
+                    .collect(),
+                bands: vec![],
+            }
+        }
+        WaitingFor::EntryAttackTargetChoice { valid_targets, .. } => {
+            GameAction::ChooseEntryAttackTarget {
+                target: *valid_targets
+                    .iter()
+                    .find(|target| entry(target))
+                    .expect("the entry destination"),
+            }
+        }
+        WaitingFor::OptionalEffectChoice { source_id, .. } => GameAction::DecideOptionalEffect {
+            accept: !declined.contains(source_id),
+        },
+        _ => charger_action(state, charger, true),
+    }
+}
+
+fn at_p1(_combat: u32, target: &AttackTarget) -> bool {
+    *target == AttackTarget::Player(P1)
+}
+
+/// [`charger_beside`] on `seats` seats played by hand, each combat a period ending at the
+/// Charger's trigger, each token entering attacking in combat `n` sent at the first destination
+/// `entry(n, _)` admits, with the optional effects of the companions named in `declines` declined.
+fn charger_beside_hand(
+    seats: u8,
+    companions: &'static [&'static str],
+    declines: &'static [&'static str],
+    entry: fn(u32, &AttackTarget) -> bool,
+) -> impl Fn(LoopDetectionMode) -> HandBoard {
+    move |mode| {
+        let (runner, charger, ids) = charger_beside(seats, companions, mode);
+        let declined: Vec<ObjectId> = companions
+            .iter()
+            .zip(&ids)
+            .filter(|(name, _)| declines.contains(name))
+            .map(|(_, id)| *id)
+            .collect();
+        HandBoard {
+            runner,
+            step: Box::new(move |runner| {
+                let combat = combats_begun(runner.state());
+                let at = |target: &AttackTarget| entry(combat, target);
+                let action = charger_beside_action(runner.state(), charger, &ids, at, &declined);
+                runner.act(action).map(drop)
+            }),
+            window: charger_trigger_top,
+            periods: Box::new(combats_begun),
+        }
+    }
+}
+
+/// The Charger's trigger-top frames of combats 2, 3 and 4 on a [`charger_beside`] board, each
+/// token entering attacking in combat `n` sent at the first destination `entry(n, _)` admits.
+fn charger_beside_frames(
+    (mut runner, charger, ids): (GameRunner, ObjectId, Vec<ObjectId>),
+    entry: fn(u32, &AttackTarget) -> bool,
+) -> Vec<GameState> {
+    let mut frames = Vec::new();
+    for _ in 0..4000 {
+        let state = runner.state();
+        if charger_trigger_top(state) && combats_begun(state) == frames.len() as u32 + 2 {
+            frames.push(state.clone());
+            if frames.len() == 3 {
+                return frames;
+            }
+        }
+        let combat = combats_begun(state);
+        let action = charger_beside_action(state, charger, &ids, |t| entry(combat, t), &[]);
+        act(&mut runner, action);
+    }
+    panic!("the Charger drive did not reach combat 4's trigger");
+}
+
+fn frames_certify(frames: &[GameState]) -> bool {
+    certify_object_growth_frames_for_tests([&frames[0], &frames[1], &frames[2]], &[], P0)
+        .certifies()
+}
+
+/// CR 732.2a + CR 111.7: Geist of Saint Traft ("Whenever Geist of Saint Traft attacks, create a
+/// 4/4 white Angel creature token with flying that's tapped and attacking. Exile that token at
+/// end of combat."), Kari Zev, Skyship Raider ("Whenever Kari Zev attacks, create Ragavan, a
+/// legendary 2/1 red Monkey creature token. Ragavan enters tapped and attacking. Exile that token
+/// at end of combat.") and Mirror-Style Master ("…create a tapped and attacking token that's a
+/// copy of that creature. Exile those tokens at end of combat.") beside the Umbra-wearing Charger
+/// are offered while P1 survives a repetition, at the count the hand game makes.
+#[test]
+fn a_charger_period_beside_a_token_made_attacking_each_combat_is_offered_at_its_hand_count() {
+    let cases: [(&str, &'static [&'static str], u32); 4] = [
+        ("geist", &["Geist of Saint Traft"], 15),
+        ("kari zev", &["Kari Zev, Skyship Raider"], 19),
+        (
+            "geist and kari zev",
+            &["Geist of Saint Traft", "Kari Zev, Skyship Raider"],
+            12,
+        ),
+        ("mirror-style master", &["Mirror-Style Master"], 13),
+    ];
+    for (case, companions, count) in cases {
+        assert_counted_offer(
+            case,
+            &charger_beside_hand(2, companions, &[], at_p1),
+            (count, count),
+            HandStop::GameEnds,
+        );
+    }
+}
+
+/// CR 732.2a + CR 603.7c: Tilonalli's Summoner ("Whenever this creature attacks, you may pay
+/// {X}{R}. If you do, create X 1/1 red Elemental creature tokens that are tapped and attacking.
+/// At the beginning of the next end step, exile those tokens unless you have the city's
+/// blessing.") with its payment declined makes nothing, and the Charger period beside it is
+/// offered at the count the hand game makes.
+#[test]
+fn a_charger_period_beside_a_declined_tracked_set_delayed_trigger_is_offered_at_its_hand_count() {
+    assert_counted_offer(
+        "tilonalli's summoner declined",
+        &charger_beside_hand(
+            2,
+            &["Tilonalli's Summoner"],
+            &["Tilonalli's Summoner"],
+            at_p1,
+        ),
+        (24, 24),
+        HandStop::GameEnds,
+    );
+}
+
+/// CR 508.4: Kari Zev's Ragavan ("Ragavan enters tapped and attacking.") may enter attacking P1,
+/// P2 or P1's Jace Beleren. Sent at P1 each combat it is the token it replaces; sent at Jace or
+/// at P2 in combat 4, it is not. Ragavan first reaches Jace in combat 4, after the last frame, so
+/// each frame holds Jace at its printed 3 loyalty.
+#[test]
+fn a_token_made_attacking_a_different_destination_is_not_the_one_it_replaces() {
+    let db = shared_card_db().expect("card db");
+    let board = || {
+        let (mut runner, charger, ids) =
+            charger_beside(3, &["Kari Zev, Skyship Raider"], LoopDetectionMode::Off);
+        let state = runner.state_mut();
+        let jace = place(state, P1, "Jace Beleren", db);
+        // CR 306.5b: Jace enters with its printed loyalty.
+        let object = state.objects.get_mut(&jace).expect("Jace");
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 3);
+        (runner, charger, ids)
+    };
+    assert!(frames_certify(&charger_beside_frames(board(), at_p1)));
+    let switches: [fn(u32, &AttackTarget) -> bool; 2] = [
+        |combat, target| match combat {
+            4 => matches!(target, AttackTarget::Planeswalker(_)),
+            _ => at_p1(combat, target),
+        },
+        |combat, target| match combat {
+            4 => *target == AttackTarget::Player(P2),
+            _ => at_p1(combat, target),
+        },
+    ];
+    for switch in switches {
+        let frames = charger_beside_frames(board(), switch);
+        let last = &frames[2];
+        assert!(
+            last.combat.as_ref().is_some_and(|combat| combat
+                .attackers
+                .iter()
+                .any(|attacker| last.objects[&attacker.object_id].is_token
+                    && switch(4, &attacker.attack_target))),
+            "reach: Ragavan attacks combat 4's destination"
+        );
+        assert!(!frames_certify(&frames));
+    }
+}
+
+/// CR 508.4 + CR 120.3h: Kari Zev's Ragavan ("Ragavan enters tapped and attacking.") sent each
+/// combat at P0's Invasion of Ikoria, which P1 protects (CR 310.9b), removes 2 of its 6 defense
+/// counters, while the Charger and Kari Zev deal P1 8. From 12 at the offer, P1 survives one
+/// repetition and reaches 0 in the second, as the Siege does, so the game ends (CR 104.2a) before
+/// the Siege's CR 310.12b trigger resolves, and the period is offered for the 2 repetitions the
+/// hand game makes.
+#[test]
+fn a_charger_period_beside_a_token_made_attacking_a_battle_each_combat_is_offered_at_its_hand_count(
+) {
+    let make = |mode| {
+        let db = shared_card_db().expect("card db");
+        let at_battle = |_: u32, target: &AttackTarget| matches!(target, AttackTarget::Battle(_));
+        let mut board = charger_beside_hand(2, &["Kari Zev, Skyship Raider"], &[], at_battle)(mode);
+        let state = board.runner.state_mut();
+        state.players[1].life = 20;
+        let siege = place(state, P0, "Invasion of Ikoria", db);
+        let object = state.objects.get_mut(&siege).expect("Siege");
+        // CR 310.4b + CR 310.12a: a Siege enters with its printed defense, protected by an opponent.
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 6);
+        object.chosen_attributes.push(ChosenAttribute::Player(P1));
+        board
+    };
+    let offers = assert_counted_offer("kari zev at a battle", &make, (2, 2), HandStop::GameEnds);
+    let offered = &offers[0];
+    let ragavan = offered
+        .combat
+        .as_ref()
+        .expect("combat")
+        .attackers
+        .iter()
+        .find(|attacker| offered.objects[&attacker.object_id].is_token)
+        .expect("Ragavan attacking");
+    let AttackTarget::Battle(siege) = ragavan.attack_target else {
+        panic!("Ragavan attacks the Siege");
+    };
+    assert_eq!(
+        offered.objects[&siege].counters(Reader::Outside)[&CounterType::Defense],
+        4
+    );
+    assert_eq!(lives(offered), [20, 12]);
+}
+
+/// CR 702.116a + CR 732.2a: Dalek Squadron ("Myriad (Whenever this creature attacks, for each
+/// opponent other than defending player, you may create a token copy that's tapped and attacking
+/// that player or a planeswalker they control. Exile the tokens at end of combat.)") attacking P1
+/// of four seats beside the Umbra-wearing Charger makes a copy attacking each of P2 and P3 every
+/// combat. Each combat deals P1 10 and P2 and P3 3 each, so from 70, 21 and 21 all three leave
+/// together, and the period is offered while they survive, at the count the hand game makes.
+#[test]
+fn myriad_copies_made_each_combat_on_four_seats_are_offered_at_the_hand_count() {
+    let make = |mode| {
+        let mut board = charger_beside_hand(4, &["Dalek Squadron"], &[], at_p1)(mode);
+        for (seat, life) in [(1, 70), (2, 21), (3, 21)] {
+            board.runner.state_mut().players[seat].life = life;
+        }
+        board
+    };
+    let offers = assert_counted_offer("dalek squadron", &make, (6, 6), HandStop::GameEnds);
+    let offered = &offers[0];
+    let mut copies: Vec<PlayerId> = offered
+        .combat
+        .as_ref()
+        .expect("combat")
+        .attackers
+        .iter()
+        .filter(|attacker| offered.objects[&attacker.object_id].is_token)
+        .map(|attacker| attacker.defending_player)
+        .collect();
+    copies.sort();
+    assert_eq!(copies, [P2, P3]);
+    assert_eq!(lives(offered), [20, 60, 18, 18]);
+}
+
+/// CR 608.2c: Mirror-Style Master's "Exile those tokens at end of combat." names a tracked set
+/// made each combat, compared as the set it replaces; a set holding another member, a rider
+/// naming another set, and a rider that is not one-shot are not.
+#[test]
+fn a_tracked_set_of_tokens_made_each_combat_is_compared_as_the_set_it_replaces() {
+    let board = charger_beside(2, &["Mirror-Style Master"], LoopDetectionMode::Off);
+    let frames = charger_beside_frames(board, at_p1);
+    assert!(frames_certify(&frames));
+    let last = &frames[2];
+    let charger = last
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| last.objects[id].name == "Hellkite Charger" && !last.objects[id].is_token)
+        .expect("Hellkite Charger");
+
+    let mut wider = frames.clone();
+    for (_, members) in wider[2].tracked_object_sets.iter_mut() {
+        members.push(charger);
+    }
+    assert!(!frames_certify(&wider));
+
+    let mut stale = frames.clone();
+    for trigger in stale[2].delayed_triggers.iter_mut() {
+        if let Effect::ChangeZoneAll { target, .. } = &mut trigger.ability.effect {
+            *target = engine::types::ability::TargetFilter::TrackedSet {
+                id: engine::types::identifiers::TrackedSetId(1),
+            };
+        }
+    }
+    assert!(!frames_certify(&stale));
+
+    let mut lasting = frames.clone();
+    for trigger in lasting[2].delayed_triggers.iter_mut() {
+        trigger.one_shot = false;
+    }
+    assert!(!frames_certify(&lasting));
 }

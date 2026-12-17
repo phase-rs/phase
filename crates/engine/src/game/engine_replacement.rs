@@ -12,7 +12,6 @@ use crate::types::ability::{
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, ManaTapState, PlayerActionKind};
-use crate::types::game_state::TokenCopySettlement;
 use crate::types::game_state::{
     CounterCostRootSubtree, DeferredLifeCostResume, DrainStatus, GameState, ParkedEntry,
     ParkedEntryState, PendingCostMoveResume, PendingCounterPostAction,
@@ -20,9 +19,10 @@ use crate::types::game_state::{
     PostReplacementDrainStack, ReplacementChoiceKind, SeatCreatedTokens, StagedMemberOutcome,
     TokenEntryEventEmission, TokenSubstituteChoice, UnrepresentablePolicy, WaitingFor,
 };
+use crate::types::game_state::{DamagePostLossStage, TokenCopySettlement};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
-use crate::types::player::PlayerId;
+use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{
     AppliedReplacementKey, CounterCause, CounterPlacement, DrawEventStage, ProposedEvent,
 };
@@ -35,7 +35,8 @@ use super::arithmetic::u32_to_i32_saturating;
 use super::casting_costs::AnsweredLifeGain;
 use super::effects;
 use super::effects::deal_damage::{
-    apply_damage_after_replacement, damage_context_for_pinned_incarnation, DamageResult,
+    apply_damage_after_replacement, damage_context_for_pinned_incarnation,
+    return_damage_result_events, DamageResult,
 };
 use super::effects::destroy::destroy_approved_outer;
 use super::effects::draw::{apply_draw_after_replacement, settle_draw_instruction};
@@ -664,6 +665,9 @@ pub(super) fn handle_replacement_choice_resume(
         let index = match resume {
             ReplacementResume::Index(index) => {
                 validate_replacement_choice_index(state, index)?;
+                if let Some(waiting) = refresh_legacy_damage_replacement_order(state, events)? {
+                    return Ok(waiting);
+                }
                 Some(index)
             }
             ReplacementResume::TokenSubstitute(answer) => {
@@ -683,6 +687,20 @@ pub(super) fn handle_replacement_choice_resume(
     }
     match resume {
         ReplacementResume::Index(index) => {
+            // CR 616.1e: the batch owns this index across multiple events.
+            if matches!(
+                state.waiting_for,
+                WaitingFor::ReplacementChoice {
+                    kind: ReplacementChoiceKind::DamageBatch,
+                    ..
+                }
+            ) {
+                return effects::deal_damage::answer_damage_decision(
+                    state,
+                    effects::deal_damage::DamageAnswer::Order(index),
+                    events,
+                );
+            }
             validate_replacement_choice_index(state, index)?;
             if let Some(waiting) = refresh_legacy_damage_replacement_order(state, events)? {
                 return Ok(waiting);
@@ -732,6 +750,60 @@ pub(super) fn refresh_legacy_damage_replacement_order(
     let Some(pending) = state.pending_replacement.as_ref() else {
         return Ok(None);
     };
+    // CR 510.2 + CR 616.1: rejoin legacy combat orders to their siblings
+    // before remembering or applying an index from the old local prompt.
+    if !pending.is_optional
+        && super::combat_damage::parked_combat_damage_awaits_replacement_choice(state)
+    {
+        let surfaced = |state: &GameState| {
+            let pass = state
+                .pending_combat_lifelink
+                .as_ref()?
+                .replacement
+                .as_ref()?;
+            pass.resolved.iter().position(|leg| {
+                matches!(
+                    leg,
+                    crate::types::game_state::PendingCombatLegProgress::AwaitingChoice {
+                        parked: None,
+                        ..
+                    }
+                )
+            })
+        };
+        if state
+            .pending_combat_lifelink
+            .as_ref()
+            .and_then(|record| record.replacement.as_ref())
+            .is_some_and(|pass| pass.redirect.is_none())
+            && super::replacement::damage_may_require_allocation(state)
+        {
+            let original = pending.clone();
+            let slot = surfaced(state);
+            let prompt = state.waiting_for.clone();
+            if !super::replacement::lift_departed_combat_leg_choice(state) {
+                return Err(EngineError::StaleAction);
+            }
+            let waiting = super::combat_damage::resume_pending_combat_lifelink(
+                state,
+                events.len(),
+                None,
+                events,
+            )
+            .ok_or(EngineError::StaleAction)?;
+            state.set_waiting_for(waiting.clone());
+            let unchanged = slot == surfaced(state)
+                && prompt == waiting
+                && state.pending_replacement.as_ref().is_some_and(|current| {
+                    current.proposed == original.proposed
+                        && current.depth == original.depth
+                        && current.candidates == original.candidates
+                        && !current.is_optional
+                });
+            return Ok((!unchanged).then_some(waiting));
+        }
+        return Ok(None);
+    }
     let Some(owner) = pending.damage_delivery_owner else {
         return Ok(None);
     };
@@ -791,11 +863,7 @@ fn resume_earlier_damage_choice(
     if !effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
         return Ok(None);
     }
-    state.set_waiting_for(WaitingFor::Priority {
-        player: state.active_player,
-    });
-    super::engine::resume_pending_continuation_if_priority(state, events)?;
-    Ok(Some(state.waiting_for.clone()))
+    effects::deal_damage::resume_damage_decision(state, events).map(Some)
 }
 
 /// CR 616.1: settle the parked replacement through `operation`: the chooser's
@@ -941,15 +1009,34 @@ pub(crate) fn settle_replacement_after_departure(
     interrupted: Option<InterruptedReplacement>,
     events: &mut Vec<GameEvent>,
 ) -> Result<super::engine_resolution_choices::DepartureSettlement, EngineError> {
-    let Some(interrupted) = interrupted else {
-        return Ok(super::engine_resolution_choices::DepartureSettlement::NotSettled);
-    };
+    // CR 510.2 + CR 603.2c + CR 800.4a: combat owns its trigger scan.
+    // Resume against the full action buffer so its occurrence claims use
+    // the actual departure offset and the ordinary scan cannot repeat it.
+    if effects::deal_damage::is_damage_decision(&state.waiting_for)
+        && effects::deal_damage::combat_owns_damage_decision(state)
+    {
+        effects::deal_damage::reconcile_damage_decision(state, events)?;
+        return Ok(replacement_departure_settlement(state));
+    }
+    // CR 800.4a + CR 616.1: a cross-leg prompt has no single pending
+    // replacement, but its resumed events owe the same observer settlement.
     // CR 603.2 + CR 603.3b + CR 603.7: the concession's canonical tail starts
     // after its already-owned departure buffer. Keep resumed instruction events
     // separate and collect them here, as in player-scope departure settlement:
     // a paused instruction may prepend its retained events to this buffer.
     let mut resumed = Vec::new();
-    let settlement = settle_replacement_after_departure_inner(state, interrupted, &mut resumed);
+    let settlement = if effects::deal_damage::is_damage_decision(&state.waiting_for)
+        && effects::deal_damage::spell_owns_damage_decision(state)
+    {
+        // CR 510.3a: a departure during combat's own result processing
+        // can still see the just-answered prompt, with neither owner parked.
+        effects::deal_damage::reconcile_damage_decision(state, &mut resumed)
+            .map(|()| replacement_departure_settlement(state))
+    } else if let Some(interrupted) = interrupted {
+        settle_replacement_after_departure_inner(state, interrupted, &mut resumed)
+    } else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
     if !resumed.is_empty() {
         // CR 603.2 + CR 603.7: both the direct phase drain and the shared
         // continuation epilogue can resume the turn interpreter, which already
@@ -1629,9 +1716,11 @@ fn finish_replacement_execute_epilogue(
             .pending_damage_post_counter
             .as_ref()
             .and_then(|stash| stash.damage_delivery_owner);
+        let start = events.len();
         let outcome = effects::resume_damage_delivery(state, owner, |state| {
             effects::deal_damage::drain_pending_damage_post_counter(state, events)
         });
+        return_damage_result_events(state, owner, events, start);
         if matches!(
             outcome,
             crate::game::effects::deal_damage::DamagePostCounterDrainOutcome::PausedForReplacement
@@ -2361,15 +2450,19 @@ fn handle_replacement_choice_inner(
             }
             // A parked damage batch's answer is never a roll, so only the live
             // board's re-scan can hold riders.
-            None => (
-                effects::resume_damage_delivery(state, parked_damage_owner, |state| {
-                    let _ = effects::deal_damage::adopt_legacy_damage_batch(state);
-                    effects::deal_damage::hold_riders_for_awaited_portion(state, |state| {
-                        operation(state, events)
-                    })
-                }),
-                None,
-            ),
+            None => {
+                let result =
+                    effects::resume_damage_delivery(state, parked_damage_owner, |state| {
+                        let _ = effects::deal_damage::adopt_legacy_damage_batch(state);
+                        effects::deal_damage::hold_riders_for_awaited_portion(
+                            state, events, operation,
+                        )
+                    })?;
+                let Some(result) = result else {
+                    return effects::deal_damage::resume_damage_decision(state, events);
+                };
+                (result, None)
+            }
         }
     };
     if let Some(outer) = outer_destructions {
@@ -2841,42 +2934,83 @@ fn handle_replacement_choice_inner(
                 // `IgnoreImpossible` records into the open window.
                 ProposedEvent::AddCounter {
                     placement, count, ..
-                } => match placement {
-                    CounterPlacement::Object {
-                        actor,
-                        object_id,
-                        counter_type,
-                        ..
-                    } => effects::counters::apply_counter_addition(
-                        state,
-                        actor,
-                        object_id,
-                        counter_type,
-                        count,
-                        events,
-                    ),
-                    CounterPlacement::Player {
-                        player_id,
-                        counter_kind,
-                        ..
-                    } => effects::player_counter::apply_player_counter_addition(
-                        state,
-                        player_id,
-                        counter_kind,
-                        count,
-                        parked_life_policy,
-                        events,
-                    )?,
-                    CounterPlacement::Energy { player_id, .. } => {
-                        effects::energy::apply_energy_addition(
-                            state,
+                } => {
+                    match placement {
+                        CounterPlacement::Object {
+                            actor,
+                            object_id,
+                            counter_type,
+                            ..
+                        } => {
+                            // CR 120.3d: only this leg's wither or infect placement.
+                            let owner = state
+                                .pending_damage_post_counter
+                                .as_ref()
+                                .filter(|post| {
+                                    counter_type == CounterType::Minus1Minus1
+                                        && post.target == TargetRef::Object(object_id)
+                                        && post.ctx.controller == actor
+                                })
+                                .and_then(|post| post.damage_delivery_owner);
+                            let start = events.len();
+                            let receipt = effects::counters::commit_counter_placement(
+                                state,
+                                actor,
+                                object_id,
+                                counter_type,
+                                count,
+                                events,
+                            );
+                            let referent_set = state
+                                .active_counter_additions()
+                                .and_then(|queue| queue.completion.as_ref())
+                                .and_then(|completion| completion.proliferate_referent_set());
+                            effects::counters::publish_proliferate_receipt(
+                                state,
+                                referent_set,
+                                receipt,
+                            );
+                            return_damage_result_events(state, owner, events, start);
+                        }
+                        CounterPlacement::Player {
+                            actor,
                             player_id,
-                            count,
-                            parked_life_policy,
-                            events,
-                        )?
+                            counter_kind,
+                            ..
+                        } => {
+                            // CR 120.3b: an infect result can precede the parked gain.
+                            let owner = state
+                                .pending_damage_post_loss
+                                .as_ref()
+                                .filter(|post| {
+                                    counter_kind == PlayerCounterKind::Poison
+                                        && post.target == player_id
+                                        && post.controller == actor
+                                        && post.stage == DamagePostLossStage::LifelinkGain
+                                })
+                                .and_then(|post| post.damage_delivery_owner);
+                            let start = events.len();
+                            effects::player_counter::apply_player_counter_addition(
+                                state,
+                                player_id,
+                                counter_kind,
+                                count,
+                                parked_life_policy,
+                                events,
+                            )?;
+                            return_damage_result_events(state, owner, events, start);
+                        }
+                        CounterPlacement::Energy { player_id, .. } => {
+                            effects::energy::apply_energy_addition(
+                                state,
+                                player_id,
+                                count,
+                                parked_life_policy,
+                                events,
+                            )?
+                        }
                     }
-                },
+                }
                 // CR 122.1: Counter removal accepted after replacement choice.
                 // CR 118.11: the cost owner settles this removal by measurement.
                 ProposedEvent::RemoveCounter {
@@ -3043,12 +3177,23 @@ fn handle_replacement_choice_inner(
                     );
                 }
                 // CR 701.34a: Proliferate accepted after replacement choice.
-                proliferate @ ProposedEvent::Proliferate { .. } => {
-                    crate::game::effects::proliferate::apply_proliferate_after_replacement(
+                ProposedEvent::Proliferate {
+                    player_id,
+                    source_id,
+                    referent_set,
+                    count,
+                    ..
+                } => {
+                    if !effects::proliferate::drive_proliferate_actions(
                         state,
-                        proliferate,
+                        player_id,
+                        source_id,
+                        referent_set,
+                        count,
                         events,
-                    );
+                    ) {
+                        return Ok(state.waiting_for.clone());
+                    }
                 }
                 // CR 701.17a: Mill accepted after replacement choice — delegate
                 // to the shared helper so count clamping and library movement
@@ -3132,7 +3277,24 @@ fn handle_replacement_choice_inner(
                     }
                 }
                 // CR 119.3: Life loss accepted after replacement choice.
-                loss @ ProposedEvent::LifeLoss { player_id, .. } => {
+                loss @ ProposedEvent::LifeLoss {
+                    player_id,
+                    damage_source,
+                    ..
+                } => {
+                    // CR 120.3a: keep the hit's loss with its damage. A Horde
+                    // redirect's mill has its own delivery and observer scope.
+                    let owner = state
+                        .pending_damage_post_loss
+                        .as_ref()
+                        .filter(|post| {
+                            post.stage == DamagePostLossStage::EmitAndRecord
+                                && post.target == player_id
+                                && damage_source.0 == Some(post.source_id)
+                                && !super::horde::player_has_no_life_total(state, player_id)
+                        })
+                        .and_then(|post| post.damage_delivery_owner);
+                    let start = events.len();
                     // An empty-pool loss that deferred here never returns to
                     // the phase-transition drain, so this is the only place
                     // its cause can still be named (a mana burn would
@@ -3161,6 +3323,7 @@ fn handle_replacement_choice_inner(
                             return Err(unrepresentable.into());
                         }
                     };
+                    return_damage_result_events(state, owner, events, start);
                     crate::game::turns::note_empty_pool_life_loss_resolved(
                         state, player_id, actual, events,
                     );
@@ -4253,9 +4416,11 @@ fn drain_settled_non_combat_damage_stash(
         .pending_damage_post_loss
         .as_ref()
         .and_then(|stash| stash.damage_delivery_owner);
+    let start = events.len();
     let outcome = effects::resume_damage_delivery(state, owner, |state| {
         effects::deal_damage::drain_pending_damage_post_loss(state, events)
     });
+    return_damage_result_events(state, owner, events, start);
     match outcome {
         effects::deal_damage::DamagePostLossDrainOutcome::PausedForReplacement => {
             super::triggers::defer_observer_triggers_for_paused_choice(
@@ -8419,7 +8584,8 @@ pub(super) fn apply_post_replacement_effect(
     // CR 614.6 + CR 615.5 + CR 608.2d: a damage rider that picks from a population ("sacrifice that
     // many permanents", "exile that many cards from your graveyard", "sacrifice an
     // Equipment attached to Outfitted Jouster") names no pre-selected object; the injected
-    // host would be acted on instead. `event_source` is populated only for damage riders.
+    // host would be acted on instead. A held prevention can carry damage offered without a
+    // single damage source.
     // CR 614.6 + CR 608.2d: the same holds for a substitute of an event that affected a
     // player rather than an object (a replaced draw — Out of the Tombs' "instead return a
     // creature card from your graveyard to the battlefield"): with no affected object, the
@@ -8428,8 +8594,11 @@ pub(super) fn apply_post_replacement_effect(
         state.post_replacement_event_target(),
         Some(TargetRef::Player(_))
     );
-    let rider_population = (state.post_replacement_event_source().is_some()
-        || replaced_player_event)
+    let damage_rider = state
+        .active_post_replacement_drains()
+        .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
+        .is_some_and(|drain| drain.damage_offered.is_some() || drain.event_source.is_some());
+    let rider_population = (damage_rider || replaced_player_event)
         && matches!(
             &*effect_def.effect,
             Effect::Sacrifice {
@@ -8744,22 +8913,30 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
         .map(|drain| std::mem::take(&mut drain.applied))
         .unwrap_or_default();
 
-    // CR 614.6 + CR 615.5: the drain carries the amount of the event its replacement replaced or
-    // prevented, bound when the replacement applied (`replacement::replaced_event_amount`), or
-    // when it was queued behind an earlier rider. "That many" reads it, not whatever other work
-    // stamped since.
-    let captured_amount = state
+    // CR 614.6 + CR 615.5 + CR 615.12: the drain carries the amount of the event its replacement
+    // replaced or prevented and, for prevention, the damage offered to it (which an additional
+    // effect still reads when the damage can't be prevented), bound when the replacement applied
+    // (`replacement::replaced_event_amount`), or when it was queued behind an earlier rider. Each
+    // "that many" reads its bound amount, not whatever other work stamped since.
+    let scope = state
         .active_post_replacement_drains()
         .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
-        .and_then(|drain| drain.event_amount);
+        .map(|drain| crate::types::game_state::ReplacementActionScope {
+            amount: drain
+                .event_amount
+                .map(crate::game::arithmetic::u32_to_i32_saturating),
+            damage_offered: drain
+                .damage_offered
+                .map(crate::game::arithmetic::u32_to_i32_saturating),
+        })?;
     // CR 614.12a + CR 603.6d: the entrant's delivery already holds its entry
     // when a pause came before this as-enters roll; read before the dispatch
     // takes the continuation.
     let adopts = source.is_some_and(|entrant| entrant_entry_is_pending(state, entrant))
         && as_enters_roll_chain_mut(state).is_some();
     let (continuation, dispatch) = state.begin_post_replacement_dispatch()?;
-    if let Some(amount) = captured_amount {
-        state.last_effect_count = Some(crate::game::arithmetic::u32_to_i32_saturating(amount));
+    if let Some(amount) = scope.amount {
+        state.last_effect_count = Some(amount);
     }
     // CR 603.3b + CR 608.2c: this dispatch is now live on this thread's call
     // stack. Constructed AFTER the mint so the `?` early-return path never
@@ -8772,9 +8949,11 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // entry; park that entry while the continuation runs.
     let entry_parking =
         EntryContinuationParking::open(state, adopts, event.as_ref(), source, events);
-    // CR 614.6 + CR 615.5: the continuation is the replacement's own action, so its "that many"
-    // is the amount the replacement replaced or prevented (the drain's own amount, stamped
-    // above), not anything of the spell or ability resolving around it. The scope binds that
+    // CR 614.6 + CR 615.5 + CR 615.12: the continuation is the replacement's own action, so its
+    // "that many" is the amount the replacement replaced or prevented (the drain's own amount,
+    // stamped above) or, for prevention, the damage offered to it (Gloom Surgeon still exiles
+    // that many cards when the damage can't be prevented), not anything of the spell or ability
+    // resolving around it. The scope binds that
     // amount ahead of the die result and the enclosing trigger's amount tiers of
     // `EventContextAmount`, and suppresses those trigger tiers as the reflexive scope does
     // (CR 603.12). A drain with no amount of its own (an entering object's continuation, an
@@ -8787,7 +8966,6 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // Work the action leaves for a later `apply()` (a step after a child prompt) carries this
     // scope on its `PendingContinuation` and re-enters it when it resumes
     // (`effects::drain_pending_continuation`).
-    let owned_amount = captured_amount.map(crate::game::arithmetic::u32_to_i32_saturating);
     // CR 608.2c + CR 614.6: the replacement resolves independently. Park
     // the enclosing receipt with the child if it needs another action.
     let enclosing_discard = state.settled_discards_this_way.take();
@@ -8795,7 +8973,7 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
         // CR 615.5: an independent replacement action can deal its own damage,
         // even with the same source as the delivery it modified.
         let _damage_scope = effects::DamageDeliveryScope::enter(None);
-        crate::game::quantity::with_replacement_action_scope(owned_amount, || match continuation {
+        crate::game::quantity::with_captured_replacement_action(scope, || match continuation {
             PostReplacementContinuation::Resolved(resolved) => {
                 apply_post_replacement_resolved_effect(
                     state,
@@ -9727,6 +9905,7 @@ pub(super) fn resume_pending_liminal_token_entry(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::collections::HashSet;
 
     use super::super::game_object::GameObject;
@@ -10309,7 +10488,7 @@ mod tests {
         assert!(state.players[0].graveyard.contains(&draw));
         assert_eq!(
             state.objects[&conniver]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -10476,7 +10655,7 @@ mod tests {
         apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 }).expect("accept");
 
         let counters_on_target = *state.objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -10643,7 +10822,9 @@ mod tests {
             "the chosen ordering's last-applied untap write must win on the resumed entry"
         );
         assert_eq!(
-            *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0),
+            *obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .unwrap_or(&0),
             1,
             "resumed entry must receive the EntersWithAdditionalCounters static \
              (CR 614.1c) — the divergent resume copy dropped the statics snapshot"
@@ -10736,8 +10917,16 @@ mod tests {
             "entrant must be on the battlefield"
         );
         // CR 613.4b: base power/toughness set to 7/7.
-        assert_eq!(obj.power, Some(7), "entrant power must be set to 7");
-        assert_eq!(obj.toughness, Some(7), "entrant toughness must be set to 7");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(7),
+            "entrant power must be set to 7"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(7),
+            "entrant toughness must be set to 7"
+        );
         // CR 613.1d: Creature type added.
         assert!(
             obj.card_types.core_types.contains(&CoreType::Creature),
@@ -10761,7 +10950,7 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = &state.objects[&entrant];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(7),
             "CR 208.2b: 7/7 must persist after the host leaves"
         );
@@ -10794,10 +10983,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&entrant).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let mut events = Vec::new();
@@ -10814,12 +11003,12 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = &state.objects[&entrant];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(2),
             "non-historic creature power must be unchanged"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(2),
             "non-historic creature toughness must be unchanged"
         );
@@ -10859,7 +11048,7 @@ mod tests {
         evaluate_layers(&mut state);
         let obj = &state.objects[&preexisting];
         assert_ne!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(7),
             "a pre-existing artifact must not be animated into a 7/7"
         );
@@ -11207,7 +11396,8 @@ mod tests {
         let mut events = Vec::new();
         let _ = apply_damage_after_replacement(&mut state, &_ctx, damage_event, false, &mut events);
         assert_eq!(
-            state.objects[&target].damage_marked, 0,
+            state.objects[&target].damage_marked(Reader::Outside),
+            0,
             "zero-amount damage event applies zero damage"
         );
     }
@@ -11644,8 +11834,8 @@ mod tests {
         let token = &state.objects[&token_id];
         assert!(token.is_token, "created object must be marked as a token");
         assert_eq!(token.name, "Soldier");
-        assert_eq!(token.power, Some(2));
-        assert_eq!(token.toughness, Some(2));
+        assert_eq!(token.power(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(token.card_types.subtypes.iter().any(|s| s == "Soldier"));
         assert_eq!(token.color, vec![ManaColor::White]);
@@ -12406,7 +12596,7 @@ mod tests {
             .objects
             .get_mut(&marked_exile)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("takeover".to_string()), 1);
         let unmarked_exile = make_creature(&mut state, 2, Zone::Exile);
         let bf_creature = make_creature(&mut state, 3, Zone::Battlefield);
@@ -12654,10 +12844,10 @@ mod tests {
         // These creatures must survive the public answer's state-based actions.
         for id in [shield, damage_source, recipient] {
             let object = initial.objects.get_mut(&id).unwrap();
-            object.power = Some(2);
-            object.toughness = Some(2);
-            object.base_power = Some(2);
-            object.base_toughness = Some(2);
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
             object.base_card_types = object.card_types.clone();
         }
         let scry_card = create_object(
@@ -12744,7 +12934,9 @@ mod tests {
                 Some(crate::types::game_state::DrainStatus::Paused)
             ));
             assert!(
-                state.objects[&recipient].counters.is_empty(),
+                state.objects[&recipient]
+                    .counters(Reader::Outside)
+                    .is_empty(),
                 "tail must wait for answer"
             );
             assert!(state.players[1].hand.is_empty());
@@ -12760,12 +12952,14 @@ mod tests {
             // and source controller until every instruction has completed.
             assert_eq!(
                 state.objects[&recipient]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1),
                 Some(&3)
             );
-            assert!(state.objects[&shield].counters.is_empty());
-            assert!(state.objects[&damage_source].counters.is_empty());
+            assert!(state.objects[&shield].counters(Reader::Outside).is_empty());
+            assert!(state.objects[&damage_source]
+                .counters(Reader::Outside)
+                .is_empty());
             assert_eq!(state.players[1].hand.len(), 1);
             assert!(state.players[0].hand.is_empty());
             assert_eq!(answer.events.iter().filter(|event| matches!(event,
@@ -12781,7 +12975,7 @@ mod tests {
             assert_eq!(state.players[1].hand.len(), 1, "tail must not run twice");
             assert_eq!(
                 state.objects[&recipient]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1),
                 Some(&3)
             );
@@ -13311,10 +13505,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.base_name = "Bear".to_string();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Callidus Assassin enters via an Optional `Moved` replacement that
@@ -13349,10 +13543,10 @@ mod tests {
             obj.base_name = "Callidus Assassin".to_string();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::Moved)
                     // CR 614.12: A replacement on a card entering the
@@ -14204,10 +14398,10 @@ mod tests {
             obj.base_name = "Denry Klin, Editor in Chief".to_string();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.replacement_definitions.push(repl);
         }
 
@@ -14291,7 +14485,7 @@ mod tests {
             "watcher trigger must not fire before the counter choice (deferred entry)"
         );
         assert!(
-            state.objects[&denry].counters.is_empty(),
+            state.objects[&denry].counters(Reader::Outside).is_empty(),
             "no counter is present before the choice is made"
         );
         state.waiting_for = waiting.unwrap();
@@ -14316,7 +14510,7 @@ mod tests {
 
         // index 1 → first strike: exactly one first strike counter, nothing else.
         let (state, denry) = drive_denry_choice(1);
-        let counters = &state.objects[&denry].counters;
+        let counters = state.objects[&denry].counters(Reader::Outside);
         assert_eq!(
             counters.get(&CounterType::Keyword(KeywordKind::FirstStrike)),
             Some(&1),
@@ -14347,7 +14541,7 @@ mod tests {
 
         // index 0 → +1/+1: different counter, proving a real choice.
         let (state0, denry0) = drive_denry_choice(0);
-        let counters0 = &state0.objects[&denry0].counters;
+        let counters0 = state0.objects[&denry0].counters(Reader::Outside);
         assert_eq!(
             counters0.get(&CounterType::Plus1Plus1),
             Some(&1),
@@ -15215,7 +15409,7 @@ mod tests {
                 runner.state().waiting_for
             );
             let counters = runner.state().objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0);
@@ -15335,10 +15529,10 @@ mod entry_continuation_release_tests {
         obj.controller = controller;
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         let mut events = Vec::new();
         record_and_emit_entry_from_no_zone(state, id, &mut events).expect("entered");
         let entry = events

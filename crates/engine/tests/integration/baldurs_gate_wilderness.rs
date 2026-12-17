@@ -10,6 +10,7 @@
 //! resolve its trigger through the production pipeline, asserting the real
 //! game outcome — not just the built ability's shape.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::dungeon::{dungeon_sentinel_id, DungeonId, DungeonProgress};
@@ -455,8 +456,8 @@ fn room_02_emerald_grove_creates_a_2_2_white_knight() {
     let tokens = p0_tokens(&runner);
     assert_eq!(tokens.len(), 1);
     let token = &runner.state().objects[&tokens[0]];
-    assert_eq!(token.power, Some(2));
-    assert_eq!(token.toughness, Some(2));
+    assert_eq!(token.power(Reader::Outside), Some(2));
+    assert_eq!(token.toughness(Reader::Outside), Some(2));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Knight"));
     assert!(token.color.contains(&engine::types::mana::ManaColor::White));
 }
@@ -471,8 +472,8 @@ fn room_06_ebonlake_grotto_creates_two_faerie_dragons() {
     assert_eq!(tokens.len(), 2);
     for id in tokens {
         let token = &runner.state().objects[&id];
-        assert_eq!(token.power, Some(1));
-        assert_eq!(token.toughness, Some(1));
+        assert_eq!(token.power(Reader::Outside), Some(1));
+        assert_eq!(token.toughness(Reader::Outside), Some(1));
         assert!(token.card_types.subtypes.iter().any(|s| s == "Faerie"));
         assert!(token.card_types.subtypes.iter().any(|s| s == "Dragon"));
         assert!(token.color.contains(&engine::types::mana::ManaColor::Blue));
@@ -522,8 +523,8 @@ fn room_15_undercity_ruins_creates_three_skeletons() {
     assert_eq!(tokens.len(), 3);
     for id in tokens {
         let token = &runner.state().objects[&id];
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(1));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(1));
         assert!(token.card_types.subtypes.iter().any(|s| s == "Skeleton"));
         assert!(token.color.contains(&engine::types::mana::ManaColor::Black));
         assert!(token
@@ -563,8 +564,8 @@ fn room_16_steel_watch_foundry_emblem_pumps_your_team() {
     drain(&mut runner);
 
     let object = &runner.state().objects[&bear];
-    assert_eq!(object.power, Some(4));
-    assert_eq!(object.toughness, Some(4));
+    assert_eq!(object.power(Reader::Outside), Some(4));
+    assert_eq!(object.toughness(Reader::Outside), Some(4));
     assert!(object
         .keywords
         .contains(&engine::types::keywords::Keyword::Trample));
@@ -580,11 +581,11 @@ fn room_18_temple_of_bhaal_shrinks_only_opponents_creatures() {
     drain(&mut runner);
 
     let foe_object = &runner.state().objects[&foe];
-    assert_eq!(foe_object.power, Some(1));
-    assert_eq!(foe_object.toughness, Some(1));
+    assert_eq!(foe_object.power(Reader::Outside), Some(1));
+    assert_eq!(foe_object.toughness(Reader::Outside), Some(1));
     let friend_object = &runner.state().objects[&friend];
-    assert_eq!(friend_object.power, Some(2));
-    assert_eq!(friend_object.toughness, Some(2));
+    assert_eq!(friend_object.power(Reader::Outside), Some(2));
+    assert_eq!(friend_object.toughness(Reader::Outside), Some(2));
 }
 
 #[test]
@@ -1023,14 +1024,14 @@ fn room_08_githyanki_creche_distributes_three_counters() {
 
     assert_eq!(
         runner.state().objects[&bear1]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2),
         "first bear gets two counters"
     );
     assert_eq!(
         runner.state().objects[&bear2]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "second bear gets one counter"
@@ -1225,8 +1226,8 @@ fn room_14_circus_copies_your_commander_without_legendary() {
     let tokens = p0_tokens(&runner);
     assert_eq!(tokens.len(), 1, "one commander token is created");
     let token = &runner.state().objects[&tokens[0]];
-    assert_eq!(token.power, Some(3));
-    assert_eq!(token.toughness, Some(3));
+    assert_eq!(token.power(Reader::Outside), Some(3));
+    assert_eq!(token.toughness(Reader::Outside), Some(3));
     assert!(
         !token.card_types.supertypes.contains(&Supertype::Legendary),
         "the copy is not legendary"

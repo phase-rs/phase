@@ -3,6 +3,7 @@ use engine::ai_support::{
     project_copy_mana_spent_for_x,
 };
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{AbilityDefinition, ContinuousModification, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -319,7 +320,7 @@ fn score_target_choice(
     if copy_effect_adds_flying(effect_def)
         && !target.has_keyword(&Keyword::Flying)
         && strategic_intent(state, ai_player) != StrategicIntent::Stabilize
-        && target.power.unwrap_or(0) > 0
+        && target.power(Reader::Outside).unwrap_or(0) > 0
     {
         copy_bonus += 0.08;
     }
@@ -387,7 +388,7 @@ fn strengthens_supported_plan(
         StrategicIntent::PushLethal
         | StrategicIntent::PreserveAdvantage
         | StrategicIntent::Develop => {
-            object.power.unwrap_or(0) >= 3
+            object.power(Reader::Outside).unwrap_or(0) >= 3
                 || object.has_keyword(&Keyword::Flying)
                 || object.has_keyword(&Keyword::Trample)
                 || object.has_keyword(&Keyword::Menace)
@@ -395,7 +396,7 @@ fn strengthens_supported_plan(
                 || !object.trigger_definitions.is_empty()
         }
         StrategicIntent::Stabilize => {
-            object.toughness.unwrap_or(0) >= 4
+            object.toughness(Reader::Outside).unwrap_or(0) >= 4
                 || object.has_keyword(&Keyword::Deathtouch)
                 || object.has_keyword(&Keyword::Lifelink)
                 || object.has_keyword(&Keyword::Vigilance)
@@ -436,10 +437,10 @@ mod tests {
         );
         let object = state.objects.get_mut(&object_id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(1);
-        object.base_power = Some(1);
-        object.base_toughness = Some(1);
+        object.set_power(Some(1));
+        object.set_toughness(Some(1));
+        object.set_copiable_base_power(Some(1));
+        object.set_copiable_base_toughness(Some(1));
         object.base_keywords.push(Keyword::Flying);
         object.keywords.push(Keyword::Flying);
         object.replacement_definitions.push(
@@ -482,10 +483,10 @@ mod tests {
         );
         let object = state.objects.get_mut(&object_id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
-        object.base_power = Some(power);
-        object.base_toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
+        object.set_copiable_base_power(Some(power));
+        object.set_copiable_base_toughness(Some(toughness));
         object.mana_cost = ManaCost::generic(mana_value);
         object.card_types.supertypes.retain(|_| false);
         object_id

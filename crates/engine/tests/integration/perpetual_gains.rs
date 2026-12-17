@@ -15,6 +15,7 @@
 //! pinned by `perpetual_they_subject_binds_last_created_after_conjure` and
 //! composition by `perpetual_they_subject_with_trigger_body_composes`.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1120,7 +1121,8 @@ fn last_created_rider_hits_created_set_not_inherited_target() {
     // The damage clause resolved (positive signal the chain ran).
     let victim_obj = &runner.state().objects[&victim];
     assert_eq!(
-        victim_obj.damage_marked, 1,
+        victim_obj.damage_marked(Reader::Outside),
+        1,
         "the victim must take the chain's 1 damage"
     );
     assert!(
@@ -1184,7 +1186,8 @@ fn last_created_rider_with_empty_created_set_hits_nothing() {
     );
     let victim_obj = &runner.state().objects[&victim];
     assert_eq!(
-        victim_obj.damage_marked, 1,
+        victim_obj.damage_marked(Reader::Outside),
+        1,
         "the victim must take the chain's 1 damage"
     );
     assert!(

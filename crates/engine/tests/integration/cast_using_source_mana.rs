@@ -13,6 +13,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -1635,7 +1636,10 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                 assert!(katara_types.subtypes.iter().any(|ty| ty == subtype));
             }
             assert_eq!(
-                (objects[&katara].base_power, objects[&katara].base_toughness),
+                (
+                    objects[&katara].copiable_base_power(Reader::Outside),
+                    objects[&katara].copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(3), Some(3)),
             );
 
@@ -1702,6 +1706,7 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                         blocker_constraints: _,
                         must_be_blocked_targets: _,
                         block_capacities: _,
+                        block_draft_rooms: _,
                     } => GameAction::DeclareBlockers {
                         assignments: vec![],
                     },

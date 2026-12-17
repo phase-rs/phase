@@ -3673,7 +3673,7 @@ fn parse_type_phrase_folding_with_referent<'a>(
 /// the target's fellow objects, so its "other" excludes that target, not the
 /// ability's source (Craterous Stomp, Mark for Death, Flames of the Raze-Boar).
 pub(crate) fn exclude_parent_target_from_its_controllers_others(filter: &mut TargetFilter) {
-    rewrite_other_as_parent_target_exclusion(filter, &|typed| {
+    rewrite_other_as_exclusion(filter, &TargetFilter::ParentTarget, &|typed| {
         typed.controller == Some(ControllerRef::ParentTargetController)
     });
 }
@@ -3682,11 +3682,22 @@ pub(crate) fn exclude_parent_target_from_its_controllers_others(filter: &mut Tar
 /// parent target" — for a population whose "other" names the chain's target
 /// rather than the ability's source.
 pub(crate) fn exclude_parent_target_from_others(filter: &mut TargetFilter) {
-    rewrite_other_as_parent_target_exclusion(filter, &|_| true);
+    rewrite_other_as_exclusion(filter, &TargetFilter::ParentTarget, &|_| true);
 }
 
-fn rewrite_other_as_parent_target_exclusion(
+/// CR 608.2c + CR 111.1 + CR 701.7a: rewrite every typed leg's "other"
+/// (`FilterProp::Another`) to "other than the token(s) just created"
+/// (`FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`) —
+/// for a mass-population effect immediately following a token-creating
+/// instruction (Command the Stage, Abyssal Harvester, Martial Coup,
+/// White Sun's Twilight).
+pub(crate) fn exclude_last_created_from_others(filter: &mut TargetFilter) {
+    rewrite_other_as_exclusion(filter, &TargetFilter::LastCreated, &|_| true);
+}
+
+fn rewrite_other_as_exclusion(
     filter: &mut TargetFilter,
+    excluded: &TargetFilter,
     applies: &dyn Fn(&TypedFilter) -> bool,
 ) {
     match filter {
@@ -3694,22 +3705,20 @@ fn rewrite_other_as_parent_target_exclusion(
             for prop in &mut typed.properties {
                 if matches!(prop, FilterProp::Another) {
                     *prop = FilterProp::DistinctFrom {
-                        reference: Box::new(TargetFilter::ParentTarget),
+                        reference: Box::new(excluded.clone()),
                     };
                 }
             }
         }
         TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
             .iter_mut()
-            .for_each(|leg| rewrite_other_as_parent_target_exclusion(leg, applies)),
+            .for_each(|leg| rewrite_other_as_exclusion(leg, excluded, applies)),
         // CR 608.2c: the sweep's member filter nests inside the tracked-set
         // wrapper ("all other cards revealed this way" — the Marionette
         // sweep), so descend through it (and through negation) to reach the
-        // typed legs. The subject-led caller has no such nesting today, so it
-        // is unaffected; the contract ("every typed leg's other") reads the
-        // same from its side.
+        // typed legs.
         TargetFilter::TrackedSetFiltered { filter, .. } | TargetFilter::Not { filter } => {
-            rewrite_other_as_parent_target_exclusion(filter, applies)
+            rewrite_other_as_exclusion(filter, excluded, applies)
         }
         _ => {}
     }
@@ -5177,11 +5186,11 @@ fn parse_type_phrase_folding_unbound<'a>(
         // eligible cards.
         let chosen_prop = if is_card_typed_base {
             match ctx.pending_choice_type.as_ref() {
-                Some(ChoiceType::CreatureType { .. }) => FilterProp::IsChosenCreatureType,
+                Some(ChoiceType::CreatureType { .. }) => FilterProp::CHOSEN_CREATURE_TYPE,
                 _ => FilterProp::IsChosenCardType,
             }
         } else {
-            FilterProp::IsChosenCreatureType
+            FilterProp::CHOSEN_CREATURE_TYPE
         };
         properties.push(chosen_prop);
         pos += remaining_offset + of_chosen_len;
@@ -5397,11 +5406,14 @@ fn parse_type_phrase_folding_unbound<'a>(
     let mut counters_put_this_way = false;
     let remaining_counters = lower[pos..].trim_start();
     let counters_offset = lower[pos..].len() - remaining_counters.len();
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("that had counters put on it this way"),
-        tag::<_, _, OracleError<'_>>("that had a counter put on it this way"),
-    ))
-    .parse(remaining_counters)
+    if let Ok((rest, _)) = (
+        tag::<_, _, OracleError<'_>>("that had "),
+        alt((tag("a counter"), tag("counters"))),
+        tag(" put on "),
+        alt((tag("it"), tag("them"))),
+        tag(" this way"),
+    )
+        .parse(remaining_counters)
     {
         counters_put_this_way = true;
         pos += counters_offset + (remaining_counters.len() - rest.len());
@@ -5683,7 +5695,7 @@ fn parse_type_phrase_folding_unbound<'a>(
                 filter,
                 TargetFilter::Not {
                     filter: Box::new(TargetFilter::Typed(
-                        TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                        TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                     )),
                 },
             ],
@@ -6845,9 +6857,9 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10503,6 +10515,7 @@ pub(crate) fn parse_controller_predicate_leaves(input: &str) -> OracleResult<'_,
         // "was dealt combat damage" with no "by <source>" restriction.
         value(
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::CombatOnly,
                 source: None,
                 min_sources: 1,
@@ -10555,6 +10568,7 @@ fn parse_controller_dealt_combat_damage_by(input: &str) -> OracleResult<'_, Play
     Ok((
         rest,
         PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisTurn,
             kind: DamageKindFilter::CombatOnly,
             source: Some(Box::new(source)),
             min_sources,
@@ -14730,6 +14744,7 @@ mod tests {
             matches!(
                 &pf,
                 PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     source: Some(src),
                     min_sources: 1,
                     ..
@@ -14754,6 +14769,7 @@ mod tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             min_sources: 1,
@@ -19333,7 +19349,7 @@ mod tests {
             TargetFilter::Typed(
                 TypedFilter::creature()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::IsChosenCreatureType])
+                    .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
             )
         );
     }
@@ -29699,7 +29715,7 @@ mod tests {
         );
         let tf = typed_leg(&filter).expect("typed filter");
         assert!(
-            tf.properties.contains(&FilterProp::IsChosenCreatureType),
+            tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
             "must carry IsChosenCreatureType, got {:?}",
             tf.properties
         );
@@ -30245,7 +30261,7 @@ mod tests {
             !unbound
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "an Unbound context must NOT stamp IsChosenColor, got {:?}",
             unbound.properties
         );
@@ -30268,7 +30284,7 @@ mod tests {
             bound
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "a ChainBound context MUST stamp IsChosenColor, got {:?}",
             bound.properties
         );
@@ -30296,7 +30312,7 @@ mod tests {
         assert!(
             ws.properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "extra separating whitespace must not defeat the arm, got {:?}",
             ws.properties
         );
@@ -30314,7 +30330,7 @@ mod tests {
             !anaphor
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "the anaphor form must NOT be consumed by this arm, got {:?}",
             anaphor.properties
         );

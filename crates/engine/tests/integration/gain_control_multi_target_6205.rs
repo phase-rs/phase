@@ -32,6 +32,7 @@
 //! `None`/1 and the count assertions below fail.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::TargetRef;
@@ -272,10 +273,11 @@ fn jace_ultimate_steals_three_creatures_through_target_selection() {
         let obj = state.objects.get_mut(&jace).expect("jace");
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.loyalty = Some(9);
-        obj.counters.insert(CounterType::Loyalty, 9);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_loyalty(Some(9));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 9);
     }
 
     // Pre-state guard: all three start with the opponent, so the assertion
@@ -985,7 +987,10 @@ fn reverend_mother_jessica_uses_attack_incarnation_after_blink() {
         old_incarnation,
         "Flicker must return Jessica as a new object"
     );
-    assert_eq!(runner.state().objects[&attacker].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&attacker].power(Reader::Outside),
+        Some(2)
+    );
     assert!(!runner.state().objects[&target].tapped);
 
     runner.advance_until_stack_empty();

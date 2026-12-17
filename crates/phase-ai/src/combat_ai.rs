@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -577,7 +578,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 continue;
             };
             let my_value = evaluate_creature(state, id);
-            let my_power = obj.power.unwrap_or(0);
+            let my_power = obj.power(Reader::Outside).unwrap_or(0);
             let is_unblockable = has_cant_be_blocked(state, obj);
             let has_lifelink = obj.has_keyword(&Keyword::Lifelink);
             let is_commander = obj.is_commander;
@@ -953,7 +954,7 @@ fn planeswalker_threat(state: &GameState, pw_id: ObjectId) -> f64 {
     let Some(obj) = state.objects.get(&pw_id) else {
         return 0.0;
     };
-    let loyalty = obj.loyalty.unwrap_or(0) as i32;
+    let loyalty = obj.loyalty(Reader::Outside).unwrap_or(0) as i32;
     obj.abilities
         .iter()
         .filter_map(|ability| {
@@ -1001,7 +1002,7 @@ fn redirect_attackers_to_planeswalker(
     }
     let total_power: i32 = attacking_ids
         .iter()
-        .filter_map(|&id| state.objects.get(&id)?.power)
+        .filter_map(|&id| state.objects.get(&id)?.power(Reader::Outside))
         .sum();
     if total_power >= opponent_life {
         return all_at_player();
@@ -1043,7 +1044,7 @@ fn redirect_attackers_to_planeswalker(
         .iter()
         .filter_map(|t| match t {
             AttackTarget::Planeswalker(id) => {
-                let loyalty = state.objects.get(id)?.loyalty.unwrap_or(0) as i32;
+                let loyalty = state.objects.get(id)?.loyalty(Reader::Outside).unwrap_or(0) as i32;
                 if loyalty <= 0 {
                     return None;
                 }
@@ -1500,7 +1501,7 @@ fn expanded_multiplayer_choice(
                     block.kills_blocker && block.attacker_survives,
                     block.kills_blocker && attacker_value <= block.blocker_value / 5.0,
                     attacker.has_keyword(&Keyword::Lifelink),
-                    attacker.power.unwrap_or(0),
+                    attacker.power(Reader::Outside).unwrap_or(0),
                     block.attacker_survives,
                     attacker.is_commander,
                 )
@@ -2014,7 +2015,12 @@ fn assign_attack_targets(
         // Sort attackers by power (ascending) — send smallest first to just-kill threshold
         let mut sorted_attackers: Vec<(ObjectId, i32)> = attacking_ids
             .iter()
-            .filter_map(|&id| state.objects.get(&id).map(|o| (id, o.power.unwrap_or(0))))
+            .filter_map(|&id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(|o| (id, o.power(Reader::Outside).unwrap_or(0)))
+            })
             .collect();
         sorted_attackers.sort_by_key(|&(_, p)| p);
 
@@ -2118,6 +2124,44 @@ pub fn choose_blockers(
 /// engine-completed declaration leaves lethal damage (CR 510.1c), prefer a legal
 /// declaration within the cap that keeps the defender alive.
 pub(crate) fn choose_blocker_declaration(
+    state: &GameState,
+    player: PlayerId,
+    profile: &AiProfile,
+    valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
+    features: &DeckFeatures,
+) -> GameAction {
+    let action =
+        choose_blocker_declaration_ungated(state, player, profile, valid_block_targets, features);
+    gate_blocker_declaration(state, player, action)
+}
+
+/// CodeRabbit round-4 Q5: the heuristic can propose a declaration the
+/// team-maximum check rejects (an optional block spending a teammate's
+/// mandated slot). Re-validate here and fall back to the decline when
+/// the proposal fails but the decline is legal, instead of submitting
+/// a reducer-rejected declaration that stops autoplay with ApplyFailed.
+/// Split from `choose_blocker_declaration` so unit tests can hand-feed
+/// proposals the heuristic's own-head threat filter never emits.
+pub(crate) fn gate_blocker_declaration(
+    state: &GameState,
+    player: PlayerId,
+    action: GameAction,
+) -> GameAction {
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        return action;
+    };
+    if engine::game::combat::validate_blockers_for_player(state, player, assignments).is_ok() {
+        return action;
+    }
+    if engine::game::combat::validate_blockers_for_player(state, player, &[]).is_ok() {
+        return GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        };
+    }
+    action
+}
+
+fn choose_blocker_declaration_ungated(
     state: &GameState,
     player: PlayerId,
     profile: &AiProfile,
@@ -2402,9 +2446,9 @@ pub fn choose_blockers_with_profile(
                         // its own toughness worth of damage).
                         let priority = (survives as u8) * 2 + (kills as u8);
                         let damage_prevented = if attacker.has_keyword(&Keyword::Trample) {
-                            blocker.toughness.unwrap_or(1)
+                            blocker.toughness(Reader::Outside).unwrap_or(1)
                         } else {
-                            attacker.power.unwrap_or(0)
+                            attacker.power(Reader::Outside).unwrap_or(0)
                         };
                         let favorable_trade = priority != 1
                             || selected_blocker_value <= attacker_value + damage_prevented as f64;
@@ -2437,7 +2481,7 @@ pub fn choose_blockers_with_profile(
             continue;
         }
 
-        let attacker_power = attacker.power.unwrap_or(0);
+        let attacker_power = attacker.power(Reader::Outside).unwrap_or(0);
         // CR 903.10a: For commander attackers, the effective lethal threshold can be
         // tighter than raw life. Use min(life, headroom) so we chump-stabilize when
         // a 5-power commander would cross the 21-cmd-damage threshold.
@@ -2504,7 +2548,9 @@ pub fn choose_blockers_with_profile(
             // damage, not the full attacker_power. Skip chump blocking tramplers when
             // the blocker is too small to make a meaningful difference.
             let has_trample = attacker.has_keyword(&Keyword::Trample);
-            let blocker_toughness = blocker_obj.and_then(|b| b.toughness).unwrap_or(1);
+            let blocker_toughness = blocker_obj
+                .and_then(|b| b.toughness(Reader::Outside))
+                .unwrap_or(1);
             let damage_prevented = if has_trample {
                 blocker_toughness
             } else {
@@ -2562,8 +2608,8 @@ pub fn choose_blockers_with_profile(
             Some(a) => a,
             None => continue,
         };
-        let attacker_toughness = attacker.toughness.unwrap_or(0);
-        let attacker_power = attacker.power.unwrap_or(0);
+        let attacker_toughness = attacker.toughness(Reader::Outside).unwrap_or(0);
+        let attacker_power = attacker.power(Reader::Outside).unwrap_or(0);
         let attacker_has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
         let attacker_has_first_strike = attacker.has_keyword(&Keyword::FirstStrike)
             || attacker.has_keyword(&Keyword::DoubleStrike);
@@ -2578,7 +2624,11 @@ pub fn choose_blockers_with_profile(
             })
             .filter_map(|&bid| {
                 let b = state.objects.get(&bid)?;
-                Some((bid, b.power.unwrap_or(0), blocker_value(&bid)))
+                Some((
+                    bid,
+                    b.power(Reader::Outside).unwrap_or(0),
+                    blocker_value(&bid),
+                ))
             })
             .collect();
         gang_candidates.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
@@ -2656,7 +2706,7 @@ pub fn choose_blockers_with_profile(
                 // or if attacker can't kill it in the first strike step
                 b.has_keyword(&Keyword::FirstStrike)
                     || b.has_keyword(&Keyword::DoubleStrike)
-                    || attacker_power < b.toughness.unwrap_or(0)
+                    || attacker_power < b.toughness(Reader::Outside).unwrap_or(0)
             })
             .collect();
 
@@ -2887,7 +2937,7 @@ pub fn choose_blockers_with_profile(
             .iter()
             .filter(|&&(aid, _)| !blocked_attackers.contains(&aid))
             .filter_map(|&(aid, _)| state.objects.get(&aid))
-            .map(|obj| obj.power.unwrap_or(0))
+            .map(|obj| obj.power(Reader::Outside).unwrap_or(0))
             .sum();
 
         if unblocked_damage >= p_life {
@@ -2900,7 +2950,7 @@ pub fn choose_blockers_with_profile(
                 .filter(|&&(aid, _)| !blocked_attackers.contains(&aid))
                 .filter_map(|&(aid, _)| {
                     let obj = state.objects.get(&aid)?;
-                    let power = obj.power.unwrap_or(0);
+                    let power = obj.power(Reader::Outside).unwrap_or(0);
                     let estimated_prevented = if obj.has_keyword(&Keyword::Trample) {
                         1 // chump only prevents ~1 damage vs trample
                     } else {
@@ -2946,7 +2996,7 @@ pub fn choose_blockers_with_profile(
                         state
                             .objects
                             .get(&blocker_id)
-                            .and_then(|b| b.toughness)
+                            .and_then(|b| b.toughness(Reader::Outside))
                             .unwrap_or(1)
                     } else {
                         attacker_power
@@ -2978,7 +3028,7 @@ pub fn choose_blockers_with_profile(
             let Some(headroom) = commander_lethal_headroom(state, player, attacker_id) else {
                 continue; // Not a commander or no commander-damage threshold
             };
-            let attacker_power = attacker.power.unwrap_or(0).max(0) as u32;
+            let attacker_power = attacker.power(Reader::Outside).unwrap_or(0).max(0) as u32;
             if attacker_power < headroom {
                 continue; // This commander can't push lethal commander damage this combat
             }
@@ -3128,7 +3178,7 @@ fn determine_block_objective(
         let attacker_power = state
             .objects
             .get(&aid)
-            .and_then(|o| o.power)
+            .and_then(|o| o.power(Reader::Outside))
             .unwrap_or(0)
             .max(0) as u32;
         attacker_power >= headroom
@@ -3249,8 +3299,16 @@ fn crackback_damage(
         .collect();
 
     our_blockers.sort_by(|&a, &b| {
-        let ta = state.objects.get(&a).and_then(|o| o.toughness).unwrap_or(0);
-        let tb = state.objects.get(&b).and_then(|o| o.toughness).unwrap_or(0);
+        let ta = state
+            .objects
+            .get(&a)
+            .and_then(|o| o.toughness(Reader::Outside))
+            .unwrap_or(0);
+        let tb = state
+            .objects
+            .get(&b)
+            .and_then(|o| o.toughness(Reader::Outside))
+            .unwrap_or(0);
         tb.cmp(&ta)
     });
 
@@ -3290,7 +3348,7 @@ fn crackback_damage(
                     && can_crack_back(obj)
                     && !obj.has_keyword(&Keyword::Defender)
                 {
-                    Some((id, obj.power.unwrap_or(0)))
+                    Some((id, obj.power(Reader::Outside).unwrap_or(0)))
                 } else {
                     None
                 }
@@ -3333,7 +3391,7 @@ fn crackback_damage(
                 let blocker_toughness = attacker_source
                     .objects
                     .get(&bid)
-                    .and_then(|b| b.toughness)
+                    .and_then(|b| b.toughness(Reader::Outside))
                     .unwrap_or(0);
                 unblocked_damage += (opp_power - blocker_toughness).max(0);
             }
@@ -3356,7 +3414,7 @@ fn battlefield_power(state: &GameState, player: PlayerId) -> i32 {
             if object.controller == player
                 && object.card_types.core_types.contains(&CoreType::Creature)
             {
-                Some(object.power.unwrap_or(0))
+                Some(object.power(Reader::Outside).unwrap_or(0))
             } else {
                 None
             }
@@ -3370,7 +3428,7 @@ fn sum_power(state: &GameState, ids: &[ObjectId]) -> i32 {
             state
                 .objects
                 .get(&id)
-                .map(|object| object.power.unwrap_or(0))
+                .map(|object| object.power(Reader::Outside).unwrap_or(0))
         })
         .sum()
 }
@@ -3413,7 +3471,7 @@ fn block_is_futile(
         let Some(a) = state.objects.get(&aid) else {
             continue;
         };
-        let power = a.power.unwrap_or(0).max(0);
+        let power = a.power(Reader::Outside).unwrap_or(0).max(0);
         total_attacker_power += power;
         if has_cant_be_blocked(state, a) {
             unblockable_power += power;
@@ -3428,7 +3486,12 @@ fn block_is_futile(
     chumpable_powers.sort_unstable_by(|a, b| b.cmp(a));
     let mut blocker_toughnesses: Vec<i32> = available_blockers
         .iter()
-        .filter_map(|&id| state.objects.get(&id).and_then(|o| o.toughness))
+        .filter_map(|&id| {
+            state
+                .objects
+                .get(&id)
+                .and_then(|o| o.toughness(Reader::Outside))
+        })
         .map(|t| t.max(0))
         .collect();
     blocker_toughnesses.sort_unstable_by(|a, b| b.cmp(a));
@@ -3545,7 +3608,7 @@ pub fn is_lethal_attack_available(state: &GameState, ai_player: PlayerId) -> boo
             if can_attack(state, id) {
                 let obj = state.objects.get(&id)?;
                 if obj.controller == ai_player {
-                    return obj.power;
+                    return obj.power(Reader::Outside);
                 }
             }
             None
@@ -3703,9 +3766,9 @@ struct BlockStats {
 impl BlockStats {
     fn from_object(obj: &engine::game::game_object::GameObject) -> Self {
         Self {
-            power: obj.power.unwrap_or(0),
-            toughness: obj.toughness.unwrap_or(0),
-            damage_marked: i32::try_from(obj.damage_marked).unwrap_or(i32::MAX),
+            power: obj.power(Reader::Outside).unwrap_or(0),
+            toughness: obj.toughness(Reader::Outside).unwrap_or(0),
+            damage_marked: i32::try_from(obj.damage_marked(Reader::Outside)).unwrap_or(i32::MAX),
             first_strike: obj.has_keyword(&Keyword::FirstStrike),
             double_strike: obj.has_keyword(&Keyword::DoubleStrike),
             deathtouch: obj.has_keyword(&Keyword::Deathtouch),
@@ -4048,7 +4111,7 @@ fn should_attack_ev(input: &AttackEvInputs<'_>) -> bool {
         return true;
     }
 
-    let power = f64::from(input.attacker.power.unwrap_or(0).max(0));
+    let power = f64::from(input.attacker.power(Reader::Outside).unwrap_or(0).max(0));
     let has_lifelink = input.attacker.has_keyword(&Keyword::Lifelink);
 
     // CR 903.8: never trade the commander outside lethal — mirror
@@ -4128,7 +4191,7 @@ fn should_attack_ev(input: &AttackEvInputs<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::config::{create_config, AiDifficulty, Platform};
-    use crate::planner::quick_state_hash;
+    use crate::planner::cached_position_hash;
     use crate::projection::ProjectionKey;
     use engine::game::combat::{AttackerInfo, CombatState};
     use engine::game::game_object::ObjectIncarnationRefExt;
@@ -4337,8 +4400,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.keywords = keywords;
         obj.entered_battlefield_turn = Some(1);
         id
@@ -4689,7 +4752,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -8362,7 +8425,7 @@ mod tests {
         assert!(
             bears
                 .iter()
-                .filter_map(|id| runner.state().objects.get(id)?.power)
+                .filter_map(|id| runner.state().objects.get(id)?.power(Reader::Outside))
                 .sum::<i32>()
                 < runner.state().players[PlayerId(1).0 as usize].life,
             "the redirect path must remain live for this exact certified declaration"
@@ -8809,7 +8872,11 @@ mod tests {
                 max: 1,
             }));
         let damaged = add_creature(&mut state, PlayerId(1), "Damaged Wall", 0, 6, vec![]);
-        state.objects.get_mut(&damaged).unwrap().damage_marked = 5;
+        state
+            .objects
+            .get_mut(&damaged)
+            .unwrap()
+            .set_damage_marked(5);
         add_creature(&mut state, PlayerId(1), "Wall", 0, 5, vec![]);
         let pw = add_planeswalker(&mut state, PlayerId(1), 4);
         let attacks = declare_attacks(&state);
@@ -9158,7 +9225,7 @@ mod tests {
         );
 
         let expected = ProjectionKey {
-            state_hash: quick_state_hash(&state),
+            state_hash: cached_position_hash(&state),
             turn_number: state.turn_number,
             active_player: state.active_player,
             ai_player: PlayerId(0),
@@ -9856,7 +9923,7 @@ mod tests {
         let (mut state, attacker, blockers) =
             lethal_attacker_board_with(4, 2, vec![Keyword::Menace, Keyword::Trample]);
         for &bid in &blockers {
-            state.objects.get_mut(&bid).unwrap().damage_marked = 3;
+            state.objects.get_mut(&bid).unwrap().set_damage_marked(3);
         }
 
         let assignments = choose_blockers(&state, PlayerId(1), &[attacker]);
@@ -10233,7 +10300,7 @@ mod tests {
         let mut state = setup();
         let atk = add_creature(&mut state, PlayerId(0), "Bear", 2, 2, vec![]);
         let blk = add_creature(&mut state, PlayerId(1), "Wounded", 3, 3, vec![]);
-        state.objects.get_mut(&blk).unwrap().damage_marked = 2;
+        state.objects.get_mut(&blk).unwrap().set_damage_marked(2);
 
         let (_, blocker_survives) = evaluate_block_outcome(
             state.objects.get(&blk).unwrap(),
@@ -11335,7 +11402,7 @@ mod tests {
                     let after = declare_and_resolve_unblocked(state, &attacks);
                     assert_eq!(
                         after.objects[&observer]
-                            .counters
+                            .counters(Reader::Outside)
                             .get(&engine::types::counter::CounterType::Generic(
                                 "charge".to_string()
                             ))
@@ -11661,5 +11728,211 @@ Whenever this creature attacks while you have the most life or are tied for most
         assert!(attacks
             .iter()
             .all(|(_, target)| *target == AttackTarget::Player(PlayerId(2))));
+    }
+
+    const GATE_P2: PlayerId = PlayerId(2);
+    const GATE_P3: PlayerId = PlayerId(3);
+    const GATE_TIGER: &str = "This creature can't be blocked by more than one creature.";
+    const GATE_COURTLY: &str =
+        "{T}: Target creature attacks this turn if able.\n{T}: Target creature blocks this turn if able.";
+
+    /// Q4's board, shared by the gate pins: Tiger (max 1) attacks P3;
+    /// P2 holds one Bear, P3 holds one Bear mandated by Courtly
+    /// Provocateur. Returns the runner at P2's DeclareBlockers wait plus
+    /// the (p2_bear, tiger) steal pair.
+    fn gate_team_max_board() -> (engine::game::scenario::GameRunner, ObjectId, ObjectId) {
+        use engine::game::engine as game_engine;
+        use engine::game::scenario::{GameRunner, GameScenario, P0};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        let tiger = sc
+            .add_creature_from_oracle(PlayerId(0), "Stalking Tiger", 3, 3, GATE_TIGER)
+            .id();
+        let p2_bear = sc.add_creature(GATE_P2, "P2 Bear", 2, 2).id();
+        let p3_bear = sc.add_creature(GATE_P3, "P3 Bear", 2, 2).id();
+        let courtly = sc
+            .add_creature_from_oracle(GATE_P3, "Courtly Provocateur", 1, 1, GATE_COURTLY)
+            .id();
+        let mut runner: GameRunner = sc.build();
+        runner.pass_holding_team().expect("active team passes");
+        game_engine::apply(runner.state_mut(), GATE_P2, GameAction::PassPriority)
+            .expect("P2 passes to P3");
+        runner.activate(courtly, 1).target_object(p3_bear).resolve();
+        runner.advance_until_stack_empty();
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare attackers, got {other:?}"),
+            }
+        }
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::DeclareAttackers {
+                attacks: vec![(tiger, AttackTarget::Player(GATE_P3))],
+                bands: Vec::new(),
+            },
+        )
+        .expect("P0 attacks P3 with Tiger");
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare blockers, got {other:?}"),
+            }
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { player, .. } if player == GATE_P2
+            ),
+            "reach: P2 declares first, got {:?}",
+            runner.state().waiting_for
+        );
+        (runner, p2_bear, tiger)
+    }
+
+    #[test]
+    fn gate_reroutes_team_max_rejected_steal_to_decline() {
+        let (runner, p2_bear, tiger) = gate_team_max_board();
+        let steal = GameAction::DeclareBlockers {
+            assignments: vec![(p2_bear, tiger)],
+        };
+        let error = engine::game::combat::validate_blockers_for_player(
+            runner.state(),
+            GATE_P2,
+            &[(p2_bear, tiger)],
+        )
+        .expect_err("reach: the steal fails validation");
+        assert!(
+            format!("{error:?}").contains("team block requirement"),
+            "reach: the rejection is the team-maximum check, got {error:?}"
+        );
+        match gate_blocker_declaration(runner.state(), GATE_P2, steal) {
+            GameAction::DeclareBlockers { assignments } => assert!(
+                assignments.is_empty(),
+                "the gate reroutes the rejected steal to the decline, got {assignments:?}"
+            ),
+            other => panic!("expected a block declaration, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gate_passes_through_a_valid_declaration() {
+        let (runner, _, _) = gate_team_max_board();
+        let decline = GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        };
+        match gate_blocker_declaration(runner.state(), GATE_P2, decline) {
+            GameAction::DeclareBlockers { assignments } => assert!(
+                assignments.is_empty(),
+                "a legal decline passes through untouched, got {assignments:?}"
+            ),
+            other => panic!("expected a block declaration, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gate_passes_through_a_legal_cross_head_block() {
+        // Tiger attacks P2's own head, so no mandate binds P3's Bear
+        // (blocker-side mandates are own-head-scoped) and P2's block is
+        // legal: the gate must not invent a rejection.
+        use engine::game::engine as game_engine;
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        let tiger = sc
+            .add_creature_from_oracle(PlayerId(0), "Stalking Tiger", 3, 3, GATE_TIGER)
+            .id();
+        let p2_bear = sc.add_creature(GATE_P2, "P2 Bear", 2, 2).id();
+        let p3_bear = sc.add_creature(GATE_P3, "P3 Bear", 2, 2).id();
+        let courtly = sc
+            .add_creature_from_oracle(GATE_P3, "Courtly Provocateur", 1, 1, GATE_COURTLY)
+            .id();
+        let mut runner = sc.build();
+        runner.pass_holding_team().expect("active team passes");
+        game_engine::apply(runner.state_mut(), GATE_P2, GameAction::PassPriority)
+            .expect("P2 passes to P3");
+        runner.activate(courtly, 1).target_object(p3_bear).resolve();
+        runner.advance_until_stack_empty();
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare attackers, got {other:?}"),
+            }
+        }
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::DeclareAttackers {
+                attacks: vec![(tiger, AttackTarget::Player(GATE_P2))],
+                bands: Vec::new(),
+            },
+        )
+        .expect("P0 attacks P2 with Tiger");
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare blockers, got {other:?}"),
+            }
+        }
+        let steal = GameAction::DeclareBlockers {
+            assignments: vec![(p2_bear, tiger)],
+        };
+        match gate_blocker_declaration(runner.state(), GATE_P2, steal) {
+            GameAction::DeclareBlockers { assignments } => assert_eq!(
+                assignments,
+                vec![(p2_bear, tiger)],
+                "a legal block passes through untouched"
+            ),
+            other => panic!("expected a block declaration, got {other:?}"),
+        }
     }
 }

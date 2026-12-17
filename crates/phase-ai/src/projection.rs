@@ -9,6 +9,7 @@
 //! fire naturally because the engine does the work — no reimplementation
 //! of trigger effects in the AI layer.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::ai_support::{
@@ -671,6 +672,9 @@ fn resolve_choice(
                 | GameAction::RespondToSpliceOffer { .. }
                 | GameAction::DecideOptionalEffectAndRemember { .. }
                 | GameAction::PayUnlessCost { .. }
+                // Un-card (no CR entry): a spoken-payment observation is noise
+                // for a Replicate election, exactly as its boolean sibling is.
+                | GameAction::SayPhrase { .. }
                 | GameAction::ChooseUnlessCostBranch { .. }
                 | GameAction::ChooseActivationCostBranch { .. }
                 | GameAction::PayCombatTax { .. }
@@ -890,10 +894,10 @@ pub fn threat_velocity(
             continue;
         }
         base_seen.insert(id);
-        let base_power = base_obj.power.unwrap_or(0);
+        let base_power = base_obj.power(Reader::Outside).unwrap_or(0);
         match projected.objects.get(&id) {
             Some(proj_obj) if projected.battlefield.contains(&id) => {
-                let proj_power = proj_obj.power.unwrap_or(0);
+                let proj_power = proj_obj.power(Reader::Outside).unwrap_or(0);
                 samples.insert(
                     id,
                     VelocitySample::Changed {
@@ -923,7 +927,7 @@ pub fn threat_velocity(
         samples.insert(
             id,
             VelocitySample::Appeared {
-                projected_power: proj_obj.power.unwrap_or(0),
+                projected_power: proj_obj.power(Reader::Outside).unwrap_or(0),
             },
         );
     }
@@ -977,10 +981,10 @@ pub(crate) mod projection_fixtures {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -1554,6 +1558,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema::default(),
             declaration: None,
@@ -2023,8 +2028,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         (state, id)
     }
 
@@ -2052,7 +2057,7 @@ mod tests {
         // Simulate Ouroboroid effect: same ObjectId, higher projected power.
         let (base, id) = state_with_opp_creature("Scaly", 1);
         let mut projected = base.clone();
-        projected.objects.get_mut(&id).unwrap().power = Some(9);
+        projected.objects.get_mut(&id).unwrap().set_power(Some(9));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2101,8 +2106,8 @@ mod tests {
         );
         let obj = projected.objects.get_mut(&token_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2131,7 +2136,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ai_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
+        obj.set_power(Some(2));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,

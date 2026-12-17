@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
+import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
 
 // `WaitingFor` variants that do NOT render a centered dialog/overlay.
 // Board-level interactions (Priority, combat declarations) and pre-game
@@ -201,6 +203,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // right (mirrors the stack panel — established muscle memory). On narrow
   // viewports it slides down (more reachable on phones).
   const isNarrow = useIsNarrowViewport();
+  const logOpen = useUiStore((s) => s.logPanelOpen);
   // Only apply the peek slide transform while peeked. Framer-motion keeps a
   // residual `transform` (even at `{ x: 0, y: 0 }`) whenever `animate` is set,
   // which breaks pointer hit-testing in bottom-anchored panels — the control
@@ -210,11 +213,9 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // and its ± steppers (AmountInput), which ChooseXValueUI's mount-integration
   // test drives for exactly this reason. The guard is NOT obsolete just because
   // the control it was written for is gone.
-  const slideTransform = peeked
-    ? isNarrow
-      ? { x: 0, y: "calc(100vh - 64px)" }
-      : { x: "calc(100vw - 32px)", y: 0 }
-    : undefined;
+  // The usual preview strip would cover the log's events on a phone or
+  // the right edge of Close on a wider screen. Restore remains separate.
+  const slideTransform = peeked ? peekSlide(isNarrow, logOpen) : undefined;
 
   return (
     <DialogPeekCtx.Provider value={ctxValue}>
@@ -260,13 +261,55 @@ export function PeekRestoreTab({
   onClick: () => void;
 }) {
   const { t } = useTranslation("game");
-  // Inset by `right-3` / `bottom-3` so all four borders render fully —
-  // flush-to-edge positioning clips the outer border on some browsers
-  // (especially with non-zero safe-area insets).
+  const logOpen = useUiStore((s) => s.logPanelOpen);
+  const stacked = useMediaQuery("(width < 64rem)");
+  const [slotCenter, setSlotCenter] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!stacked || !logOpen) return;
+    const panel = document.querySelector<HTMLElement>("[data-game-log-panel]");
+    const header = panel?.querySelector<HTMLElement>("[data-log-header]");
+    const views = panel?.querySelector<HTMLElement>("[data-log-views]");
+    const firstView = views?.querySelector("button");
+    if (!panel || !header || !views || !firstView) return;
+
+    // Match the first 44px of the rendered view buttons. The padded row
+    // starts 6px lower than the compact one. Measure at the panel's resting
+    // scroll position so scrolling to an event can't move the fixed tab.
+    const measure = () => {
+      const bounds = panel.getBoundingClientRect();
+      const safeBottom = bounds.bottom - parseFloat(getComputedStyle(panel).paddingBottom);
+      const slotTop = firstView.getBoundingClientRect().top + panel.scrollTop;
+      const style = getComputedStyle(header);
+      const width = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      // When the header can scroll away, leave room for the launcher,
+      // the three views and the unread shortcut beside the slot.
+      const hasWidth = safeBottom - bounds.top >= 160 || width >= 244;
+      setSlotCenter(hasWidth && slotTop + 44 <= safeBottom ? slotTop + 22 : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(panel);
+    observer.observe(header);
+    observer.observe(views, { box: "border-box" });
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [logOpen, stacked]);
+  const inLog = logOpen && stacked;
+  const square = inLog ? slotCenter !== null : direction === "bottom";
+  // On a very short board the land pile occupies the left edge directly
+  // below Game Menu. Keep the fallback beside the menu, above that pile.
+  // The banner can push this tab into the log header. Clear the launcher's
+  // whole 44px target there, including its 12px inset.
+  const besideMenu = inLog && !square;
   const positionClass =
-    direction === "right"
-      ? "right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl"
-      : "left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl";
+    besideMenu
+      ? "pointer-events-auto [body:has([data-un-launcher]):has([data-connection-banner])_&]:[--restore-left:64px] left-[calc(max(var(--restore-left,50px),3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] [body:has([data-peek-yields])_&]:invisible"
+      : !square
+        ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
+        : `left-3 pointer-coarse:left-[max(12px,0.75rem,env(safe-area-inset-left,0px)_+_12px)] top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
 
@@ -274,6 +317,10 @@ export function PeekRestoreTab({
     <motion.button
       type="button"
       data-peek-restore=""
+      data-restore-beside-menu={besideMenu ? "" : undefined}
+      style={inLog && slotCenter !== null ? { top: slotCenter } : undefined}
+      // The Un-actions button stands clear of a restore tab on its side of the screen (`UnActionsMenu`).
+      data-peek-tab={square ? "square" : ""}
       onClick={onClick}
       onKeyDown={keepActivationKeysLocal}
       aria-label={t("dialogShell.restoreDialog")}

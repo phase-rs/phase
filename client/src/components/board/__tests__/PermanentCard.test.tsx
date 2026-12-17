@@ -2566,6 +2566,27 @@ describe("PermanentCard", () => {
     useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
     const selected = renderPermanent();
     expect(selected.container.querySelector("[data-attack-arrow]")?.getAttribute("data-attack-arrow")).toBe("up");
+    expect(selected.container.querySelector("[data-attack-arrow] svg")?.getAttribute("class")).not.toContain("rotate-180");
+  });
+
+  it.each(["full_card", "art_crop"] as const)("draws the %s attack arrow past the card's leading edge, behind its face, turned by its drawing", (display) => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: display });
+    const gameState = makeState();
+    gameState.objects[1] = { ...gameState.objects[1], controller: 1 };
+    useGameStore.setState({ gameState });
+    useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
+
+    const { container } = renderPermanent();
+    const arrow = container.querySelector<HTMLElement>('[data-attack-arrow="down"]')!;
+
+    // A turned box would pivot on the edge it grows from and land over the card: only the drawing turns.
+    expect(arrow.className).not.toContain("rotate-180");
+    expect(arrow.querySelector("svg")?.getAttribute("class")).toContain("rotate-180");
+    // It hangs off the leading edge, under the face's own layer, and reaches at most a third of the card past it.
+    expect(arrow.className).toContain("top-[94%]");
+    expect(arrow.className).toContain("z-0");
+    expect(arrow.style.bottom).toBe("calc(-1 * 34%)");
+    expect(arrow.closest("[data-permanent-card]")?.querySelector(":scope > [data-attack-arrow]")).toBe(arrow);
   });
 
   it("does not render a selected attacker as tapped until the engine marks it tapped", () => {
