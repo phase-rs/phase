@@ -193,7 +193,7 @@ fn authority_matrix() -> Value {
         .push(serde_json::json!({
             "field": "viewer_serialization",
             "classification": "out_of_closure_clone",
-            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1891:filter_state_for_scope:assign"],
+            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1892:filter_state_for_scope:assign"],
             "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
             "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
         }));

@@ -44688,17 +44688,30 @@ fn lowered_optional_shuffle(root: &AbilityDefinition) -> &AbilityDefinition {
 #[test]
 fn printed_shuffle_tracks_only_the_owned_sentence() {
     let before = "Look at the top three cards of your library, then put them back in any order. ";
-    for (sentence, expected) in [
-        ("You may shuffle.", Some("You may shuffle.")),
-        ("You may shuffle. You may shuffle.", None),
-        ("You may (reminder) shuffle.", None),
-        ("(Épreuve 🂠) You may shuffle.", None),
-        ("You may shuffle if you control an artifact.", None),
-        ("You may shuffle", None),
+    for (name, tail, expected) in [
+        (
+            "Ponder",
+            "You may shuffle.\nDraw a card.",
+            Some("You may shuffle."),
+        ),
+        // Synthetic Ponder: duplicate sentences leave no unique shuffle to bind.
+        ("Épreuve", "You may shuffle. You may shuffle.", None),
+        // Synthetic Ponder: removing reminder text joins noncontiguous words.
+        ("Épreuve", "You may (reminder) shuffle.", None),
+        // Synthetic Ponder: a multibyte reminder separates the shuffle from the sentence boundary.
+        ("Épreuve", "(Épreuve 🂠) You may shuffle.", None),
+        // Synthetic Ponder: a condition extends the sentence beyond the shuffle.
+        (
+            "Épreuve",
+            "You may shuffle if you control an artifact.",
+            None,
+        ),
+        // Synthetic Ponder: end of input supplies no terminating period.
+        ("Épreuve", "You may shuffle", None),
     ] {
         let parsed = parse_oracle_text(
-            &format!("{before}{sentence}"),
-            "Épreuve",
+            &format!("{before}{tail}"),
+            name,
             &[],
             &["Sorcery".into()],
             &[],
@@ -44711,7 +44724,7 @@ fn printed_shuffle_tracks_only_the_owned_sentence() {
                 .as_deref()
                 .map(|clause| clause.fragment.as_str()),
             expected,
-            "{sentence}"
+            "{tail}"
         );
         assert_eq!(
             serde_json::to_string(&parsed.abilities)
@@ -44719,7 +44732,7 @@ fn printed_shuffle_tracks_only_the_owned_sentence() {
                 .matches("printed_clause")
                 .count(),
             usize::from(expected.is_some()),
-            "{sentence}"
+            "{tail}"
         );
     }
 }
