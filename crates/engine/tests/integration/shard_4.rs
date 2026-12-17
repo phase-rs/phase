@@ -541,6 +541,7 @@ mod opening_hand_reveal_delayed_trigger;
 mod opening_play_draw_view;
 mod opponent_gains_control_from_you_trigger;
 mod opposition_agent_final;
+mod optimus_prime_returns_converted;
 mod optional_chain_link_prompt_description;
 mod optional_discard_infeasibility;
 mod optional_effect_captured_source_name;
