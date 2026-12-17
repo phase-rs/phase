@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   hosts: [] as Array<{ dispose: ReturnType<typeof vi.fn>; terminateDraft: ReturnType<typeof vi.fn>; id: unknown }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: mocks.hostRoom,

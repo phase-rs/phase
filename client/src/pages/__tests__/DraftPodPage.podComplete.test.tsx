@@ -137,6 +137,8 @@ const stubConfig: {
 // 5's persisted record would read back as `null`.
 const ROOM_CODE = "PDABC";
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../adapter/draft-adapter")>();
   const MockDraftAdapter = Object.assign(

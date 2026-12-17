@@ -37,6 +37,8 @@ const mocks = vi.hoisted(() => ({
   }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: mocks.recoveryHostRoom,

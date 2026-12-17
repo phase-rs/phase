@@ -35,6 +35,8 @@ const probe = vi.hoisted(() => ({
   sendCommanderLaunches: 0,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: vi.fn(async (_signal: unknown, opts?: { preferredRoomCode?: string }) => {

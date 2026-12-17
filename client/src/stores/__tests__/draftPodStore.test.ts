@@ -59,6 +59,8 @@ const mocks = vi.hoisted(() => ({
   recoveryHosts: [] as Array<{ dispose: ReturnType<typeof vi.fn> }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/draftPersistence")>()),
   clearActiveDraftPod: mocks.clearActiveDraftPod,

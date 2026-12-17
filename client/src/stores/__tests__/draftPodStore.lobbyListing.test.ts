@@ -60,6 +60,8 @@ const mocks = vi.hoisted(() => ({
   openPhaseSocket: vi.fn(),
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../adapter/draft-adapter")>();
   const MockDraftAdapter = Object.assign(
