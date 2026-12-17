@@ -7339,8 +7339,8 @@ fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId
 /// keyed by the incarnation the event carries ([`tapped_object_ref`]), so a tap
 /// collected after the tapped permanent left and returned in the same action
 /// counts for the departed object, never for the new one.
-// Single-count safety: this is the *only* production writer of
-// `object_tap_count_this_turn`, and it runs exclusively from
+// Single-count safety: this is the only production path that increments
+// the tap tally from events, and it runs exclusively from
 // `collect_pending_triggers` (one call per freshly-emitted `events` slice).
 // A given `PermanentTapped` event therefore reaches this loop exactly once: the
 // park/drain path stashes already-collected `PendingTriggerContext`s into

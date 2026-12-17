@@ -23151,13 +23151,12 @@ pub(super) fn handle_untap_land_for_mana(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    // CR 605.3b: the tap is on record and some of its mana is unspent — the
-    // same check that publishes the undo affordance.
+    // The tap is on record and some of its mana is unspent — the same check
+    // that publishes the undo affordance.
     super::mana_sources::check_mana_tap_undoable(state, player, object_id)?;
-    // CR 701.26a: the undo reverses the tap, so the tap leaves the
-    // permanent's tap history this turn ("for the first time" readers). Resolve
-    // the exact entry before refunding anything, so a missing entry refuses the
-    // undo with the state unchanged.
+    // The engine's manual mana undo withdraws the tap from this turn's history.
+    // Resolve the exact entry before refunding anything so a missing entry
+    // refuses the undo with the state unchanged.
     let undone_tap = super::triggers::retractable_tap_key(state, object_id).ok_or_else(|| {
         EngineError::InvalidAction("The undone mana tap has no recorded tap".to_string())
     })?;
