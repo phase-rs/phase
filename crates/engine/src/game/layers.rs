@@ -37,6 +37,7 @@ use crate::game::quantity::{
 use crate::game::speed::{effective_speed, has_max_speed};
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_grammar_any, player_filter_grammar_any, quantity_expr_uses_recipient, AbilityCost,
     AbilityDefinition, AbilityKind, ActivationRestriction, AttachmentKind, AttachmentReferent,
@@ -5123,7 +5124,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -5421,9 +5422,9 @@ fn quantity_ref_reads_player_state(
         QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. } => {
-            dimension == LayerInvalidationDimension::LifeTotal
-        }
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        } => dimension == LayerInvalidationDimension::LifeTotal,
         // CR 122.1 + CR 107.14: player counters, energy included, are player state.
         QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
@@ -5566,6 +5567,9 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::PartySize { .. }
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -36774,8 +36778,8 @@ mod tests {
             LayerInvalidationDimension::LifeTotal
         ));
         assert!(quantity_ref_reads_player_state(
-            &QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            &QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             },
             LayerInvalidationDimension::LifeTotal
         ));
@@ -37246,7 +37250,7 @@ mod tests {
         assert_full_escalation_on_guard(&mut state);
     }
 
-    /// Per-turn-counter-gated static — `LifeGainedThisTurn` in a condition.
+    /// Per-turn-counter-gated static — `LifeGained` in a condition.
     #[test]
     fn per_turn_life_counter_gate_escalates() {
         let mut state = setup();
@@ -37256,8 +37260,10 @@ mod tests {
             ))
             .condition(StaticCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 },
                 comparator: Comparator::GE,

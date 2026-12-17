@@ -11766,8 +11766,10 @@ card into your hand at the beginning of your next end step.";
                 .condition(
                     crate::types::ability::TriggerCondition::QuantityComparison {
                         lhs: crate::types::ability::QuantityExpr::Ref {
-                            qty: crate::types::ability::QuantityRef::LifeGainedThisTurn {
-                                player: crate::types::ability::PlayerScope::Controller,
+                            qty: crate::types::ability::QuantityRef::LifeGained {
+                                basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                                    crate::types::ability::PlayerScope::Controller,
+                                ),
                             },
                         },
                         comparator: crate::types::ability::Comparator::GE,
@@ -11783,8 +11785,10 @@ card into your hand at the beginning of your next end step.";
         // Check that the condition evaluates correctly
         let condition = crate::types::ability::TriggerCondition::QuantityComparison {
             lhs: crate::types::ability::QuantityExpr::Ref {
-                qty: crate::types::ability::QuantityRef::LifeGainedThisTurn {
-                    player: crate::types::ability::PlayerScope::Controller,
+                qty: crate::types::ability::QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                        crate::types::ability::PlayerScope::Controller,
+                    ),
                 },
             },
             comparator: crate::types::ability::Comparator::GE,
