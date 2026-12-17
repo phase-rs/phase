@@ -3794,6 +3794,24 @@ pub(crate) fn effective_spell_keyword_instances(
     keywords
 }
 
+/// CR 702.33a + CR 702.33d: the single live "kicked?" lookup shared by spell
+/// filters and the payment-time [`SpellMeta`] snapshot. Kicker is declared
+/// during announcement, before the cost lock and payment, so the live
+/// `PendingCast` context is authoritative for an in-flight cast. Fall back to
+/// the object's cast-link `kickers_paid` stamp only when no pending cast owns
+/// this object (post-finalization / direct unit fixtures).
+pub(crate) fn spell_was_kicked(state: &GameState, object_id: ObjectId) -> bool {
+    match state.pending_cast.as_deref() {
+        Some(pending) if pending.object_id == object_id => {
+            !pending.ability.context.kickers_paid.is_empty()
+        }
+        _ => state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| !obj.kickers_paid.is_empty()),
+    }
+}
+
 pub(super) fn build_spell_meta(
     state: &GameState,
     caster: PlayerId,
@@ -3815,17 +3833,7 @@ pub(super) fn build_spell_meta(
     // no keyword instance granted to this spell cast (Jasmine Boreal of the
     // Seven's "creature spells with no abilities" reading).
     let has_no_abilities = object_has_no_abilities(obj) && keyword_kinds.is_empty();
-    // CR 702.33a + CR 702.33d: kicker is declared during announcement, before
-    // the cost lock and payment, so the live `PendingCast` context is
-    // authoritative for an in-flight cast. Fall back to the object stamp only
-    // when no pending cast owns this object (post-finalization / direct unit
-    // fixtures).
-    let was_kicked = match state.pending_cast.as_deref() {
-        Some(pending) if pending.object_id == object_id => {
-            !pending.ability.context.kickers_paid.is_empty()
-        }
-        _ => !obj.kickers_paid.is_empty(),
-    };
+    let was_kicked = spell_was_kicked(state, object_id);
     Some(SpellMeta {
         types: object_type_names(obj),
         subtypes: obj.card_types.subtypes.clone(),

@@ -23141,6 +23141,9 @@ fn mana_spend_restriction_kicked_spells() {
             .then(|| restrictions.pop().expect("one restriction"))),
         Some(ManaSpendRestriction::SpellProperty(SpellProperty::Kicked))
     );
+    // Synthetic standalone singular: no card prints "to cast a kicked spell"
+    // as a complete clause. Elfhame Druid prints the plural "kicked spells";
+    // Volshe Tideturner prints the singular only inside its disjunction.
     let singular = parse_mana_spend_restriction("spend this mana only to cast a kicked spell");
     assert_eq!(
         singular.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
@@ -23153,6 +23156,8 @@ fn mana_spend_restriction_kicked_spells() {
 fn mana_spend_restriction_multicolored_spells() {
     use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
     use crate::types::ability::{Comparator, ManaSpendRestriction};
+    // Synthetic plural: the nearest printed card is Obsidian Obelisk, which
+    // prints the singular "Spend this mana only to cast a multicolored spell."
     let plural = parse_mana_spend_restriction("spend this mana only to cast multicolored spells");
     assert_eq!(
         plural.and_then(|(mut restrictions, _)| (restrictions.len() == 1)

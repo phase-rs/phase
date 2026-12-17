@@ -11187,18 +11187,8 @@ fn spell_object_matches_property(
         }
         // CR 702.33d: Kicker-paid during live cost-modifier evaluation.
         FilterProp::WasKicked => context.is_some_and(|ctx| {
-            let Some(spell_id) = ctx.spell_object_id else {
-                return false;
-            };
-            if let Some(pending) = ctx.state.pending_cast.as_ref() {
-                if pending.object_id == spell_id {
-                    return !pending.ability.context.kickers_paid.is_empty();
-                }
-            }
-            ctx.state
-                .objects
-                .get(&spell_id)
-                .is_some_and(|obj| !obj.kickers_paid.is_empty())
+            ctx.spell_object_id
+                .is_some_and(|spell_id| crate::game::casting::spell_was_kicked(ctx.state, spell_id))
         }),
         // CR 109.5 + CR 400.3: The spell's owner identifies whose hand it
         // came from, relative to the controller of the static ability's source.
@@ -13111,14 +13101,7 @@ fn matches_filter_prop(
         // `AbilityActivated` event the trigger matches (`bind_activation_cost_x`,
         // bound before evaluation); an unbound read names no activation.
         FilterProp::HasXInActivationCost => false,
-        FilterProp::WasKicked => {
-            if let Some(pending) = state.pending_cast.as_ref() {
-                if pending.object_id == object_id {
-                    return !pending.ability.context.kickers_paid.is_empty();
-                }
-            }
-            !obj.kickers_paid.is_empty()
-        }
+        FilterProp::WasKicked => crate::game::casting::spell_was_kicked(state, object_id),
         // CR 605.1: both mana-ability categories — an activated one (CR 605.1a,
         // via the single activated classifier) or a triggered one (CR 605.1b,
         // via the static definition classifier over the live trigger list).

@@ -38,11 +38,12 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AdditionalCost, CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance, TargetRef,
+    AdditionalCost, CardPlayMode, CastingPermission, Duration, Effect, ManaSpendRestriction,
+    PlayFromExileProvenance, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaRestriction, ManaType, ManaUnit, SpellProperty};
@@ -1319,5 +1320,250 @@ fn elfhame_druid_kicked_stamp_does_not_leak_after_battlefield_bounce() {
     assert!(
         runner.state().objects[&kavu].kickers_paid.is_empty(),
         "the later unkicked cast carries no kicked stamp"
+    );
+}
+
+const VOLSHE_TIDETURNER_ORACLE: &str =
+    "{T}: Add {U}. Spend this mana only to cast an instant or sorcery spell or a kicked spell.";
+
+fn volshe_disjunction_restriction() -> ManaRestriction {
+    ManaRestriction::OnlyForAny(vec![
+        ManaRestriction::OnlyForSpellType("Instant or Sorcery".to_string()),
+        kicked_property(),
+    ])
+}
+
+/// Volshe Tideturner's printed disjunction ("instant or sorcery spell or a
+/// kicked spell") reaches both production branches and refuses the unkicked
+/// creature control: its {U} pays for Opt, pays for a kicked Kavu Titan, and
+/// stays unspent when Kavu Titan is declined as unkicked.
+#[test]
+fn volshe_tideturner_disjunction_pays_both_branches_and_rejects_unkicked_titan() {
+    // Instant-or-sorcery branch: Opt.
+    let mut scenario = main_phase();
+    let volshe = scenario
+        .add_creature_from_oracle(P0, "Volshe Tideturner", 1, 3, VOLSHE_TIDETURNER_ORACLE)
+        .id();
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, volshe, 0);
+    assert_units_restricted(&runner, &[volshe_disjunction_restriction()], 1);
+    assert!(
+        can_cast_object_now(runner.state(), P0, opt),
+        "Opt is an instant and may consume Volshe's disjunction-restricted mana"
+    );
+    runner.cast(opt).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "Opt paid its {{U}} with Volshe Tideturner's restricted mana"
+    );
+    assert!(
+        spent_sources(&runner, opt).contains(&volshe),
+        "Opt's payment must name Volshe Tideturner"
+    );
+
+    // Kicked branch: Kavu Titan. Two Forests and two Islands plus Volshe's
+    // {U} pay the kicked {3}{G}{G} total exactly, so Volshe's unit is consumed.
+    let mut scenario = main_phase();
+    let volshe = scenario
+        .add_creature_from_oracle(P0, "Volshe Tideturner", 1, 3, VOLSHE_TIDETURNER_ORACLE)
+        .id();
+    let kavu = scenario.add_real_card(P0, "Kavu Titan", Zone::Hand, db());
+    let forests: Vec<ObjectId> = (0..2)
+        .map(|_| scenario.add_real_card(P0, "Forest", Zone::Battlefield, db()))
+        .collect();
+    let islands: Vec<ObjectId> = (0..2)
+        .map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, db()))
+        .collect();
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, volshe, 0);
+    assert_units_restricted(&runner, &[volshe_disjunction_restriction()], 1);
+    for forest in &forests {
+        activate_fixed(&mut runner, *forest, 0);
+    }
+    for island in &islands {
+        activate_fixed(&mut runner, *island, 0);
+    }
+    assert!(
+        can_cast_object_now(runner.state(), P0, kavu),
+        "accepting Kavu Titan's kicker makes its {{3}}{{G}}{{G}} cost payable"
+    );
+    runner.cast(kavu).accept_optional().commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "kicked Kavu Titan's {{3}}{{G}}{{G}} cost consumed the whole pool, including Volshe's unit"
+    );
+    assert!(
+        spent_sources(&runner, kavu).contains(&volshe),
+        "kicked Kavu Titan's payment must name Volshe Tideturner"
+    );
+    assert!(
+        !runner.state().objects[&kavu].kickers_paid.is_empty(),
+        "reach guard: the cast actually declared its kicker"
+    );
+
+    // Control: declining Kavu Titan's kicker leaves only its {1}{G} base cost,
+    // which Volshe's {U} plus one Forest cannot pay because the creature spell
+    // is not an instant/sorcery and was not kicked.
+    let mut scenario = main_phase();
+    let volshe = scenario
+        .add_creature_from_oracle(P0, "Volshe Tideturner", 1, 3, VOLSHE_TIDETURNER_ORACLE)
+        .id();
+    let kavu = scenario.add_real_card(P0, "Kavu Titan", Zone::Hand, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, volshe, 0);
+    assert_units_restricted(&runner, &[volshe_disjunction_restriction()], 1);
+    activate_fixed(&mut runner, forest, 0);
+    assert!(
+        !can_cast_object_now(runner.state(), P0, kavu),
+        "an unkicked creature spell must not consume Volshe's disjunction-restricted mana"
+    );
+    let rejected = runner.cast(kavu).decline_optional().try_resolve();
+    assert!(
+        rejected.is_err(),
+        "an unkicked Kavu Titan must not pay with Volshe Tideturner's restricted mana"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "the rejected unkicked cast leaves both the Volshe and Forest units unspent"
+    );
+}
+
+/// Rewrite the two restriction wire shapes a current capture carries into the
+/// exact shape the released v0.145.0 writer emitted for Chandra's dead
+/// `Noncreature` restriction:
+/// - `{"OnlyForSpellProperty":"Noncreature"}` -> `{"OnlyForSpellType":"Noncreature"}`
+///   on the produced mana unit;
+/// - `{"SpellProperty":"Noncreature"}` -> `{"SpellType":"Noncreature"}`
+///   on the card's parse-time `Effect::Mana` template.
+///
+/// Returns `(unit_restrictions, templates)` rewritten so the test can assert
+/// both carriers were reached.
+fn downgrade_noncreature_restrictions_to_v0_145_wire(
+    value: &mut serde_json::Value,
+) -> (usize, usize) {
+    fn visit(value: &mut serde_json::Value, unit_restrictions: &mut usize, templates: &mut usize) {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    visit(item, unit_restrictions, templates);
+                }
+            }
+            serde_json::Value::Object(object) => {
+                if object.len() == 1 {
+                    if object
+                        .get("OnlyForSpellProperty")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("Noncreature")
+                    {
+                        object.clear();
+                        object.insert(
+                            "OnlyForSpellType".to_string(),
+                            serde_json::Value::String("Noncreature".to_string()),
+                        );
+                        *unit_restrictions += 1;
+                        return;
+                    }
+                    if object
+                        .get("SpellProperty")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("Noncreature")
+                    {
+                        object.clear();
+                        object.insert(
+                            "SpellType".to_string(),
+                            serde_json::Value::String("Noncreature".to_string()),
+                        );
+                        *templates += 1;
+                        return;
+                    }
+                }
+                for child in object.values_mut() {
+                    visit(child, unit_restrictions, templates);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (mut unit_restrictions, mut templates) = (0, 0);
+    visit(value, &mut unit_restrictions, &mut templates);
+    (unit_restrictions, templates)
+}
+
+/// CR 106.6 + CR 708.4: a released v0.145.0 save captured after Chandra,
+/// Chill of Compliance's "Add {U}. Spend this mana only to cast a noncreature
+/// spell" must restore with the floating blue mana still payable on Opt. The
+/// legacy `SpellType("Noncreature")` strings on both the unit and the card's
+/// mana-ability template normalize to the typed property on restore.
+#[test]
+fn restored_v0_145_save_keeps_chandra_mana_payable_on_opt() {
+    let mut scenario = main_phase();
+    let chandra =
+        scenario.add_real_card(P0, "Chandra, Chill of Compliance", Zone::Battlefield, db());
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    runner.activate(chandra, 1).resolve();
+    assert_units_restricted(&runner, &[noncreature_property()], 1);
+
+    let mut save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("capture the paused Chandra game");
+    let (unit_restrictions, templates) =
+        downgrade_noncreature_restrictions_to_v0_145_wire(&mut save);
+    assert!(
+        unit_restrictions >= 1,
+        "reach: the captured pool carries Chandra's typed runtime restriction"
+    );
+    assert!(
+        templates >= 1,
+        "reach: the captured Chandra card carries its typed mana-ability template"
+    );
+
+    let saved: PersistedGameState =
+        serde_json::from_value(save).expect("the released v0.145.0-shaped save decodes");
+    let restored = saved
+        .into_game_state()
+        .expect("the released v0.145.0-shaped save restores");
+    let mut runner = GameRunner::from_state(restored);
+
+    assert_eq!(runner.state().objects[&chandra].zone, Zone::Battlefield);
+    assert_units_restricted(&runner, &[noncreature_property()], 1);
+    let template_is_typed = runner.state().objects[&chandra]
+        .abilities
+        .iter()
+        .any(|ability| {
+            matches!(
+                ability.effect.as_ref(),
+                Effect::Mana { restrictions, .. }
+                    if restrictions.iter().any(|restriction| matches!(
+                        restriction,
+                        ManaSpendRestriction::SpellProperty(SpellProperty::Noncreature)
+                    ))
+            )
+        });
+    assert!(
+        template_is_typed,
+        "restore must normalize the card's mana-ability template to SpellProperty::Noncreature"
+    );
+    assert!(
+        can_cast_object_now(runner.state(), P0, opt),
+        "the restored Chandra unit must be payable on Opt"
+    );
+    runner.cast(opt).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "Opt paid its {{U}} with the restored Chandra mana"
+    );
+    assert!(
+        spent_sources(&runner, opt).contains(&chandra),
+        "Opt's payment must name the restored Chandra"
     );
 }

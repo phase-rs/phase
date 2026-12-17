@@ -24553,6 +24553,73 @@ fn migrate_legacy_coin_flip_effects(value: &mut serde_json::Value) {
     }
 }
 
+/// CR 106.6 + CR 105.2b + CR 702.33d: normalize the dead card-type strings that
+/// older writers persisted for noncreature, multicolored, and kicked mana-spend
+/// restrictions. Both carriers are covered:
+/// - parse-time `Effect::Mana` templates (`ManaSpendRestriction::SpellType`);
+/// - produced-mana runtime restrictions (`ManaRestriction::OnlyForSpellType`).
+///
+/// A released save stored `{"SpellType":"Noncreature"}` / `"Kicked"` /
+/// `"Multicolored"` on the card object and the lowered
+/// `{"OnlyForSpellType": ...}` payload on floating mana units. Decoding those
+/// strings unchanged leaves the mana unusable because no spell carries such a
+/// card type, so restore rewrites them to the typed property or color-count
+/// leaves a fresh parse produces. Current shapes and live card-type strings
+/// (e.g. `"Creature"`) are untouched; the walk is idempotent.
+fn migrate_legacy_mana_spend_restriction_properties(value: &mut serde_json::Value) {
+    fn visit(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    visit(item);
+                }
+            }
+            serde_json::Value::Object(object) => {
+                if object.len() == 1 {
+                    let (source_tag, property_tag, colored_tag) =
+                        if object.contains_key("SpellType") {
+                            ("SpellType", "SpellProperty", "SpellWithColorCount")
+                        } else if object.contains_key("OnlyForSpellType") {
+                            (
+                                "OnlyForSpellType",
+                                "OnlyForSpellProperty",
+                                "OnlyForSpellWithColorCount",
+                            )
+                        } else {
+                            ("", "", "")
+                        };
+                    if !source_tag.is_empty() {
+                        let raw = object
+                            .get(source_tag)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        let replacement = match raw.as_deref() {
+                            Some(property @ ("Noncreature" | "Kicked")) => {
+                                Some((property_tag, serde_json::Value::String(property.into())))
+                            }
+                            Some("Multicolored") => Some((
+                                colored_tag,
+                                serde_json::json!({ "comparator": "GE", "count": 2 }),
+                            )),
+                            _ => None,
+                        };
+                        if let Some((tag, payload)) = replacement {
+                            object.clear();
+                            object.insert(tag.to_string(), payload);
+                            return;
+                        }
+                    }
+                }
+                for child in object.values_mut() {
+                    visit(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(value);
+}
+
 fn migrate_legacy_coin_flip_effect(effect: &mut serde_json::Value) {
     let Some(effect) = effect.as_object_mut() else {
         return;
@@ -41506,6 +41573,7 @@ impl GameStateDecode {
         migrate_legacy_attack_exert_conditions(&mut value)?;
         migrate_legacy_spell_cost_elections(&mut value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(&mut value)?;
+        migrate_legacy_mana_spend_restriction_properties(&mut value);
         migrate_legacy_replacement_library_placement(&mut value, &[])?;
         migrate_legacy_shortcut_repetition_bound(&mut value)?;
         let mut state = Self::materialize_prepared(value)?;
@@ -41585,6 +41653,7 @@ impl GameStateDecode {
         migrate_legacy_attack_exert_conditions(value)?;
         migrate_legacy_spell_cost_elections(value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(value)?;
+        migrate_legacy_mana_spend_restriction_properties(value);
         // The v1 reader owns the v1 delivery-owner roots, so it runs this
         // migration itself (`resolution.rs`); no other mode has such roots.
         if !matches!(mode, GameStateDecodeMode::ResolutionWireV1) {
