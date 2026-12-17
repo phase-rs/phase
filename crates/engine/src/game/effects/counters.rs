@@ -1472,7 +1472,7 @@ pub(crate) fn apply_counter_addition(
         (
             ObjectIncarnationRef::from_object(object),
             object
-                .counters(Reader::Bookkeeping)
+                .counters(Reader::Rule)
                 .get(&counter_type)
                 .copied()
                 .unwrap_or(0),
