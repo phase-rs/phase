@@ -58,7 +58,7 @@ use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 use crate::policies::tutor::score_search_choice_selection;
 use crate::policies::{PolicyId, PolicyRegistry, PolicyVerdict};
 use crate::session::AiSession;
-use crate::tactical_gate::{gate_candidates, gate_prepared_candidates};
+use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
     build_threat_profile_multiplayer, ArchetypeBaseProbabilities, ThreatProfile,
 };
@@ -1427,7 +1427,8 @@ fn large_board_main_phase_fast_action_from_actions(
         .filter(|candidate| actions.contains(&candidate.action))
         .cloned()
         .collect();
-    let candidates = gate_candidates(state, &decision, candidates, ai_player, config, &context);
+    let mut sweep = PolicySweep::new(state, &decision);
+    let candidates = gate_candidates_in_sweep(&mut sweep, candidates, ai_player, config, &context);
 
     candidates
         .into_iter()
@@ -1441,16 +1442,22 @@ fn large_board_main_phase_fast_action_from_actions(
                 GameAction::CastSpell { object_id, .. } => intrinsic_value(state, *object_id),
                 _ => 0.0,
             };
-            let tactical = policies.score(&PolicyContext {
-                state,
-                decision: &decision,
-                candidate: &candidate,
-                ai_player,
-                config,
-                context: &context,
-                cast_facts: cast_facts_for_action(state, &candidate.action, ai_player),
-                search_depth: SearchDepth::Root,
-            });
+            let tactical = policies
+                .fold_scores(
+                    &PolicyContext {
+                        state,
+                        decision: &decision,
+                        candidate: &candidate,
+                        ai_player,
+                        config,
+                        context: &context,
+                        cast_facts: cast_facts_for_action(state, &candidate.action, ai_player),
+                        search_depth: SearchDepth::Root,
+                    },
+                    None,
+                    &mut sweep,
+                )
+                .rest;
             (candidate.action, baseline + tactical + penalty)
         })
         .filter(|(_, score)| score.is_finite())
@@ -3656,19 +3663,17 @@ fn evoke_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAc
 /// This is the single production seam for root payment ranking; tests exercise
 /// it directly to prove the enabled-search beam boundary.
 fn rank_root_payment_candidates(
-    state: &GameState,
-    decision: &engine::ai_support::AiDecisionContext,
+    sweep: &mut PolicySweep<'_>,
     prepared: &[PreparedCandidate],
     gated: &[crate::tactical_gate::GatedCandidate],
     continuation_witnesses: &[(GameAction, f64)],
     services: &PlannerServices<'_>,
     max_branching: usize,
 ) -> Vec<RankedCandidate> {
-    let mut sweep = PolicySweep::new(state, decision);
     let mut ranked: Vec<RankedCandidate> = gated
         .iter()
         .map(|gated_candidate| {
-            let direct = score_existing_root_candidate(&mut sweep, gated_candidate, services);
+            let direct = score_existing_root_candidate(sweep, gated_candidate, services);
             let ranked = prepared
                 .iter()
                 .find(|prepared_candidate| {
@@ -4190,9 +4195,9 @@ fn score_candidates_core_for_root(
         services.context.payment_surplus.seed(seeds);
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
+    let mut sweep = PolicySweep::new(state, &ctx);
     let gated = gate_prepared_candidates(
-        state,
-        &ctx,
+        &mut sweep,
         prepared.clone(),
         ai_player,
         config,
@@ -4248,8 +4253,7 @@ fn score_candidates_core_for_root(
             deadline_override.is_none().then_some(session),
         );
         let ranked = rank_root_payment_candidates(
-            state,
-            &ctx,
+            &mut sweep,
             &prepared,
             &gated,
             &prospective_scores,
@@ -4283,7 +4287,6 @@ fn score_candidates_core_for_root(
         }
     } else {
         // Heuristic-only scoring
-        let mut sweep = PolicySweep::new(state, &ctx);
         let mut out: Vec<_> = gated
             .into_iter()
             .map(|candidate| {
@@ -13499,16 +13502,15 @@ mod tests {
         let decision = build_decision_context(&state);
         let prepared = prepare_payment_candidates(&state, decision.candidates.clone());
         let prepared = services.validate_prepared_candidates(&state, prepared);
+        let mut sweep = PolicySweep::new(&state, &decision);
         let gated = gate_prepared_candidates(
-            &state,
-            &decision,
+            &mut sweep,
             prepared.clone(),
             P0,
             &enabled,
             &services.context,
         );
-        let beam =
-            rank_root_payment_candidates(&state, &decision, &prepared, &gated, &[], &services, 3);
+        let beam = rank_root_payment_candidates(&mut sweep, &prepared, &gated, &[], &services, 3);
         assert_eq!(
             beam.iter()
                 .map(|candidate| candidate.candidate.action.clone())
@@ -16790,9 +16792,9 @@ mod tests {
         let ctx = build_decision_context(state);
         let prepared = prepare_payment_candidates(state, ctx.candidates.clone());
         let prepared = services.validate_prepared_candidates(state, prepared);
+        let mut sweep = PolicySweep::new(state, &ctx);
         let gated = gate_prepared_candidates(
-            state,
-            &ctx,
+            &mut sweep,
             prepared.clone(),
             services.ai_player,
             services.config,
@@ -16810,8 +16812,7 @@ mod tests {
             .collect();
         gated.sort_by(|left, right| left.candidate.action.cmp_stable(&right.candidate.action));
         rank_root_payment_candidates(
-            state,
-            &ctx,
+            &mut sweep,
             &prepared,
             &gated,
             &[],

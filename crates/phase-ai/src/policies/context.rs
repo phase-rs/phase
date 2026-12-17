@@ -41,6 +41,7 @@ pub enum SearchDepth {
 pub struct PolicySweep<'a> {
     pub(crate) state: &'a GameState,
     pub(crate) decision: &'a AiDecisionContext,
+    pub(crate) stack: super::stack_awareness::StackForecast<'a>,
     dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
 }
 
@@ -49,6 +50,7 @@ impl<'a> PolicySweep<'a> {
         Self {
             state,
             decision,
+            stack: super::stack_awareness::StackForecast::new(state),
             dealers: Default::default(),
         }
     }

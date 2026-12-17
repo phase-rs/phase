@@ -1,11 +1,8 @@
-use engine::game::effects::deal_damage::{
-    damage_counter_placement_can_change, stack_damage_would_result_in_counters,
-};
+use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
-use engine::game::replacement::protection_prevents_stack_damage;
 use engine::types::ability::{Effect, QuantityExpr, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -13,31 +10,91 @@ use engine::types::game_state::{GameState, StackEntry, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
-use engine::types::proposed_event::CounterCause;
 use engine::types::zones::Zone;
+use std::collections::HashMap;
 
 use crate::eval::evaluate_creature;
 use crate::features::DeckFeatures;
 
 use super::activation::turn_only;
 use super::chalice_avoidance::spell_can_be_countered;
-use super::context::{collect_resolved_abilities, PolicyContext};
+use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
 use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarity};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
 
+/// The entry identifies the resolution context (including LKI). Two
+/// instructions on that entry may deal different amounts to the same object.
+#[derive(Hash, PartialEq, Eq)]
+struct StackHit {
+    entry: ObjectId,
+    dealer: Option<ObjectId>,
+    recipient: ObjectId,
+    amount: u32,
+}
+
+/// Shared by the gate and policies for one immutable decision. Cache the
+/// resolution walk as well as the result of each budgeted damage probe.
+pub(crate) struct StackForecast<'a> {
+    pub(super) damage: CombatDamageForecast<'a>,
+    reaches: HashMap<ObjectId, Vec<NodeReach<'a>>>,
+    hits: HashMap<StackHit, Option<DamageOutcome>>,
+}
+
+impl<'a> StackForecast<'a> {
+    pub(crate) fn new(state: &'a GameState) -> Self {
+        Self {
+            damage: CombatDamageForecast::new(state),
+            reaches: HashMap::new(),
+            hits: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn state(&self) -> &'a GameState {
+        self.damage.original()
+    }
+
+    pub(crate) fn reaches(
+        &mut self,
+        entry: &'a StackEntry,
+        judged: fn(&Effect) -> bool,
+    ) -> Vec<NodeReach<'a>> {
+        if !chain_has_effect(entry, judged) {
+            return Vec::new();
+        }
+        self.reaches
+            .entry(entry.id)
+            .or_insert_with(|| {
+                if chain_has_effect(entry, is_damage) {
+                    self.damage.stack_reach(entry)
+                } else {
+                    stack_entry_node_reach(self.damage.original(), entry)
+                }
+            })
+            .iter()
+            .filter(|reach| judged(&reach.node.effect))
+            .cloned()
+            .collect()
+    }
+}
+
 pub struct StackAwarenessPolicy;
 
 impl StackAwarenessPolicy {
+    #[cfg(test)]
     pub fn score(&self, ctx: &PolicyContext<'_>) -> f64 {
+        self.score_in_sweep(ctx, &mut StackForecast::new(ctx.state))
+    }
+
+    fn score_in_sweep(&self, ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> f64 {
         match &ctx.candidate.action {
             GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(id)),
-            } => score_target(ctx, *id),
+            } => score_target(ctx, *id, stack),
             GameAction::SelectTargets { targets } => targets
                 .iter()
                 .map(|t| match t {
-                    TargetRef::Object(id) => score_target(ctx, *id),
+                    TargetRef::Object(id) => score_target(ctx, *id, stack),
                     _ => 0.0,
                 })
                 .sum(),
@@ -65,29 +122,45 @@ impl TacticalPolicy for StackAwarenessPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
         PolicyVerdict::Score {
-            delta: self.score(ctx),
+            delta: self.score_in_sweep(ctx, &mut sweep.stack),
             reason: PolicyReason::new("stack_awareness_score"),
         }
     }
 }
 
-fn score_target(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f64 {
-    score_target_redundancy(ctx, target_id)
+fn score_target(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    stack: &mut StackForecast<'_>,
+) -> f64 {
+    score_target_redundancy(ctx, target_id, stack)
         + score_counter_target_value(ctx, target_id)
-        + score_pump_response(ctx, target_id)
+        + score_pump_response(ctx, target_id, stack)
 }
 
-fn score_target_redundancy(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f64 {
+fn score_target_redundancy(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    stack: &mut StackForecast<'_>,
+) -> f64 {
     if is_spell_beneficial(ctx) {
         return 0.0;
     }
 
-    if !has_pending_removal(ctx.state, target_id) {
+    if !has_pending_removal(stack, target_id) {
         return 0.0;
     }
 
-    if will_target_die_from_stack(ctx.state, target_id) {
+    if will_target_die_from_stack(stack, target_id) {
         0.0
     } else {
         // Pending removal that might not kill — still penalize but less
@@ -217,19 +290,24 @@ fn score_counter_target_value(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f
 /// When the AI's pending spell is harmful, boost targeting a creature that an
 /// opponent is currently pumping on the stack — removing it wastes both the
 /// creature and the pump spell (2-for-1).
-fn score_pump_response(ctx: &PolicyContext<'_>, target_id: ObjectId) -> f64 {
+fn score_pump_response(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    stack: &mut StackForecast<'_>,
+) -> f64 {
     if is_spell_beneficial(ctx) {
         return 0.0;
     }
 
     // Skip if target is already dying — redundancy penalty handles that case
-    if will_target_die_from_stack(ctx.state, target_id) {
+    if will_target_die_from_stack(stack, target_id) {
         return 0.0;
     }
 
-    let has_opponent_pump = ctx.state.stack.iter().any(|entry| {
+    let has_opponent_pump = stack.state().stack.iter().any(|entry| {
         entry.controller != ctx.ai_player
-            && judged_reaches(ctx.state, entry, is_pump)
+            && stack
+                .reaches(entry, is_pump)
                 .iter()
                 .any(|reach| acts_on(reach, target_id))
     });
@@ -401,13 +479,15 @@ pub(crate) fn removes_or_damages(effect: &Effect) -> bool {
 
 /// The [`RemovalStep`] of each node that acts on `object_id`, with the node,
 /// in the order the entries resolve ([`nodes_acting_on`]).
-pub(crate) fn removal_steps_acting_on(
-    state: &GameState,
+pub(crate) fn removal_steps_acting_on<'a>(
+    stack: &mut StackForecast<'a>,
     object_id: ObjectId,
-) -> Vec<(RemovalStep, NodeReach<'_>)> {
-    nodes_acting_on(state, object_id, removes_or_damages)
+) -> Vec<(RemovalStep, ObjectId, NodeReach<'a>)> {
+    nodes_acting_on(stack, object_id, removes_or_damages)
         .into_iter()
-        .filter_map(|reach| removal_step(&reach.node.effect).map(|step| (step, reach)))
+        .filter_map(|(entry, reach)| {
+            removal_step(&reach.node.effect).map(|step| (step, entry, reach))
+        })
         .collect()
 }
 
@@ -444,27 +524,33 @@ pub(crate) fn is_damage(effect: &Effect) -> bool {
 /// ([`stack_entry_node_reach`]). An entry is not its own pending removal: a
 /// spell that exiles itself does so only by resolving. An entry with no
 /// harmful node ([`judged_reaches`]) is skipped before its reach is built.
-pub(crate) fn has_pending_removal(state: &GameState, target_id: ObjectId) -> bool {
+pub(crate) fn has_pending_removal(stack: &mut StackForecast<'_>, target_id: ObjectId) -> bool {
+    let state = stack.state();
     state
         .stack
         .iter()
         .filter(|entry| entry.id != target_id)
         .any(|entry| {
-            judged_reaches(state, entry, is_harmful)
+            stack
+                .reaches(entry, is_harmful)
                 .iter()
                 .any(|reach| acts_on(reach, target_id))
         })
 }
 
 /// Estimate whether pending stack effects will remove this object (creature or spell).
-pub(crate) fn will_target_die_from_stack(state: &GameState, target_id: ObjectId) -> bool {
+pub(crate) fn will_target_die_from_stack(
+    stack: &mut StackForecast<'_>,
+    target_id: ObjectId,
+) -> bool {
+    let state = stack.state();
     let Some(object) = state.objects.get(&target_id) else {
         return false;
     };
 
     let mut dealt = Vec::new();
 
-    for (step, reach) in removal_steps_acting_on(state, target_id) {
+    for (step, entry, reach) in removal_steps_acting_on(stack, target_id) {
         match step {
             // Destroy is lethal unless target is indestructible
             RemovalStep::Destroy if can_be_destroyed(object) => {
@@ -481,7 +567,7 @@ pub(crate) fn will_target_die_from_stack(state: &GameState, target_id: ObjectId)
             } => {
                 return true;
             }
-            RemovalStep::Damage => dealt.extend(node_damage(state, &reach, object)),
+            RemovalStep::Damage => dealt.extend(node_damage(stack, entry, &reach, object)),
             // An indestructible object, a spell that can't be countered and a
             // move to another zone: the read goes on.
             RemovalStep::Destroy | RemovalStep::Counter | RemovalStep::ChangeZone { .. } => {}
@@ -503,18 +589,24 @@ pub(crate) fn can_be_destroyed(object: &GameObject) -> bool {
 /// A caller passes every effect its walk acts on. An entry with no such node
 /// ([`judged_reaches`]) is skipped before its reach is built, and leaving
 /// out the other nodes keeps the order of the rest.
-pub(crate) fn nodes_acting_on(
-    state: &GameState,
+pub(crate) fn nodes_acting_on<'a>(
+    stack: &mut StackForecast<'a>,
     object_id: ObjectId,
     judged: fn(&Effect) -> bool,
-) -> Vec<NodeReach<'_>> {
-    state
+) -> Vec<(ObjectId, NodeReach<'a>)> {
+    stack
+        .state()
         .stack
         .iter()
         .rev()
         .filter(|entry| entry.id != object_id)
-        .flat_map(|entry| judged_reaches(state, entry, judged))
-        .filter(|reach| acts_on(reach, object_id))
+        .flat_map(|entry| {
+            stack
+                .reaches(entry, judged)
+                .into_iter()
+                .map(move |reach| (entry.id, reach))
+        })
+        .filter(|(_, reach)| acts_on(reach, object_id))
         .collect()
 }
 
@@ -525,41 +617,32 @@ pub(crate) fn nodes_acting_on(
 /// prevention, the damage result, and deathtouch. Recipient-wide statics can
 /// still change the damage result when the dealer is unknown.
 pub(crate) fn node_damage(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
+    entry: ObjectId,
     reach: &NodeReach<'_>,
     object: &GameObject,
 ) -> Option<DamageOutcome> {
     let amount = reach.damage_to(&TargetRef::Object(object.id))?;
-    // CR 608.2h: the object now occupying the same id may have lost its grants.
-    let source = reach.damage_source;
-    if protection_prevents_stack_damage(state, source.map(|dealer| dealer.source_id), object) {
-        return Some(DamageOutcome::default());
+    let key = StackHit {
+        entry,
+        dealer: reach.damage_source.map(|dealer| dealer.source_id),
+        recipient: object.id,
+        amount,
+    };
+    if let Some(hit) = stack.hits.get(&key) {
+        return hit.clone();
     }
-    // CR 120.3d: wither and infect damage is dealt to a creature as counters.
-    let as_counters =
-        stack_damage_would_result_in_counters(state, source, &TargetRef::Object(object.id));
-    let deathtouch = amount > 0 && source.is_some_and(|dealer| dealer.has_deathtouch);
-    if as_counters
-        && damage_counter_placement_can_change(
-            state,
-            source.map(|source| source.controller),
-            object.id,
-            amount,
-            CounterCause::ResolvingEffect,
-        )
-    {
-        // CR 702.2b: deathtouch depends on damage dealt, regardless of
-        // how many counters the damage puts on the creature.
-        return deathtouch.then_some(DamageOutcome {
-            deathtouch,
-            ..DamageOutcome::default()
-        });
-    }
-    Some(DamageOutcome {
-        marked: if as_counters { 0 } else { amount },
-        minus_counters: if as_counters { amount } else { 0 },
-        deathtouch,
-    })
+    let hit = stack
+        .damage
+        .stack_hit(reach.damage_source, object.id, amount)?;
+    // CR 702.2b: uncertain counter placement still permits deathtouch.
+    let outcome = (hit.minus_counters.is_some() || hit.deathtouch).then_some(DamageOutcome {
+        marked: hit.marked,
+        minus_counters: hit.minus_counters.unwrap_or_default(),
+        deathtouch: hit.deathtouch,
+    });
+    stack.hits.insert(key, outcome.clone());
+    outcome
 }
 
 /// CR 704.5f + CR 704.5g + CR 704.5h: whether `dealt`, dealt together, kills
@@ -591,6 +674,16 @@ pub(crate) fn damage_kills(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::effects::deal_damage::stack_damage_would_result_in_counters;
+
+    fn has_pending_removal(state: &GameState, target: ObjectId) -> bool {
+        super::has_pending_removal(&mut StackForecast::new(state), target)
+    }
+
+    fn will_target_die_from_stack(state: &GameState, target: ObjectId) -> bool {
+        super::will_target_die_from_stack(&mut StackForecast::new(state), target)
+    }
+
     use crate::config::AiConfig;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::game::scenario::{GameScenario, P0, P1};
@@ -782,6 +875,95 @@ mod tests {
         id
     }
 
+    #[test]
+    fn server_target_selection_bounds_stack_damage_work() {
+        use crate::auto_play::run_ai_action;
+        use crate::config::{create_config, AiDifficulty, Platform};
+        use crate::session::AiSession;
+        use engine::game::replacement::measure_replacement_work;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+        use rand::{rngs::SmallRng, SeedableRng};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
+            .id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        let targets: Vec<_> = (0..40)
+            .map(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
+            .collect();
+        let mut runner = scenario.build();
+        for &target in &targets {
+            push_spell(
+                runner.state_mut(),
+                P1,
+                1,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Any,
+                    damage_source: None,
+                    excess: None,
+                },
+                vec![TargetRef::Object(target)],
+            );
+        }
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce removal");
+        let state = runner.state_mut();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        assert!(
+            engine::ai_support::build_decision_context(state)
+                .candidates
+                .len()
+                >= targets.len()
+        );
+        let session = AiSession::arc_from_game(state);
+        let mut config = create_config(AiDifficulty::VeryEasy, Platform::Native);
+        config.search.time_budget_ms = Some(0);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let (result, work) = measure_replacement_work(|| {
+            run_ai_action(
+                state,
+                &[P0].into(),
+                &[(P0, config)].into(),
+                &mut rng,
+                &session,
+            )
+        });
+        let action = result
+            .continue_value()
+            .expect("server committed target")
+            .action;
+        assert!(
+            matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) } if targets.contains(&id))
+        );
+        assert!(
+            work.static_walks <= 32 && work.legacy_object_scans == 0 && work.index_rebuilds == 1,
+            "{work:?}"
+        );
+    }
+
     fn make_target_ctx(
         _state: &GameState,
         target_id: ObjectId,
@@ -900,6 +1082,31 @@ mod tests {
             vec![TargetRef::Object(creature)],
         );
         assert!(!will_target_die_from_stack(&state, creature));
+    }
+
+    #[test]
+    fn exhausted_stack_forecast_keeps_cached_hits_and_declines_new_ones() {
+        let mut state = make_state();
+        let first = add_creature(&mut state, P0, 2, 2);
+        let second = add_creature(&mut state, P0, 2, 2);
+        for target in [first, second] {
+            push_stack_entry(
+                &mut state,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Any,
+                    damage_source: None,
+                    excess: None,
+                },
+                vec![TargetRef::Object(target)],
+            );
+        }
+        let mut stack = StackForecast::new(&state);
+        assert!(super::will_target_die_from_stack(&mut stack, first));
+        while stack.damage.reserve_projection().is_some() {}
+        assert!(super::will_target_die_from_stack(&mut stack, first));
+        assert!(!super::will_target_die_from_stack(&mut stack, second));
+        assert!(will_target_die_from_stack(&state, second));
     }
 
     #[test]
@@ -1207,9 +1414,9 @@ mod tests {
                 .any(|node| matches!(node.effect, Effect::ChangeZoneAll { .. })),
             "reach guard: the move is the bound ChangeZoneAll"
         );
-        let steps: Vec<_> = removal_steps_acting_on(state, bear)
+        let steps: Vec<_> = removal_steps_acting_on(&mut StackForecast::new(state), bear)
             .into_iter()
-            .map(|(step, _)| step)
+            .map(|(step, _, _)| step)
             .collect();
         assert_eq!(
             steps,
@@ -2324,16 +2531,27 @@ mod tests {
                     damage_shares,
                 };
                 let target = &state.objects[&myr];
-                let outcome = node_damage(state, &probe, target).expect("fixed self-damage");
+                let outcome = node_damage(
+                    &mut StackForecast::new(state),
+                    state.stack[0].id,
+                    &probe,
+                    target,
+                )
+                .expect("fixed self-damage");
                 assert_eq!(outcome.minus_counters, 0);
                 assert!(!outcome_is_lethal(target, &outcome));
                 0
             } else {
                 let hit = hit.expect("unprevented self-damage reaches the Myr");
                 assert_eq!(hit.damage_source.map(|source| source.source_id), Some(myr));
-                node_damage(state, hit, &state.objects[&myr])
-                    .expect("fixed self-damage prediction")
-                    .minus_counters
+                node_damage(
+                    &mut StackForecast::new(state),
+                    state.stack[0].id,
+                    hit,
+                    &state.objects[&myr],
+                )
+                .expect("fixed self-damage prediction")
+                .minus_counters
             };
             let predicted_death = will_target_die_from_stack(state, myr);
             assert_eq!(
@@ -2471,7 +2689,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        score_pump_response(&ctx, target)
+        score_pump_response(&ctx, target, &mut StackForecast::new(state))
     }
 
     #[test]
@@ -2873,9 +3091,9 @@ mod tests {
         );
 
         let kinds = |judged: fn(&Effect) -> bool| -> Vec<EffectKind> {
-            nodes_acting_on(&state, victim, judged)
+            nodes_acting_on(&mut StackForecast::new(&state), victim, judged)
                 .iter()
-                .map(|reach| EffectKind::from(&reach.node.effect))
+                .map(|(_, reach)| EffectKind::from(&reach.node.effect))
                 .collect()
         };
         assert_eq!(kinds(is_damage), vec![EffectKind::DealDamage]);

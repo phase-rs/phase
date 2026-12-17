@@ -66,7 +66,7 @@ use crate::config::AiConfig;
 use crate::context::AiContext;
 use crate::planner::PreparedCandidate;
 use crate::policies::context::{
-    collect_ability_effects, collect_resolved_abilities, PolicyContext,
+    collect_ability_effects, collect_resolved_abilities, PolicyContext, PolicySweep,
 };
 use crate::policies::effect_classify::{
     ability_is_temporary_combat_modifier, effect_polarity, extract_target_filter,
@@ -75,7 +75,7 @@ use crate::policies::effect_classify::{
 use crate::policies::stack_awareness::{
     can_be_destroyed, chain_has_effect, damage_kills, has_pending_removal,
     is_creature_permanent_controlled_by, node_damage, removal_steps_acting_on, removes_or_damages,
-    will_target_die_from_stack, RemovalStep,
+    will_target_die_from_stack, RemovalStep, StackForecast,
 };
 use crate::policies::strategy_helpers::{can_pay_ward_cost, ward_cost_against_ai};
 
@@ -161,6 +161,22 @@ pub fn gate_candidates(
     config: &AiConfig,
     context: &AiContext,
 ) -> Vec<GatedCandidate> {
+    gate_candidates_in_sweep(
+        &mut PolicySweep::new(state, decision),
+        candidates,
+        ai_player,
+        config,
+        context,
+    )
+}
+
+pub(crate) fn gate_candidates_in_sweep(
+    sweep: &mut PolicySweep<'_>,
+    candidates: Vec<CandidateAction>,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    context: &AiContext,
+) -> Vec<GatedCandidate> {
     let prepared = candidates
         .into_iter()
         .enumerate()
@@ -172,17 +188,18 @@ pub fn gate_candidates(
             payment_trace: None,
         })
         .collect();
-    gate_prepared_candidates(state, decision, prepared, ai_player, config, context)
+    gate_prepared_candidates(sweep, prepared, ai_player, config, context)
 }
 
 pub(crate) fn gate_prepared_candidates(
-    state: &GameState,
-    decision: &AiDecisionContext,
+    sweep: &mut PolicySweep<'_>,
     candidates: Vec<PreparedCandidate>,
     ai_player: PlayerId,
     config: &AiConfig,
     context: &AiContext,
 ) -> Vec<GatedCandidate> {
+    let state = sweep.state;
+    let decision = sweep.decision;
     candidates
         .into_iter()
         .filter_map(|prepared| {
@@ -199,7 +216,7 @@ pub(crate) fn gate_prepared_candidates(
                     cast_facts: None,
                     search_depth: crate::policies::context::SearchDepth::Root,
                 };
-                assess_candidate(&policy_ctx)
+                assess_candidate(&mut sweep.stack, &policy_ctx)
             };
             match decision_result {
                 GateDecision::Reject => None,
@@ -218,9 +235,11 @@ pub(crate) fn gate_prepared_candidates(
         .collect()
 }
 
-fn assess_candidate(ctx: &PolicyContext<'_>) -> GateDecision {
+fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> GateDecision {
     match &ctx.candidate.action {
-        GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. } => assess_pre_cast(ctx),
+        GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. } => {
+            assess_pre_cast(stack, ctx)
+        }
         GameAction::ChooseX { .. } | GameAction::SelectModes { .. } => {
             assess_counter_announcement(ctx).unwrap_or(GateDecision::Allow)
         }
@@ -230,7 +249,7 @@ fn assess_candidate(ctx: &PolicyContext<'_>) -> GateDecision {
             if let Some(rejection) = reject_futile_target(ctx, target) {
                 return rejection;
             }
-            let penalty = target_choice_penalty(ctx, target);
+            let penalty = target_choice_penalty(stack, ctx, target);
             if penalty < 0.0 {
                 GateDecision::AllowWithPenalty(penalty)
             } else {
@@ -271,7 +290,7 @@ fn assess_candidate(ctx: &PolicyContext<'_>) -> GateDecision {
             }
             let penalty = targets
                 .iter()
-                .map(|target| target_choice_penalty(ctx, target))
+                .map(|target| target_choice_penalty(stack, ctx, target))
                 .sum::<f64>();
             if penalty < 0.0 {
                 GateDecision::AllowWithPenalty(penalty)
@@ -293,7 +312,7 @@ fn assess_candidate(ctx: &PolicyContext<'_>) -> GateDecision {
     }
 }
 
-fn assess_pre_cast(ctx: &PolicyContext<'_>) -> GateDecision {
+fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> GateDecision {
     if zero_direct_spell_is_safe_to_reject(ctx) {
         return GateDecision::Reject;
     }
@@ -375,7 +394,7 @@ fn assess_pre_cast(ctx: &PolicyContext<'_>) -> GateDecision {
         return GateDecision::Allow;
     }
 
-    if is_redundant_creature_only_removal(ctx, &effects) {
+    if is_redundant_creature_only_removal(stack, ctx, &effects) {
         return GateDecision::Reject;
     }
 
@@ -386,7 +405,7 @@ fn assess_pre_cast(ctx: &PolicyContext<'_>) -> GateDecision {
         });
         if source_is_spell {
             let facts = TacticalFacts::derive(ctx.state, ctx.ai_player);
-            if should_reject_pump_window(ctx, &facts, power_bonus, toughness_bonus) {
+            if should_reject_pump_window(stack, ctx, &facts, power_bonus, toughness_bonus) {
                 return GateDecision::Reject;
             }
             if facts.pass_preserves_stronger_window && !facts.live_stack_response {
@@ -411,7 +430,7 @@ fn assess_pre_cast(ctx: &PolicyContext<'_>) -> GateDecision {
                 )
                 && self_pump_on_unblocked_attacker(ctx.state, ctx.ai_player, source_id, &effects);
             if !mana_sink_into_open_board {
-                if should_reject_pump_window(ctx, &facts, power_bonus, toughness_bonus) {
+                if should_reject_pump_window(stack, ctx, &facts, power_bonus, toughness_bonus) {
                     return GateDecision::Reject;
                 }
                 if facts.pass_preserves_stronger_window && !facts.live_stack_response {
@@ -1773,7 +1792,11 @@ fn has_toughness_shrink(effects: &[&Effect]) -> bool {
     })
 }
 
-fn target_choice_penalty(ctx: &PolicyContext<'_>, target: &TargetRef) -> f64 {
+fn target_choice_penalty(
+    stack: &mut StackForecast<'_>,
+    ctx: &PolicyContext<'_>,
+    target: &TargetRef,
+) -> f64 {
     let TargetRef::Object(object_id) = target else {
         return 0.0;
     };
@@ -1801,8 +1824,8 @@ fn target_choice_penalty(ctx: &PolicyContext<'_>, target: &TargetRef) -> f64 {
         .iter()
         .any(|effect| matches!(effect_polarity(effect), EffectPolarity::Harmful));
     if harmful
-        && has_pending_removal(ctx.state, *object_id)
-        && will_target_die_from_stack(ctx.state, *object_id)
+        && has_pending_removal(stack, *object_id)
+        && will_target_die_from_stack(stack, *object_id)
     {
         -10.0
     } else {
@@ -1810,7 +1833,11 @@ fn target_choice_penalty(ctx: &PolicyContext<'_>, target: &TargetRef) -> f64 {
     }
 }
 
-fn is_redundant_creature_only_removal(ctx: &PolicyContext<'_>, effects: &[&Effect]) -> bool {
+fn is_redundant_creature_only_removal(
+    stack: &mut StackForecast<'_>,
+    ctx: &PolicyContext<'_>,
+    effects: &[&Effect],
+) -> bool {
     // The source supplies the targeting quality (color/type) the engine needs
     // to evaluate Protection / HexproofFrom; without it, fail open.
     let Some(source) = ctx.source_object() else {
@@ -1852,7 +1879,7 @@ fn is_redundant_creature_only_removal(ctx: &PolicyContext<'_>, effects: &[&Effec
             ctx.has_legal_opponent_creature_target(filter, source.id, |id| {
                 // A target already dying to a stack effect is not a reason to
                 // keep this redundant removal.
-                !will_target_die_from_stack(ctx.state, id)
+                !will_target_die_from_stack(stack, id)
             });
         if has_live_opponent_target {
             return false;
@@ -1998,13 +2025,14 @@ fn self_pump_on_unblocked_attacker(
 }
 
 fn should_reject_pump_window(
+    stack: &mut StackForecast<'_>,
     ctx: &PolicyContext<'_>,
     facts: &TacticalFacts,
     power_bonus: i32,
     toughness_bonus: i32,
 ) -> bool {
     if facts.live_stack_response
-        && pump_can_save_from_hostile_stack(ctx.state, ctx.ai_player, toughness_bonus)
+        && pump_can_save_from_hostile_stack(stack, ctx.ai_player, toughness_bonus)
     {
         return false;
     }
@@ -2045,10 +2073,11 @@ fn should_reject_pump_window(
 /// a new object (CR 400.7), and a phased-out creature is treated as though it
 /// does not exist (CR 702.26b), so no pump reaches either.
 fn pump_can_save_from_hostile_stack(
-    state: &GameState,
+    stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     toughness_bonus: i32,
 ) -> bool {
+    let state = stack.state();
     // The answer for an AI creature that only entries without a
     // `removes_or_damages` node act on: the walk below reads no node for it,
     // so only the damage already marked on it is judged. While no AI creature
@@ -2069,7 +2098,7 @@ fn pump_can_save_from_hostile_stack(
         .stack
         .iter()
         .filter(|entry| already_saved || chain_has_effect(entry, removes_or_damages))
-        .flat_map(|entry| engine::game::effects::stack_reach::stack_entry_node_reach(state, entry))
+        .flat_map(|entry| stack.reaches(entry, |_| true))
         .flat_map(|reach| reach.acted_on)
     {
         if let TargetRef::Object(id) = target {
@@ -2087,14 +2116,14 @@ fn pump_can_save_from_hostile_stack(
         }
 
         let mut dealt = Vec::new();
-        for (step, reach) in removal_steps_acting_on(state, *object_id) {
+        for (step, entry, reach) in removal_steps_acting_on(stack, *object_id) {
             match step {
                 RemovalStep::Destroy if can_be_destroyed(object) => return false,
                 RemovalStep::Counter => return false,
                 RemovalStep::Bounce | RemovalStep::ChangeZone { .. } => break,
                 // Damage whose amount is not fixed is not judged.
                 RemovalStep::Damage => {
-                    dealt.extend(node_damage(state, &reach, object));
+                    dealt.extend(node_damage(stack, entry, &reach, object));
                 }
                 // CR 702.12b: a Destroy that cannot destroy the creature; the
                 // read goes on.
@@ -2258,6 +2287,19 @@ fn unblocked_attack_becomes_lethal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assess_candidate(ctx: &PolicyContext<'_>) -> GateDecision {
+        super::assess_candidate(&mut StackForecast::new(ctx.state), ctx)
+    }
+
+    fn pump_can_save_from_hostile_stack(state: &GameState, player: PlayerId, bonus: i32) -> bool {
+        super::pump_can_save_from_hostile_stack(&mut StackForecast::new(state), player, bonus)
+    }
+
+    fn will_target_die_from_stack(state: &GameState, target: ObjectId) -> bool {
+        super::will_target_die_from_stack(&mut StackForecast::new(state), target)
+    }
+
     use crate::config::{create_config, AiDifficulty, Platform};
     use crate::determinize::determinize_opponents;
     use engine::ai_support::{ActionMetadata, TacticalClass};

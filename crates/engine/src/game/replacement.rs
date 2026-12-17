@@ -10727,15 +10727,25 @@ pub fn protection_prevents_stack_damage(
     source: Option<ObjectId>,
     recipient: &GameObject,
 ) -> bool {
+    protection_prevents_stack_damage_with_statics(state, source, recipient, None)
+}
+
+pub(crate) fn protection_prevents_stack_damage_with_statics(
+    state: &GameState,
+    source: Option<ObjectId>,
+    recipient: &GameObject,
+    statics: Option<&[DamageStatic<'_>]>,
+) -> bool {
     source
         .and_then(|id| state.objects.get(&id))
         .is_some_and(|source| {
-            !damage_prevention_disabled(
+            !damage_prevention_disabled_with_statics(
                 state,
                 source.id,
                 None,
                 &TargetRef::Object(recipient.id),
                 false,
+                statics,
             ) && crate::game::keywords::protection_prevents_from(state, recipient, source)
         })
 }
@@ -21969,16 +21979,7 @@ impl<'a> PreparedDamageReplacements<'a> {
     }
 
     pub(crate) fn damage_has_replacement(&self, proposed: &ProposedEvent) -> bool {
-        debug_assert!(matches!(proposed, ProposedEvent::Damage { .. }));
-        !find_applicable_replacements_for_batch(
-            self.board(),
-            proposed,
-            replacement_registry(),
-            None,
-            &[],
-            Some(self.damage_statics()),
-        )
-        .is_empty()
+        self.resolution_has_replacement(self.board(), proposed)
     }
 
     pub(crate) fn prepare(&mut self) -> &GameState {
@@ -21994,6 +21995,32 @@ impl<'a> PreparedDamageReplacements<'a> {
         self.snapshot.as_deref().unwrap_or(self.original)
     }
 
+    /// Only for a resolution or probe copy with the original object population.
+    pub(crate) fn seed_index(&self, probe: &mut GameState) {
+        debug_assert!(self.snapshot.is_some());
+        probe.replacement_index.by_event = self.board().replacement_index.by_event.clone();
+        probe.replacement_index.initialized = true;
+        probe.replacement_index.dirty = false;
+        probe.replacement_index.pipeline_active = true;
+    }
+
+    pub(crate) fn resolution_has_replacement(
+        &self,
+        board: &GameState,
+        event: &ProposedEvent,
+    ) -> bool {
+        debug_assert!(matches!(event, ProposedEvent::Damage { .. }));
+        !find_applicable_replacements_for_batch(
+            board,
+            event,
+            replacement_registry(),
+            None,
+            &[],
+            Some(self.damage_statics()),
+        )
+        .is_empty()
+    }
+
     /// CR 120.4b + CR 616.1f: share initial discovery only. Each application
     /// invalidates the probe's own index and rechecks the modified event.
     pub(crate) fn probe(
@@ -22004,10 +22031,7 @@ impl<'a> PreparedDamageReplacements<'a> {
         debug_assert!(matches!(proposed, ProposedEvent::Damage { .. }));
         let snapshot = self.prepare();
         let mut probe = snapshot.clone();
-        probe.replacement_index.by_event = snapshot.replacement_index.by_event.clone();
-        probe.replacement_index.initialized = true;
-        probe.replacement_index.dirty = false;
-        probe.replacement_index.pipeline_active = true;
+        self.seed_index(&mut probe);
         run_prepared_replacement_pipeline(&mut probe, proposed, events, None)
     }
 }

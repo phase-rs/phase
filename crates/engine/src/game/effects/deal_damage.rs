@@ -1514,9 +1514,20 @@ pub fn stack_damage_would_result_in_counters(
     source: Option<DamageContextSnapshot>,
     target: &TargetRef,
 ) -> bool {
+    stack_damage_with_statics(state, source, target, None)
+}
+
+fn stack_damage_with_statics(
+    state: &GameState,
+    source: Option<DamageContextSnapshot>,
+    target: &TargetRef,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
     source.map_or_else(
-        || classify_damage_result(state, target, None, None, |_| false),
-        |snapshot| damage_results_in_counters(state, &snapshot.into(), target),
+        || classify_damage_result(state, target, None, statics, |_| false),
+        |snapshot| {
+            damage_results_in_counters_with_statics(state, &snapshot.into(), target, statics)
+        },
     )
 }
 
@@ -1713,7 +1724,7 @@ impl<'a> CombatDamageForecast<'a> {
         }
     }
 
-    pub(crate) fn original(&self) -> &'a GameState {
+    pub fn original(&self) -> &'a GameState {
         self.replacements.original()
     }
 
@@ -1726,6 +1737,46 @@ impl<'a> CombatDamageForecast<'a> {
     pub fn reserve_projection(&mut self) -> Option<()> {
         self.probes_left = self.probes_left.checked_sub(1)?;
         Some(())
+    }
+
+    /// CR 608.2h + CR 702.16e + CR 120.3d: use the bound dealer, including
+    /// last-known keywords. One miss covers prevention, result and placement.
+    pub fn stack_hit(
+        &mut self,
+        source: Option<DamageContextSnapshot>,
+        recipient: ObjectId,
+        amount: u32,
+    ) -> Option<CreatureDamageForecast> {
+        let object = self.original().objects.get(&recipient)?;
+        self.reserve_projection()?;
+        let statics = Some(self.replacements.damage_statics());
+        let prevented = replacement::protection_prevents_stack_damage_with_statics(
+            self.original(),
+            source.map(|dealer| dealer.source_id),
+            object,
+            statics,
+        );
+        let delivered = if prevented { 0 } else { amount };
+        let counters = delivered > 0
+            && stack_damage_with_statics(
+                self.original(),
+                source,
+                &TargetRef::Object(recipient),
+                statics,
+            );
+        let uncertain = counters
+            && damage_counter_placement_can_change(
+                self.replacements.prepare(),
+                source.map(|dealer| dealer.controller),
+                recipient,
+                delivered,
+                CounterCause::ResolvingEffect,
+            );
+        Some(CreatureDamageForecast {
+            marked: if counters { 0 } else { delivered },
+            minus_counters: (!uncertain).then_some(if counters { delivered } else { 0 }),
+            deathtouch: delivered > 0 && source.is_some_and(|dealer| dealer.has_deathtouch),
+        })
     }
 
     /// CR 609.4 + CR 120.3b + CR 120.3d: hypothetical characteristics are

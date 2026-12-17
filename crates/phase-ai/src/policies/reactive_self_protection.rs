@@ -53,6 +53,17 @@ impl TacticalPolicy for ReactiveSelfProtectionPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(
+            ctx,
+            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
+        )
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut super::context::PolicySweep<'_>,
+    ) -> PolicyVerdict {
         if let GameAction::ActivateAbility { source_id, .. } = &ctx.candidate.action {
             let Some(ability) = ctx.effective_activated_ability() else {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
@@ -64,7 +75,7 @@ impl TacticalPolicy for ReactiveSelfProtectionPolicy {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
             }
             return match self_protection_activation_payoff(
-                ctx.state,
+                &mut sweep.stack,
                 ctx.ai_player,
                 *source_id,
                 &ability,

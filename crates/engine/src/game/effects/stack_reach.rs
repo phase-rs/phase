@@ -26,7 +26,7 @@ use crate::types::zones::Zone;
 
 /// One node of a stack entry's chain and the objects and players its resolver
 /// acts on.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NodeReach<'a> {
     /// The node as it sits on the stack.
     pub node: &'a ResolvedAbility,
@@ -92,6 +92,28 @@ pub(crate) fn stack_entry_node_reach_gated<'a>(
     entry: &'a StackEntry,
     gate: ReplacementGate,
 ) -> Vec<NodeReach<'a>> {
+    entry_reach(state, entry, gate, None)
+}
+
+impl super::deal_damage::CombatDamageForecast<'_> {
+    /// The entry binds its own resolution context, but no instruction has
+    /// changed the functioning objects when the replacement gate runs.
+    pub fn stack_reach<'a>(&mut self, entry: &'a StackEntry) -> Vec<NodeReach<'a>> {
+        entry_reach(
+            self.original(),
+            entry,
+            ReplacementGate::Applies,
+            Some(self.prepare()),
+        )
+    }
+}
+
+fn entry_reach<'a>(
+    state: &GameState,
+    entry: &'a StackEntry,
+    gate: ReplacementGate,
+    replacements: Option<&crate::game::replacement::PreparedDamageReplacements<'_>>,
+) -> Vec<NodeReach<'a>> {
     let Some(root) = entry.ability() else {
         return Vec::new();
     };
@@ -103,11 +125,15 @@ pub(crate) fn stack_entry_node_reach_gated<'a>(
         .position(|e| e.id == entry.id)
         .map(|index| state.stack.iter().skip(index + 1).map(|e| e.id).collect())
         .unwrap_or_default();
-    let (board, prepared) = match resolution_board(state, entry, root) {
+    let (mut board, prepared) = match resolution_board(state, entry, root) {
         Some((board, prepared)) => (Some(board), Cow::Owned(prepared)),
         None => (None, Cow::Borrowed(root)),
     };
+    if let (Some(board), Some(prepared)) = (&mut board, replacements) {
+        prepared.seed_index(board);
+    }
     let walk = Walk {
+        replacements,
         root: &prepared,
         resolves_first: &resolves_first,
         gate,
@@ -216,7 +242,8 @@ impl Written {
     }
 }
 
-struct Walk<'w> {
+struct Walk<'w, 'board> {
+    replacements: Option<&'w crate::game::replacement::PreparedDamageReplacements<'board>>,
     /// The root as `resolution_board` rewrote it. The chain resolver copies its
     /// `context` to every later instruction (`apply_parent_chain_context`).
     root: &'w ResolvedAbility,
@@ -233,7 +260,7 @@ enum Runs {
     No,
 }
 
-impl Walk<'_> {
+impl Walk<'_, '_> {
     /// `prepared` is `node` as `resolution_board` rewrote it, and `bound` is
     /// `prepared` holding the targets it resolves with: its own, or the ones its
     /// parent hands it.
@@ -442,7 +469,9 @@ impl Walk<'_> {
             })
             .collect();
         match self.gate {
-            ReplacementGate::Applies if replacement_may_apply(board, bound, &acted_on) => {
+            ReplacementGate::Applies
+                if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
+            {
                 Vec::new()
             }
             ReplacementGate::Applies | ReplacementGate::ReadThrough => acted_on,
@@ -748,6 +777,7 @@ fn replacement_may_apply(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    replacements: Option<&crate::game::replacement::PreparedDamageReplacements<'_>>,
 ) -> bool {
     let hidden_move_replaced =
         non_mill_library_edge_destination(&bound.effect).is_some_and(|destination| {
@@ -758,7 +788,15 @@ fn replacement_may_apply(
         });
     hidden_move_replaced
         || proposed_events(board, bound, acted_on).iter().any(|event| {
-            !find_applicable_replacements(board, event, replacement_registry()).is_empty()
+            replacements
+                .filter(|_| matches!(event, ProposedEvent::Damage { .. }))
+                .map_or_else(
+                    || {
+                        !find_applicable_replacements(board, event, replacement_registry())
+                            .is_empty()
+                    },
+                    |prepared| prepared.resolution_has_replacement(board, event),
+                )
         })
 }
 

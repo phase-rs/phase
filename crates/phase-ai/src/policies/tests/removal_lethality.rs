@@ -449,7 +449,10 @@ fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
             assert_eq!(runner.state().stack.len(), 1);
             assert_eq!(runner.state().stack[0].source_id, spell);
             assert_eq!(
-                super::super::stack_awareness::will_target_die_from_stack(runner.state(), target),
+                super::super::stack_awareness::will_target_die_from_stack(
+                    &mut super::super::stack_awareness::StackForecast::new(runner.state()),
+                    target
+                ),
                 lethal,
                 "{name}, Tajic share: {tajic_share}, Torment: {torment}, Solemnity: {solemnity}"
             );
