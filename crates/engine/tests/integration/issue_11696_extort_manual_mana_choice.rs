@@ -1805,3 +1805,128 @@ fn a_face_down_extort_source_is_redacted_from_the_parked_color_prompt() {
         other => panic!("extort offer expected, got {other:?}"),
     }
 }
+
+/// Blind Obedience, Wild Cantor, Opt and Disperse, verbatim Oracle text.
+const BLIND_OBEDIENCE: &str = "Extort (Whenever you cast a spell, you may pay {W/B}. If you \
+    do, each opponent loses 1 life and you gain that much life.)\n\
+    Artifacts and creatures your opponents control enter tapped.";
+const WILD_CANTOR: &str = "({R/G} can be paid with either {R} or {G}.)\n\
+    Sacrifice this creature: Add one mana of any color.";
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the \
+    bottom.)\nDraw a card.";
+const DISPERSE: &str = "Return target nonland permanent to its owner's hand.";
+
+/// CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: Disperse returns Blind
+/// Obedience to its owner's hand while its extort trigger waits on the stack.
+/// The trigger resolves and offers the payment; Wild Cantor's mana ability,
+/// activated at the offer, parks it behind a color choice. The hand is hidden
+/// from Player 1, but the extort ability is still on the public stack, so the
+/// parked offer keeps the name it was put on the stack with.
+#[test]
+fn a_bounced_extort_source_keeps_its_name_on_the_parked_color_prompt() {
+    use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
+    use engine::types::game_state::{ManaAbilityResume, ManaChoiceContext};
+    use engine::types::mana::ManaCost;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island"; 5]);
+    scenario.with_library_top(P1, &["Island"; 5]);
+    let blind_obedience = scenario
+        .add_enchantment_from_oracle(P0, "Blind Obedience", "")
+        .from_oracle_text_with_keywords(&["Extort"], BLIND_OBEDIENCE)
+        .id();
+    let cantor = scenario
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
+        .with_subtypes(vec!["Human", "Druid"])
+        .id();
+    let opt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Opt", true, OPT)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P1, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(opt).commit();
+    let mut cast_disperse = false;
+    for _ in 0..20 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            break;
+        };
+        if player == P1 && !cast_disperse {
+            runner
+                .cast(disperse)
+                .target_object(blind_obedience)
+                .commit();
+            runner.resolve_top();
+            cast_disperse = true;
+        } else {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority pass is accepted");
+        }
+    }
+    assert!(cast_disperse, "the opponent casts Disperse");
+    assert_eq!(
+        runner.state().objects[&blind_obedience].zone,
+        Zone::Hand,
+        "reach guard: Disperse returned Blind Obedience to its owner's hand"
+    );
+    assert_extort_offer(&runner, blind_obedience);
+
+    let activation =
+        offered_activation(&runner, cantor).expect("Wild Cantor's mana ability is offered");
+    runner
+        .act(activation)
+        .expect("Wild Cantor's mana ability activates at the extort offer");
+    let state = runner.state();
+    assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending),
+                ..
+            } if matches!(
+                pending.resume,
+                ManaAbilityResume::OptionalEffectPayment { source_id, .. }
+                    if source_id == blind_obedience
+            )
+        ),
+        "reach guard: the color choice parks the extort offer, got {:?}",
+        state.waiting_for
+    );
+
+    let opponent = filter_state_for_viewer(state, P1);
+    assert_eq!(
+        opponent.objects[&blind_obedience].name, HIDDEN_CARD_NAME,
+        "CR 400.2: the card in its owner's hand is hidden from Player 1"
+    );
+    let WaitingFor::ChooseManaColor {
+        context: ManaChoiceContext::ManaAbility(pending),
+        ..
+    } = &opponent.waiting_for
+    else {
+        panic!(
+            "the projection keeps the color choice, got {:?}",
+            opponent.waiting_for
+        );
+    };
+    let ManaAbilityResume::OptionalEffectPayment {
+        source_display_name,
+        ..
+    } = &pending.resume
+    else {
+        panic!(
+            "the projection keeps the parked offer, got {:?}",
+            pending.resume
+        );
+    };
+    assert_eq!(
+        source_display_name.get().as_deref(),
+        Some("Blind Obedience"),
+        "the extort ability is still on the stack, so its name stays public"
+    );
+}

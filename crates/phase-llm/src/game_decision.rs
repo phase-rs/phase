@@ -3943,6 +3943,3794 @@ mod tests {
         assert!(second.contains("Stop paying multikicker {2}"), "{second}");
     }
 
+    /// Dusk Mangler and Burst Lightning, verbatim Oracle text.
+    const DUSK_MANGLER: &str = "As an additional cost to cast this spell, sacrifice a \
+        creature, discard a card, or pay 4 life.\nWhen this creature enters, each opponent \
+        sacrifices a creature of their choice, discards a card, and loses 4 life.";
+    const BURST_LIGHTNING: &str = "Kicker {4} (You may pay an additional {4} as you cast \
+        this spell.)\nBurst Lightning deals 2 damage to any target. If this spell was kicked, \
+        it deals 4 damage instead.";
+
+    /// One option of an optional-cost prompt: its place in the prompt, the
+    /// engine's reading of the index it sends
+    /// (`engine::game::optional_cost_options`), and its label.
+    #[derive(Debug)]
+    struct OptionalCostLine {
+        position: usize,
+        index: usize,
+        option: engine::game::OptionalCostOption,
+        label: String,
+    }
+
+    fn optional_cost_lines(
+        state: &GameState,
+        contract: &AiDecisionContract,
+        request: &GameDecisionRequest,
+    ) -> Vec<OptionalCostLine> {
+        let WaitingFor::OptionalCostChoice { cost, .. } = &state.waiting_for else {
+            panic!("not an optional-cost prompt: {:?}", state.waiting_for);
+        };
+        let options = engine::game::optional_cost_options(cost);
+        contract
+            .candidates
+            .iter()
+            .zip(&request.prompt.frame.options)
+            .enumerate()
+            .filter_map(|(position, (candidate, label))| {
+                let GameAction::DecideOptionalCost { index } = candidate.action else {
+                    return None;
+                };
+                Some(OptionalCostLine {
+                    position,
+                    index,
+                    option: options[index].clone(),
+                    label: label.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// CR 601.2b + CR 601.2h: Dusk Mangler's "sacrifice a creature, discard a
+    /// card, or pay 4 life" offers each alternative as its own index. Each
+    /// option names the cost the engine applies for that index, and the reply
+    /// naming "pay 4 life" is accepted as that index and pays 4 life.
+    #[test]
+    fn a_choice_of_additional_costs_names_the_cost_each_index_pays() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::OptionalCostOption;
+        use engine::types::ability::AbilityCost;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..7 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Black);
+        }
+        scenario.with_life(PlayerId(0), 8);
+        scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+        scenario.add_card_to_hand(PlayerId(0), "Island");
+        let mangler = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Dusk Mangler", 5, 4, DUSK_MANGLER)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 5,
+            })
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&mangler].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: mangler,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("casting Dusk Mangler is accepted");
+        let state = runner.state();
+        let contract = AiDecisionContract::issue(state, PlayerId(0));
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+
+        let lines = optional_cost_lines(state, &contract, &request);
+        // Reach guard: all three printed alternatives are payable and offered.
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in &lines {
+            let OptionalCostOption::Pay(cost) = &line.option else {
+                panic!("Dusk Mangler's costs can't be declined: {line:?}");
+            };
+            let verb = if matches!(cost, AbilityCost::Sacrifice(..)) {
+                "Sacrifice"
+            } else if matches!(cost, AbilityCost::Discard { .. }) {
+                "Discard"
+            } else if matches!(cost, AbilityCost::PayLife { .. }) {
+                "Pay 4 life"
+            } else {
+                panic!("Dusk Mangler offers no {cost:?}")
+            };
+            assert!(line.label.starts_with(verb), "{line:?}");
+        }
+
+        let pay_life = lines
+            .iter()
+            .find(|line| line.label == "Pay 4 life")
+            .expect("the life option is offered");
+        let action = reply_through_the_response_path(state, &contract, &request, pay_life.position);
+        assert_eq!(
+            action,
+            GameAction::DecideOptionalCost {
+                index: pay_life.index
+            }
+        );
+        runner
+            .act(action)
+            .expect("the engine accepts the life option");
+        assert_eq!(
+            runner.state().players[0].life,
+            4,
+            "Dusk Mangler cost 4 life"
+        );
+    }
+
+    /// CR 702.33a + CR 601.2b: Burst Lightning's kicker is paid or declined.
+    /// Each option says which, and the reply declining it is accepted as the
+    /// decline index, so the bolt deals its unkicked 2 damage.
+    #[test]
+    fn a_kicker_prompt_names_paying_and_declining_the_kicker() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::OptionalCostOption;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..5 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Red);
+        }
+        let bolt = {
+            let mut builder = scenario.add_spell_to_hand_from_oracle(
+                PlayerId(0),
+                "Burst Lightning",
+                true,
+                BURST_LIGHTNING,
+            );
+            builder.with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            });
+            builder.id()
+        };
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&bolt].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("casting Burst Lightning is accepted");
+        // The engine asks for the target before the kicker decision.
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(1))),
+            })
+            .expect("Burst Lightning targets the opponent");
+        let state = runner.state();
+        let contract = AiDecisionContract::issue(state, PlayerId(0));
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+
+        let lines = optional_cost_lines(state, &contract, &request);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for line in &lines {
+            let expected = match line.option {
+                OptionalCostOption::Pay(_) => "Pay kicker {4}",
+                OptionalCostOption::Decline => "Don't pay kicker {4}",
+            };
+            assert_eq!(line.label, expected, "{line:?}");
+        }
+
+        let decline = lines
+            .iter()
+            .find(|line| matches!(line.option, OptionalCostOption::Decline))
+            .expect("declining the kicker is offered");
+        let action = reply_through_the_response_path(state, &contract, &request, decline.position);
+        assert_eq!(
+            action,
+            GameAction::DecideOptionalCost {
+                index: decline.index
+            }
+        );
+        runner.act(action).expect("the engine accepts the decline");
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().players[1].life,
+            18,
+            "unkicked Burst Lightning deals 2 damage"
+        );
+    }
+
+    /// Archangel of Wrath, verbatim Oracle text.
+    const ARCHANGEL_OF_WRATH: &str = "Kicker {B} and/or {R} (You may pay an additional \
+        {B} and/or {R} as you cast this spell.)\nFlying, lifelink\nWhen this creature \
+        enters, if it was kicked, it deals 2 damage to any target.\nWhen this creature \
+        enters, if it was kicked twice, it deals 2 damage to any target.";
+
+    /// CR 702.33b + CR 601.2b: Archangel of Wrath's "Kicker {B} and/or {R}"
+    /// is two kicker costs, each offered once. With {B} paid, the live prompt
+    /// offers {R} as a first offer of its own cost, never as paying a kicker
+    /// again, and the reply paying it is accepted, so the spell is kicked
+    /// twice.
+    #[test]
+    fn a_second_kicker_cost_reads_as_its_own_first_offer() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::OptionalCostOption;
+        use engine::types::ability::AbilityCost;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for color in [
+            ManaColor::White,
+            ManaColor::White,
+            ManaColor::White,
+            ManaColor::White,
+            ManaColor::Black,
+            ManaColor::Red,
+        ] {
+            scenario.add_basic_land(PlayerId(0), color);
+        }
+        let archangel = scenario
+            .add_creature_to_hand_from_oracle(
+                PlayerId(0),
+                "Archangel of Wrath",
+                3,
+                4,
+                ARCHANGEL_OF_WRATH,
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::White],
+                generic: 2,
+            })
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&archangel].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: archangel,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("casting Archangel of Wrath is accepted");
+        let first_cost = |state: &GameState| {
+            let WaitingFor::OptionalCostChoice { cost, .. } = &state.waiting_for else {
+                panic!("not an optional-cost prompt: {:?}", state.waiting_for);
+            };
+            engine::game::optional_cost_options(cost)
+                .into_iter()
+                .find_map(|option| match option {
+                    OptionalCostOption::Pay(AbilityCost::Mana { cost }) => Some(cost),
+                    OptionalCostOption::Pay(_) | OptionalCostOption::Decline => None,
+                })
+                .expect("the kicker prompt offers a mana cost")
+        };
+        let black = ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        };
+        let red = ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        };
+        assert_eq!(
+            first_cost(runner.state()),
+            black,
+            "reach guard: {{B}} first"
+        );
+        runner
+            .act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("pay kicker {B}");
+
+        let state = runner.state();
+        assert_eq!(first_cost(state), red, "reach guard: {{R}} is offered next");
+        let contract = AiDecisionContract::issue(state, PlayerId(0));
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+        let user = &request.prompt.user;
+        assert!(user.contains("offered: kicker {R}"), "{user}");
+        assert!(!user.contains("kicker {B}"), "{user}");
+        assert!(!user.contains("again"), "{user}");
+        assert!(!user.contains("so far"), "{user}");
+        let lines = optional_cost_lines(state, &contract, &request);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for line in &lines {
+            let expected = match line.option {
+                OptionalCostOption::Pay(_) => "Pay kicker {R}",
+                OptionalCostOption::Decline => "Don't pay kicker {R}",
+            };
+            assert_eq!(line.label, expected, "{line:?}");
+        }
+
+        let pay = lines
+            .iter()
+            .find(|line| matches!(line.option, OptionalCostOption::Pay(_)))
+            .expect("paying {R} is offered");
+        let action = reply_through_the_response_path(state, &contract, &request, pay.position);
+        assert_eq!(action, GameAction::DecideOptionalCost { index: pay.index });
+        runner.act(action).expect("the engine accepts paying {R}");
+        // CR 702.33d: the spell records each kicker cost paid for it.
+        let spell = &runner.state().objects[&archangel];
+        assert_eq!(spell.zone, Zone::Stack, "{:?}", runner.state().waiting_for);
+        assert_eq!(spell.kickers_paid.len(), 2, "kicked twice");
+    }
+
+    /// Bow of Nylea, verbatim Oracle text.
+    const BOW_OF_NYLEA: &str = "Attacking creatures you control have deathtouch.\n\
+        {1}{G}, {T}: Choose one —\n\
+        • Put a +1/+1 counter on target creature.\n\
+        • Bow of Nylea deals 2 damage to target creature with flying.\n\
+        • You gain 3 life.\n\
+        • Put up to four target cards from your graveyard on the bottom of your library \
+        in any order.";
+
+    /// CR 602.2b + CR 700.2a: Bow of Nylea's modes are chosen as its ability
+    /// is activated, before the activation holds a pending cast. The decision
+    /// still names whose ability it is.
+    #[test]
+    fn a_modal_activation_names_its_source_while_choosing_modes() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaColor;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+        scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+        let bow = scenario
+            .add_artifact_from_oracle(PlayerId(0), "Bow of Nylea", BOW_OF_NYLEA)
+            .id();
+        let mut runner = scenario.build();
+        let activation = AiDecisionContract::issue(runner.state(), PlayerId(0))
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .find(|action| {
+                matches!(
+                    action,
+                    GameAction::ActivateAbility { source_id, .. } if *source_id == bow
+                )
+            })
+            .expect("the Forests pay for Bow of Nylea's ability");
+        runner.act(activation).expect("activating Bow of Nylea");
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::AbilityModeChoice { source_id, is_activated: true, .. }
+                    if source_id == bow
+            ),
+            "reach guard: the activation asks for its mode, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.pending_cast.is_none(),
+            "reach guard: no pending cast yet"
+        );
+
+        let contract = AiDecisionContract::issue(state, PlayerId(0));
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+        assert!(
+            request
+                .prompt
+                .user
+                .contains("Ability Mode Choice for Bow of Nylea's "),
+            "{}",
+            request.prompt.user
+        );
+    }
+
+    /// The live provider prompt for `player`'s decision, as
+    /// `build_game_decision_prompt` renders it from the seat's viewer-filtered
+    /// state. It refuses a forced move, so reaching it means the seat has more
+    /// than one legal option.
+    fn live_decision_prompt(state: &GameState, player: PlayerId) -> String {
+        let contract = AiDecisionContract::issue(state, player);
+        build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[])
+            .unwrap_or_else(|error| panic!("no live prompt at {:?}: {error:?}", state.waiting_for))
+            .prompt
+            .user
+    }
+
+    /// Birthing Pod, verbatim Oracle text.
+    const BIRTHING_POD: &str = "({G/P} can be paid with either {G} or 2 life.)\n\
+        {1}{G/P}, {T}, Sacrifice a creature: Search your library for a creature card with \
+        mana value equal to 1 plus the sacrificed creature's mana value, put that card onto \
+        the battlefield, then shuffle. Activate only as a sorcery.";
+
+    /// CR 107.4f + CR 602.2b: paying Birthing Pod's {G/P} with green mana or
+    /// 2 life is a choice made while its ability is activated; the decision
+    /// names whose ability it is.
+    #[test]
+    fn a_phyrexian_mana_choice_names_the_activation_it_pays_for() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaColor;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+        scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+        let pod = scenario
+            .add_artifact_from_oracle(PlayerId(0), "Birthing Pod", BIRTHING_POD)
+            .id();
+        let mut runner = scenario.build();
+        let activation = AiDecisionContract::issue(runner.state(), PlayerId(0))
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .find(|action| {
+                matches!(
+                    action,
+                    GameAction::ActivateAbility { source_id, .. } if *source_id == pod
+                )
+            })
+            .expect("Birthing Pod can be activated");
+        runner.act(activation).expect("activating Birthing Pod");
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::PhyrexianPayment { .. }
+            ) {
+                break;
+            }
+            let next = AiDecisionContract::issue(runner.state(), PlayerId(0))
+                .candidates
+                .into_iter()
+                .next()
+                .map(|candidate| candidate.action)
+                .unwrap_or_else(|| panic!("no action at {:?}", runner.state().waiting_for));
+            runner.act(next).expect("continue the activation");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::PhyrexianPayment { .. }),
+            "reach guard: the {{G/P}} asks how it is paid, got {:?}",
+            state.waiting_for
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Phyrexian Payment for Birthing Pod's activated ability"),
+            "{prompt}"
+        );
+    }
+
+    /// CR 118.12a + CR 608.2: Mana Leak's "unless its controller pays {3}"
+    /// asks the countered spell's controller while Mana Leak resolves; the
+    /// decision names Mana Leak.
+    #[test]
+    fn an_unless_payment_names_the_spell_that_asks_for_it() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        const MANA_LEAK: &str = "Counter target spell unless its controller pays {3}.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+            scenario.add_basic_land(PlayerId(1), ManaColor::Blue);
+        }
+        let bears = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Grizzly Bears", 2, 2, "")
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 1,
+            })
+            .id();
+        let leak = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Mana Leak", true, MANA_LEAK)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 1,
+            })
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(bears).commit();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(leak).target_object(bears).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::UnlessPayment {
+                    player: PlayerId(0),
+                    ..
+                }
+            ),
+            "reach guard: Mana Leak asks Player 0 to pay, got {:?}",
+            state.waiting_for
+        );
+
+        let contract = AiDecisionContract::issue(state, PlayerId(0));
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+        assert!(
+            request.prompt.user.contains("Unless Payment for Mana Leak"),
+            "{}",
+            request.prompt.user
+        );
+    }
+
+    /// Gemrazer, verbatim Oracle text.
+    const GEMRAZER: &str = "Mutate {1}{G}{G} (If you cast this spell for its mutate cost, \
+        put it over or under target non-Human creature you own. They mutate into the \
+        creature on top plus all abilities from under it.)\nReach, trample\nWhenever this \
+        creature mutates, destroy target artifact or enchantment an opponent controls.";
+
+    /// CR 702.140c: a mutating creature spell merges with its target as it
+    /// resolves, and leaves the stack to do so. The over-or-under choice
+    /// names the spell that is merging.
+    #[test]
+    fn a_mutate_merge_choice_names_the_merging_spell() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Green);
+        }
+        let bears = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let gemrazer = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Gemrazer", 4, 4, "")
+            .with_subtypes(vec!["Beast"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 3,
+            })
+            .from_oracle_text_with_keywords(&["Mutate", "Reach", "Trample"], GEMRAZER)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&gemrazer].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: gemrazer,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("three Forests pay Gemrazer's mutate cost");
+        // Grizzly Bears is the only creature it can mutate onto; the engine
+        // may choose that target itself.
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(bears)),
+                })
+                .expect("Gemrazer mutates onto Grizzly Bears");
+        }
+        for _ in 0..8 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("passing priority");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::MutateMergeChoice { merging_id, .. } if merging_id == gemrazer
+            ),
+            "reach guard: Gemrazer asks over or under, got {:?}",
+            state.waiting_for
+        );
+
+        let contract = AiDecisionContract::issue(state, PlayerId(0));
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+        assert!(
+            request
+                .prompt
+                .user
+                .contains("Mutate Merge Choice for Gemrazer"),
+            "{}",
+            request.prompt.user
+        );
+    }
+
+    /// CR 605.3b + CR 602.2b: Ashnod's Altar's "Sacrifice a creature: Add
+    /// {C}{C}." asks which creature to sacrifice while the mana ability is
+    /// activated; the decision names the Altar's ability.
+    #[test]
+    fn a_mana_ability_cost_names_the_mana_ability() {
+        use engine::game::scenario::GameScenario;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+        scenario.add_creature(PlayerId(0), "Runeclaw Bear", 2, 2);
+        let altar = scenario
+            .add_artifact_from_oracle(
+                PlayerId(0),
+                "Ashnod's Altar",
+                "Sacrifice a creature: Add {C}{C}.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: altar,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("activating Ashnod's Altar");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::PayCost { .. }),
+            "reach guard: the Altar asks which creature to sacrifice, got {:?}",
+            state.waiting_for
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Pay Cost for Ashnod's Altar's "),
+            "{prompt}"
+        );
+    }
+
+    /// CR 601.2d: Forked Bolt's "2 damage divided as you choose among one or
+    /// two targets" is divided as it is cast; the division names the spell.
+    /// Two targets each take 1, a forced split no provider is asked about, so
+    /// the decision line is read directly.
+    #[test]
+    fn a_division_among_targets_names_the_spell_being_cast() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        const FORKED_BOLT: &str =
+            "Forked Bolt deals 2 damage divided as you choose among one or two targets.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Red);
+        let first = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .id();
+        let second = scenario
+            .add_creature(PlayerId(1), "Runeclaw Bear", 2, 2)
+            .id();
+        let bolt = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Forked Bolt", false, FORKED_BOLT)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&bolt].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("casting Forked Bolt");
+        for target in [first, second] {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .expect("Forked Bolt targets a Bear");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::DistributeAmong { .. }),
+            "reach guard: Forked Bolt asks how to divide its damage, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            describe_decision(state).starts_with("Distribute Among for Forked Bolt"),
+            "{}",
+            describe_decision(state)
+        );
+    }
+
+    /// Conspiracy and Clone, verbatim Oracle text.
+    const CONSPIRACY: &str = "As this enchantment enters, choose a creature type.\n\
+        Creatures you control are the chosen type. The same is true for creature spells you \
+        control and creature cards you own that aren't on the battlefield.";
+    const CLONE: &str =
+        "You may have this creature enter as a copy of any creature on the battlefield.";
+
+    /// CR 614.12a: Conspiracy's "as this enchantment enters, choose a creature
+    /// type" and Clone's "you may have this creature enter as a copy" are
+    /// asked as the permanent enters; each decision names the card asking.
+    #[test]
+    fn an_as_it_enters_choice_names_the_card_asking() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::game_state::ReplacementChoiceKind;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"]);
+        let conspiracy = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Conspiracy", CONSPIRACY)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Bear".to_string(), "Elf".to_string()];
+
+        runner.cast(conspiracy).resolve();
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::NamedChoice { .. }),
+            "reach guard: Conspiracy asks for a creature type, got {:?}",
+            state.waiting_for
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Named Choice for Conspiracy"), "{prompt}");
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Bear".to_string(),
+            })
+            .expect("Conspiracy names Bear");
+        runner.advance_until_stack_empty();
+
+        runner.cast(clone).resolve();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::ReplacementChoice {
+                    kind: ReplacementChoiceKind::OptionalBranch,
+                    ..
+                }
+            ),
+            "reach guard: Clone asks whether to copy, got {:?}",
+            state.waiting_for
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Replacement Choice for Clone"), "{prompt}");
+    }
+
+    /// Solemn Simulacrum and Murder, verbatim Oracle text.
+    const SOLEMN_SIMULACRUM: &str = "When this creature enters, you may search your library \
+        for a basic land card, put that card onto the battlefield tapped, then shuffle.\n\
+        When this creature dies, you may draw a card.";
+    const MURDER: &str = "Destroy target creature.";
+
+    /// CR 113.7a + CR 707.2: a Clone that entered as a copy of Solemn
+    /// Simulacrum dies as Solemn Simulacrum, and its "you may draw a card"
+    /// trigger exists apart from the card, which is Clone again in the
+    /// graveyard. The optional draw names Solemn Simulacrum.
+    #[test]
+    fn an_optional_trigger_names_its_source_as_it_triggered() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_card_to_library_top(PlayerId(0), "Island");
+        let solemn = scenario
+            .add_creature_from_oracle(PlayerId(0), "Solemn Simulacrum", 2, 2, SOLEMN_SIMULACRUM)
+            .with_subtypes(vec!["Golem"])
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(solemn)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Solemn Simulacrum",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(murder).target_object(clone).commit();
+        runner.resolve_top();
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the dies trigger resolves");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::OptionalEffectChoice { source_id, .. } if source_id == clone
+            ),
+            "reach guard: the dies trigger asks whether to draw, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&clone].name, "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Optional Effect Choice for Solemn Simulacrum"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Optional Effect Choice for Clone"),
+            "{prompt}"
+        );
+    }
+
+    /// Desecration Demon, verbatim Oracle text.
+    const DESECRATION_DEMON: &str = "Flying\nAt the beginning of each combat, any opponent \
+        may sacrifice a creature of their choice. If a player does, tap this creature and put \
+        a +1/+1 counter on it.";
+
+    /// CR 113.7a + CR 707.2: a Clone that copied Desecration Demon triggers as
+    /// Desecration Demon at the beginning of combat, and the trigger exists
+    /// apart from the card, which is Clone again in the graveyard once Murder
+    /// destroys it in response. The opponent's choice names Desecration Demon.
+    #[test]
+    fn an_opponent_may_choice_names_its_source_as_it_triggered() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let demon = scenario
+            .add_creature_from_oracle(PlayerId(0), "Desecration Demon", 6, 6, DESECRATION_DEMON)
+            .with_subtypes(vec!["Demon"])
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        scenario.add_creature(PlayerId(1), "Grizzly Bears", 2, 2);
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let response = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(demon)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Desecration Demon",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+        // Only the Clone triggers at the beginning of combat.
+        runner.cast(murder).target_object(demon).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&demon].zone,
+            Zone::Graveyard,
+            "reach guard: the original Desecration Demon is destroyed"
+        );
+
+        runner.advance_to_phase(Phase::BeginCombat);
+        assert_eq!(
+            (runner.state().phase, runner.state().stack.len()),
+            (Phase::BeginCombat, 1),
+            "reach guard: the Clone's trigger is on the stack, {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(response).target_object(clone).commit();
+        runner.resolve_top();
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::OpponentMayChoice { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the combat trigger resolves");
+        }
+        let state = runner.state();
+        let WaitingFor::OpponentMayChoice {
+            player,
+            source_id,
+            source_display_name,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "reach guard: the trigger offers Player 1 the sacrifice, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!((*player, *source_id), (PlayerId(1), clone));
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+        assert_eq!(
+            source_display_name.get().as_deref(),
+            Some("Desecration Demon"),
+            "reach guard: the prompt latched Desecration Demon"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Opponent May Choice for Desecration Demon"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Opponent May Choice for Clone"),
+            "{prompt}"
+        );
+    }
+
+    /// Perilous Myr, verbatim Oracle text.
+    const PERILOUS_MYR: &str = "When this creature dies, it deals 2 damage to any target.";
+
+    /// CR 113.7a + CR 603.3d + CR 603.10a: a Clone that copied Perilous Myr
+    /// dies as Perilous Myr, and its trigger chooses a target as it is put on
+    /// the stack, when the card is Clone again in the graveyard. The target
+    /// choice names Perilous Myr's triggered ability.
+    #[test]
+    fn a_trigger_choosing_targets_names_its_source_as_it_triggered() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let myr = scenario
+            .add_creature_from_oracle(PlayerId(0), "Perilous Myr", 1, 1, PERILOUS_MYR)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Phyrexian", "Myr"])
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(myr)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Perilous Myr",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(murder).target_object(clone).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::TriggerTargetSelection {
+                    player: PlayerId(0),
+                    source_id: Some(source_id),
+                    ..
+                } if source_id == clone
+            ),
+            "reach guard: the dies trigger chooses its target, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+        assert_eq!(
+            engine::game::triggers::constructing_trigger_source_name(state, clone),
+            engine::game::triggers::StackSourceName::Named("Perilous Myr"),
+            "reach guard: the trigger being put on the stack latched Perilous Myr"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Perilous Myr's triggered ability"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Clone's triggered ability"), "{prompt}");
+    }
+
+    /// CR 400.2: this checks `filter_state_for_viewer`'s redaction of a hidden
+    /// `source_display_name`. The name latched for a source the deciding seat
+    /// can't see is cleared by the seat's view, so the decision line names the
+    /// hidden card as the seat sees it, not the card in an opponent's hand.
+    #[test]
+    fn a_latched_source_name_stays_hidden_from_a_seat_that_cannot_see_it() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::display_only::DisplayOnly;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let hidden = scenario.add_card_to_hand(PlayerId(0), "Solemn Simulacrum");
+        let mut runner = scenario.build();
+        runner.state_mut().waiting_for = WaitingFor::OpponentMayChoice {
+            player: PlayerId(1),
+            decision_subject_id: None,
+            source_id: hidden,
+            source_display_name: DisplayOnly::new(Some("Solemn Simulacrum".to_string())),
+            description: Some("draw a card".to_string()),
+            remaining: Vec::new(),
+        };
+        let state = runner.state();
+        assert!(
+            describe_decision(state).contains("for Solemn Simulacrum"),
+            "reach guard: the unfiltered state names it: {}",
+            describe_decision(state)
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Opponent May Choice for Hidden Card"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Solemn Simulacrum"), "{prompt}");
+    }
+
+    /// Invoke Calamity and Shock, verbatim Oracle text.
+    const INVOKE_CALAMITY: &str = "You may cast up to two instant and/or sorcery spells with \
+        total mana value 6 or less from your graveyard and/or hand without paying their mana \
+        costs. If those spells would be put into your graveyard, exile them instead. Exile \
+        Invoke Calamity.";
+    const SHOCK: &str = "Shock deals 2 damage to any target.";
+
+    /// CR 608.2g: Invoke Calamity lets its controller cast spells while it
+    /// resolves; the free-cast window names Invoke Calamity.
+    #[test]
+    fn a_free_cast_window_names_the_spell_that_opens_it() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::{ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let shock_cost = ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        };
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Shock", true, SHOCK)
+            .with_mana_cost(shock_cost.clone());
+        scenario
+            .add_spell_to_graveyard(PlayerId(0), "Shock", true)
+            .with_mana_cost(shock_cost)
+            .from_oracle_text(SHOCK);
+        let invoke = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Invoke Calamity", true, INVOKE_CALAMITY)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(invoke).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    kind: engine::types::game_state::CastOfferKind::FreeCastWindow { .. },
+                    ..
+                }
+            ),
+            "reach guard: Invoke Calamity offers its casts, got {:?}",
+            state.waiting_for
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Cast Offer for Invoke Calamity"),
+            "{prompt}"
+        );
+    }
+
+    /// Toshiro Umezawa, verbatim Oracle text.
+    const TOSHIRO_UMEZAWA: &str = "Bushido 1 (Whenever this creature blocks or becomes \
+        blocked, it gets +1/+1 until end of turn.)\nWhenever a creature an opponent controls \
+        dies, you may cast target instant card from your graveyard. If that spell would be \
+        put into a graveyard, exile it instead.";
+
+    /// CR 608.2g: Toshiro Umezawa's trigger lets its controller cast an
+    /// instant card from the graveyard as it resolves; the paid graveyard cast
+    /// names Toshiro Umezawa.
+    #[test]
+    fn a_graveyard_cast_offer_names_the_ability_that_offers_it() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Red);
+        scenario
+            .add_creature(PlayerId(0), "Toshiro Umezawa", 2, 2)
+            .with_subtypes(vec!["Human", "Samurai"])
+            .from_oracle_text_with_keywords(&["Bushido"], TOSHIRO_UMEZAWA);
+        let bears = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .id();
+        scenario
+            .add_spell_to_graveyard(PlayerId(0), "Shock", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .from_oracle_text(SHOCK);
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(murder).target_object(bears).commit();
+        for _ in 0..8 {
+            let waiting_for = &runner.state().waiting_for;
+            if matches!(waiting_for, WaitingFor::CastOffer { .. }) {
+                break;
+            }
+            // Toshiro's controller may cast; Murder and the trigger resolve.
+            let next = if matches!(waiting_for, WaitingFor::OptionalEffectChoice { .. }) {
+                GameAction::DecideOptionalEffect { accept: true }
+            } else if matches!(waiting_for, WaitingFor::Priority { .. }) {
+                GameAction::PassPriority
+            } else {
+                AiDecisionContract::issue(runner.state(), PlayerId(0))
+                    .candidates
+                    .into_iter()
+                    .next()
+                    .map(|candidate| candidate.action)
+                    .unwrap_or_else(|| panic!("no action at {:?}", runner.state().waiting_for))
+            };
+            runner
+                .act(next)
+                .expect("Murder and Toshiro's trigger resolve");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    kind: engine::types::game_state::CastOfferKind::GraveyardPaidCast { .. },
+                    ..
+                }
+            ),
+            "reach guard: Toshiro offers the Shock, got {:?}",
+            state.waiting_for
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Cast Offer for Toshiro Umezawa"),
+            "{prompt}"
+        );
+    }
+
+    /// Pass priority and accept Toshiro Umezawa's "you may cast" until its
+    /// trigger offers the graveyard cast.
+    fn settle_until_cast_offer(runner: &mut engine::game::scenario::GameRunner) {
+        for _ in 0..6 {
+            let waiting_for = &runner.state().waiting_for;
+            if matches!(waiting_for, WaitingFor::CastOffer { .. }) {
+                return;
+            }
+            let next = if matches!(waiting_for, WaitingFor::OptionalEffectChoice { .. }) {
+                GameAction::DecideOptionalEffect { accept: true }
+            } else {
+                GameAction::PassPriority
+            };
+            runner.act(next).expect("Toshiro's trigger resolves");
+        }
+    }
+
+    /// CR 113.7a + CR 608.2g: a Clone that copied Toshiro Umezawa triggers as
+    /// Toshiro Umezawa, and the trigger exists apart from the card, which is
+    /// Clone again in the graveyard once Murder destroys it in response. The
+    /// graveyard cast the trigger offers as it resolves names Toshiro Umezawa.
+    #[test]
+    fn a_graveyard_cast_offer_names_its_source_as_it_triggered() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Red);
+        let toshiro = scenario
+            .add_creature(PlayerId(0), "Toshiro Umezawa", 2, 2)
+            .with_subtypes(vec!["Human", "Samurai"])
+            .from_oracle_text_with_keywords(&["Bushido"], TOSHIRO_UMEZAWA)
+            .as_legendary()
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let bears = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .id();
+        let shock = scenario
+            .add_spell_to_graveyard(PlayerId(0), "Shock", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .from_oracle_text(SHOCK)
+            .id();
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let response = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(toshiro)
+            .resolve();
+        // CR 704.5j: two Toshiro Umezawas; Player 0 keeps the Clone.
+        if matches!(runner.state().waiting_for, WaitingFor::ChooseLegend { .. }) {
+            runner
+                .act(GameAction::ChooseLegend { keep: clone })
+                .expect("keep the Clone");
+        }
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Toshiro Umezawa",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(
+            runner.state().objects[&toshiro].zone,
+            Zone::Graveyard,
+            "reach guard: the legend rule put the original into the graveyard"
+        );
+
+        runner.cast(murder).target_object(bears).commit();
+        runner.resolve_top();
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(shock)),
+                })
+                .expect("Toshiro's trigger targets Shock");
+        }
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach guard: only the Clone's trigger is on the stack, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(response).target_object(clone).commit();
+        runner.resolve_top();
+        settle_until_cast_offer(&mut runner);
+        let state = runner.state();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    kind: engine::types::game_state::CastOfferKind::GraveyardPaidCast { .. },
+                    ..
+                }
+            ),
+            "reach guard: the trigger offers the Shock, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+        assert_eq!(
+            engine::game::triggers::resolving_stack_source_name(state, clone),
+            engine::game::triggers::StackSourceName::Named("Toshiro Umezawa"),
+            "reach guard: the resolving trigger latched Toshiro Umezawa"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Cast Offer for Toshiro Umezawa"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Cast Offer for Clone"), "{prompt}");
+    }
+
+    /// Liliana's Specter and Unsummon, verbatim Oracle text.
+    const LILIANAS_SPECTER: &str = "Flying\nWhen this creature enters, each opponent discards \
+        a card.";
+    const UNSUMMON: &str = "Return target creature to its owner's hand.";
+
+    /// CR 113.7a + CR 405.1 + CR 608.2n: Liliana's Specter entered and its
+    /// trigger went on the stack, where both players saw it. Unsummon returns
+    /// the Specter to its owner's hand before the trigger resolves, but the
+    /// ability stays on the stack until it finishes resolving, so the
+    /// opponent's discard choice still names Liliana's Specter.
+    #[test]
+    fn a_resolving_trigger_still_names_a_source_bounced_to_hand() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let specter = scenario
+            .add_creature_to_hand_from_oracle(
+                PlayerId(0),
+                "Liliana's Specter",
+                2,
+                1,
+                LILIANAS_SPECTER,
+            )
+            .with_subtypes(vec!["Specter"])
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        scenario.add_card_to_hand(PlayerId(1), "Island");
+        scenario.add_card_to_hand(PlayerId(1), "Mountain");
+        let mut runner = scenario.build();
+        runner.cast(specter).commit();
+        for seat in ["Player 0", "Player 1"] {
+            runner
+                .act(GameAction::PassPriority)
+                .unwrap_or_else(|error| panic!("{seat} passes on the Specter: {error:?}"));
+        }
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach guard: the enters trigger is on the stack, {:?}",
+            runner.state().waiting_for
+        );
+        runner.cast(unsummon).target_object(specter).commit();
+        runner.resolve_top();
+        for _ in 0..4 {
+            if matches!(runner.state().waiting_for, WaitingFor::DiscardChoice { .. }) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the enters trigger resolves");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DiscardChoice {
+                    player: PlayerId(1),
+                    source_id,
+                    ..
+                } if source_id == specter
+            ),
+            "reach guard: Player 1 chooses a discard, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&specter].zone,
+            Zone::Hand,
+            "reach guard: Liliana's Specter is in its owner's hand"
+        );
+        assert_eq!(
+            engine::game::triggers::resolving_stack_source_name(state, specter),
+            engine::game::triggers::StackSourceName::Named("Liliana's Specter"),
+            "reach guard: the resolving trigger latched Liliana's Specter"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Discard Choice for Liliana's Specter"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+        assert_no_stack_link_to(state, PlayerId(1), specter);
+    }
+
+    /// CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: Desecration Demon's
+    /// combat trigger went on the stack, where both players saw it. Unsummon
+    /// returns the Demon to its owner's hand before the trigger resolves, but
+    /// the ability stays on the stack until it finishes resolving, so the
+    /// opponent's sacrifice choice still names Desecration Demon.
+    #[test]
+    fn a_resolving_opponent_may_choice_still_names_a_source_bounced_to_hand() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let demon = scenario
+            .add_creature_from_oracle(PlayerId(0), "Desecration Demon", 6, 6, DESECRATION_DEMON)
+            .with_subtypes(vec!["Demon"])
+            .id();
+        scenario.add_creature(PlayerId(1), "Grizzly Bears", 2, 2);
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+
+        runner.advance_to_phase(Phase::BeginCombat);
+        assert_eq!(
+            (runner.state().phase, runner.state().stack.len()),
+            (Phase::BeginCombat, 1),
+            "reach guard: the Demon's trigger is on the stack, {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(unsummon).target_object(demon).commit();
+        runner.resolve_top();
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::OpponentMayChoice { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the combat trigger resolves");
+        }
+        let state = runner.state();
+        let WaitingFor::OpponentMayChoice {
+            player,
+            source_id,
+            source_display_name,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "reach guard: the trigger offers Player 1 the sacrifice, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!((*player, *source_id), (PlayerId(1), demon));
+        assert_eq!(
+            state.objects[&demon].zone,
+            Zone::Hand,
+            "reach guard: Desecration Demon is in its owner's hand"
+        );
+        assert_eq!(
+            source_display_name.get().as_deref(),
+            Some("Desecration Demon"),
+            "reach guard: the prompt latched Desecration Demon"
+        );
+        assert!(
+            state
+                .resolving_stack_entry
+                .as_ref()
+                .is_some_and(|entry| entry.source_id == demon),
+            "reach guard: the Demon's trigger is the resolving stack entry"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Opponent May Choice for Desecration Demon"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+    }
+
+    /// Merfolk Looter, verbatim Oracle text.
+    const MERFOLK_LOOTER: &str = "{T}: Draw a card, then discard a card.";
+
+    /// CR 113.7a + CR 400.7 + CR 602.2a + CR 608.2h: a Clone that copied
+    /// Merfolk Looter activates the looting ability as Merfolk Looter, and the
+    /// ability exists apart from the card, which is Clone again in the
+    /// graveyard once Murder destroys it in response. The discard the ability
+    /// asks for names Merfolk Looter.
+    #[test]
+    fn a_resolving_activated_ability_names_its_source_as_it_was_activated() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        let looter = scenario
+            .add_creature_from_oracle(PlayerId(1), "Merfolk Looter", 1, 1, MERFOLK_LOOTER)
+            .with_subtypes(vec!["Merfolk", "Rogue"])
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(looter)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Merfolk Looter",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+
+        // CR 302.6: {T} needs the Clone under its controller's control since
+        // their most recent turn began, so play on to Player 0's next turn.
+        let entered_on = runner.state().turn_number;
+        for _ in 0..64 {
+            let state = runner.state();
+            if state.turn_number > entered_on
+                && state.active_player == PlayerId(0)
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            let action = if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                GameAction::DeclareAttackers {
+                    attacks: Vec::new(),
+                    bands: Vec::new(),
+                }
+            } else {
+                GameAction::PassPriority
+            };
+            runner.act(action).expect("the turns pass");
+        }
+        assert_eq!(
+            (
+                runner.state().active_player,
+                runner.state().phase,
+                runner.state().objects[&clone].zone
+            ),
+            (PlayerId(0), Phase::PreCombatMain, Zone::Battlefield),
+            "reach guard: Player 0's next main phase with the Clone in play, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: clone,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the Clone loots");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(murder).target_object(clone).commit();
+        runner.resolve_top();
+        for _ in 0..4 {
+            if matches!(runner.state().waiting_for, WaitingFor::DiscardChoice { .. }) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the looting ability resolves");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DiscardChoice {
+                    player: PlayerId(0),
+                    source_id,
+                    ..
+                } if source_id == clone
+            ),
+            "reach guard: Player 0 chooses a discard, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+        assert!(
+            state.players[0].hand.len() >= 2,
+            "reach guard: Player 0 has a real discard choice"
+        );
+        assert_eq!(
+            engine::game::triggers::resolving_stack_source_name(state, clone),
+            engine::game::triggers::StackSourceName::Named("Merfolk Looter"),
+            "reach guard: the resolving ability pinned Merfolk Looter"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Discard Choice for Merfolk Looter"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Discard Choice for Clone"), "{prompt}");
+    }
+
+    /// Copper Gnomes, Ornithopter and Giant Growth, verbatim Oracle text.
+    const COPPER_GNOMES: &str = "{4}, Sacrifice this creature: You may put an artifact card \
+        from your hand onto the battlefield.";
+    const ORNITHOPTER: &str = "Flying";
+    const GIANT_GROWTH: &str = "Target creature gets +3/+3 until end of turn.";
+
+    /// CR 113.7a + CR 400.7 + CR 602.2a + CR 608.2h: a Clone that copied
+    /// Copper Gnomes activates its ability as Copper Gnomes and is sacrificed
+    /// to pay for it, so the card is Clone again in the graveyard when the
+    /// ability resolves. The "you may" the resolving ability raises latches
+    /// the name of the object it was activated from: Copper Gnomes.
+    #[test]
+    fn an_activated_abilitys_optional_prompt_names_its_source_as_it_was_activated() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let gnomes = scenario
+            .add_creature_from_oracle(PlayerId(1), "Copper Gnomes", 1, 1, COPPER_GNOMES)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Gnome"])
+            .id();
+        scenario.add_artifact_to_hand_from_oracle(PlayerId(0), "Ornithopter", ORNITHOPTER);
+        // A response keeps Player 0's priority over the ability a real choice.
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Giant Growth", true, GIANT_GROWTH)
+            .with_mana_cost(ManaCost::generic(0));
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(gnomes)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Copper Gnomes",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: clone,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the Clone activates Copper Gnomes's ability");
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(0)
+                }
+            ) && state
+                .stack
+                .back()
+                .is_some_and(|entry| entry.source_id == clone),
+            "reach guard: the ability is on the stack and Player 0 holds priority, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the Clone was sacrificed to pay for the ability"
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Activated ability of Copper Gnomes"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Activated ability of Clone"), "{prompt}");
+
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the activated ability resolves");
+        }
+        let state = runner.state();
+        let WaitingFor::OptionalEffectChoice {
+            player,
+            source_id,
+            source_display_name,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "reach guard: the ability asks whether to put an artifact onto the battlefield, \
+                 got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!((*player, *source_id), (PlayerId(0), clone));
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+        assert_eq!(
+            source_display_name.get().as_deref(),
+            Some("Copper Gnomes"),
+            "the optional prompt latches the name the ability was activated as"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Optional Effect Choice for Copper Gnomes"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Optional Effect Choice for Clone"),
+            "{prompt}"
+        );
+    }
+
+    /// Announces `source`'s first activated ability, declaring `target` as its
+    /// target player.
+    fn activate_targeting_player(
+        runner: &mut engine::game::scenario::GameRunner,
+        source: ObjectId,
+        target: PlayerId,
+    ) {
+        use engine::types::ability::TargetRef;
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the ability is activated");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(target)),
+                })
+                .expect("the player is a legal target");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && state
+                    .stack
+                    .back()
+                    .is_some_and(|entry| entry.source_id == source),
+            "reach guard: the ability is on the stack, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// Passes priority until `player` is asked to discard.
+    fn pass_until_discard_choice(
+        runner: &mut engine::game::scenario::GameRunner,
+        player: PlayerId,
+    ) {
+        for _ in 0..4 {
+            if matches!(runner.state().waiting_for, WaitingFor::DiscardChoice { .. }) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the ability resolves");
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DiscardChoice { player: chooser, .. } if chooser == player
+            ),
+            "reach guard: {player:?} chooses a discard, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// Cephalid Looter and Chaos Warp, verbatim Oracle text.
+    const CEPHALID_LOOTER: &str = "{T}: Target player draws a card, then discards a card.";
+    const CHAOS_WARP: &str = "The owner of target permanent shuffles it into their library, \
+        then reveals the top card of their library. If it's a permanent card, they put it onto \
+        the battlefield.";
+
+    /// CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: Cephalid Looter's ability
+    /// exists on the stack apart from the card, and Chaos Warp shuffles the
+    /// Looter into its owner's library in response. The library is a hidden
+    /// zone, so the card is a hidden card to Player 1, but the ability on the
+    /// stack and the discard it asks for still name Cephalid Looter.
+    #[test]
+    fn a_live_activation_names_its_source_after_it_is_shuffled_into_a_library() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::visibility::filter_state_for_viewer;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Opts only besides the Looter; seed 42's shuffle reveals an Opt, and
+        // the reach guard below catches a reveal of the Looter.
+        for _ in 0..8 {
+            scenario.add_spell_to_library_top(PlayerId(0), "Opt", true);
+        }
+        for _ in 0..3 {
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        let looter = scenario
+            .add_creature_from_oracle(PlayerId(0), "Cephalid Looter", 2, 1, CEPHALID_LOOTER)
+            .with_subtypes(vec!["Octopus", "Rogue"])
+            .id();
+        scenario.add_creature(PlayerId(1), "Grizzly Bears", 2, 2);
+        scenario.add_card_to_hand(PlayerId(1), "Island");
+        scenario.add_card_to_hand(PlayerId(1), "Forest");
+        let chaos_warp = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Chaos Warp", true, CHAOS_WARP)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A second response keeps Player 1's priority a real choice.
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Chaos Warp", true, CHAOS_WARP)
+            .with_mana_cost(ManaCost::generic(0));
+        let mut runner = scenario.build();
+
+        activate_targeting_player(&mut runner, looter, PlayerId(1));
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(chaos_warp).target_object(looter).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&looter].zone,
+            Zone::Library,
+            "reach guard: Cephalid Looter was shuffled into its owner's library"
+        );
+        let projected = filter_state_for_viewer(state, PlayerId(1));
+        assert_eq!(projected.objects[&looter].name, "Hidden Card");
+        assert!(
+            !projected.lki_by_incarnation.contains_key(&looter),
+            "reach guard: the hidden card's exit LKI is not in Player 1's view"
+        );
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(1)
+                }
+            ) && state
+                .stack
+                .back()
+                .is_some_and(|entry| entry.source_id == looter),
+            "reach guard: Player 1 holds priority over the Looter's ability, got {:?}",
+            state.waiting_for
+        );
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Activated ability of Cephalid Looter"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Activated ability of Hidden Card"),
+            "{prompt}"
+        );
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the Looter's ability resolves");
+        pass_until_discard_choice(&mut runner, PlayerId(1));
+        let prompt = live_decision_prompt(runner.state(), PlayerId(1));
+        assert!(
+            prompt.contains("Discard Choice for Cephalid Looter"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            assert_no_stack_link_to(runner.state(), viewer, looter);
+        }
+    }
+
+    /// Nezumi Shortfang, verbatim Oracle text.
+    const NEZUMI_SHORTFANG: &str = "{1}{B}, {T}: Target opponent discards a card. Then if \
+        that player has no cards in hand, flip this creature.";
+
+    /// CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: Unsummon returns Nezumi
+    /// Shortfang to its owner's hand while its ability is on the stack. The
+    /// hand is a hidden zone, so the card is a hidden card to Player 1, but the
+    /// discard the ability asks of Player 1 still names Nezumi Shortfang.
+    #[test]
+    fn a_live_activation_names_its_source_after_it_is_returned_to_a_hand() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::visibility::filter_state_for_viewer;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Black);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Black);
+        let shortfang = scenario
+            .add_creature_from_oracle(PlayerId(0), "Nezumi Shortfang", 1, 1, NEZUMI_SHORTFANG)
+            .with_subtypes(vec!["Rat", "Rogue"])
+            .id();
+        scenario.add_card_to_hand(PlayerId(1), "Island");
+        scenario.add_card_to_hand(PlayerId(1), "Forest");
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+
+        activate_targeting_player(&mut runner, shortfang, PlayerId(1));
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(unsummon).target_object(shortfang).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&shortfang].zone,
+            Zone::Hand,
+            "reach guard: Nezumi Shortfang is in its owner's hand"
+        );
+        let projected = filter_state_for_viewer(state, PlayerId(1));
+        assert_eq!(projected.objects[&shortfang].name, "Hidden Card");
+        assert!(
+            !projected.lki_by_incarnation.contains_key(&shortfang),
+            "reach guard: the hidden card's exit LKI is not in Player 1's view"
+        );
+
+        pass_until_discard_choice(&mut runner, PlayerId(1));
+        let prompt = live_decision_prompt(runner.state(), PlayerId(1));
+        assert!(
+            prompt.contains("Discard Choice for Nezumi Shortfang"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+    }
+
+    /// Wild Cantor, verbatim Oracle text.
+    const WILD_CANTOR: &str = "({R/G} can be paid with either {R} or {G}.)\n\
+        Sacrifice this creature: Add one mana of any color.";
+
+    /// CR 113.7a + CR 400.7 + CR 602.2a: a Clone that copied Wild Cantor
+    /// activates Wild Cantor's mana ability and is sacrificed to pay for it, so
+    /// the card is Clone again in the graveyard while its color is chosen. The
+    /// color choice names the ability by the object it was activated from:
+    /// Wild Cantor.
+    #[test]
+    fn a_mana_abilitys_color_choice_names_its_source_as_it_was_announced() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::game_state::ManaChoiceContext;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let cantor = scenario
+            .add_creature_from_oracle(PlayerId(1), "Wild Cantor", 1, 1, WILD_CANTOR)
+            .with_subtypes(vec!["Human", "Druid"])
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(cantor)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Wild Cantor",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: clone,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the Clone activates Wild Cantor's mana ability");
+        let state = runner.state();
+        let WaitingFor::ChooseManaColor {
+            player,
+            context: ManaChoiceContext::ManaAbility(pending),
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "reach guard: the mana ability asks for its color, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!((*player, pending.source_id), (PlayerId(0), clone));
+        assert!(
+            pending.announced_source_incarnation.is_some(),
+            "reach guard: the activation pinned the incarnation it was announced from"
+        );
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("for Wild Cantor's"), "{prompt}");
+        assert!(!prompt.contains("for Clone's"), "{prompt}");
+    }
+
+    /// Jousting Dummy and Ashnod's Altar, verbatim Oracle text.
+    const JOUSTING_DUMMY: &str = "{3}: This creature gets +1/+0 until end of turn.";
+    const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
+
+    /// CR 113.7a + CR 400.7 + CR 601.2g + CR 602.2a: a Clone that copied
+    /// Jousting Dummy announces Jousting Dummy's {3} ability, then is
+    /// sacrificed to Ashnod's Altar for mana while that ability is paid for.
+    /// The card is Clone again in the graveyard; the payment still names the
+    /// ability by the object it was announced from: Jousting Dummy.
+    #[test]
+    fn an_activation_being_paid_for_names_its_source_as_it_was_announced() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        let dummy = scenario
+            .add_creature_from_oracle(PlayerId(1), "Jousting Dummy", 2, 1, JOUSTING_DUMMY)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Scarecrow", "Knight"])
+            .id();
+        let altar = scenario
+            .add_artifact_from_oracle(PlayerId(0), "Ashnod's Altar", ASHNODS_ALTAR)
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(dummy)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Jousting Dummy",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: clone,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("the Clone activates Jousting Dummy's ability");
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: altar,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("Ashnod's Altar is activated while paying");
+        runner
+            .act(GameAction::SelectCards { cards: vec![clone] })
+            .expect("the Clone is sacrificed to the Altar");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::ManaPayment { .. }),
+            "reach guard: the activation still waits for mana, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.pending_cast.as_ref().map(|pending| pending.object_id),
+            Some(clone),
+            "reach guard: the activation being paid for is the Clone's"
+        );
+        assert!(
+            state.objects[&clone].zone == Zone::Graveyard && state.objects[&clone].name == "Clone",
+            "reach guard: the card in the graveyard is Clone"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Mana Payment for Jousting Dummy's activated ability"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Clone's activated ability"), "{prompt}");
+    }
+
+    /// The stack row `viewer` sees for `entry_id`, as the engine derives it
+    /// from that seat's projection.
+    fn viewer_stack_row(
+        state: &GameState,
+        viewer: PlayerId,
+        entry_id: ObjectId,
+    ) -> engine::game::derived_views::StackEntryDisplay {
+        let visible = engine::game::visibility::filter_state_for_viewer(state, viewer);
+        engine::game::derived_views::derive_views(&visible, Some(viewer))
+            .stack_entry_details
+            .remove(&entry_id)
+            .unwrap_or_else(|| panic!("no stack row for {entry_id:?}"))
+    }
+
+    /// The paths at which `value` names object `id`: under a key that carries
+    /// object ids (`id`, `source`, `object`, `*_id`, `*_ids`, a
+    /// `TargetRef::Object`) or as a map key.
+    fn object_id_links(value: &serde_json::Value, id: ObjectId) -> Vec<String> {
+        fn walk(
+            value: &serde_json::Value,
+            id: u64,
+            key: &str,
+            path: &str,
+            links: &mut Vec<String>,
+        ) {
+            use serde_json::Value;
+            match value {
+                Value::Number(number) => {
+                    let names_object = matches!(key, "id" | "Object" | "source" | "object")
+                        || key.ends_with("_id")
+                        || key.ends_with("_ids");
+                    if names_object && number.as_u64() == Some(id) {
+                        links.push(path.to_string());
+                    }
+                }
+                Value::Array(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        walk(item, id, key, &format!("{path}[{index}]"), links);
+                    }
+                }
+                Value::Object(fields) => {
+                    for (field, item) in fields {
+                        let path = format!("{path}.{field}");
+                        if field.parse::<u64>() == Ok(id) {
+                            links.push(path.clone());
+                        }
+                        walk(item, id, field, &path, links);
+                    }
+                }
+                Value::Null | Value::Bool(_) | Value::String(_) => {}
+            }
+        }
+        let mut links = Vec::new();
+        walk(value, id.0, "", "", &mut links);
+        links
+    }
+
+    /// CR 400.2 + CR 401.2: none of the stack entries (their retained trigger
+    /// events included), event batches, retained departed entries, prompts,
+    /// parked resolutions, resolution state or stack rows in `viewer`'s
+    /// projection names the hidden card `hidden`.
+    fn assert_no_stack_link_to(state: &GameState, viewer: PlayerId, hidden: ObjectId) {
+        let projected = filter_state_for_viewer(state, viewer);
+        let rows =
+            engine::game::derived_views::derive_views(&projected, Some(viewer)).stack_entry_details;
+        let game = serde_json::to_value(&projected).expect("the projection serializes");
+        let carriers = [
+            "stack",
+            "resolving_stack_entry",
+            "stack_trigger_event_batches",
+            "departed_activated_abilities",
+            "departed_triggered_abilities",
+            "waiting_for",
+            "pending_trigger",
+            "pending_trigger_event_batch",
+            "current_trigger_event",
+            "current_trigger_events",
+            "pending_player_scope_sacrifice_choice",
+            "pending_player_scope_choice",
+            "pending_player_scope_unless_payment",
+            "pending_player_scope_reveal",
+            "pending_simultaneous_unless",
+            "pending_player_scope_unless_punishment",
+            "pending_scoped_library_search",
+            "pending_library_search_delivery",
+            "pending_die_roll_instruction",
+            "pending_resolution_completion",
+            "pending_token_battlefield_entry",
+            "resolution_source_relatch",
+        ]
+        .map(|carrier| (carrier, game.get(carrier).cloned().unwrap_or_default()));
+        for (carrier, value) in carriers.into_iter().chain([(
+            "stack rows",
+            serde_json::to_value(&rows).expect("the stack rows serialize"),
+        )]) {
+            let links = object_id_links(&value, hidden);
+            assert!(
+                links.is_empty(),
+                "{viewer:?}: {carrier} names {hidden:?} at {links:?}"
+            );
+        }
+        assert!(
+            projected
+                .announced_source_x
+                .is_none_or(|(source, _)| source != hidden),
+            "{viewer:?}: announced_source_x names {hidden:?}"
+        );
+        assert!(
+            projected
+                .turn_up_paid_cost_source
+                .is_none_or(|(source, _)| source != hidden),
+            "{viewer:?}: turn_up_paid_cost_source names {hidden:?}"
+        );
+    }
+
+    /// Gives `id` a printing and printed identity that survive its zone
+    /// changes, as a card from the card database has.
+    fn stamp_printing(runner: &mut engine::game::scenario::GameRunner, id: ObjectId) {
+        use engine::types::card::PrintedCardRef;
+        use engine::types::card_printing::{CardPrinting, SharedPrinting};
+        use engine::types::display_only::DisplayOnly;
+
+        let card = runner.state_mut().objects.get_mut(&id).unwrap();
+        card.printing =
+            DisplayOnly::new(Some(SharedPrinting::new(CardPrinting::owner("owner", "1"))));
+        card.base_printing = card.printing.clone();
+        card.printed_ref = Some(PrintedCardRef {
+            oracle_id: card.name.to_lowercase(),
+            face_name: card.name.clone(),
+        });
+        card.base_printed_ref = card.printed_ref.clone();
+    }
+
+    /// Thraben Inspector, verbatim Oracle text.
+    const THRABEN_INSPECTOR: &str = "When this creature enters, investigate. (Create a Clue \
+        token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")";
+
+    /// CR 113.7a + CR 602.2a + CR 704.5d: Thraben Inspector investigates, and
+    /// its Clue is sacrificed to pay for its own ability. The token ceases to
+    /// exist in the graveyard, but the ability on the stack still names the
+    /// Clue it was activated from.
+    #[test]
+    fn a_sacrificed_tokens_activation_names_the_token_after_it_ceases_to_exist() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+        }
+        scenario.add_basic_land(PlayerId(0), ManaColor::White);
+        scenario.add_basic_land(PlayerId(0), ManaColor::White);
+        let inspector = scenario
+            .add_creature_to_hand_from_oracle(
+                PlayerId(0),
+                "Thraben Inspector",
+                1,
+                2,
+                THRABEN_INSPECTOR,
+            )
+            .with_mana_cost(ManaCost::generic(0))
+            .with_subtypes(vec!["Human", "Soldier"])
+            .id();
+        // A response keeps Player 0's priority over the ability a real choice.
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Giant Growth", true, GIANT_GROWTH)
+            .with_mana_cost(ManaCost::generic(0));
+        let mut runner = scenario.build();
+        runner.cast(inspector).resolve();
+        runner.advance_until_stack_empty();
+        let clue = runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| runner.state().objects[id].name == "Clue")
+            .unwrap_or_else(|| {
+                panic!(
+                    "reach guard: Thraben Inspector investigated, {:?}",
+                    runner.state().waiting_for
+                )
+            });
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: clue,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the Clue is sacrificed to draw");
+        let state = runner.state();
+        let entry = state
+            .stack
+            .back()
+            .filter(|entry| entry.source_id == clue)
+            .unwrap_or_else(|| {
+                panic!(
+                    "reach guard: the Clue's ability is on the stack, {:?}",
+                    state.waiting_for
+                )
+            });
+        assert!(
+            state.objects.get(&clue).is_none(),
+            "reach guard: the sacrificed Clue ceased to exist (CR 704.5d)"
+        );
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(0)
+                }
+            ),
+            "reach guard: Player 0 holds priority, got {:?}",
+            state.waiting_for
+        );
+
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let row = viewer_stack_row(state, viewer, entry.id);
+            assert_eq!(row.source_name, "Clue", "{viewer:?}");
+        }
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Activated ability of Clue"), "{prompt}");
+        assert!(!prompt.contains("Activated ability of Unknown"), "{prompt}");
+    }
+
+    /// Fractured Sanity and Memory's Journey, verbatim Oracle text.
+    const FRACTURED_SANITY: &str = "Each opponent mills fourteen cards.\n\
+        Cycling {1}{U} ({1}{U}, Discard this card: Draw a card.)\n\
+        When you cycle this card, each opponent mills four cards.";
+    const MEMORYS_JOURNEY: &str = "Target player shuffles up to three target cards from their \
+        graveyard into their library.\n\
+        Flashback {G} (You may cast this card from your graveyard for its flashback cost. Then \
+        exile it.)";
+
+    /// CR 113.7a + CR 400.2 + CR 405.1 + CR 702.29a: Fractured Sanity is
+    /// cycled from a hand. The cycling ability is put on the stack as it is
+    /// announced (CR 602.2a), and the card is then discarded to pay its cost
+    /// (CR 602.2b + CR 601.2h); the hand keeps no record of the card, so the
+    /// ability is named by the card's graveyard incarnation, the one recorded
+    /// after payment. Memory's Journey shuffles the discarded card into its
+    /// owner's library in response. The library is a hidden zone, so the card
+    /// is a hidden card to Player 1, but the cycling ability on the stack still
+    /// names Fractured Sanity and borrows no printing.
+    #[test]
+    fn a_cycled_card_shuffled_into_a_library_still_names_its_cycling_ability() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::visibility::filter_state_for_viewer;
+        use engine::types::ability::AbilityTag;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+        }
+        for _ in 0..8 {
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        let sanity = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Fractured Sanity", false, FRACTURED_SANITY)
+            .id();
+        let journey = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Memory's Journey", true, MEMORYS_JOURNEY)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A second response keeps Player 1's priority a real choice.
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Memory's Journey", true, MEMORYS_JOURNEY)
+            .with_mana_cost(ManaCost::generic(0));
+        let mut runner = scenario.build();
+        stamp_printing(&mut runner, sanity);
+        let cycling = runner.state().objects[&sanity]
+            .abilities
+            .iter()
+            .position(|ability| ability.ability_tag == Some(AbilityTag::Cycling))
+            .expect("reach guard: cycling is an activated ability");
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: sanity,
+                ability_index: cycling,
+                payment_mode: Default::default(),
+            })
+            .expect("Fractured Sanity is cycled");
+        let cycling_entry = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| {
+                entry.source_id == sanity
+                    && matches!(
+                        entry.kind,
+                        engine::types::game_state::StackEntryKind::ActivatedAbility { .. }
+                    )
+            })
+            .map(|entry| entry.id)
+            .expect("reach guard: the cycling ability is on the stack");
+        // Let the cycle trigger above it resolve first.
+        while runner
+            .state()
+            .stack
+            .back()
+            .is_some_and(|entry| entry.id != cycling_entry)
+        {
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+        assert_eq!(
+            runner.state().objects[&sanity].zone,
+            Zone::Graveyard,
+            "reach guard: the discarded card is in the graveyard"
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner
+            .cast(journey)
+            .target_player(PlayerId(0))
+            .target_object(sanity)
+            .commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&sanity].zone,
+            Zone::Library,
+            "reach guard: Memory's Journey shuffled Fractured Sanity into the library"
+        );
+        assert!(
+            state.objects[&sanity].printing.get().is_some(),
+            "reach guard: the card in the library keeps its printing"
+        );
+        let projected = filter_state_for_viewer(state, PlayerId(1));
+        assert_eq!(projected.objects[&sanity].name, "Hidden Card");
+        assert!(
+            !projected.lki_by_incarnation.contains_key(&sanity),
+            "reach guard: the hidden card's last known information is not in Player 1's view"
+        );
+
+        let row = viewer_stack_row(state, PlayerId(1), cycling_entry);
+        assert_eq!(row.source_name, "Fractured Sanity");
+        assert!(row.printing.get().is_none(), "{:?}", row.printing);
+        assert!(row.printed_ref.is_none(), "{:?}", row.printed_ref);
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(1)
+                }
+            ) && state
+                .stack
+                .back()
+                .is_some_and(|entry| entry.id == cycling_entry),
+            "reach guard: Player 1 holds priority over the cycling ability, got {:?}",
+            state.waiting_for
+        );
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Activated ability of Fractured Sanity"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+
+        // CR 400.2 + CR 401.2: each player reads the ability's public name,
+        // and neither projection ties it to the card in the library.
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let projected = filter_state_for_viewer(state, viewer);
+            assert_eq!(
+                projected.objects[&sanity].name,
+                engine::game::visibility::HIDDEN_CARD_NAME,
+                "reach guard: {viewer:?} can't identify the card in the library"
+            );
+            let row = viewer_stack_row(state, viewer, cycling_entry);
+            assert_eq!(row.source_name, "Fractured Sanity", "{viewer:?}");
+            let entry = projected
+                .stack
+                .iter()
+                .find(|entry| entry.id == cycling_entry)
+                .expect("the cycling ability is on the stack");
+            let engine::types::game_state::StackEntryKind::ActivatedAbility { source_id, ability } =
+                &entry.kind
+            else {
+                panic!(
+                    "the cycling ability is an activated ability, got {:?}",
+                    entry.kind
+                );
+            };
+            assert_eq!(
+                (entry.source_id, *source_id, ability.source_id),
+                (ObjectId(0), ObjectId(0), ObjectId(0)),
+                "{viewer:?}"
+            );
+            assert_no_stack_link_to(state, viewer, sanity);
+        }
+    }
+
+    /// Willbender and Quicksilver Dagger, verbatim Oracle text.
+    const WILLBENDER: &str = "Morph {1}{U} (You may cast this card face down as a 2/2 creature \
+        for {3}. Turn it face up any time for its morph cost.)\n\
+        When this creature is turned face up, change the target of target spell or ability with \
+        a single target.";
+    const QUICKSILVER_DAGGER: &str = "Enchant creature\n\
+        Enchanted creature has \"{T}: This creature deals 1 damage to target player or \
+        planeswalker. You draw a card.\"";
+
+    /// Plays to Player 0's next precombat main phase, so a permanent that
+    /// entered this turn has been under Player 0's control since that turn
+    /// began (CR 302.6).
+    fn play_to_player_zeros_next_main_phase(runner: &mut engine::game::scenario::GameRunner) {
+        let entered_on = runner.state().turn_number;
+        for _ in 0..64 {
+            let state = runner.state();
+            if state.turn_number > entered_on
+                && state.active_player == PlayerId(0)
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                return;
+            }
+            let action = if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                GameAction::DeclareAttackers {
+                    attacks: Vec::new(),
+                    bands: Vec::new(),
+                }
+            } else {
+                GameAction::PassPriority
+            };
+            runner.act(action).expect("the turns pass");
+        }
+        panic!(
+            "reach guard: Player 0's next main phase, {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// CR 113.7a + CR 602.2a + CR 708.2a: a face-down Willbender enchanted by
+    /// Quicksilver Dagger activates the ability the Aura grants it while it
+    /// has no name. While it is still face down, neither its controller nor
+    /// Player 1 reads a name for the ability's source. Murder destroys it, or
+    /// Unsummon returns it to its owner's hand, in response; either way it is
+    /// Willbender again, face up. The ability on the stack still has a
+    /// nameless source and borrows neither the face-up card's name nor its
+    /// printing.
+    #[test]
+    fn a_face_down_sources_activation_borrows_nothing_from_its_face() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        for (answer, answer_text, destination) in [
+            ("Murder", MURDER, Zone::Graveyard),
+            ("Unsummon", UNSUMMON, Zone::Hand),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for _ in 0..6 {
+                scenario.add_card_to_library_top(PlayerId(0), "Island");
+                scenario.add_card_to_library_top(PlayerId(1), "Island");
+            }
+            for _ in 0..3 {
+                scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+            }
+            let willbender = scenario
+                .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+                .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+                .with_subtypes(vec!["Human", "Wizard"])
+                .id();
+            let dagger = scenario
+                .add_enchantment_to_hand_from_oracle(PlayerId(0), "Quicksilver Dagger", "")
+                .with_subtypes(vec!["Aura"])
+                .from_oracle_text_with_keywords(&["Enchant"], QUICKSILVER_DAGGER)
+                .with_mana_cost(ManaCost::generic(0))
+                .id();
+            // A response keeps Player 0's priority over the ability a real choice.
+            scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+            scenario
+                .add_spell_to_hand_from_oracle(PlayerId(0), "Giant Growth", true, GIANT_GROWTH)
+                .with_mana_cost(ManaCost::generic(0));
+            let response = scenario
+                .add_spell_to_hand_from_oracle(PlayerId(1), answer, true, answer_text)
+                .with_mana_cost(ManaCost::generic(0))
+                .id();
+            let mut runner = scenario.build();
+            runner
+                .cast(willbender)
+                .casting_variant(CastingVariant::FaceDown)
+                .alternative_cast(AlternativeCastDecision::Alternative)
+                .resolve();
+            assert!(
+                runner.state().objects[&willbender].face_down,
+                "reach guard: Willbender entered face down"
+            );
+            runner.cast(dagger).target_object(willbender).resolve();
+            play_to_player_zeros_next_main_phase(&mut runner);
+
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: willbender,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .expect("the face-down creature activates the Dagger's ability");
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ) {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(PlayerId(1))),
+                    })
+                    .expect("Player 1 is a legal target");
+            }
+            let entry = runner
+                .state()
+                .stack
+                .back()
+                .filter(|entry| entry.source_id == willbender)
+                .map(|entry| entry.id)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "reach guard: the granted ability is on the stack, {:?}",
+                        runner.state().waiting_for
+                    )
+                });
+            // While Willbender is still face down on the battlefield, neither
+            // its controller (who may look at it, CR 708.5) nor its opponent
+            // reads a name for the ability's source.
+            for (viewer, projected_name) in [
+                (PlayerId(0), "Willbender"),
+                (PlayerId(1), engine::game::visibility::HIDDEN_CARD_NAME),
+            ] {
+                if viewer == PlayerId(1) {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass to Player 1");
+                }
+                let state = runner.state();
+                assert!(
+                    state.objects[&willbender].zone == Zone::Battlefield
+                        && state.objects[&willbender].face_down
+                        && matches!(
+                            state.waiting_for,
+                            WaitingFor::Priority { player } if player == viewer
+                        )
+                        && state.stack.back().is_some_and(|top| top.id == entry),
+                    "reach guard: {viewer:?} holds priority over the ability of a face-down \
+                     Willbender, got {:?}",
+                    state.waiting_for
+                );
+                assert_eq!(
+                    filter_state_for_viewer(state, viewer).objects[&willbender].name,
+                    projected_name,
+                    "reach guard: {viewer:?}'s projection writes a name over the face-down card"
+                );
+                let row = viewer_stack_row(state, viewer, entry);
+                assert_eq!(row.source_name, "", "{answer}: {viewer:?}");
+                assert!(
+                    row.printing.get().is_none(),
+                    "{answer}: {viewer:?}: {:?}",
+                    row.printing
+                );
+                assert!(
+                    row.printed_ref.is_none(),
+                    "{answer}: {viewer:?}: {:?}",
+                    row.printed_ref
+                );
+                let prompt = live_decision_prompt(state, viewer);
+                assert!(
+                    prompt.contains("Activated ability of unknown"),
+                    "{answer}: {viewer:?}: {prompt}"
+                );
+                for leak in [
+                    "Activated ability of Willbender",
+                    "Activated ability of Hidden Card",
+                ] {
+                    assert!(!prompt.contains(leak), "{answer}: {viewer:?}: {prompt}");
+                }
+            }
+            runner.cast(response).target_object(willbender).commit();
+            runner.resolve_top();
+            // The face-up card's printing, as the card database gives it.
+            stamp_printing(&mut runner, willbender);
+            let state = runner.state();
+            let card = &state.objects[&willbender];
+            assert!(
+                card.zone == destination
+                    && !card.face_down
+                    && card.name == "Willbender"
+                    && card.printing.get().is_some(),
+                "reach guard: {answer} turned Willbender face up, with its printing, in \
+                 {destination:?}, got {:?} {:?}",
+                card.zone,
+                card.name
+            );
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority {
+                        player: PlayerId(0)
+                    }
+                ) && state.stack.back().is_some_and(|top| top.id == entry),
+                "reach guard: Player 0 holds priority over the ability, got {:?}",
+                state.waiting_for
+            );
+
+            let unfiltered = engine::game::derived_views::derive_views(state, None)
+                .stack_entry_details
+                .remove(&entry)
+                .expect("the ability's row");
+            for row in [unfiltered, viewer_stack_row(state, PlayerId(0), entry)] {
+                assert_eq!(row.source_name, "", "{answer}");
+                assert!(row.printing.get().is_none(), "{answer}: {:?}", row.printing);
+                assert!(row.printed_ref.is_none(), "{answer}: {:?}", row.printed_ref);
+            }
+            let opponent_row = viewer_stack_row(state, PlayerId(1), entry);
+            assert_ne!(opponent_row.source_name, "Willbender", "{answer}");
+            assert!(opponent_row.printing.get().is_none(), "{answer}");
+
+            let prompt = live_decision_prompt(state, PlayerId(0));
+            assert!(
+                prompt.contains("Activated ability of unknown"),
+                "{answer}: {prompt}"
+            );
+            assert!(
+                !prompt.contains("Activated ability of Willbender"),
+                "{answer}: {prompt}"
+            );
+        }
+    }
+
+    /// Hard Cover, verbatim Oracle text.
+    const HARD_COVER: &str = "Enchant creature\n\
+        Enchanted creature gets +0/+2 and has \"{T}: Draw a card, then discard a card.\"";
+
+    /// CR 113.7a + CR 602.2a + CR 708.2a: a face-down Willbender enchanted by
+    /// Hard Cover activates the loot the Aura grants it while it has no name,
+    /// and Murder destroys it in response, revealing Willbender in the
+    /// graveyard. The discard the resolving loot asks for names no source and
+    /// never borrows the face-up card's name.
+    #[test]
+    fn a_face_down_sources_resolving_ability_names_no_source() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::triggers::StackSourceName;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let willbender = scenario
+            .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+            .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let hard_cover = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Hard Cover", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], HARD_COVER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Murder", true, MURDER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(willbender)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        assert!(
+            runner.state().objects[&willbender].face_down,
+            "reach guard: Willbender entered face down"
+        );
+        runner.cast(hard_cover).target_object(willbender).resolve();
+        play_to_player_zeros_next_main_phase(&mut runner);
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: willbender,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the face-down creature activates Hard Cover's loot");
+        assert!(
+            runner
+                .state()
+                .stack
+                .back()
+                .is_some_and(|entry| entry.source_id == willbender),
+            "reach guard: the loot is on the stack, {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(murder).target_object(willbender).commit();
+        runner.resolve_top();
+        pass_until_discard_choice(&mut runner, PlayerId(0));
+        let state = runner.state();
+        let card = &state.objects[&willbender];
+        assert!(
+            card.zone == Zone::Graveyard && !card.face_down && card.name == "Willbender",
+            "reach guard: Murder revealed Willbender in the graveyard"
+        );
+        assert!(
+            state.players[0].hand.len() >= 2,
+            "reach guard: Player 0 has a real discard choice"
+        );
+        assert_eq!(
+            engine::game::triggers::resolving_stack_source_name(state, willbender),
+            StackSourceName::Nameless,
+            "reach guard: the loot was activated by a nameless source"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Discard Choice"), "{prompt}");
+        assert!(!prompt.contains("Discard Choice for"), "{prompt}");
+    }
+
+    /// CR 708.8 + CR 400.7 + CR 608.2h: a face-down Willbender enchanted by
+    /// Hard Cover activates the loot the Aura grants it while it has no name
+    /// (CR 708.2a), then its controller turns it face up for its morph cost
+    /// while the loot is on the stack. Turning a permanent face up doesn't move
+    /// it, so it is still the object the loot was activated from, and the loot
+    /// now reads that permanent's name: both players' stack rows and the
+    /// discard the loot asks for name Willbender.
+    #[test]
+    fn a_face_down_source_turned_face_up_in_place_names_its_activation() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::triggers::StackSourceName;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let willbender = scenario
+            .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+            .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let hard_cover = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Hard Cover", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], HARD_COVER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(willbender)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        runner.cast(hard_cover).target_object(willbender).resolve();
+        play_to_player_zeros_next_main_phase(&mut runner);
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: willbender,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the face-down creature activates Hard Cover's loot");
+        let entry = runner
+            .state()
+            .stack
+            .back()
+            .filter(|entry| entry.source_id == willbender)
+            .map(|entry| entry.id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "reach guard: the loot is on the stack, {:?}",
+                    runner.state().waiting_for
+                )
+            });
+        let incarnation = runner.state().objects[&willbender].incarnation;
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: willbender,
+                x: Some(0),
+            })
+            .expect("Player 0 turns Willbender face up for its morph cost");
+        let state = runner.state();
+        let card = &state.objects[&willbender];
+        assert!(
+            card.zone == Zone::Battlefield
+                && !card.face_down
+                && card.name == "Willbender"
+                && card.incarnation == incarnation
+                && state.stack.iter().any(|stacked| stacked.id == entry),
+            "reach guard: Willbender is face up in place with the loot on the stack, got {:?}",
+            state.waiting_for
+        );
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let row = viewer_stack_row(state, viewer, entry);
+            assert_eq!(row.source_name, "Willbender", "{viewer:?}");
+        }
+
+        pass_until_discard_choice(&mut runner, PlayerId(0));
+        let state = runner.state();
+        assert_eq!(
+            engine::game::triggers::resolving_stack_source_name(state, willbender),
+            StackSourceName::Named("Willbender"),
+            "reach guard: the resolving loot reads its face-up source"
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Discard Choice for Willbender"), "{prompt}");
+    }
+
+    /// CR 113.7a + CR 400.2 + CR 602.2a + CR 708.2a: a face-down Willbender
+    /// enchanted by Hard Cover activates the loot the Aura grants it while it
+    /// has no name, and Chaos Warp shuffles it into its owner's library in
+    /// response, where it is a card neither player can identify. The loot
+    /// still has a nameless source: neither its stack row nor the discard it
+    /// asks for names Willbender or a hidden card, for either player, and
+    /// neither projection ties the loot or the discard to the card in the
+    /// library.
+    #[test]
+    fn a_face_down_sources_resolving_ability_names_no_source_after_it_is_shuffled_away() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::triggers::StackSourceName;
+        use engine::game::visibility::HIDDEN_CARD_NAME;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Opts only besides Willbender, so Chaos Warp reveals no permanent card
+        // unless it reveals Willbender, which the reach guard below catches.
+        for _ in 0..8 {
+            scenario.add_spell_to_library_top(PlayerId(0), "Opt", true);
+        }
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let willbender = scenario
+            .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+            .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let hard_cover = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Hard Cover", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], HARD_COVER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let chaos_warp = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Chaos Warp", true, CHAOS_WARP)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(willbender)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        assert!(
+            runner.state().objects[&willbender].face_down,
+            "reach guard: Willbender entered face down"
+        );
+        runner.cast(hard_cover).target_object(willbender).resolve();
+        play_to_player_zeros_next_main_phase(&mut runner);
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: willbender,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("the face-down creature activates Hard Cover's loot");
+        let loot = runner
+            .state()
+            .stack
+            .back()
+            .filter(|entry| entry.source_id == willbender)
+            .map(|entry| entry.id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "reach guard: the loot is on the stack, {:?}",
+                    runner.state().waiting_for
+                )
+            });
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(chaos_warp).target_object(willbender).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        let card = &state.objects[&willbender];
+        assert!(
+            card.zone == Zone::Library && !card.face_down && card.name == "Willbender",
+            "reach guard: Chaos Warp shuffled Willbender, face up, into its owner's library, \
+             got {:?} {:?}",
+            card.zone,
+            card.name
+        );
+        assert!(
+            state.stack.back().is_some_and(|top| top.id == loot),
+            "reach guard: the loot is still on the stack"
+        );
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let row = viewer_stack_row(state, viewer, loot);
+            assert_eq!(row.source_name, "", "{viewer:?}");
+            assert!(row.printing.get().is_none(), "{viewer:?}");
+            assert!(row.printed_ref.is_none(), "{viewer:?}");
+        }
+
+        pass_until_discard_choice(&mut runner, PlayerId(0));
+        let state = runner.state();
+        assert!(
+            state.players[0].hand.len() >= 2,
+            "reach guard: Player 0 has a real discard choice"
+        );
+        assert_eq!(
+            engine::game::triggers::resolving_stack_source_name(state, willbender),
+            StackSourceName::Nameless,
+            "reach guard: the loot was activated by a nameless source"
+        );
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let filtered = filter_state_for_viewer(state, viewer);
+            let card = &filtered.objects[&willbender];
+            assert!(
+                card.zone == Zone::Library && card.name == HIDDEN_CARD_NAME,
+                "reach guard: {viewer:?} can't identify the card in the library"
+            );
+            assert!(
+                !filtered.lki_by_incarnation.contains_key(&willbender),
+                "reach guard: the hidden card's last known information is not in {viewer:?}'s \
+                 view"
+            );
+            let WaitingFor::DiscardChoice { source_id, .. } = &filtered.waiting_for else {
+                panic!(
+                    "the projection keeps the discard, got {:?}",
+                    filtered.waiting_for
+                );
+            };
+            assert_eq!(*source_id, ObjectId(0), "{viewer:?}");
+            assert_eq!(
+                engine::game::triggers::resolving_stack_source_name(&filtered, *source_id),
+                StackSourceName::Nameless,
+                "{viewer:?}"
+            );
+            assert_eq!(
+                crate::render::action::describe_decision(&filtered),
+                "Discard Choice",
+                "{viewer:?}"
+            );
+            assert_no_stack_link_to(state, viewer, willbender);
+        }
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Discard Choice"), "{prompt}");
+        for leak in ["Discard Choice for", "Hidden Card", "Willbender"] {
+            assert!(!prompt.contains(leak), "{prompt}");
+        }
+    }
+
+    /// Stifle, verbatim Oracle text.
+    const STIFLE: &str = "Counter target activated or triggered ability. (Mana abilities \
+        can't be targeted.)";
+
+    /// The stack section of `viewer`'s board.
+    fn stack_section(state: &GameState, viewer: PlayerId) -> String {
+        let visible = filter_state_for_viewer(state, viewer);
+        let board = crate::render::game::render_board(
+            &visible,
+            viewer,
+            None,
+            &[],
+            &render_options(AiDifficulty::Medium),
+        );
+        let start = board
+            .find("--- STACK")
+            .expect("the board has a stack section");
+        let section = &board[start..];
+        let end = section[1..]
+            .find("\n--- ")
+            .map_or(section.len(), |end| end + 1);
+        section[..end].to_string()
+    }
+
+    /// CR 113.7a + CR 115.1 + CR 708.2a: a face-down Willbender enchanted by
+    /// Quicksilver Dagger activates the ability the Aura grants it, and
+    /// Stifle targets that ability. Its source has no name, so neither
+    /// Stifle's target option, Stifle's stack row nor the engine's label for
+    /// Stifle's target names it: not as Willbender, which its controller may
+    /// look at (CR 708.5), and not as the hidden card Player 1 sees.
+    #[test]
+    fn a_face_down_sources_activation_targeted_on_the_stack_names_no_source() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let willbender = scenario
+            .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+            .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let dagger = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Quicksilver Dagger", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], QUICKSILVER_DAGGER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A response keeps Player 0's priority over the ability a real choice.
+        scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Giant Growth", true, GIANT_GROWTH)
+            .with_mana_cost(ManaCost::generic(0));
+        let stifle = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Stifle", true, STIFLE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(willbender)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        assert!(
+            runner.state().objects[&willbender].face_down,
+            "reach guard: Willbender entered face down"
+        );
+        runner.cast(dagger).target_object(willbender).resolve();
+        play_to_player_zeros_next_main_phase(&mut runner);
+
+        activate_targeting_player(&mut runner, willbender, PlayerId(1));
+        let ability = runner
+            .state()
+            .stack
+            .back()
+            .filter(|entry| entry.source_id == willbender)
+            .map(|entry| entry.id)
+            .expect("reach guard: the granted ability is on the stack");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        let state = runner.state();
+        assert!(
+            state.objects[&willbender].zone == Zone::Battlefield
+                && state.objects[&willbender].face_down,
+            "reach guard: Willbender is still face down on the battlefield"
+        );
+        let leaks = ["Willbender", engine::game::visibility::HIDDEN_CARD_NAME];
+        // Stifle's target, as each player reads the option.
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let option = crate::render::action::describe_action(
+                &filter_state_for_viewer(state, viewer),
+                viewer,
+                &GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(ability)),
+                },
+            );
+            assert!(
+                option.contains("Target: unknown (stack item 1, controlled by"),
+                "{viewer:?}: {option}"
+            );
+            for leak in leaks {
+                assert!(!option.contains(leak), "{viewer:?}: {option}");
+            }
+        }
+
+        runner.cast(stifle).target_object(ability).commit();
+        let state = runner.state();
+        assert!(
+            state.stack.back().is_some_and(|top| top.id == stifle)
+                && state.stack.iter().any(|entry| entry.id == ability),
+            "reach guard: Stifle is on the stack above the ability, got {:?}",
+            state.waiting_for
+        );
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let stack = stack_section(state, viewer);
+            assert!(
+                stack.contains("targeting unknown (stack item 2, controlled by"),
+                "{viewer:?}: {stack}"
+            );
+            assert!(
+                stack.contains("Activated ability of unknown"),
+                "{viewer:?}: {stack}"
+            );
+            for leak in leaks {
+                assert!(!stack.contains(leak), "{viewer:?}: {stack}");
+            }
+            let row = viewer_stack_row(state, viewer, stifle);
+            let labels: Vec<&str> = row
+                .targets
+                .iter()
+                .map(|target| target.label.as_str())
+                .collect();
+            assert_eq!(labels, ["Unknown"], "{viewer:?}");
+        }
+    }
+
+    /// Sixth Sense, verbatim Oracle text.
+    const SIXTH_SENSE: &str = "Enchant creature\n\
+        Enchanted creature has \"Whenever this creature deals combat damage to a player, you \
+        may draw a card.\"";
+
+    /// CR 113.7a + CR 510.3a + CR 708.2a: a face-down Willbender enchanted by
+    /// Sixth Sense deals combat damage to Player 1 and the trigger the Aura
+    /// grants it asks whether to draw. Its source is still face down on the
+    /// battlefield and has no name, so neither the stack row nor the optional
+    /// draw names it: not as Willbender, which its controller may look at
+    /// (CR 708.5), and not as the hidden card Player 1 sees.
+    #[test]
+    fn a_face_down_sources_optional_trigger_names_no_source() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let willbender = scenario
+            .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+            .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let sixth_sense = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Sixth Sense", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], SIXTH_SENSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A response keeps Player 1's priority over the trigger a real choice.
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Giant Growth", true, GIANT_GROWTH)
+            .with_mana_cost(ManaCost::generic(0));
+        let mut runner = scenario.build();
+        runner
+            .cast(willbender)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        assert!(
+            runner.state().objects[&willbender].face_down,
+            "reach guard: Willbender entered face down"
+        );
+        runner.cast(sixth_sense).target_object(willbender).resolve();
+        play_to_player_zeros_next_main_phase(&mut runner);
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(willbender, AttackTarget::Player(PlayerId(1)))])
+            .expect("the face-down creature attacks Player 1");
+
+        let mut trigger_rows_checked = Vec::new();
+        for _ in 0..16 {
+            let state = runner.state();
+            if matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }) {
+                break;
+            }
+            // The trigger on the stack, before it resolves, as each player
+            // holding priority over it sees it.
+            if let WaitingFor::Priority { player } = state.waiting_for {
+                if let Some(top) = state.stack.back().filter(|top| {
+                    top.source_id == willbender
+                        && matches!(
+                            top.kind,
+                            engine::types::game_state::StackEntryKind::TriggeredAbility { .. }
+                        )
+                }) {
+                    let row = viewer_stack_row(state, player, top.id);
+                    assert_eq!(row.source_name, "", "{player:?}");
+                    assert!(row.printing.get().is_none(), "{player:?}");
+                    assert!(row.printed_ref.is_none(), "{player:?}");
+                    let prompt = live_decision_prompt(state, player);
+                    assert!(
+                        prompt.contains("Triggered ability of unknown"),
+                        "{player:?}: {prompt}"
+                    );
+                    for leak in [
+                        "Triggered ability of Willbender",
+                        "Triggered ability of Hidden Card",
+                    ] {
+                        assert!(!prompt.contains(leak), "{player:?}: {prompt}");
+                    }
+                    trigger_rows_checked.push(player);
+                }
+            }
+            let action = if matches!(state.waiting_for, WaitingFor::DeclareBlockers { .. }) {
+                GameAction::DeclareBlockers {
+                    assignments: Vec::new(),
+                }
+            } else {
+                GameAction::PassPriority
+            };
+            runner.act(action).expect("combat damage is dealt");
+        }
+        assert_eq!(
+            trigger_rows_checked,
+            [PlayerId(0), PlayerId(1)],
+            "reach guard: each player held priority over the trigger"
+        );
+        let state = runner.state();
+        let WaitingFor::OptionalEffectChoice {
+            player,
+            source_id,
+            source_display_name,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "reach guard: the trigger asks whether to draw, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!((*player, *source_id), (PlayerId(0), willbender));
+        assert!(
+            state.objects[&willbender].zone == Zone::Battlefield
+                && state.objects[&willbender].face_down,
+            "reach guard: Willbender is still face down on the battlefield"
+        );
+        assert!(
+            source_display_name.get().is_none(),
+            "{:?}",
+            source_display_name.get()
+        );
+
+        let controller_view = filter_state_for_viewer(state, PlayerId(0));
+        assert_eq!(
+            controller_view.objects[&willbender].name, "Willbender",
+            "reach guard: the controller's projection writes the card underneath over the \
+             face-down permanent"
+        );
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Optional Effect Choice"), "{prompt}");
+        assert!(!prompt.contains("Optional Effect Choice for"), "{prompt}");
+        assert!(!prompt.contains("for Willbender"), "{prompt}");
+
+        let opponent_view = filter_state_for_viewer(state, PlayerId(1));
+        assert_eq!(
+            opponent_view.objects[&willbender].name,
+            engine::game::visibility::HIDDEN_CARD_NAME,
+            "reach guard: Player 1's projection hides the face-down permanent"
+        );
+        for view in [&controller_view, &opponent_view] {
+            let WaitingFor::OptionalEffectChoice {
+                source_display_name,
+                ..
+            } = &view.waiting_for
+            else {
+                panic!(
+                    "the projection keeps the prompt, got {:?}",
+                    view.waiting_for
+                );
+            };
+            assert!(source_display_name.get().is_none());
+            assert_eq!(
+                crate::render::action::describe_decision(view),
+                "Optional Effect Choice"
+            );
+        }
+    }
+
+    /// Ghostly Touch, verbatim Oracle text.
+    const GHOSTLY_TOUCH: &str = "Enchant creature\n\
+        Enchanted creature has \"Whenever this creature attacks, you may tap or untap target \
+        permanent.\"";
+
+    /// CR 113.7a + CR 603.3d + CR 708.2a: a face-down Willbender enchanted by
+    /// Ghostly Touch attacks, and the trigger the Aura grants it chooses its
+    /// target as it is put on the stack. Its source is face down and has no
+    /// name, so the decision names a triggered ability, not Willbender's,
+    /// though its controller may look at the card (CR 708.5).
+    #[test]
+    fn a_face_down_sources_trigger_choosing_targets_names_no_source() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::game::triggers::StackSourceName;
+        use engine::types::actions::AlternativeCastDecision;
+        use engine::types::game_state::CastingVariant;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+            scenario.add_card_to_library_top(PlayerId(1), "Island");
+        }
+        for _ in 0..3 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let willbender = scenario
+            .add_creature_to_hand(PlayerId(0), "Willbender", 1, 2)
+            .from_oracle_text_with_keywords(&["Morph"], WILLBENDER)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let ghostly_touch = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Ghostly Touch", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], GHOSTLY_TOUCH)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(willbender)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        assert!(
+            runner.state().objects[&willbender].face_down,
+            "reach guard: Willbender entered face down"
+        );
+        runner
+            .cast(ghostly_touch)
+            .target_object(willbender)
+            .resolve();
+        play_to_player_zeros_next_main_phase(&mut runner);
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(willbender, AttackTarget::Player(PlayerId(1)))])
+            .expect("the face-down creature attacks Player 1");
+
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::TriggerTargetSelection {
+                    player: PlayerId(0),
+                    source_id: Some(source),
+                    ..
+                } if source == willbender
+            ),
+            "reach guard: the attack trigger chooses its target, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.objects[&willbender].zone == Zone::Battlefield
+                && state.objects[&willbender].face_down,
+            "reach guard: Willbender is still face down on the battlefield"
+        );
+        let controller_view = filter_state_for_viewer(state, PlayerId(0));
+        assert_eq!(
+            controller_view.objects[&willbender].name, "Willbender",
+            "reach guard: the controller's projection writes the card underneath over the \
+             face-down permanent"
+        );
+        assert_eq!(
+            engine::game::triggers::constructing_trigger_source_name(&controller_view, willbender),
+            StackSourceName::Nameless
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Trigger Target Selection for a triggered ability"),
+            "{prompt}"
+        );
+        for leak in [
+            "Willbender's triggered ability",
+            "Hidden Card's triggered ability",
+        ] {
+            assert!(!prompt.contains(leak), "{prompt}");
+        }
+
+        // The trigger on the stack, and the decision, as each player reads them.
+        let trigger = state
+            .pending_trigger_entry
+            .expect("reach guard: the trigger is on the stack while its target is chosen");
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let row = viewer_stack_row(state, viewer, trigger);
+            assert_eq!(row.source_name, "", "{viewer:?}");
+            assert!(row.printing.get().is_none(), "{viewer:?}");
+            assert!(row.printed_ref.is_none(), "{viewer:?}");
+            let decision =
+                crate::render::action::describe_decision(&filter_state_for_viewer(state, viewer));
+            let stack = stack_section(state, viewer);
+            assert!(
+                stack.contains("Triggered ability of unknown"),
+                "{viewer:?}: {stack}"
+            );
+            for rendered in [&decision, &stack] {
+                for leak in ["Willbender", engine::game::visibility::HIDDEN_CARD_NAME] {
+                    assert!(!rendered.contains(leak), "{viewer:?}: {rendered}");
+                }
+            }
+        }
+    }
+
+    /// Bioshift, verbatim Oracle text.
+    const BIOSHIFT: &str = "Move any number of +1/+1 counters from target creature onto \
+        another target creature with the same controller.";
+
+    /// CR 122.5 + CR 608.2d: Bioshift's counters are moved as it resolves, and
+    /// how many is chosen then. The prompt records the creature they move from;
+    /// the decision names Bioshift.
+    #[test]
+    fn a_counter_move_names_the_spell_moving_them() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let donor = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .with_plus_counters(2)
+            .id();
+        let recipient = scenario
+            .add_creature(PlayerId(0), "Runeclaw Bear", 2, 2)
+            .id();
+        let bioshift = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Bioshift", true, BIOSHIFT)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(bioshift)
+            .target_objects(&[donor, recipient])
+            .commit();
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::MoveCountersDistribution { source_id, .. } if source_id == donor
+            ),
+            "reach guard: Bioshift asks how many counters move, got {:?}",
+            state.waiting_for
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Move Counters Distribution for Bioshift"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Move Counters Distribution for Grizzly Bears"),
+            "{prompt}"
+        );
+    }
+
+    /// Inferno Titan, verbatim Oracle text.
+    const INFERNO_TITAN: &str = "{R}: This creature gets +1/+0 until end of turn.\n\
+        Whenever this creature enters or attacks, it deals 3 damage divided as you choose \
+        among one, two, or three targets.";
+
+    /// CR 603.3d + CR 601.2d: Inferno Titan's trigger divides its damage as it
+    /// is put on the stack, with no cast in progress; the division names the
+    /// Titan's triggered ability.
+    #[test]
+    fn a_triggered_division_among_targets_names_the_trigger() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let first = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .id();
+        let second = scenario
+            .add_creature(PlayerId(1), "Runeclaw Bear", 2, 2)
+            .id();
+        let titan = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Inferno Titan", 6, 6, INFERNO_TITAN)
+            .with_subtypes(vec!["Giant"])
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(titan).commit();
+        runner.resolve_top();
+        for target in [first, second] {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .expect("the Titan's trigger targets a Bear");
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget { target: None })
+                .expect("two targets are enough");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DistributeAmong {
+                    scope: engine::types::game_state::DistributionScope::AnnouncedTargets,
+                    ..
+                }
+            ),
+            "reach guard: the Titan's trigger asks how to divide its damage, got {:?}",
+            state.waiting_for
+        );
+        assert!(state.pending_cast.is_none(), "reach guard: no cast");
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Distribute Among for Inferno Titan's triggered ability: "),
+            "{prompt}"
+        );
+    }
+
+    /// CR 601.2d: Arc Lightning's "3 damage divided as you choose among one,
+    /// two, or three targets" is divided as it is cast. Two targets split it
+    /// 2 and 1 either way; the division names the spell.
+    #[test]
+    fn a_division_between_two_splits_names_the_spell_being_cast() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::ManaCost;
+
+        const ARC_LIGHTNING: &str = "Arc Lightning deals 3 damage divided as you choose among \
+            one, two, or three targets.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let first = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .id();
+        let second = scenario
+            .add_creature(PlayerId(1), "Runeclaw Bear", 2, 2)
+            .id();
+        let arc = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Arc Lightning", false, ARC_LIGHTNING)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&arc].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: arc,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("casting Arc Lightning");
+        for target in [Some(first), Some(second), None] {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ) {
+                break;
+            }
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: target.map(TargetRef::Object),
+                })
+                .expect("Arc Lightning targets the Bears");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::DistributeAmong { .. }),
+            "reach guard: Arc Lightning asks how to divide its damage, got {:?}",
+            state.waiting_for
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(
+            prompt.contains("Distribute Among for Arc Lightning"),
+            "{prompt}"
+        );
+    }
+
     #[test]
     fn every_brief_counts_mana_artifacts_as_mana_sources() {
         for difficulty in [

@@ -12,12 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine::database::CardDatabase;
 use engine::game::combat::{self, AttackTarget, AttackerInfo, CombatParticipation};
 use engine::game::derived_views::{
-    derive_views, DerivedViews, StackEntryDisplay, StackPaidFactView,
+    derive_views, stack_entry_detail, stack_entry_referents, DerivedViews, StackEntryDisplay,
+    StackEntryReferents, StackPaidFactView,
 };
+use engine::game::filter::is_every_creature_type;
 use engine::game::game_object::GameObject;
 use engine::game::{casting, commander, mana_sources, players};
 use engine::types::ability::{StackAbilityKind, TargetRef};
-use engine::types::card_type::{CardType, LAND_SUBTYPES};
+use engine::types::card_type::LAND_SUBTYPES;
 use engine::types::game_state::{GameState, StackEntry, StackObjectClass};
 use engine::types::identifiers::ObjectId;
 use engine::types::log::GameLogEntry;
@@ -25,7 +27,7 @@ use engine::types::mana::ManaType;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use super::action::describe_tagged;
+use super::action::{describe_tagged, rules_text};
 use super::history::{push_history, HistoryBudget, TurnCycle};
 use super::keyword::keyword_text;
 use super::text::{clamp_text, mana_cost_text, one_line, type_line_text};
@@ -269,7 +271,7 @@ fn commander_line(
     let mut parts = if named_only {
         vec![one_line(&object.name)]
     } else {
-        card_facts(object)
+        card_facts(state, object)
     };
     parts.push(commander_place(viewer, object));
     parts.push(next_cast_text(state, object));
@@ -382,14 +384,25 @@ fn push_stack(out: &mut String, state: &GameState, views: &DerivedViews, viewer:
 ///
 /// CR 405.2 + CR 405.5: the last object put on the stack is on top and resolves
 /// first, so the items are numbered from the top rather than in storage order,
-/// and "top" in the prompt means what it means in the rules. An ability on the
-/// stack has no card (CR 405.1) and no entry in the object table, so it is
-/// named by its source.
+/// and "top" in the prompt means what it means in the rules. A spell is named
+/// by its card. An ability on the stack has no card (CR 405.1) and no entry in
+/// the object table, so it is named by its source as the engine's stack row
+/// names it: as the ability pinned it, never by the card the source is now
+/// (CR 113.7a); a source with no name (CR 708.2a) reads "unknown". Combat
+/// damage is named by its kind.
 fn stack_items(state: &GameState) -> impl Iterator<Item = (usize, &StackEntry, String)> {
     state.stack.iter().rev().enumerate().map(|(index, entry)| {
-        let name = object_name(state, entry.id)
-            .or_else(|| object_name(state, entry.source_id))
-            .unwrap_or_else(|| "unknown".to_string());
+        let name = match entry.kind.class() {
+            StackObjectClass::Spell => object_name(state, entry.id),
+            StackObjectClass::Ability(_) => {
+                Some(one_line(&stack_entry_detail(state, entry).source_name))
+            }
+            StackObjectClass::CombatDamage => {
+                Some(one_line(&stack_entry_detail(state, entry).kind_label))
+            }
+        }
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
         (index + 1, entry, name)
     })
 }
@@ -412,12 +425,16 @@ fn stack_entry_line(
         detail.map_or(entry.controller, |detail| detail.controller),
         viewer,
     );
+    // The engine's row names the source as the ability pinned it; an empty
+    // name (a source activated face down that stayed face down or left the
+    // battlefield, CR 708.2a + CR 708.9) never falls back to the card it is now.
     let source = || {
-        detail
-            .map(|detail| one_line(&detail.source_name))
-            .filter(|name| !name.is_empty())
-            .or_else(|| known_name(state, entry.source_id))
-            .unwrap_or_else(|| "unknown".to_string())
+        match detail {
+            Some(detail) => Some(one_line(&detail.source_name)),
+            None => known_name(state, entry.source_id),
+        }
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
     };
     let kind = match entry.kind.class() {
         StackObjectClass::Spell => {
@@ -426,7 +443,7 @@ fn stack_entry_line(
                 .unwrap_or_else(|| "unknown".to_string());
             return format!(
                 "{name} (controlled by {controller}){}",
-                stack_facts(state, detail, viewer)
+                stack_facts(state, entry, detail, viewer)
             );
         }
         StackObjectClass::Ability(StackAbilityKind::Activated) => "Activated ability",
@@ -452,7 +469,7 @@ fn stack_entry_line(
     let head = format!(
         "{kind} of {} (controlled by {controller}){}",
         source(),
-        stack_facts(state, detail, viewer)
+        stack_facts(state, entry, detail, viewer)
     );
     match text
         .map(|text| one_line(&text))
@@ -467,7 +484,18 @@ fn stack_entry_line(
 /// (CR 601.2c, by seat or by object number as the options name them) and the
 /// facts of how it was cast (X, kicked, mana spent), from the engine's stack
 /// display projection. Empty when there is none.
-fn stack_facts(state: &GameState, detail: Option<&StackEntryDisplay>, viewer: PlayerId) -> String {
+///
+/// CR 115.10a: an entry that declared no target lists what it holds instead
+/// ("those creatures" of an attack trigger), which is not a target; the
+/// engine's referent classification (`stack_entry_referents`) says which, so
+/// only declared targets read "targeting". An entry that refers to nothing (a
+/// crew activation) lists nothing.
+fn stack_facts(
+    state: &GameState,
+    entry: &StackEntry,
+    detail: Option<&StackEntryDisplay>,
+    viewer: PlayerId,
+) -> String {
     let Some(detail) = detail else {
         return String::new();
     };
@@ -480,7 +508,11 @@ fn stack_facts(state: &GameState, detail: Option<&StackEntryDisplay>, viewer: Pl
             .collect();
         facts.push(format!("modes: {}", modes.join("; ")));
     }
-    if !detail.targets.is_empty() {
+    if let Some(referents) = stack_entry_referents(state, entry) {
+        let relation = match referents {
+            StackEntryReferents::DeclaredTargets(_) => "targeting",
+            StackEntryReferents::HeldReferents(_) => "affecting",
+        };
         let targets: Vec<String> = detail
             .targets
             .iter()
@@ -491,7 +523,7 @@ fn stack_facts(state: &GameState, detail: Option<&StackEntryDisplay>, viewer: Pl
                 }
             })
             .collect();
-        facts.push(format!("targeting {}", targets.join(", ")));
+        facts.push(format!("{relation} {}", targets.join(", ")));
     }
     for paid in &detail.paid {
         facts.push(match paid {
@@ -521,7 +553,7 @@ fn stack_facts(state: &GameState, detail: Option<&StackEntryDisplay>, viewer: Pl
 
 /// An object's name, or its last known name once it has left the zone it was
 /// in (CR 400.7): a sacrificed source still names its ability on the stack.
-fn known_name(state: &GameState, id: ObjectId) -> Option<String> {
+pub(super) fn known_name(state: &GameState, id: ObjectId) -> Option<String> {
     object_name(state, id).or_else(|| {
         state
             .lki_cache
@@ -908,7 +940,7 @@ fn permanent_line(
     // classification (`copied_permanents`, which already leaves face-down
     // permanents out) marks it, with the permanent's own name when that
     // differs: "Aurora Shifter, copying Construct".
-    let is_copy = views.copied_permanents.binary_search(&id).is_ok();
+    let is_copy = is_copy(&views.copied_permanents, id);
     let own_name = one_line(&object.base_name);
     let mut parts = vec![
         if is_copy && !own_name.is_empty() && own_name != one_line(&object.name) {
@@ -917,7 +949,11 @@ fn permanent_line(
             one_line(&object.name)
         },
     ];
-    parts.extend(identity_marks(object, is_copy).into_iter().flatten());
+    parts.extend(
+        identity_marks(object, &views.copied_permanents)
+            .into_iter()
+            .flatten(),
+    );
     parts.extend(permanent_facts(state, object).into_iter().flatten());
     let mut line = parts.join(" | ");
     if let Some(text) = oracle_text(object.name.as_str(), db, options) {
@@ -927,17 +963,23 @@ fn permanent_line(
 }
 
 /// What a battlefield line says a permanent is, right after its name: a token
-/// and a copy, one slot each, `None` where it is not. `is_copy` is the engine's
+/// and a copy, one slot each, `None` where it is not. `copies` is the engine's
 /// copy classification (`DerivedViews::copied_permanents`).
 ///
 /// CR 111.1: a token is not a card, which "nontoken" and "token" effects and
 /// the rules for leaving the battlefield (CR 111.7) turn on. CR 707.2: a copy
 /// takes the copied object's name, so on its own it reads like the original.
-fn identity_marks(object: &GameObject, is_copy: bool) -> [Option<String>; 2] {
+fn identity_marks(object: &GameObject, copies: &[ObjectId]) -> [Option<String>; 2] {
     [
         object.is_token.then(|| "token".to_string()),
-        is_copy.then(|| "copy".to_string()),
+        is_copy(copies, object.id).then(|| "copy".to_string()),
     ]
+}
+
+/// Whether the engine's copy classification (sorted, as
+/// `DerivedViews::copied_permanents` is) lists `id`.
+fn is_copy(copies: &[ObjectId], id: ObjectId) -> bool {
+    copies.binary_search(&id).is_ok()
 }
 
 /// How many facts a battlefield line can state between a permanent's name and
@@ -955,7 +997,7 @@ fn permanent_facts(
     state: &GameState,
     object: &GameObject,
 ) -> [Option<String>; PERMANENT_FACT_SLOTS] {
-    let type_line = board_type_line(state, &object.card_types, &object.base_card_types);
+    let type_line = board_type_line(state, object);
     let counters = counter_text(object);
     let attached: Vec<String> = object
         .attachments
@@ -1070,8 +1112,7 @@ fn distinguishing_facts(
     }
     let copies = derive_views(state, None).copied_permanents;
     let label_facts = |permanent: &GameObject| {
-        let is_copy = copies.binary_search(&permanent.id).is_ok();
-        let mut facts = identity_marks(permanent, is_copy).to_vec();
+        let mut facts = identity_marks(permanent, &copies).to_vec();
         facts.extend(permanent_facts(state, permanent));
         facts.push(combat_role(state, viewer, permanent.id));
         facts
@@ -1135,18 +1176,105 @@ fn push_command_zone(out: &mut String, state: &GameState, viewer: PlayerId) {
         by_owner
             .entry(object.owner.0)
             .or_default()
-            .push(format!("{} (emblem)", one_line(&object.name)));
+            .push(emblem_line(object));
     }
     if by_owner.is_empty() {
         return;
     }
     out.push_str("\n--- COMMAND ZONE ---\n");
+    // One emblem per line: a source's name and an emblem's text can both
+    // hold commas.
     for (owner, lines) in by_owner {
-        out.push_str(&format!(
-            "{}: {}\n",
-            seat_label(PlayerId(owner), viewer),
-            lines.join(", ")
-        ));
+        let seat = seat_label(PlayerId(owner), viewer);
+        for line in lines {
+            out.push_str(&format!("{seat}: {line}\n"));
+        }
+    }
+}
+
+/// `Emblem from Chandra, Torch of Defiance: "Whenever you cast a spell, this
+/// emblem deals 5 damage to any target"`.
+///
+/// CR 114.3: an emblem has no characteristics but its abilities, and most
+/// have no name; the engine labels every one "Emblem". What tells two apart
+/// and what each does is the card that created it (`emblem_source`, kept after
+/// that card is gone) and the text of the abilities it carries
+/// (`emblem_ability_text`).
+fn emblem_line(object: &GameObject) -> String {
+    let mut line = one_line(&object.name);
+    if let Some(source) = &object.emblem_source {
+        line.push_str(&format!(" from {}", one_line(&source.name)));
+    }
+    // A static says which zone the objects it gives abilities to are in; any
+    // other ability gives them to permanents (a token it creates "with" one).
+    let texts: Vec<String> = object
+        .static_definitions
+        .iter_all()
+        .map(|definition| (definition.description.as_deref(), definition.affected_zone))
+        .chain(
+            object
+                .trigger_definitions
+                .iter_all()
+                .map(|entry| (entry.definition().description.as_deref(), None)),
+        )
+        .chain(
+            object
+                .abilities
+                .iter()
+                .map(|ability| (ability.description.as_deref(), None)),
+        )
+        .chain(
+            object
+                .replacement_definitions
+                .iter_all()
+                .map(|definition| (definition.description.as_deref(), None)),
+        )
+        .filter_map(|(text, given_to_zone)| {
+            text.filter(|text| !text.trim().is_empty())
+                .map(|text| emblem_ability_text(text, given_to_zone))
+        })
+        .collect();
+    if texts.is_empty() {
+        return format!("{line} (emblem)");
+    }
+    format!("{line}: {}", texts.join("; "))
+}
+
+/// One of an emblem's abilities as quoted text, its self-references read by
+/// what they refer to. The engine writes each self-reference as `~`.
+///
+/// CR 114.3 + CR 700.7: outside quotation marks, `~` is the emblem whose
+/// ability it is ("this emblem deals 5 damage"). CR 113.10 + CR 700.7:
+/// inside them it is part of an ability the emblem gives another object, and
+/// refers to that object — Koth of the Hammer's emblem gives each Mountain
+/// "{T}: This land deals 1 damage to any target." (see
+/// [`given_ability_self_reference`]).
+/// Nested quotation marks read as single ones, as printed.
+fn emblem_ability_text(text: &str, given_to_zone: Option<Zone>) -> String {
+    let given_self = given_ability_self_reference(given_to_zone);
+    let read: String = text
+        .split('"')
+        .enumerate()
+        .map(|(index, segment)| {
+            if index % 2 == 0 {
+                segment.replace('~', "this emblem")
+            } else {
+                format!("'{}'", segment.replace('~', given_self))
+            }
+        })
+        .collect();
+    rules_text(&read, None)
+}
+
+/// CR 109.2 + CR 109.2a + CR 109.2b: what holds an ability given to objects in
+/// `zone` (`None`: the battlefield): a permanent, a spell, or a card.
+fn given_ability_self_reference(zone: Option<Zone>) -> &'static str {
+    match zone {
+        None | Some(Zone::Battlefield) => "this permanent",
+        Some(Zone::Stack) => "this spell",
+        Some(Zone::Library | Zone::Hand | Zone::Graveyard | Zone::Exile | Zone::Command) => {
+            "this card"
+        }
     }
 }
 
@@ -1161,41 +1289,35 @@ fn card_line(
     let Some(object) = state.objects.get(&id) else {
         return format!("object #{}", id.0);
     };
-    let mut line = card_facts(object).join(" | ");
+    let mut line = card_facts(state, object).join(" | ");
     if let Some(text) = oracle_text(object.name.as_str(), db, options) {
         line.push_str(&format!(" | \"{text}\""));
     }
     line
 }
 
-/// The type line as the board shows it, with an object that has every
-/// creature type, or every land type, saying so in two words instead of
-/// listing hundreds.
+/// An object's type line as the engine settled it, on the battlefield, in a
+/// hand or in the command zone, with an object that has every creature type,
+/// or every land type, saying so in two words instead of listing hundreds.
 ///
-/// CR 205.3m + CR 702.73a: "every creature type" (Changeling, Omo's
-/// everything counter) gives the object all creature types; the engine
-/// grants them as the explicit list `GameState::all_creature_types`, so the
-/// rendered type line of such a creature runs to hundreds of words. CR
-/// 205.3i likewise for land types (`LAND_SUBTYPES`).
+/// CR 205.3m + CR 702.73a: "every creature type" (Changeling, Maskwood
+/// Nexus) gives the object all creature types; the engine grants them as the
+/// explicit list `GameState::all_creature_types`, so the rendered type line of
+/// such a creature runs to hundreds of words. Whether the object IS every
+/// creature type is the engine's answer (`filter::is_every_creature_type`):
+/// without a card database that list holds only the decks' types, so a list
+/// that covers it can still be just the types a card was given.
 ///
-/// The compact form is used only when the types were GRANTED, i.e. the
-/// permanent's printed subtypes (`base_card_types`) do not already hold the
-/// whole list. Without a card database the engine fills
-/// `all_creature_types` from the loaded decks alone, so a short list could
-/// otherwise match an ordinary printed "Elf Warrior" and call it every
-/// creature type.
-fn board_type_line(state: &GameState, card_type: &CardType, printed: &CardType) -> String {
-    let granted_every = |all: &[&str]| {
-        has_every(&card_type.subtypes, all.iter().copied())
-            && !has_every(&printed.subtypes, all.iter().copied())
-    };
-    let creature_types: Vec<&str> = state
-        .all_creature_types
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let every_creature = granted_every(&creature_types);
-    let every_land = granted_every(LAND_SUBTYPES);
+/// CR 205.3i: the land types are a fixed list (`LAND_SUBTYPES`), so a land
+/// granted all of them (and not printed with all of them) has every land type.
+fn board_type_line(state: &GameState, object: &GameObject) -> String {
+    let card_type = &object.card_types;
+    let every_creature = is_every_creature_type(state, object);
+    let every_land = has_every(&card_type.subtypes, LAND_SUBTYPES.iter().copied())
+        && !has_every(
+            &object.base_card_types.subtypes,
+            LAND_SUBTYPES.iter().copied(),
+        );
     if !every_creature && !every_land {
         return type_line_text(card_type);
     }
@@ -1228,13 +1350,13 @@ fn has_every<'a>(subtypes: &[String], wanted: impl IntoIterator<Item = &'a str>)
 
 /// What a card off the battlefield is: its name, and its mana cost, type line,
 /// and power and toughness where it has them.
-fn card_facts(object: &GameObject) -> Vec<String> {
+fn card_facts(state: &GameState, object: &GameObject) -> Vec<String> {
     let mut parts = vec![one_line(&object.name)];
     let cost = mana_cost_text(&object.mana_cost);
     if !cost.is_empty() {
         parts.push(cost);
     }
-    let type_line = type_line_text(&object.card_types);
+    let type_line = board_type_line(state, object);
     if !type_line.is_empty() {
         parts.push(type_line);
     }
@@ -2045,6 +2167,73 @@ mod tests {
         );
     }
 
+    /// CR 115.10a: Sabotage Strategist's attack trigger affects "those
+    /// creatures" without targeting them, so the stack says it affects the
+    /// attacker; Lightning Bolt declared its target, so it says "targeting".
+    #[test]
+    fn only_declared_targets_read_as_targeting_on_the_stack() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::types::actions::GameAction;
+        use engine::types::mana::ManaCost;
+        use engine::types::phase::Phase;
+
+        const SABOTAGE_STRATEGIST: &str = "Flying, vigilance\nWhenever one or more \
+            creatures attack you, those creatures get -1/-0 until end of turn.\nExhaust — \
+            {5}{U}{U}: Put three +1/+1 counters on this creature. (Activate each exhaust \
+            ability only once.)";
+        const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let strategist = {
+            let mut builder = scenario.add_creature(PlayerId(1), "Sabotage Strategist", 2, 2);
+            builder.from_oracle_text_with_keywords(
+                &["Exhaust", "Flying", "Vigilance"],
+                SABOTAGE_STRATEGIST,
+            );
+            builder.id()
+        };
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bears, AttackTarget::Player(PlayerId(1)))])
+            .expect("Grizzly Bears attack");
+        while !runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == strategist)
+        {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass until the trigger is on the stack");
+        }
+        let board = rendered(runner.state(), PlayerId(1));
+        assert!(
+            board.contains("[affecting Grizzly Bears (controlled by Player 0)"),
+            "{board}"
+        );
+        assert!(!board.contains("targeting"), "{board}");
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Lightning Bolt", true, LIGHTNING_BOLT)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(bolt).target_player(PlayerId(1)).commit();
+        let board = rendered(runner.state(), PlayerId(1));
+        assert!(
+            board.contains("Lightning Bolt (controlled by Player 0) [targeting You]"),
+            "{board}"
+        );
+    }
+
     /// What a stack entry has locked in reads beside it: its chosen modes,
     /// its targets and how it was cast, from the engine's stack projection.
     #[test]
@@ -2364,28 +2553,369 @@ mod tests {
         );
     }
 
-    /// CR 205.3m + CR 205.3i: an object granted every creature type, or every
-    /// land type, says so in one phrase instead of listing them all.
+    /// CR 114.3: most emblems have no name and the engine labels each one
+    /// "Emblem", so the seat reads which card created it and the abilities it
+    /// has, with its self-reference as "this emblem", after that card is gone.
     #[test]
-    fn granted_every_creature_or_land_type_reads_as_one_phrase() {
+    fn an_emblem_reads_its_source_and_its_abilities() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::AbilityCost;
+        use engine::types::phase::Phase;
+
+        const CHANDRA: &str = "[+1]: Exile the top card of your library. You may cast that \
+            card. If you don't, Chandra deals 2 damage to each opponent.\n[+1]: Add {R}{R}.\n\
+            [\u{2212}3]: Chandra deals 4 damage to target creature.\n[\u{2212}7]: You get an \
+            emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"";
+        const GARRUK: &str = "[0]: Create two 2/2 black and green Wolf creature tokens with \
+            \"When this token dies, put a loyalty counter on each Garruk you control.\"\n\
+            [\u{2212}3]: Destroy target creature. Draw a card.\n[\u{2212}6]: You get an emblem \
+            with \"Creatures you control get +3/+3 and have trample.\"";
+        const KOTH: &str = "[+1]: Untap target Mountain. It becomes a 4/4 red Elemental \
+            creature until end of turn. It's still a land.\n[\u{2212}2]: Add {R} for each \
+            Mountain you control.\n[\u{2212}5]: You get an emblem with \"Mountains you control \
+            have '{T}: This land deals 1 damage to any target.'\"";
+
+        for (name, subtype, loyalty, oracle, emblem) in [
+            (
+                "Chandra, Torch of Defiance",
+                "Chandra",
+                7,
+                CHANDRA,
+                "Emblem from Chandra, Torch of Defiance: \"Whenever you cast a spell, this \
+                 emblem deals 5 damage to any target\"",
+            ),
+            (
+                "Garruk, Cursed Huntsman",
+                "Garruk",
+                6,
+                GARRUK,
+                "Emblem from Garruk, Cursed Huntsman: \"Creatures you control get +3/+3 and \
+                 have trample\"",
+            ),
+            (
+                "Koth of the Hammer",
+                "Koth",
+                5,
+                KOTH,
+                "Emblem from Koth of the Hammer: \"Mountains you control have '{T}: this \
+                 permanent deals 1 damage to any target.'\"",
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let walker = scenario
+                .add_planeswalker_from_oracle(PlayerId(0), name, subtype, loyalty, oracle)
+                .id();
+            let mut runner = scenario.build();
+            let ultimate = runner.state().objects[&walker]
+                .abilities
+                .iter()
+                .position(|ability| {
+                    ability.cost
+                        == Some(AbilityCost::Loyalty {
+                            amount: -(loyalty as i32),
+                        })
+                })
+                .expect("the ultimate is a loyalty ability");
+            runner.activate(walker, ultimate).resolve();
+            // Reach guard: the planeswalker left with its last loyalty.
+            assert_ne!(
+                runner.state().objects[&walker].zone,
+                Zone::Battlefield,
+                "{name}"
+            );
+
+            let board = rendered(runner.state(), PlayerId(1));
+            assert!(
+                board.contains(&format!("--- COMMAND ZONE ---\nPlayer 0: {emblem}\n")),
+                "{board}"
+            );
+            assert!(!board.contains('~'), "{board}");
+            assert!(!board.contains(&format!("{name} deals")), "{board}");
+            // CR 113.10: the ability an emblem gives a permanent is that
+            // permanent's own, so its "this land" is never the emblem.
+            assert!(!board.contains("this emblem deals 1"), "{board}");
+        }
+    }
+
+    /// CR 205.3m + CR 702.73a: Maskwood Nexus and changeling make a creature
+    /// every creature type, and the board says so. Arcane Adaptation naming
+    /// Giant in a game whose decks hold only Bears and Giants gives the Bear
+    /// every type in that list, and the board still reads its two types.
+    #[test]
+    fn only_an_every_creature_type_effect_reads_as_every_creature_type() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::actions::GameAction;
+        use engine::types::mana::ManaCost;
+        use engine::types::phase::Phase;
+
+        const MASKWOOD_NEXUS: &str = "Creatures you control are every creature type. The \
+            same is true for creature spells you control and creature cards you own that \
+            aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature \
+            token with changeling. (It is every creature type.)";
+        const CHANGELING_OUTCAST: &str = "Changeling (This card is every creature type.)\n\
+            This creature can't block and can't be blocked.";
+        const ARCANE_ADAPTATION: &str = "As this enchantment enters, choose a creature \
+            type.\nCreatures you control are the chosen type in addition to their other \
+            types. The same is true for creature spells you control and creature cards you \
+            own that aren't on the battlefield.";
+        let vocabulary = || ["Bear", "Giant"].map(str::to_string).to_vec();
+
+        let mut scenario = GameScenario::new();
+        scenario.add_artifact_from_oracle(PlayerId(0), "Maskwood Nexus", MASKWOOD_NEXUS);
+        scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"]);
+        scenario
+            .add_creature(PlayerId(1), "Changeling Outcast", 1, 1)
+            .from_oracle_text_with_keywords(&["Changeling"], CHANGELING_OUTCAST);
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vocabulary();
+        runner.state_mut().layers_dirty.mark_full();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let board = rendered(runner.state(), PlayerId(1));
+        assert!(
+            board.contains("Grizzly Bears | Creature — every creature type | "),
+            "{board}"
+        );
+        assert!(
+            board.contains("Changeling Outcast | Creature — every creature type | "),
+            "{board}"
+        );
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"]);
+        let adaptation = scenario
+            .add_enchantment_to_hand_from_oracle(
+                PlayerId(0),
+                "Arcane Adaptation",
+                ARCANE_ADAPTATION,
+            )
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vocabulary();
+        runner.cast(adaptation).resolve();
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Giant".to_string(),
+            })
+            .expect("Arcane Adaptation names Giant");
+        runner.advance_until_stack_empty();
+        let board = rendered(runner.state(), PlayerId(1));
+        assert!(
+            board.contains("Grizzly Bears | Creature — Bear Giant | "),
+            "{board}"
+        );
+        assert!(!board.contains("every creature type"), "{board}");
+    }
+
+    /// Changeling Outcast and Conspiracy, verbatim Oracle text.
+    const CHANGELING_OUTCAST: &str = "Changeling (This card is every creature type.)\n\
+        This creature can't block and can't be blocked.";
+    const CONSPIRACY: &str = "As this enchantment enters, choose a creature type.\n\
+        Creatures you control are the chosen type. The same is true for creature spells you \
+        control and creature cards you own that aren't on the battlefield.";
+
+    /// CR 702.73a + CR 613.7: Changeling Outcast in hand is every creature
+    /// type, until Conspiracy naming Bear makes it a Bear only. The hand reads
+    /// what the engine settled, not what the card prints.
+    #[test]
+    fn conspiracy_makes_a_changeling_in_hand_read_as_the_named_type() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::actions::GameAction;
+        use engine::types::mana::{ManaCost, ManaCostShard};
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_creature_to_hand(PlayerId(0), "Changeling Outcast", 1, 1)
+            .with_subtypes(vec!["Shapeshifter"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 0,
+            })
+            .from_oracle_text_with_keywords(&["Changeling"], CHANGELING_OUTCAST);
+        let conspiracy = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Conspiracy", CONSPIRACY)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types =
+            ["Bear", "Shapeshifter"].map(str::to_string).to_vec();
+        runner.state_mut().layers_dirty.mark_full();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let hand = rendered(runner.state(), PlayerId(0));
+        assert!(
+            hand.contains("Changeling Outcast | {B} | Creature — every creature type"),
+            "{hand}"
+        );
+
+        runner.cast(conspiracy).resolve();
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Bear".to_string(),
+            })
+            .expect("Conspiracy names Bear");
+        runner.advance_until_stack_empty();
+        let hand = rendered(runner.state(), PlayerId(0));
+        assert!(
+            hand.contains("Changeling Outcast | {B} | Creature — Bear"),
+            "{hand}"
+        );
+        assert!(!hand.contains("every creature type"), "{hand}");
+    }
+
+    /// CR 205.1a + CR 305.7: Song of the Dryads makes Changeling Outcast a
+    /// Forest land, which takes its creature types and its changeling; Life
+    /// and Limb then makes that Forest a Saproling creature. In a game whose
+    /// only creature type is Saproling, it reads as a Saproling, not as every
+    /// creature type.
+    #[test]
+    fn a_changeling_that_lost_its_types_reads_its_new_type() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+        use engine::types::phase::Phase;
+
+        const SONG_OF_THE_DRYADS: &str =
+            "Enchant permanent\nEnchanted permanent is a colorless Forest land.";
+        const LIFE_AND_LIMB: &str = "All Forests and all Saprolings are 1/1 green Saproling \
+            creatures and Forest lands in addition to their other types. (They're affected by \
+            summoning sickness.)";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let outcast = scenario
+            .add_creature(PlayerId(0), "Changeling Outcast", 1, 1)
+            .with_subtypes(vec!["Shapeshifter"])
+            .from_oracle_text_with_keywords(&["Changeling"], CHANGELING_OUTCAST)
+            .id();
+        let song = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Song of the Dryads", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], SONG_OF_THE_DRYADS)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let life_and_limb = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Life and Limb", LIFE_AND_LIMB)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Saproling".to_string()];
+        runner.cast(song).target_object(outcast).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&song].attached_to,
+            Some(engine::game::game_object::AttachTarget::Object(outcast)),
+            "reach guard: Song of the Dryads enchants the Outcast"
+        );
+        runner.cast(life_and_limb).resolve();
+        runner.advance_until_stack_empty();
+        runner.state_mut().layers_dirty.mark_full();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+
+        let board = rendered(runner.state(), PlayerId(1));
+        assert!(
+            board.contains("Changeling Outcast | Land Creature — Forest Saproling | "),
+            "{board}"
+        );
+        assert!(!board.contains("every creature type"), "{board}");
+    }
+
+    /// CR 613.1d + CR 611.2a: Amoeboid Changeling's "target creature gains all
+    /// creature types until end of turn" is an effect of a resolved ability,
+    /// not an ability of the creature, so Dress Down's "creatures lose all
+    /// abilities" leaves it. It ends in the cleanup step (CR 514.2).
+    #[test]
+    fn a_resolved_grant_of_every_creature_type_outlasts_ability_loss_until_cleanup() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+        use engine::types::phase::Phase;
+
+        const AMOEBOID_CHANGELING: &str = "Changeling (This card is every creature type.)\n\
+            {T}: Target creature gains all creature types until end of turn.\n\
+            {T}: Target creature loses all creature types until end of turn.";
+        const DRESS_DOWN: &str = "Flash\nWhen this enchantment enters, draw a card.\n\
+            Creatures lose all abilities.\nAt the beginning of the end step, sacrifice this \
+            enchantment.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let amoeboid = scenario
+            .add_creature(PlayerId(0), "Amoeboid Changeling", 1, 1)
+            .with_subtypes(vec!["Shapeshifter"])
+            .from_oracle_text_with_keywords(&["Changeling"], AMOEBOID_CHANGELING)
+            .id();
+        let bears = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let dress_down = scenario
+            .add_enchantment_to_hand_from_oracle(PlayerId(0), "Dress Down", DRESS_DOWN)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        scenario.with_library_top(PlayerId(0), &["Island"]);
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types =
+            ["Bear", "Shapeshifter"].map(str::to_string).to_vec();
+        let gains_all = runner.state().objects[&amoeboid]
+            .abilities
+            .iter()
+            .position(|ability| {
+                ability
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| text.contains("gains all"))
+            })
+            .expect("Amoeboid Changeling's first ability");
+        runner
+            .activate(amoeboid, gains_all)
+            .target_object(bears)
+            .resolve();
+        runner.advance_until_stack_empty();
+        let board = rendered(runner.state(), PlayerId(0));
+        assert!(
+            board.contains("Grizzly Bears | Creature — every creature type | "),
+            "reach guard: {board}"
+        );
+
+        runner.cast(dress_down).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&dress_down].zone,
+            Zone::Battlefield,
+            "reach guard"
+        );
+        let board = rendered(runner.state(), PlayerId(0));
+        assert!(
+            board.contains("Grizzly Bears | Creature — every creature type | "),
+            "{board}"
+        );
+
+        runner.advance_to_upkeep();
+        assert_ne!(
+            runner.state().active_player,
+            PlayerId(0),
+            "reach guard: next turn"
+        );
+        let board = rendered(runner.state(), PlayerId(0));
+        assert!(
+            board.contains("Grizzly Bears | Creature — Bear | "),
+            "{board}"
+        );
+    }
+
+    /// CR 205.3i: a land granted every land type (Omo, Queen of Vesuva's
+    /// everything counter) says so in one phrase instead of listing them all.
+    #[test]
+    fn a_land_granted_every_land_type_reads_as_one_phrase() {
         use engine::types::card_type::CoreType;
 
         let mut state = GameState::new(FormatConfig::standard(), 2, 3);
-        state.all_creature_types = ["Advisor", "Elf", "Noble", "Shapeshifter", "Zubera"]
-            .map(str::to_string)
-            .to_vec();
-        let omo = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Omo, Queen of Vesuva".to_string(),
-            Zone::Battlefield,
-        );
-        {
-            let object = state.objects.get_mut(&omo).expect("created");
-            object.card_types.core_types = vec![CoreType::Creature];
-            object.card_types.subtypes = state.all_creature_types.clone();
-        }
         let land = create_object(
             &mut state,
             CardId(2),
@@ -2400,10 +2930,6 @@ mod tests {
         }
 
         let board = rendered(&state, PlayerId(1));
-        assert!(
-            board.contains("Omo, Queen of Vesuva | Creature — every creature type | "),
-            "{board}"
-        );
         assert!(
             board.contains("Simic Guildgate | Land — every land type | "),
             "{board}"

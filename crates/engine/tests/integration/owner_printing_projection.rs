@@ -1083,7 +1083,9 @@ fn stack_row_of_a_face_down_cast_has_no_printing_and_ignores_cached_lki() {
 
 /// A triggered ability whose name is latched: with a trigger-source context the row
 /// carries the context's printing; a context-free (delayed) entry reads the live, filtered
-/// source object, so the opponent loses the printing once that object is hidden.
+/// source object, so the opponent loses the printing once that object is hidden. A viewer
+/// who can't identify the source loses the context too (CR 400.2: it would tie the entry to
+/// the hidden card), so that viewer's row carries no printing either.
 /// (Hand-built stack entries: the context and the context-free shapes are pushed directly.)
 ///
 /// "Trigger Source" and "Delayed Source" are NOT printed cards: each is a textless 1/1 body
@@ -1149,6 +1151,8 @@ fn triggered_stack_rows_follow_their_latched_authority() {
         );
     }
 
+    board.assert_exposure_rule("triggered rows of public sources");
+
     // Both sources return to P0's hand; the opponent cannot see them.
     board.move_to(source, Zone::Hand);
     board.move_to(delayed, Zone::Hand);
@@ -1184,8 +1188,13 @@ fn triggered_stack_rows_follow_their_latched_authority() {
             context_printing,
             "{viewer:?}: the row's printing is the filtered context's"
         );
+        assert_eq!(
+            ability.trigger_source.is_some(),
+            matches!(viewer, Viewer::Seat(seat) if seat == P0),
+            "{viewer:?}: only the owner, who sees the hand, keeps the source context"
+        );
     }
-    board.assert_exposure_rule("triggered rows");
+    board.assert_follows_name("triggered rows of hidden sources");
 }
 
 /// A stamped battlefield source creates a delayed ability through the production resolver
@@ -1376,8 +1385,9 @@ fn stack_row_of_an_absent_source_discloses_no_printing() {
 /// The production route to an absent source with an inherited printing: a copy of a
 /// permanent spell resolves as a token that carries the original's printing (CR 707.10f), its
 /// ability is activated, the token leaves and ceases to exist (CR 704.5d), and the ability waits
-/// on the stack (CR 113.7a). Its row names "Unknown" and discloses no printing, although every
-/// viewer's filtered last-known information of the token still holds one.
+/// on the stack (CR 113.7a). Its row still names the token it was activated from, by that
+/// token's last known information, and discloses no printing, although every viewer's filtered
+/// last-known information of the token still holds one.
 #[test]
 fn stack_row_of_a_ceased_spell_copy_token_discloses_no_printing() {
     let mut s = scenario();
@@ -1471,7 +1481,7 @@ fn stack_row_of_a_ceased_spell_copy_token_discloses_no_printing() {
     );
     for viewer in VIEWERS {
         let row = stack_row(&board, viewer, entry);
-        assert_eq!(row["source_name"], "Unknown", "{viewer:?}");
+        assert_eq!(row["source_name"], "Copied Beast", "{viewer:?}");
         assert_eq!(row_set_code(&row), None, "{viewer:?}: {row}");
         // Reach: the viewer's filtered cache still holds the token's name, with no printing.
         let cached = &board.forms(viewer)[0].1["lki_cache"][token.0.to_string()];

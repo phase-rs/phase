@@ -28,10 +28,11 @@ use crate::types::game_state::{
     CollectedTriggerContextBatch, DamageRecord, DelayedTrigger, DepartingOwnerAfterAuthority,
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
-    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
-    TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
-    TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
+    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, ProjectedStackSourceName,
+    StackEntry, StackEntryKind, StackObjectClass, SubjectIncarnationScope,
+    SyntheticTriggerProvenance, TapsForManaOccurrence, TargetSelectionConstraint,
+    TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext, TriggerSourceRead,
+    WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken,
@@ -13111,31 +13112,277 @@ pub(crate) fn trigger_source_display_name(
     description.unwrap_or_default().to_string()
 }
 
-/// The display name for a prompt raised while a triggered ability resolves.
+/// CR 113.7a + CR 400.7 + CR 708.2a: resolution of a pinned stack or
+/// incarnation source's display name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackSourceName<'a> {
+    /// The pinned incarnation (or latched trigger/projected stack name)
+    /// resolved to a non-empty public display name.
+    Named(&'a str),
+    /// The pinned incarnation was found and is nameless (e.g., a face-down
+    /// permanent under CR 708.2a). Callers must not fall back to a newer
+    /// incarnation's face-up name or printing.
+    Nameless,
+    /// No matching live object, exit LKI, or projected name exists for the
+    /// pinned incarnation (e.g., the hand incarnation of a card discarded to
+    /// pay its cycling cost, which keeps no exit LKI; an unpinned entry; or a
+    /// redacted viewer copy).
+    Unrecorded,
+}
+
+impl<'a> StackSourceName<'a> {
+    fn from_recorded_name(name: &'a str) -> Self {
+        if name.is_empty() {
+            Self::Nameless
+        } else {
+            Self::Named(name)
+        }
+    }
+}
+
+/// CR 708.2 + CR 708.2a: a face-down permanent or spell has no name. A viewer
+/// projection writes the card underneath (for its controller, CR 708.5) or a
+/// hidden-card placeholder over a face-down object's `name`, so that field is
+/// not the name the object has. A face-down card in a hand or library is a
+/// hidden card, not a nameless one, and is not covered here.
+fn is_nameless_face_down(object: &GameObject) -> bool {
+    object.face_down && matches!(object.zone, Zone::Battlefield | Zone::Stack)
+}
+
+/// CR 400.7 + CR 608.2h: the display name of one exact object incarnation —
+/// the live object only while its incarnation matches, otherwise its exit
+/// last-known information in `lki_by_incarnation`. CR 708.2a: a face-down
+/// incarnation is nameless, live or recorded. CR 708.8 + CR 400.7: turning a
+/// face-down permanent face up doesn't move it, so the same incarnation then
+/// reads its face-up name.
+pub fn incarnation_display_name(
+    state: &GameState,
+    object_id: ObjectId,
+    incarnation: u64,
+) -> StackSourceName<'_> {
+    if let Some(object) = state
+        .objects
+        .get(&object_id)
+        .filter(|object| object.incarnation == incarnation)
+    {
+        if is_nameless_face_down(object) {
+            return StackSourceName::Nameless;
+        }
+        return StackSourceName::from_recorded_name(&object.name);
+    }
+    match crate::game::filter::exit_lki_for_incarnation(state, object_id, incarnation) {
+        Some(lki) => StackSourceName::from_recorded_name(&lki.name),
+        None => StackSourceName::Unrecorded,
+    }
+}
+
+/// CR 113.7a + CR 400.7 + CR 602.2a: the name of the source incarnation an
+/// activated ability was activated from, with the incarnation that answered.
+/// The incarnation it was announced from answers first. Announced face down,
+/// it is nameless (CR 708.2a) while it stays face down. Turned face up on the
+/// battlefield it is still that object (CR 708.8 + CR 400.7), so the ability
+/// reads its face-up name (CR 608.2h). Once it leaves the battlefield it is a
+/// new object, revealed face up (CR 708.9), and the ability reads the face-down
+/// exit LKI, which has no name, never the face-up card. Only when the announced
+/// incarnation left no record does `source_incarnation`, the source's
+/// incarnation after costs were paid, answer. Cycling is the witness: it is
+/// activated from a hand (CR 702.29a), the ability is put on the stack as it
+/// is announced (CR 602.2a), and only then is the card discarded to pay the
+/// cost (CR 602.2b + CR 601.2h); the hand keeps no exit LKI, so the
+/// graveyard incarnation names the ability.
+pub(crate) fn activated_ability_incarnation_name<'a>(
+    state: &'a GameState,
+    source_id: ObjectId,
+    ability: &ResolvedAbility,
+) -> (StackSourceName<'a>, Option<u64>) {
+    let announced = ability.announced_source_incarnation;
+    if let Some(incarnation) = announced {
+        match incarnation_display_name(state, source_id, incarnation) {
+            StackSourceName::Unrecorded => {}
+            name @ (StackSourceName::Named(_) | StackSourceName::Nameless) => {
+                return (name, Some(incarnation));
+            }
+        }
+    }
+    match ability
+        .source_incarnation
+        .filter(|incarnation| Some(*incarnation) != announced)
+    {
+        Some(incarnation) => match incarnation_display_name(state, source_id, incarnation) {
+            StackSourceName::Unrecorded => (StackSourceName::Unrecorded, None),
+            name @ (StackSourceName::Named(_) | StackSourceName::Nameless) => {
+                (name, Some(incarnation))
+            }
+        },
+        None => (StackSourceName::Unrecorded, None),
+    }
+}
+
+/// CR 113.7a: the source display name the currently resolving triggered or
+/// activated ability pinned, when its source matches `source_id`.
+pub fn resolving_stack_source_name(state: &GameState, source_id: ObjectId) -> StackSourceName<'_> {
+    match state.resolving_stack_entry.as_ref() {
+        Some(entry) => stack_entry_pinned_source_name(state, entry, source_id),
+        None => StackSourceName::Unrecorded,
+    }
+}
+
+/// CR 113.7a + CR 603.3c + CR 603.3d: the captured source display name of the
+/// triggered ability being put on the stack (its modes, targets or division
+/// still being chosen) when its source matches `source_id`.
+pub fn constructing_trigger_source_name(
+    state: &GameState,
+    source_id: ObjectId,
+) -> StackSourceName<'_> {
+    match state
+        .pending_trigger_entry
+        .and_then(|entry_id| state.stack.back().filter(|entry| entry.id == entry_id))
+    {
+        Some(entry) => stack_entry_pinned_source_name(state, entry, source_id),
+        None => StackSourceName::Unrecorded,
+    }
+}
+
+/// CR 113.7a: the source name a stack entry pinned, when its source matches
+/// `source_id`. A triggered ability latched its source's name as it was put on
+/// the stack; one that latched none from a face-down source is nameless
+/// (CR 708.2a, see [`trigger_source_was_nameless`]). An activated ability
+/// pinned its source's incarnation as it was announced (CR 602.2a), so its
+/// name is that incarnation's, live or last known (CR 400.7 + CR 608.2h),
+/// even after the source changed zones (see
+/// [`activated_ability_incarnation_name`]). In a viewer projection whose
+/// source is now a hidden card, that name, or the source's lack of one, is
+/// the one the projection kept for the entry (CR 405.1).
+pub(crate) fn stack_entry_pinned_source_name<'a>(
+    state: &'a GameState,
+    entry: &'a StackEntry,
+    source_id: ObjectId,
+) -> StackSourceName<'a> {
+    if entry.source_id != source_id {
+        return StackSourceName::Unrecorded;
+    }
+    match &entry.kind {
+        StackEntryKind::TriggeredAbility {
+            source_name,
+            ability,
+            ..
+        } => {
+            if !source_name.is_empty() {
+                StackSourceName::Named(source_name)
+            } else if trigger_source_was_nameless(state, source_id, ability) {
+                StackSourceName::Nameless
+            } else {
+                projected_stack_source_name(state, entry.id)
+            }
+        }
+        StackEntryKind::ActivatedAbility { ability, .. } => {
+            match activated_ability_incarnation_name(state, source_id, ability).0 {
+                name @ (StackSourceName::Named(_) | StackSourceName::Nameless) => name,
+                StackSourceName::Unrecorded => projected_stack_source_name(state, entry.id),
+            }
+        }
+        StackEntryKind::Spell { .. }
+        | StackEntryKind::KeywordAction { .. }
+        | StackEntryKind::CombatDamage { .. } => StackSourceName::Unrecorded,
+    }
+}
+
+/// CR 113.7a + CR 405.1: the source name a viewer projection kept for stack
+/// entry `entry_id` after its source became a card this viewer can't
+/// identify; the projection no longer carries that card's last known
+/// information. Unrecorded outside a projection.
+pub(crate) fn projected_stack_source_name(
+    state: &GameState,
+    entry_id: ObjectId,
+) -> StackSourceName<'_> {
+    match state
+        .projected_stack_source_names
+        .get()
+        .as_ref()
+        .and_then(|names| names.get(&entry_id))
+    {
+        Some(ProjectedStackSourceName::Named(name)) => StackSourceName::from_recorded_name(name),
+        Some(ProjectedStackSourceName::Nameless) => StackSourceName::Nameless,
+        None => StackSourceName::Unrecorded,
+    }
+}
+
+/// CR 113.7a + CR 708.2a: a triggered ability that latched no source name
+/// triggered from a nameless source when its captured source had no name (a
+/// face-down permanent) or its source is still a face-down permanent or spell.
+/// Neither may fall back to the name a viewer projection writes over it.
+pub(crate) fn trigger_source_was_nameless(
+    state: &GameState,
+    source_id: ObjectId,
+    ability: &ResolvedAbility,
+) -> bool {
+    ability
+        .trigger_source
+        .as_ref()
+        .is_some_and(|context| context.lki.name.is_empty())
+        || state
+            .objects
+            .get(&source_id)
+            .is_some_and(is_nameless_face_down)
+}
+
+/// CR 113.7a + CR 708.2a: how an optional or opponent-may prompt names its
+/// source. The name captured as the prompt was raised names it. Without one,
+/// a source whose resolving ability recorded it as nameless, or that is still
+/// a face-down permanent or spell, has no name, whatever name a viewer
+/// projection writes over it. Otherwise the name is unrecorded, and the
+/// source's visible name stands in: a viewer projection clears the captured
+/// name of a source the viewer can't see (CR 400.2), such as a pregame offer
+/// from a hand (CR 103.6).
+pub fn optional_prompt_source_name<'a>(
+    state: &'a GameState,
+    source_id: ObjectId,
+    captured_name: Option<&'a str>,
+) -> StackSourceName<'a> {
+    if let Some(name) = captured_name.filter(|name| !name.is_empty()) {
+        return StackSourceName::Named(name);
+    }
+    let nameless = matches!(
+        resolving_stack_source_name(state, source_id),
+        StackSourceName::Nameless
+    ) || state
+        .objects
+        .get(&source_id)
+        .is_some_and(is_nameless_face_down);
+    if nameless {
+        StackSourceName::Nameless
+    } else {
+        StackSourceName::Unrecorded
+    }
+}
+
+/// The display name for a prompt raised while a triggered or activated ability
+/// resolves.
 ///
-/// Prefer the source name recorded when the trigger was put on the stack. The
-/// triggered ability exists independently of its source (CR 113.7a). The prompt
-/// keeps the recorded display name if the live object changes.
-/// Non-trigger prompts fall back to the shared live/captured authority.
+/// The ability exists independently of its source (CR 113.7a). A triggered
+/// ability is named by the source name it latched as it was put on the stack,
+/// even if the live object changes. An activated ability is named by the source
+/// incarnation it was announced from: that object's current name while it is
+/// still that object, else its last known name (CR 400.7 + CR 608.2h). A
+/// source activated face down has no name (CR 708.2a) while it stays face down
+/// or after it left the battlefield; turned face up in place, it is still that
+/// object and reads its face-up name (CR 708.8). Other prompts fall back to the
+/// shared live/captured authority.
 pub(crate) fn prompt_source_display_name(
     state: &GameState,
     source_id: ObjectId,
     ability: &ResolvedAbility,
     description: Option<&str>,
 ) -> Option<String> {
-    if let Some(entry) = state
-        .resolving_stack_entry
-        .as_ref()
-        .filter(|entry| entry.source_id == source_id)
-    {
-        if let StackEntryKind::TriggeredAbility { source_name, .. } = &entry.kind {
-            if !source_name.is_empty() {
-                return Some(source_name.clone());
-            }
+    match resolving_stack_source_name(state, source_id) {
+        StackSourceName::Named(name) => Some(name.to_string()),
+        // CR 708.2a: a face-down source has no name to borrow from its face.
+        StackSourceName::Nameless => None,
+        StackSourceName::Unrecorded => {
+            let fallback = trigger_source_display_name(state, source_id, ability, description);
+            (!fallback.is_empty()).then_some(fallback)
         }
     }
-    let fallback = trigger_source_display_name(state, source_id, ability, description);
-    (!fallback.is_empty()).then_some(fallback)
 }
 
 fn build_next_order_triggers_prompt(

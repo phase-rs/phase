@@ -3,14 +3,18 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::counter::CounterType;
-use crate::game::game_object::LinkedAbilitySource;
+use crate::game::combat::{AttackTarget, BlockHistoryPair};
+use crate::game::game_object::{
+    AttachTarget, ExileSupplier, LinkedAbilitySource, PairedExileSupplier,
+};
 use crate::types::ability::AttachmentReferent;
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
-    AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CostPaidObjectSnapshot, EffectKind,
-    FilterProp, TargetFilter, TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, AdditionalCostInstancePayment, AttachmentKind,
+    ChosenAttribute, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter, TargetRef,
+    ThisWayCause, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TypeFilter,
     TypedFilter,
 };
 use super::card::PrintedCardRef;
@@ -18,7 +22,10 @@ use super::card_printing::SharedPrinting;
 use super::card_type::{CardType, CoreType, Supertype};
 use super::display_only::DisplayOnly;
 pub use super::event_kinds::{ActivatedAbilityKind, BendingType, ClashResult, PlayerActionKind};
-use super::game_state::{InstructionLead, LKISnapshot, TriggerSourceContext, ZoneChangeRecord};
+use super::game_state::{
+    AttachmentSnapshot, AttackDeclarationRecord, InstructionLead, LKISnapshot, LinkedExileSnapshot,
+    ManaSpentSourceSnapshot, TriggerSourceContext, ZoneChangeCombatStatus, ZoneChangeRecord,
+};
 use super::identifiers::{
     CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef, TrackedSetId,
 };
@@ -2754,6 +2761,1470 @@ impl GameEvent {
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
         }
     }
+
+    /// Every object id this event names: its own fields, nested cause events, and,
+    /// as far as `reach` goes, the runtime records and snapshots it carries. What
+    /// identifies an object beyond its id (a zone-change record, whose journal
+    /// coordinates locate the ledger entry naming the object, and a card's
+    /// `CardId`) goes to `on_subject` before that object's id is visited. The
+    /// viewer projection uses it to drop a hidden card's id from a retained
+    /// trigger event (CR 400.2).
+    pub(crate) fn for_each_object_id_mut(
+        &mut self,
+        reach: RecordIdReach,
+        f: &mut impl FnMut(&mut ObjectId),
+        on_subject: &mut impl FnMut(EventSubject<'_>),
+    ) {
+        match self {
+            GameEvent::HiddenSearchViewed {
+                searcher: _,
+                cards,
+                audience: _,
+            } => {
+                for card in cards {
+                    visit_library_search_card_view_object_ids(card, f, on_subject);
+                }
+            }
+            GameEvent::SpellCast {
+                card_id,
+                controller: _,
+                object_id,
+                cast_mana_value: _,
+                cast_mana_spent: _,
+                cast_incarnation: _,
+                linked_exile,
+            } => {
+                on_subject(EventSubject::Card(card_id));
+                f(object_id);
+                for source in linked_exile {
+                    visit_linked_ability_source_object_ids(source, f);
+                }
+            }
+            GameEvent::Mutated {
+                merged_id,
+                merging_id,
+                controller: _,
+            } => {
+                f(merged_id);
+                f(merging_id);
+            }
+            GameEvent::Augmented {
+                merged_id,
+                augmenting_id,
+                controller: _,
+            } => {
+                f(merged_id);
+                f(augmenting_id);
+            }
+            GameEvent::Melded {
+                object_id,
+                partner_id,
+                controller: _,
+            } => {
+                f(object_id);
+                f(partner_id);
+            }
+            // CR 707.10: a copy carries the card id of the card at the root of
+            // what it copied.
+            GameEvent::SpellCopied {
+                card_id,
+                controller: _,
+                object_id,
+                original_id,
+            } => {
+                on_subject(EventSubject::Card(card_id));
+                f(object_id);
+                f(original_id);
+            }
+            GameEvent::XValueChosen {
+                player: _,
+                object_id,
+                value: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::AbilityActivated {
+                player_id: _,
+                source_id,
+                kind: _,
+                departed_source_lki,
+                trigger_state: _,
+                stack_entry,
+                // Ability AST, not a runtime object reference.
+                activation_cost: _,
+                loyalty_counters_removed: _,
+            } => {
+                f(source_id);
+                if let Some(lki) = departed_source_lki {
+                    visit_lki_snapshot_object_ids(lki, f);
+                }
+                stack_entry.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::ZoneChanged {
+                object_id,
+                from: _,
+                to: _,
+                record,
+            } => {
+                f(object_id);
+                on_subject(EventSubject::Record(record));
+                reach.visit_record(record, f, on_subject);
+            }
+            GameEvent::LifeChanged {
+                player_id: _,
+                amount: _,
+                new_total: _,
+                damage_source,
+            } => {
+                let DamageResultSource(source) = damage_source;
+                source.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::ManaAdded {
+                player_id: _,
+                mana_type: _,
+                source_id,
+                tap_state: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::TappedForMana {
+                player_id: _,
+                source_id,
+                produced: _,
+                tap_state: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::ManaAbilityProduced {
+                player_id: _,
+                source_id,
+                produced: _,
+                resolution: _,
+                trigger_state: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::ManaPoolEmptied {
+                player_id: _,
+                source_id,
+                color: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::PermanentTapped {
+                object_id,
+                caused_by,
+                incarnation: _,
+            } => {
+                f(object_id);
+                caused_by.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::CreatureExerted {
+                object_id,
+                player: _,
+                origin: _,
+                attack_permission,
+            } => {
+                f(object_id);
+                if let Some(trigger) = attack_permission {
+                    visit_trigger_definition_ref_object_ids(trigger, f);
+                }
+            }
+            GameEvent::CreatureEnlisted {
+                attacker,
+                tapped,
+                tapped_snapshot,
+            } => {
+                f(attacker);
+                f(tapped);
+                visit_cost_paid_object_snapshot_object_ids(tapped_snapshot, f);
+            }
+            GameEvent::ArmyAmassed {
+                object_id,
+                source_id,
+                controller: _,
+            } => {
+                f(object_id);
+                f(source_id);
+            }
+            GameEvent::Foretold {
+                player_id: _,
+                object_id,
+            } => {
+                f(object_id);
+            }
+            GameEvent::BecameForetold { object_id } => {
+                f(object_id);
+            }
+            GameEvent::CardDrawn {
+                player_id: _,
+                object_id,
+                nth_in_turn: _,
+                nth_in_step: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::PermanentUntapped { object_id } => {
+                f(object_id);
+            }
+            GameEvent::PermanentPhasedOut {
+                object_id,
+                indirect: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::PermanentPhasedIn { object_id } => {
+                f(object_id);
+            }
+            GameEvent::LandPlayed {
+                object_id,
+                player_id: _,
+                from_zone: _,
+                linked_exile,
+            } => {
+                f(object_id);
+                for source in linked_exile {
+                    visit_linked_ability_source_object_ids(source, f);
+                }
+            }
+            GameEvent::StackPushed { object_id } => {
+                f(object_id);
+            }
+            GameEvent::AbilityTriggered {
+                stack_entry,
+                source_id,
+                controller: _,
+                origin: _,
+                causes,
+            } => {
+                stack_entry.iter_mut().for_each(&mut *f);
+                f(source_id);
+                for cause in causes {
+                    cause.for_each_object_id_mut(reach, f, on_subject);
+                }
+            }
+            GameEvent::StackResolved {
+                object_id,
+                outcome: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::Discarded {
+                player_id: _,
+                object_id,
+                source_id,
+            } => {
+                f(object_id);
+                source_id.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::Milled {
+                player_id: _,
+                object_id,
+                to: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::DamageCleared { object_id } => {
+                f(object_id);
+            }
+            GameEvent::ResolutionHalted { involved } => {
+                involved.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount: _,
+                is_combat: _,
+                excess: _,
+                source_incarnation: _,
+                target_incarnation: _,
+            } => {
+                f(source_id);
+                visit_target_ref_object_ids(target, f);
+            }
+            GameEvent::DamagePrevented {
+                source_id,
+                target,
+                amount: _,
+            } => {
+                f(source_id);
+                visit_target_ref_object_ids(target, f);
+            }
+            GameEvent::SpellCountered {
+                object_id,
+                countered_by,
+                countered_by_controller: _,
+            } => {
+                f(object_id);
+                f(countered_by);
+            }
+            GameEvent::CounterAdded {
+                object_id,
+                counter_type: _,
+                count: _,
+                actor: _,
+                instruction_lead: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::SagaChapterAbilityResolved {
+                saga,
+                controller: _,
+                chapter: _,
+                final_chapter: _,
+            } => {
+                reach.visit_source_context(saga, f, on_subject);
+            }
+            GameEvent::ObjectIntensified {
+                object_id,
+                amount: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::Evolved { object_id } => {
+                f(object_id);
+            }
+            GameEvent::GotchaSaid {
+                player: _,
+                source,
+                returns,
+            } => {
+                visit_object_identity_binding_object_ids(source, f);
+                visit_object_identity_binding_object_ids(returns, f);
+            }
+            GameEvent::ObjectTouched {
+                player: _,
+                object_id,
+            } => {
+                f(object_id);
+            }
+            GameEvent::CounterRemoved {
+                object_id,
+                counter_type: _,
+                count: _,
+                instruction_lead: _,
+            } => {
+                f(object_id);
+            }
+            // `name` is elided, not bound: a pattern naming every field reads as a construction
+            // to the battlefield-entry census, which pins the token emitter as the only one.
+            GameEvent::TokenCreated {
+                object_id,
+                source_id,
+                ..
+            } => {
+                f(object_id);
+                f(source_id);
+            }
+            GameEvent::ObjectConjured { object_id, name: _ } => {
+                f(object_id);
+            }
+            GameEvent::CardCopyCreated { object_id, name: _ } => {
+                f(object_id);
+            }
+            GameEvent::CreatureDestroyed {
+                object_id,
+                source_id,
+            } => {
+                f(object_id);
+                source_id.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::PermanentSacrificed {
+                object_id,
+                player_id: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::ControllerChanged {
+                object_id,
+                old_controller: _,
+                new_controller: _,
+                evidence: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::EffectResolved {
+                kind: _,
+                source_id,
+                subject,
+            } => {
+                f(source_id);
+                if let Some(snapshot) = subject {
+                    visit_event_object_snapshot_object_ids(snapshot, f);
+                }
+            }
+            GameEvent::Attached {
+                attachment_id,
+                target,
+            } => {
+                f(attachment_id);
+                visit_target_ref_object_ids(target, f);
+            }
+            GameEvent::Unattached {
+                attachment_id,
+                old_target,
+            } => {
+                f(attachment_id);
+                visit_target_ref_object_ids(old_target, f);
+            }
+            GameEvent::ContinuousEffectEnded {
+                group: _,
+                source_id,
+                player: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::AttackersDeclared {
+                attacker_ids,
+                defending_player: _,
+                attacks,
+                declaration_records,
+            } => {
+                attacker_ids.iter_mut().for_each(&mut *f);
+                for (attacker, target) in attacks {
+                    f(attacker);
+                    visit_attack_target_object_ids(target, f);
+                }
+                for record in declaration_records {
+                    visit_attack_declaration_record_object_ids(record, f);
+                }
+            }
+            GameEvent::BlockersDeclared {
+                assignments,
+                blocker_incarnations: _,
+            } => {
+                for (attacker, blocker) in assignments {
+                    f(attacker);
+                    f(blocker);
+                }
+            }
+            GameEvent::AttackerBecameBlocked {
+                attacker,
+                attacker_incarnation: _,
+            } => {
+                f(attacker);
+            }
+            GameEvent::AttackerBecameBlockedByFilteredBlocker { attacker, blocker } => {
+                f(attacker);
+                f(blocker);
+            }
+            GameEvent::CombatTaxDeclined { player: _, dropped } => {
+                dropped.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::BecomesTarget {
+                target,
+                source_id,
+                source_controller: _,
+                targeter: _,
+            } => {
+                visit_target_ref_object_ids(target, f);
+                f(source_id);
+            }
+            GameEvent::VehicleCrewed {
+                vehicle_id,
+                creatures,
+            } => {
+                f(vehicle_id);
+                creatures.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::Stationed {
+                spacecraft_id,
+                creature_id,
+                counters_added: _,
+            } => {
+                f(spacecraft_id);
+                f(creature_id);
+            }
+            GameEvent::Saddled {
+                mount_id,
+                creatures,
+            } => {
+                f(mount_id);
+                creatures.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::ReplacementApplied {
+                source_id,
+                event_type: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::Transformed { object_id } => {
+                f(object_id);
+            }
+            GameEvent::Flipped { object_id } => {
+                f(object_id);
+            }
+            GameEvent::Specialized {
+                object_id,
+                color: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::TurnedFaceUp {
+                object_id,
+                incarnation: _,
+                zone: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::TurnedFaceDown { object_id } => {
+                f(object_id);
+            }
+            GameEvent::CardsRevealed {
+                player: _,
+                card_ids,
+                card_names: _,
+                occurrences,
+            } => {
+                card_ids.iter_mut().for_each(&mut *f);
+                for occurrence in occurrences {
+                    f(&mut occurrence.object_id);
+                }
+            }
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: _,
+                source_amounts,
+                total_damage: _,
+                source_incarnations,
+            } => {
+                for (source, _) in source_amounts {
+                    f(source);
+                }
+                for occurrence in source_incarnations {
+                    f(&mut occurrence.object_id);
+                }
+            }
+            GameEvent::Cycled {
+                player_id: _,
+                object_id,
+            } => {
+                f(object_id);
+            }
+            GameEvent::CardPredicateGuessMade {
+                player_id: _,
+                source_id,
+                choice: _,
+            } => {
+                source_id.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::CardNamed {
+                player_id: _,
+                source_id,
+                name: _,
+            } => {
+                source_id.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::Regenerated { object_id } => {
+                f(object_id);
+            }
+            GameEvent::CreatureSuspected { object_id } => {
+                f(object_id);
+            }
+            GameEvent::CreatureNoLongerSuspected { object_id } => {
+                f(object_id);
+            }
+            GameEvent::Detained { object_id } => {
+                f(object_id);
+            }
+            GameEvent::BecamePrepared { object_id } => {
+                f(object_id);
+            }
+            GameEvent::BecameUnprepared { object_id } => {
+                f(object_id);
+            }
+            GameEvent::CaseSolved { object_id } => {
+                f(object_id);
+            }
+            GameEvent::ClassLevelGained {
+                object_id,
+                level: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::DieRolled {
+                player_id: _,
+                sides: _,
+                result: _,
+                pre_entry_source,
+            } => {
+                pre_entry_source.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::RingTemptsYou {
+                player_id: _,
+                chosen_bearer,
+            } => {
+                chosen_bearer.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::RoomDoorUnlocked {
+                player_id: _,
+                object_id,
+                door: _,
+                fully_unlocked: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::BecomesPlotted {
+                object_id,
+                player_id: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::Planeswalked {
+                player_id: _,
+                from,
+                to,
+            } => {
+                from.iter_mut().for_each(&mut *f);
+                to.iter_mut().for_each(&mut *f);
+            }
+            GameEvent::ChaosEnsued { plane_id } => {
+                f(plane_id);
+            }
+            GameEvent::SchemeSetInMotion {
+                player_id: _,
+                scheme_id,
+            } => {
+                f(scheme_id);
+            }
+            GameEvent::SchemeAbandoned {
+                player_id: _,
+                scheme_id,
+            } => {
+                f(scheme_id);
+            }
+            GameEvent::AttractionOpened {
+                player_id: _,
+                object_id,
+            } => {
+                f(object_id);
+            }
+            GameEvent::ContraptionAssembled {
+                player_id: _,
+                object_id,
+                sprocket: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::StickerPlaced {
+                player_id: _,
+                object_id,
+                kind: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::AttractionVisited {
+                player_id: _,
+                roll: _,
+                attraction_id,
+            } => {
+                f(attraction_id);
+            }
+            GameEvent::ContraptionCranked {
+                player_id: _,
+                sprocket: _,
+                contraption_id,
+            } => {
+                f(contraption_id);
+            }
+            GameEvent::Firebend {
+                source_id,
+                controller: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::Airbend {
+                source_id,
+                controller: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::Earthbend {
+                source_id,
+                controller: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::Waterbend {
+                source_id,
+                controller: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::NinjutsuActivated {
+                player_id: _,
+                source_id,
+            } => {
+                f(source_id);
+            }
+            GameEvent::KeywordAbilityActivated {
+                ability_tag: _,
+                player_id: _,
+                source_id,
+                is_mana_ability: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::CreatureExploited {
+                exploiter,
+                exploiter_incarnation: _,
+                sacrificed,
+                record,
+            } => {
+                f(exploiter);
+                f(sacrificed);
+                on_subject(EventSubject::Record(record));
+                reach.visit_record(record, f, on_subject);
+            }
+            GameEvent::VoteCast {
+                voter: _,
+                choice: _,
+                source_id,
+            } => {
+                f(source_id);
+            }
+            GameEvent::VoteResolved {
+                source_id,
+                tallies: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::PowerToughnessChanged {
+                object_id,
+                incarnation: _,
+                kind: _,
+                power: _,
+                toughness: _,
+                power_delta: _,
+                toughness_delta: _,
+            } => {
+                f(object_id);
+            }
+            GameEvent::CascadeMissed {
+                controller: _,
+                source_id,
+                exiled_count: _,
+            } => {
+                f(source_id);
+            }
+            GameEvent::GameStarted
+            | GameEvent::TurnStarted {
+                player_id: _,
+                turn_number: _,
+            }
+            | GameEvent::ExtraTurnCreated {
+                player_id: _,
+                anchor: _,
+            }
+            | GameEvent::PhaseChanged { phase: _ }
+            | GameEvent::PhaseChangedFor {
+                phase: _,
+                player: _,
+            }
+            | GameEvent::PriorityPassed { player_id: _ }
+            | GameEvent::ManaBurn {
+                player_id: _,
+                amount: _,
+            }
+            | GameEvent::ManaRecolored {
+                player_id: _,
+                from: _,
+                to: _,
+            }
+            | GameEvent::PlayerLost {
+                player_id: _,
+                reasons: _,
+            }
+            | GameEvent::MulliganStarted
+            | GameEvent::CardsDrawn {
+                player_id: _,
+                count: _,
+            }
+            | GameEvent::PlayerPhasedOut { player_id: _ }
+            | GameEvent::PlayerPhasedIn { player_id: _ }
+            | GameEvent::GameOver { winner: _ }
+            | GameEvent::ShortcutRepetition {
+                controller: _,
+                repetition: _,
+            }
+            | GameEvent::UnTellPerformed { player: _, tell: _ }
+            | GameEvent::PhraseSaid {
+                player: _,
+                phrase: _,
+            }
+            | GameEvent::CombatTaxPaid {
+                player: _,
+                total_mana_value: _,
+            }
+            | GameEvent::DayNightChanged {
+                new_state: _,
+                previous: _,
+            }
+            | GameEvent::ChosenNumbersRevealed { numbers: _ }
+            | GameEvent::PlayerEliminated { player_id: _ }
+            | GameEvent::CrimeCommitted { player_id: _ }
+            | GameEvent::PlayerPerformedAction {
+                player_id: _,
+                action: _,
+                look_count: _,
+                scry_bottom_count: _,
+                scry_top_count: _,
+            }
+            | GameEvent::FaceDilemmaPlaced { player_id: _ }
+            | GameEvent::MonarchChanged { player_id: _ }
+            | GameEvent::CityBlessingGained { player_id: _ }
+            | GameEvent::EnduringStoryGained { player_id: _ }
+            | GameEvent::DieRollIgnored {
+                player_id: _,
+                sides: _,
+                result: _,
+            }
+            | GameEvent::StartingPlayerContest {
+                rounds: _,
+                winner: _,
+            }
+            | GameEvent::CoinFlipped {
+                player_id: _,
+                won: _,
+            }
+            | GameEvent::RoomEntered {
+                player_id: _,
+                dungeon: _,
+                room_index: _,
+                room_name: _,
+            }
+            | GameEvent::DungeonCompleted {
+                player_id: _,
+                dungeon: _,
+            }
+            | GameEvent::PlanarDieRolled {
+                player_id: _,
+                face: _,
+            }
+            | GameEvent::InitiativeTaken { player_id: _ }
+            | GameEvent::AttractionsRolledToVisit {
+                player_id: _,
+                rolls: _,
+            }
+            | GameEvent::CompanionRevealed {
+                player: _,
+                card_name: _,
+            }
+            | GameEvent::CompanionMovedToHand {
+                player: _,
+                card_name: _,
+            }
+            | GameEvent::EnergyChanged {
+                player: _,
+                delta: _,
+            }
+            | GameEvent::SpeedChanged {
+                player: _,
+                old_speed: _,
+                new_speed: _,
+            }
+            | GameEvent::PlayerCounterChanged {
+                player: _,
+                counter_kind: _,
+                delta: _,
+            }
+            | GameEvent::ManaExpended {
+                player_id: _,
+                amount_spent: _,
+                new_cumulative: _,
+            }
+            | GameEvent::PhysicalContestStarted {
+                kind: _,
+                participants: _,
+            }
+            | GameEvent::PhysicalContestResolved {
+                kind: _,
+                participants: _,
+                result: _,
+            }
+            | GameEvent::Clash {
+                controller: _,
+                opponent: _,
+                controller_mana_value: _,
+                opponent_mana_value: _,
+                result: _,
+            }
+            | GameEvent::DebugActionUsed {
+                player_id: _,
+                description: _,
+            }
+            | GameEvent::DebugPermissionGranted {
+                host: _,
+                player_id: _,
+            }
+            | GameEvent::DebugPermissionRevoked {
+                host: _,
+                player_id: _,
+            } => {}
+        }
+    }
+}
+
+fn visit_object_identity_binding_object_ids(
+    binding: &mut ObjectIdentityBinding,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let ObjectIdentityBinding {
+        reference,
+        expected_zone: _,
+    } = binding;
+    f(&mut reference.object_id);
+}
+
+fn visit_library_search_card_view_object_ids(
+    card: &mut LibrarySearchCardView,
+    f: &mut impl FnMut(&mut ObjectId),
+    on_subject: &mut impl FnMut(EventSubject<'_>),
+) {
+    let LibrarySearchCardView {
+        owner: _,
+        zone: _,
+        identity,
+        card_id,
+        printing: _,
+        current_face: _,
+        front_face: _,
+        back_face: _,
+    } = card;
+    on_subject(EventSubject::Card(card_id));
+    f(&mut identity.object_id);
+}
+
+fn visit_linked_ability_source_object_ids(
+    source: &mut LinkedAbilitySource,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let LinkedAbilitySource {
+        creator,
+        characteristic_set: _,
+    } = source;
+    f(&mut creator.object_id);
+}
+
+fn visit_target_ref_object_ids(target: &mut TargetRef, f: &mut impl FnMut(&mut ObjectId)) {
+    match target {
+        TargetRef::Object(id) => f(id),
+        TargetRef::Player(_) => {}
+    }
+}
+
+fn visit_attack_target_object_ids(target: &mut AttackTarget, f: &mut impl FnMut(&mut ObjectId)) {
+    match target {
+        AttackTarget::Planeswalker(id) | AttackTarget::Battle(id) => f(id),
+        AttackTarget::Player(_) => {}
+    }
+}
+
+fn visit_attach_target_object_ids(target: &mut AttachTarget, f: &mut impl FnMut(&mut ObjectId)) {
+    match target {
+        AttachTarget::Object(id) => f(id),
+        AttachTarget::Player(_) => {}
+    }
+}
+
+/// How far [`GameEvent::for_each_object_id_mut`] reaches into the zone-change
+/// records and latched source contexts an event carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordIdReach {
+    /// Every id a record or context names.
+    Whole,
+    /// Every id but a payment snapshot's mana source and a linked-exile
+    /// member, which keep the redaction their own carrier policy gives them.
+    ExceptPaymentAndLinkedExile,
+}
+
+/// What an event latched that identifies one object beyond its id, handed to
+/// [`GameEvent::for_each_object_id_mut`]'s `on_subject` before that id is
+/// visited.
+pub(crate) enum EventSubject<'a> {
+    /// A zone-change record: its journal coordinates locate the ledger entry
+    /// that names its object.
+    Record(&'a mut ZoneChangeRecord),
+    /// A card's `CardId`, which names the card as its object id does: a card's
+    /// two ids are numbered together as it is loaded, and a copy carries the
+    /// card id of the card at the root of what it copied.
+    Card(&'a mut CardId),
+}
+
+impl RecordIdReach {
+    fn visit_record(
+        self,
+        record: &mut ZoneChangeRecord,
+        f: &mut impl FnMut(&mut ObjectId),
+        on_subject: &mut impl FnMut(EventSubject<'_>),
+    ) {
+        visit_zone_change_record_object_ids(record, self, f, on_subject);
+    }
+
+    fn visit_source_context(
+        self,
+        context: &mut TriggerSourceContext,
+        f: &mut impl FnMut(&mut ObjectId),
+        on_subject: &mut impl FnMut(EventSubject<'_>),
+    ) {
+        visit_trigger_source_context_object_ids(context, self, f, on_subject);
+    }
+
+    fn visit_payment_and_linked_exile(self, visit: impl FnOnce()) {
+        match self {
+            RecordIdReach::Whole => visit(),
+            RecordIdReach::ExceptPaymentAndLinkedExile => {}
+        }
+    }
+}
+
+pub(crate) fn visit_trigger_definition_ref_object_ids(
+    trigger: &mut TriggerDefinitionRef,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let TriggerDefinitionRef { source, occurrence } = trigger;
+    f(&mut source.object_id);
+    visit_trigger_definition_occurrence_ref_object_ids(occurrence, f);
+}
+
+fn visit_trigger_definition_occurrence_ref_object_ids(
+    occurrence: &mut TriggerDefinitionOccurrenceRef,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    match occurrence {
+        TriggerDefinitionOccurrenceRef::ExpandedGrant {
+            grant_instance: _,
+            provider,
+            provider_output_index: _,
+        } => visit_trigger_definition_ref_object_ids(provider, f),
+        TriggerDefinitionOccurrenceRef::Printed {
+            base_set: _,
+            printed_index: _,
+        }
+        | TriggerDefinitionOccurrenceRef::CopiedValue {
+            copy_effect: _,
+            copied_slot: _,
+            printed_origin: _,
+        }
+        | TriggerDefinitionOccurrenceRef::KeywordCompanion {
+            grant_instance: _,
+            companion_index: _,
+        }
+        | TriggerDefinitionOccurrenceRef::CopyRetained {
+            grant_instance: _,
+            source_base_set: _,
+            source_printed_index: _,
+        }
+        | TriggerDefinitionOccurrenceRef::Granted { grant_instance: _ }
+        | TriggerDefinitionOccurrenceRef::Unmaterialized => {}
+    }
+}
+
+fn visit_trigger_entry_object_ids(entry: &mut TriggerEntry, f: &mut impl FnMut(&mut ObjectId)) {
+    let TriggerEntry {
+        occurrence,
+        // Ability AST, not a runtime object reference.
+        definition: _,
+    } = entry;
+    visit_trigger_definition_occurrence_ref_object_ids(occurrence, f);
+}
+
+fn visit_chosen_attribute_object_ids(
+    attribute: &mut ChosenAttribute,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    match attribute {
+        ChosenAttribute::Card(card) => f(&mut card.object_id),
+        // Copiable values AST, not a runtime object reference.
+        ChosenAttribute::CopiableSnapshot(_) => {}
+        ChosenAttribute::Color(_)
+        | ChosenAttribute::CreatureType(_)
+        | ChosenAttribute::BasicLandType(_)
+        | ChosenAttribute::CardType(_)
+        | ChosenAttribute::OddOrEven(_)
+        | ChosenAttribute::CardName(_)
+        | ChosenAttribute::Number(_)
+        | ChosenAttribute::RevealedNumber(_)
+        | ChosenAttribute::Player(_)
+        | ChosenAttribute::TwoColors(_)
+        | ChosenAttribute::TributeOutcome(_)
+        | ChosenAttribute::Keyword(_)
+        | ChosenAttribute::Label(_)
+        | ChosenAttribute::Counter(_)
+        | ChosenAttribute::Direction(_)
+        | ChosenAttribute::NotedManaSpent(_) => {}
+    }
+}
+
+fn visit_attachment_snapshot_object_ids(
+    attachment: &mut AttachmentSnapshot,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let AttachmentSnapshot {
+        object_id,
+        identity,
+        controller: _,
+        kind: _,
+    } = attachment;
+    f(object_id);
+    if let Some(identity) = identity {
+        f(&mut identity.object_id);
+    }
+}
+
+fn visit_lki_snapshot_object_ids(lki: &mut LKISnapshot, f: &mut impl FnMut(&mut ObjectId)) {
+    let LKISnapshot {
+        name: _,
+        token_image_ref: _,
+        power: _,
+        toughness: _,
+        base_power: _,
+        base_toughness: _,
+        mana_value: _,
+        controller: _,
+        owner: _,
+        card_types: _,
+        subtypes: _,
+        supertypes: _,
+        keywords: _,
+        colors: _,
+        chosen_attributes,
+        counters: _,
+        tapped: _,
+        is_suspected: _,
+        was_prepared: _,
+        ring_bearer_of: _,
+        attachments,
+        produceable_mana_types: _,
+        intensity: _,
+    } = lki;
+    for attribute in chosen_attributes {
+        visit_chosen_attribute_object_ids(attribute, f);
+    }
+    for attachment in attachments {
+        visit_attachment_snapshot_object_ids(attachment, f);
+    }
+}
+
+/// Every object id a cost-paid snapshot names: its own, and each one its last
+/// known information latched (a chosen card, an attachment).
+pub(crate) fn visit_cost_paid_object_snapshot_object_ids(
+    snapshot: &mut CostPaidObjectSnapshot,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let CostPaidObjectSnapshot {
+        object_id,
+        lki,
+        incarnation: _,
+        resolution_read_zone: _,
+        cost_origin: _,
+    } = snapshot;
+    f(object_id);
+    visit_lki_snapshot_object_ids(lki, f);
+}
+
+fn visit_attack_declaration_record_object_ids(
+    record: &mut AttackDeclarationRecord,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let AttackDeclarationRecord {
+        object_id,
+        incarnation: _,
+        ordinal_this_turn: _,
+        lki,
+        is_token: _,
+        is_commander: _,
+    } = record;
+    f(object_id);
+    visit_lki_snapshot_object_ids(lki, f);
+}
+
+fn visit_event_object_snapshot_object_ids(
+    snapshot: &mut EventObjectSnapshot,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let EventObjectSnapshot {
+        identity,
+        controller: _,
+        owner: _,
+        zone: _,
+        name: _,
+        core_types: _,
+        subtypes: _,
+        supertypes: _,
+        colors: _,
+        keywords: _,
+        power: _,
+        toughness: _,
+        base_power: _,
+        base_toughness: _,
+        mana_value: _,
+        counters: _,
+        is_token: _,
+        is_commander: _,
+        tapped: _,
+        face_down: _,
+        transformed: _,
+        is_suspected: _,
+        is_renowned: _,
+        is_saddled: _,
+        has_no_abilities: _,
+        attachments,
+        protector: _,
+        combat:
+            EventCombatSnapshot {
+                attacking: _,
+                blocking: _,
+                blocked: _,
+                attacking_alone: _,
+                blocking_alone: _,
+                defending_player: _,
+                related_objects,
+            },
+        history: _,
+        relations:
+            EventObjectRelationSnapshot {
+                saddled_sources,
+                convoked_sources,
+                tracked_sets: _,
+            },
+    } = snapshot;
+    f(&mut identity.object_id);
+    for attachment in attachments {
+        let EventAttachmentSnapshot {
+            identity,
+            controller: _,
+            kind: _,
+        } = attachment;
+        f(&mut identity.object_id);
+    }
+    for related in related_objects
+        .iter_mut()
+        .chain(saddled_sources)
+        .chain(convoked_sources)
+    {
+        f(&mut related.object_id);
+    }
+}
+
+fn visit_zone_change_combat_status_object_ids(
+    status: &mut ZoneChangeCombatStatus,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let ZoneChangeCombatStatus {
+        attacking: _,
+        blocking: _,
+        blocked: _,
+        attacking_alone: _,
+        blocking_alone: _,
+        defending_player: _,
+        attack_target,
+        attack_target_identity,
+    } = status;
+    if let Some(target) = attack_target {
+        visit_attack_target_object_ids(target, f);
+    }
+    if let Some(identity) = attack_target_identity {
+        f(&mut identity.object_id);
+    }
+}
+
+fn visit_linked_exile_snapshot_object_ids(
+    snapshot: &mut LinkedExileSnapshot,
+    f: &mut impl FnMut(&mut ObjectId),
+) {
+    let LinkedExileSnapshot {
+        exiled_id,
+        owner: _,
+        mana_value: _,
+        incarnation: _,
+        supplier,
+    } = snapshot;
+    f(exiled_id);
+    match supplier {
+        Some(ExileSupplier::Paired(PairedExileSupplier { pair, slot: _ })) => {
+            visit_linked_ability_source_object_ids(pair, f);
+        }
+        Some(ExileSupplier::Granted) | None => {}
+    }
+}
+
+fn visit_zone_change_record_object_ids(
+    record: &mut ZoneChangeRecord,
+    reach: RecordIdReach,
+    f: &mut impl FnMut(&mut ObjectId),
+    on_subject: &mut impl FnMut(EventSubject<'_>),
+) {
+    let ZoneChangeRecord {
+        object_id,
+        name: _,
+        core_types: _,
+        subtypes: _,
+        supertypes: _,
+        keywords: _,
+        trigger_definitions,
+        trigger_source_context,
+        // Copiable values AST: the projection clears it for a hidden card
+        // (`redact_zone_change_record`).
+        departure_copy: _,
+        power: _,
+        toughness: _,
+        base_power: _,
+        base_toughness: _,
+        colors: _,
+        mana_value: _,
+        controller: _,
+        owner: _,
+        library_pile_seat: _,
+        arrival: _,
+        from_zone: _,
+        cast_from_zone: _,
+        played_from_zone: _,
+        to_zone: _,
+        attachments,
+        linked_exile_snapshot,
+        is_token: _,
+        combat_status,
+        block_pairs,
+        co_departed,
+        co_entered,
+        instruction_lead: _,
+        entered_incarnation: _,
+        attached_to,
+        turn_zone_change_index: _,
+        recorded_turn_number: _,
+        is_suspected: _,
+        was_prepared: _,
+        departure: _,
+    } = record;
+    f(object_id);
+    for entry in trigger_definitions {
+        visit_trigger_entry_object_ids(entry, f);
+    }
+    if let Some(context) = trigger_source_context {
+        visit_trigger_source_context_object_ids(context, reach, f, on_subject);
+    }
+    for attachment in attachments {
+        visit_attachment_snapshot_object_ids(attachment, f);
+    }
+    reach.visit_payment_and_linked_exile(|| {
+        for snapshot in linked_exile_snapshot {
+            visit_linked_exile_snapshot_object_ids(snapshot, f);
+        }
+    });
+    visit_zone_change_combat_status_object_ids(combat_status, f);
+    for BlockHistoryPair { blocker, attacker } in block_pairs {
+        f(&mut blocker.object_id);
+        f(&mut attacker.object_id);
+    }
+    co_departed.iter_mut().for_each(&mut *f);
+    co_entered.iter_mut().for_each(&mut *f);
+    if let Some(target) = attached_to {
+        visit_attach_target_object_ids(target, f);
+    }
+}
+
+fn visit_trigger_source_context_object_ids(
+    context: &mut TriggerSourceContext,
+    reach: RecordIdReach,
+    f: &mut impl FnMut(&mut ObjectId),
+    on_subject: &mut impl FnMut(EventSubject<'_>),
+) {
+    let TriggerSourceContext {
+        identity,
+        lki,
+        card_id,
+        printed_ref: _,
+        printing: _,
+        is_token: _,
+        created_outside_game: _,
+        face_down: _,
+        mana_cost: _,
+        transformed: _,
+        transformed_permanent: _,
+        is_renowned: _,
+        is_saddled: _,
+        echo_due: _,
+        harnessed: _,
+        saddled_by,
+        convoked_creatures,
+        // Its solve condition is ability AST, not a runtime object reference.
+        case_state: _,
+        class_level: _,
+        trigger_entries,
+        timestamp: _,
+        entered_battlefield_turn: _,
+        paired_with,
+        pair_controller: _,
+        attached_to,
+        attachments,
+        linked_exile_snapshot,
+        cards_exiled_this_turn,
+        combat_status,
+        cast_from_zone: _,
+        played_from_zone: _,
+        entered_via_ability_source,
+        cast_controller: _,
+        phase_status: _,
+        cast_variant_paid: _,
+        cast_timing_permission: _,
+        cost_x_paid: _,
+        cast_spell_keywords: _,
+        mana_spent_to_cast: _,
+        colors_spent_to_cast: _,
+        mana_spent_to_cast_amount: _,
+        mana_spent_source_snapshots,
+        kickers_paid: _,
+        additional_cost_payment_count: _,
+        additional_cost_payments,
+        cast_cost_paid_object,
+        granting_object,
+        subject_scope: _,
+    } = context;
+    on_subject(EventSubject::Card(card_id));
+    visit_object_identity_binding_object_ids(identity, f);
+    visit_lki_snapshot_object_ids(lki, f);
+    saddled_by.iter_mut().for_each(&mut *f);
+    convoked_creatures.iter_mut().for_each(&mut *f);
+    for entry in trigger_entries {
+        visit_trigger_entry_object_ids(entry, f);
+    }
+    paired_with.iter_mut().for_each(&mut *f);
+    if let Some(target) = attached_to {
+        visit_attach_target_object_ids(target, f);
+    }
+    for attachment in attachments {
+        visit_attachment_snapshot_object_ids(attachment, f);
+    }
+    reach.visit_payment_and_linked_exile(|| {
+        for snapshot in linked_exile_snapshot {
+            visit_linked_exile_snapshot_object_ids(snapshot, f);
+        }
+    });
+    cards_exiled_this_turn.iter_mut().for_each(&mut *f);
+    visit_zone_change_combat_status_object_ids(combat_status, f);
+    entered_via_ability_source.iter_mut().for_each(&mut *f);
+    reach.visit_payment_and_linked_exile(|| {
+        for ManaSpentSourceSnapshot { source_id, lki } in mana_spent_source_snapshots {
+            f(source_id);
+            visit_lki_snapshot_object_ids(lki, f);
+        }
+    });
+    for AdditionalCostInstancePayment {
+        origin: _,
+        origin_ordinal: _,
+        count: _,
+        objects_paid: _,
+        grant_source,
+    } in additional_cost_payments
+    {
+        grant_source.iter_mut().for_each(&mut *f);
+    }
+    if let Some(snapshot) = cast_cost_paid_object {
+        visit_cost_paid_object_snapshot_object_ids(snapshot, f);
+    }
+    if let Some(granting_object) = granting_object {
+        f(&mut granting_object.object_id);
+    }
 }
 
 /// CR 603.2 + CR 702.59a: True when an off-zone trigger source was already
@@ -3532,6 +5003,146 @@ mod tests {
             ],
         };
         assert_eq!(classify(&nested), Unsupported);
+    }
+
+    fn object_ids_named_by(event: &mut GameEvent) -> Vec<ObjectId> {
+        let mut ids = Vec::new();
+        event.for_each_object_id_mut(RecordIdReach::Whole, &mut |id| ids.push(*id), &mut |_| {});
+        ids
+    }
+
+    fn zone_change_naming_hidden_card() -> GameEvent {
+        let mut record = ZoneChangeRecord::test_minimal(ObjectId(7), Some(Zone::Hand), Zone::Exile);
+        record.co_departed = vec![ObjectId(7), ObjectId(8)];
+        record.block_pairs = vec![BlockHistoryPair {
+            blocker: ObjectIncarnationRef::of(ObjectId(7), 1),
+            attacker: ObjectIncarnationRef::of(ObjectId(9), 1),
+        }];
+        record.attached_to = Some(AttachTarget::Object(ObjectId(7)));
+        GameEvent::ZoneChanged {
+            object_id: ObjectId(7),
+            from: Some(Zone::Hand),
+            to: Zone::Exile,
+            record: Box::new(record),
+        }
+    }
+
+    fn replace_object_id(event: &mut GameEvent, hidden: ObjectId, replacement: ObjectId) {
+        event.for_each_object_id_mut(
+            RecordIdReach::Whole,
+            &mut |id| {
+                if *id == hidden {
+                    *id = replacement;
+                }
+            },
+            &mut |_| {},
+        );
+    }
+
+    /// CR 400.2: a hidden card's id is named by the event and by its zone-change record.
+    #[test]
+    fn zone_changed_visits_event_and_record_object_ids() {
+        let mut event = zone_change_naming_hidden_card();
+        assert_eq!(
+            object_ids_named_by(&mut event),
+            vec![
+                ObjectId(7),
+                ObjectId(7),
+                ObjectId(7),
+                ObjectId(9),
+                ObjectId(7),
+                ObjectId(8),
+                ObjectId(7),
+            ]
+        );
+
+        replace_object_id(&mut event, ObjectId(7), ObjectId(0));
+
+        assert!(!object_ids_named_by(&mut event).contains(&ObjectId(7)));
+        let GameEvent::ZoneChanged {
+            object_id, record, ..
+        } = &event
+        else {
+            panic!("expected ZoneChanged");
+        };
+        assert_eq!(*object_id, ObjectId(0));
+        assert_eq!(record.object_id, ObjectId(0));
+        assert_eq!(record.co_departed, vec![ObjectId(0), ObjectId(8)]);
+        assert_eq!(record.block_pairs[0].attacker.object_id, ObjectId(9));
+    }
+
+    #[test]
+    fn attackers_declared_visits_attackers_and_attacked_permanents() {
+        let mut event = GameEvent::AttackersDeclared {
+            attacker_ids: vec![ObjectId(7), ObjectId(8)],
+            defending_player: PlayerId(1),
+            attacks: vec![
+                (ObjectId(7), AttackTarget::Planeswalker(ObjectId(9))),
+                (ObjectId(8), AttackTarget::Player(PlayerId(1))),
+            ],
+            declaration_records: Vec::new(),
+        };
+
+        replace_object_id(&mut event, ObjectId(7), ObjectId(0));
+
+        assert_eq!(
+            object_ids_named_by(&mut event),
+            vec![
+                ObjectId(0),
+                ObjectId(8),
+                ObjectId(0),
+                ObjectId(9),
+                ObjectId(8),
+            ]
+        );
+    }
+
+    /// CR 603.2: a triggered ability retains the event that caused it.
+    #[test]
+    fn ability_triggered_visits_its_cause_events() {
+        let mut event = GameEvent::AbilityTriggered {
+            stack_entry: Some(ObjectId(10)),
+            source_id: ObjectId(11),
+            controller: PlayerId(0),
+            origin: TriggeredAbilityOrigin::SourceAbility,
+            causes: vec![zone_change_naming_hidden_card()],
+        };
+
+        replace_object_id(&mut event, ObjectId(7), ObjectId(0));
+
+        let ids = object_ids_named_by(&mut event);
+        assert_eq!(&ids[..2], &[ObjectId(10), ObjectId(11)]);
+        assert!(ids.contains(&ObjectId(8)));
+        assert!(!ids.contains(&ObjectId(7)));
+    }
+
+    #[test]
+    fn target_ref_object_is_visited_and_player_is_not() {
+        let mut targeted_object = GameEvent::DamageDealt {
+            source_id: ObjectId(3),
+            target: TargetRef::Object(ObjectId(7)),
+            amount: 2,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        };
+        replace_object_id(&mut targeted_object, ObjectId(7), ObjectId(0));
+        assert_eq!(
+            object_ids_named_by(&mut targeted_object),
+            vec![ObjectId(3), ObjectId(0)]
+        );
+
+        let mut targeted_player = GameEvent::DamageDealt {
+            source_id: ObjectId(3),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 2,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        };
+        assert_eq!(object_ids_named_by(&mut targeted_player), vec![ObjectId(3)]);
     }
 }
 

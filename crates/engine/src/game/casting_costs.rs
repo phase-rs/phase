@@ -1190,10 +1190,11 @@ fn continue_after_declared_mana_split(
 ///
 /// The order returned by [`optional_cost_options`] is the single authority for
 /// `GameAction::DecideOptionalCost { index }`: candidate enumeration, the
-/// life-safety witness, the client's option ids and the handler all read an
-/// index's meaning from that list instead of re-deriving the prompt's shape.
+/// life-safety witness, the client's option ids, the LLM seat's option labels
+/// and the handler all read an index's meaning from that list instead of
+/// re-deriving the prompt's shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OptionalCostOption {
+pub enum OptionalCostOption {
     /// Pay exactly this cost.
     Pay(AbilityCost),
     /// Decline the optional cost and continue casting (CR 601.2h).
@@ -1208,7 +1209,7 @@ pub(crate) enum OptionalCostOption {
 ///   caster must pay exactly one (Dusk Mangler's "sacrifice a creature, discard
 ///   a card, or pay 4 life").
 /// - `Required` is never prompted; it exposes only its own payment.
-pub(crate) fn optional_cost_options(cost: &AdditionalCost) -> Vec<OptionalCostOption> {
+pub fn optional_cost_options(cost: &AdditionalCost) -> Vec<OptionalCostOption> {
     match cost {
         AdditionalCost::Optional { cost, .. } => vec![
             OptionalCostOption::Pay(cost.clone()),

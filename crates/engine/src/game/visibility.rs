@@ -1,16 +1,20 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{CreatureTypeGrant, ObjectIncarnationRefExt};
+use crate::game::triggers::StackSourceName;
 use crate::types::ability_visit::{
     granter_symbols, granter_symbols_mut, DefinitionNode, DefinitionNodeMut,
 };
 use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
-use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
+use crate::types::events::{
+    EventSubject, GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView, RecordIdReach,
+};
 use crate::types::game_state::{
     CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
-    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
+    PayCostKind, ProjectedStackSourceName, StackEntry, StackEntryKind, WaitingFor,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -2075,11 +2079,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // No viewer projection carries it.
     filtered.pending_trigger_construction_priority_recipient = None;
     // CR 400.2 + CR 608.2c: Resolution frames and their instruction-local
-    // return results are server-authoritative continuations. They can carry
-    // private object identities, trigger source contexts, and resolved ability
-    // payloads; the separately projected `WaitingFor` prompt is the complete
-    // viewer-facing interaction surface.
+    // return results are server-authoritative continuations, as are a die roll
+    // parked across its replacement-ordering choice (CR 706) and a settled
+    // resolution batch's completion marker. They can carry private object
+    // identities, trigger source contexts, and resolved ability payloads; the
+    // separately projected `WaitingFor` prompt is the complete viewer-facing
+    // interaction surface.
     *filtered.resolution_stack = Default::default();
+    filtered.pending_die_roll_instruction = None;
+    filtered.pending_resolution_completion = None;
     filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
@@ -2109,10 +2117,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.stack_trigger_firings.clear();
     filtered.resolving_trigger_firing = None;
     filtered.resolving_stack_metadata = None;
-    // CR 400.2 + CR 401.2: trigger-limit ledgers and the batched zone-change replay
-    // guard are rules-execution authority keyed by stable ObjectIds (position handles
-    // once hidden), and their occurrences can name a printed card. No viewer consumer
-    // reads them.
+    // CR 400.7 + CR 608.2: the resolving ability's re-found source after the
+    // ability moved it is resolution authority, and it would pair the ability
+    // with that card in a hand or library.
+    filtered.resolution_source_relatch = None;
+    // CR 107.3 + CR 602.2b: an activation's announced X keyed by its source, and
+    // CR 702.37e: a paid turn-face-up's cost source, are continuations the engine
+    // reads and no viewer does; each pairs a source id with its in-flight action.
+    filtered.announced_source_x = None;
+    filtered.turn_up_paid_cost_source = None;
+    // CR 400.2 + CR 401.2: trigger-limit ledgers, the per-ability resolution tally
+    // and the batched zone-change replay guard are rules-execution authority keyed by
+    // stable ObjectIds (position handles once hidden), and their occurrences can name
+    // a printed card or, through an ability index, a stack entry's public source name.
+    // No viewer consumer reads them.
+    filtered.ability_resolutions_this_turn.clear();
     filtered.triggers_fired_this_turn.clear();
     filtered.trigger_fire_counts_this_turn.clear();
     filtered.triggers_fired_this_turn_per_opponent.clear();
@@ -2329,6 +2348,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer who could not identify the canonical object. Otherwise the object
     // is hidden but its journal still leaks the same card name/LKI.
     hidden_zone_change_ids.extend(staged_hidden_identity_ids);
+    // CR 400.2 + CR 707.10: a hidden card's card id names it as its object id
+    // does, and a copy of a spell carries the card id of the card it copied.
+    let hidden_card_ids: HashSet<CardId> = hidden_zone_change_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .map(|object| object.card_id)
+        .filter(|card_id| *card_id != CardId(0))
+        .collect();
     // CR 601.2h + CR 106.3 + CR 400.2: a public cast object keeps the snapshot of each
     // mana source that paid for it. A source now in a zone this viewer cannot see is a
     // hidden card, so its snapshot's identity is blanked (see
@@ -2381,19 +2408,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             ..
         } = &mut entry.kind
         {
-            redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+            redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
         }
     }
     for events in filtered.stack_trigger_event_batches.values_mut() {
         for event in events {
-            redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+            redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
         }
     }
     if let Some(event) = filtered.current_trigger_event.as_mut() {
-        redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+        redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
     }
     for event in &mut filtered.current_trigger_events {
-        redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+        redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
     }
     // CR 601.2h + CR 603.3b + CR 400.2: the same event shapes wait in the trigger
     // collection carriers. A carrier whose trigger controller is not this viewer is
@@ -2448,7 +2475,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 }),
         )
     {
-        redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+        redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
         redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
@@ -2458,16 +2485,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .union(&face_down_observed_ids)
         .copied()
         .collect();
-    // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
+    // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry,
+    // and (CR 707.10) a copy's card id once the card it copied is hidden.
     for entry in filtered
         .stack
         .iter_mut()
         .chain(filtered.resolving_stack_entry.iter_mut())
     {
-        if held_entry_hidden_ids.contains(&entry.id) {
-            if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
+        let hidden_spell = held_entry_hidden_ids.contains(&entry.id);
+        if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
+            if hidden_spell {
                 *card_id = CardId(0);
             }
+            redact_hidden_card_id(card_id, &hidden_card_ids);
         }
     }
     for event in filtered
@@ -2476,7 +2506,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .map(|parked| &mut parked.event)
         .chain(filtered.unsettled_entry_batch_events.iter_mut())
     {
-        redact_hidden_zone_change_event(event, &held_entry_hidden_ids);
+        redact_hidden_zone_change_event(event, &held_entry_hidden_ids, &hidden_card_ids);
     }
     for context in filtered
         .deferred_triggers
@@ -2496,19 +2526,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             .iter_mut()
             .chain(context.trigger_events.iter_mut())
         {
-            redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+            redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
         }
         // CR 400.2 + CR 708.5: a context's cause record names each causing entrant; a
         // face-down entrant is hidden from this viewer as the object is.
         for cause in context.causes.iter_mut() {
-            redact_hidden_zone_change_event(cause, &held_entry_hidden_ids);
+            redact_hidden_zone_change_event(cause, &held_entry_hidden_ids, &hidden_card_ids);
         }
     }
     // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the observed
     // firing's cause records, wherever that event is carried. A face-down entrant among
     // them (a manifested card) is hidden from this viewer as the object is.
     filtered.for_each_trigger_event_carrier_mut(&mut |event| {
-        redact_ability_triggered_causes(event, &held_entry_hidden_ids)
+        redact_ability_triggered_causes(event, &held_entry_hidden_ids, &hidden_card_ids)
     });
     match &mut filtered.waiting_for {
         WaitingFor::TriggerTargetSelection {
@@ -2517,7 +2547,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             ..
         } => {
             for event in trigger_event.iter_mut().chain(trigger_events.iter_mut()) {
-                redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+                redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids);
             }
         }
         WaitingFor::UnlessPayment {
@@ -2535,7 +2565,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         | WaitingFor::EachPlayerCopyChosenSelection {
             trigger_event: Some(event),
             ..
-        } => redact_hidden_zone_change_event(event, &hidden_zone_change_ids),
+        } => redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids),
         _ => {}
     }
     // CR 611.2a + CR 601.2h + CR 406.3: an until-event effect latches its source's context,
@@ -2570,7 +2600,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 bound_actor: _,
             } = effect;
             duration_event_source.as_deref().is_some_and(|context| {
-                source_context_names_hidden_member(context, &hidden_zone_change_ids)
+                source_context_names_hidden_member(
+                    context,
+                    &hidden_zone_change_ids,
+                    &hidden_card_ids,
+                )
             })
         })
         .map(|(index, _)| index)
@@ -2581,7 +2615,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             .get_mut(index)
             .and_then(|effect| effect.duration_event_source.as_deref_mut())
         {
-            redact_source_context_hidden_members(context, &hidden_zone_change_ids);
+            redact_source_context_hidden_members(
+                context,
+                &hidden_zone_change_ids,
+                &hidden_card_ids,
+            );
         }
     }
     // CR 400.2 + CR 401.2 + CR 603.7: a phase-delayed ability carries the
@@ -2597,13 +2635,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 601.2h + CR 113.7a: the same carriers latch their source's payment snapshots in
     // `ResolvedAbility::trigger_source`; a hidden mana source's entry is blanked there too,
     // and a hidden linked-exile member's mana value is zeroed (CR 406.3).
-    let mut redact_lookback =
-        |event: &mut GameEvent| redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+    let mut redact_lookback = |event: &mut GameEvent| {
+        redact_hidden_zone_change_event(event, &hidden_zone_change_ids, &hidden_card_ids)
+    };
     for trigger in &mut filtered.delayed_triggers {
         trigger
             .ability
             .for_each_creation_lookback_event_mut(&mut redact_lookback);
-        redact_ability_payment(&mut trigger.ability, &hidden_zone_change_ids);
+        redact_ability_payment(
+            &mut trigger.ability,
+            &hidden_zone_change_ids,
+            &hidden_card_ids,
+        );
     }
     for entry in filtered
         .stack
@@ -2624,21 +2667,29 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         if let Some(ability) = entry.ability_mut() {
             ability.for_each_creation_lookback_event_mut(&mut redact_lookback);
-            redact_ability_payment(ability, &hidden_zone_change_ids);
+            redact_ability_payment(ability, &hidden_zone_change_ids, &hidden_card_ids);
         }
     }
     if let Some(pending) = filtered.pending_trigger.as_mut() {
         pending
             .ability
             .for_each_creation_lookback_event_mut(&mut redact_lookback);
-        redact_ability_payment(&mut pending.ability, &hidden_zone_change_ids);
+        redact_ability_payment(
+            &mut pending.ability,
+            &hidden_zone_change_ids,
+            &hidden_card_ids,
+        );
     }
     for context in filtered.deferred_triggers.projection_mut() {
         context
             .pending
             .ability
             .for_each_creation_lookback_event_mut(&mut redact_lookback);
-        redact_ability_payment(&mut context.pending.ability, &hidden_zone_change_ids);
+        redact_ability_payment(
+            &mut context.pending.ability,
+            &hidden_zone_change_ids,
+            &hidden_card_ids,
+        );
     }
     if let Some(order) = filtered.pending_trigger_order.as_mut() {
         for group in &mut order.groups {
@@ -2647,7 +2698,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     .pending
                     .ability
                     .for_each_creation_lookback_event_mut(&mut redact_lookback);
-                redact_ability_payment(&mut context.pending.ability, &hidden_zone_change_ids);
+                redact_ability_payment(
+                    &mut context.pending.ability,
+                    &hidden_zone_change_ids,
+                    &hidden_card_ids,
+                );
             }
         }
     }
@@ -2673,7 +2728,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
-                redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
+                redact_public_zone_change_record(
+                    &mut record,
+                    &hidden_zone_change_ids,
+                    &hidden_card_ids,
+                );
             }
             record
         })
@@ -2691,7 +2750,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     for parked in filtered.deferred_entry_events.iter_mut() {
         parked.held_triggers.clear();
     }
-    redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids);
+    // CR 113.7a + CR 405.1 + CR 608.2n: a live activated ability on the stack
+    // keeps the name of the source it was activated from after that source
+    // moved to a hand or library. Read before the side tables below drop the
+    // hidden source's exit LKI.
+    filtered.projected_stack_source_names =
+        DisplayOnly::new(project_stack_source_names(state, &hidden_zone_change_ids));
+    redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids, &hidden_card_ids);
     // CR 708.5: a face-down spell that departed the stack (e.g., resolved onto the battlefield
     // face down) still carries its printed card_id and back_face in `departed_stack_spells`.
     // Prune only face-down incarnations of observed face-down objects without touching the map
@@ -2921,6 +2986,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // is exactly what the projected object already hides. An absent object (a
     // token that ceased to exist) has no hidden identity to protect, so its
     // captured LKI name stays public.
+    // CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: a spell or ability
+    // resolving from that source is still on the stack, a public zone, until it
+    // finishes resolving, so the name it was put on the stack with stays public
+    // even after its source returned to a hand or library. A face-down source
+    // stays hidden (CR 708.5; CR 406.3a for a card exiled face down).
     let optional_hidden_source = match &filtered.waiting_for {
         WaitingFor::OptionalEffectChoice {
             source_id,
@@ -2937,6 +3007,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 *id != ObjectId(0)
                     && filtered.objects.contains_key(id)
                     && !interaction_object_identity_is_visible(&filtered, *id)
+                    && !is_bounced_resolving_stack_source(state, *id)
             }),
         _ => None,
     };
@@ -4452,7 +4523,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
-            redact_ability_triggered_causes(event, &held_entry_hidden_ids);
+            redact_ability_triggered_causes(event, &held_entry_hidden_ids, &hidden_card_ids);
             redact_retained_event(event);
         });
 
@@ -4464,17 +4535,131 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // above (`PayCost`, `CostTypeChoice`, ...), which re-clone the authoritative prompt and
     // would otherwise restore an unredacted ability.
     redact_waiting_for_payment(
+        state,
         &mut filtered.waiting_for,
         &hidden_zone_change_ids,
         &held_entry_hidden_ids,
         &face_down_observed_ids,
+        &hidden_card_ids,
     );
     redact_mana_recipient_prompt_authority(&mut filtered);
     redact_paused_ability_payment(
         &mut filtered,
         &hidden_zone_change_ids,
         &held_entry_hidden_ids,
+        &hidden_card_ids,
     );
+    // CR 400.2 + CR 401.2 + CR 405.1: an ability on the stack is public, and so is
+    // the name it was put there with (`project_stack_source_names`); its source,
+    // once a card this viewer can't identify, is not. Pairing that public name with
+    // the hidden card's `ObjectId` would identify the card in its hand or library,
+    // so every stack entry and retained departed entry from a hidden source drops
+    // every reference to that source, and so does the prompt its resolution
+    // raised, or its construction as a trigger raises
+    // (CR 603.3c + CR 603.3d): the projected name reaches that prompt through the
+    // entry (`triggers::resolving_stack_source_name`), keyed by `ObjectId(0)` on both.
+    // A begin-game offer from a hand (CR 103.6) resolves no stack entry, so its prompt
+    // keeps its provenance id. Runs after every pass that reads the hidden ids from
+    // the projection: `project_stack_source_names` and the optional prompt's
+    // hidden-source check.
+    for entry in filtered
+        .stack
+        .iter_mut()
+        .chain(filtered.resolving_stack_entry.iter_mut())
+        .chain(
+            filtered
+                .departed_activated_abilities
+                .iter_mut()
+                .map(|(_, entry)| entry),
+        )
+        .chain(
+            filtered
+                .departed_triggered_abilities
+                .iter_mut()
+                .map(|(_, entry)| entry),
+        )
+    {
+        redact_hidden_stack_entry_sources(entry, &hidden_zone_change_ids);
+        if let Some(ability) = entry.ability_mut() {
+            redact_hidden_ability_targets(ability, &hidden_zone_change_ids);
+        }
+        if let StackEntryKind::KeywordAction { action } = &mut entry.kind {
+            redact_keyword_action_ids(action, &|id| hidden_zone_change_ids.contains(&id));
+        }
+    }
+    let hidden_stack_source =
+        |entry: &StackEntry| Some(entry.source_id).filter(|id| hidden_zone_change_ids.contains(id));
+    if let Some(source_id) = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(hidden_stack_source)
+    {
+        redact_waiting_for_stack_source(&mut filtered.waiting_for, source_id);
+        redact_parked_resolution_stack_source(&mut filtered, source_id);
+    }
+    if let Some(source_id) = state
+        .pending_trigger_entry
+        .and_then(|entry_id| state.stack.back().filter(|entry| entry.id == entry_id))
+        .and_then(hidden_stack_source)
+    {
+        redact_waiting_for_stack_source(&mut filtered.waiting_for, source_id);
+        if let Some(pending) = filtered.pending_trigger.as_deref_mut() {
+            redact_object_id(&mut pending.source_id, source_id);
+            redact_ability_source_references(&mut pending.ability, source_id);
+            if let Some(origin) = pending.may_trigger_origin.as_mut() {
+                redact_may_trigger_origin(origin, source_id);
+            }
+        }
+    }
+    // CR 118.12a + CR 608.2c: a resolving ability can leave its stack entry
+    // while its "unless" payment is still open; that payment holds the ability,
+    // so its hidden source is read from the payment rather than from a
+    // resolving entry.
+    if let Some(source_id) =
+        open_unless_payment_source(state).filter(|id| hidden_zone_change_ids.contains(id))
+    {
+        redact_waiting_for_stack_source(&mut filtered.waiting_for, source_id);
+        redact_parked_resolution_stack_source(&mut filtered, source_id);
+    }
+    redact_hidden_card_ids_of_copies(&mut filtered, &hidden_card_ids);
+    // CR 400.2 + CR 603.2: an event a trigger retained names every object it
+    // happened to, not only that trigger's source. Soul Warden's trigger keeps
+    // the enters event of the creature that entered; once that creature is a
+    // card this viewer can't identify, the event keeps its public record and
+    // names the card by no id, nor locates its entry in the projected journal.
+    // One pass over every retained trigger event (the stack, resolving and
+    // departed entries, event batches, the trigger being put on the stack, the
+    // prompts and the parked "unless" polls) covers every hidden card at once.
+    let mut redact_hidden_ids = |event: &mut GameEvent| {
+        redact_hidden_event_object_ids(event, &hidden_zone_change_ids, &hidden_card_ids)
+    };
+    filtered.for_each_trigger_event_carrier_mut(&mut redact_hidden_ids);
+    for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(event),
+            ..
+        } = &mut entry.kind
+        {
+            redact_hidden_ids(event);
+        }
+    }
+    filtered
+        .waiting_for
+        .for_each_prompt_trigger_event_mut(&mut redact_hidden_ids);
+    let parked_poll_events = filtered
+        .pending_simultaneous_unless
+        .as_deref_mut()
+        .and_then(|poll| poll.trigger_event.as_mut())
+        .into_iter()
+        .chain(
+            filtered
+                .pending_player_scope_unless_punishment
+                .as_deref_mut()
+                .and_then(|poll| poll.trigger_event.as_mut()),
+        );
+    for event in parked_poll_events {
+        redact_hidden_ids(event);
+    }
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -5422,7 +5607,11 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
 /// object is hidden is redacted whole; otherwise only hidden-source payment entries and hidden
 /// linked-exile members' mana values are. The Saga context is never redacted whole here;
 /// only those are.
-fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<ObjectId>) {
+fn redact_hidden_zone_change_event(
+    event: &mut GameEvent,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
+) {
     match event {
         GameEvent::ZoneChanged {
             object_id,
@@ -5433,7 +5622,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(object_id) {
                 redact_zone_change_record(record);
             } else {
-                redact_public_zone_change_record(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids, hidden_card_ids);
             }
         }
         GameEvent::CreatureExploited {
@@ -5445,7 +5634,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(sacrificed) {
                 redact_zone_change_record(record);
             } else {
-                redact_public_zone_change_record(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids, hidden_card_ids);
             }
         }
         GameEvent::SagaChapterAbilityResolved {
@@ -5454,14 +5643,14 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             chapter: _,
             final_chapter: _,
         } => {
-            redact_source_context_hidden_members(saga, hidden_ids);
+            redact_source_context_hidden_members(saga, hidden_ids, hidden_card_ids);
         }
         // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the
         // observed firing's cause events; each is hidden exactly as the same
         // event is at top level.
         GameEvent::AbilityTriggered { causes, .. } => {
             for cause in causes {
-                redact_hidden_zone_change_event(cause, hidden_ids);
+                redact_hidden_zone_change_event(cause, hidden_ids, hidden_card_ids);
             }
         }
         _ => {}
@@ -5471,10 +5660,14 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
 /// CR 400.2 + CR 708.5: redacts the cause records an `AbilityTriggered` event nests,
 /// against `hidden_ids` (the viewer's hidden and face-down ids). No-op for every other
 /// event.
-fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<ObjectId>) {
+fn redact_ability_triggered_causes(
+    event: &mut GameEvent,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
+) {
     if let GameEvent::AbilityTriggered { causes, .. } = event {
         for cause in causes {
-            redact_hidden_zone_change_event(cause, hidden_ids);
+            redact_hidden_zone_change_event(cause, hidden_ids, hidden_card_ids);
         }
     }
 }
@@ -5592,23 +5785,28 @@ fn linked_exile_names_hidden_member(
 }
 
 /// Blanks the hidden-source payment entries and zeroes hidden linked-exile members of one
-/// latched source context.
+/// latched source context, and drops a hidden card's card id, which a context latched from a
+/// copy of that card carries (CR 400.2 + CR 707.10).
 fn redact_source_context_hidden_members(
     context: &mut crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
     redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
+    redact_hidden_card_id(&mut context.card_id, hidden_card_ids);
 }
 
 /// Read-only twin of `redact_source_context_hidden_members`: does the context name a hidden
-/// mana source or a hidden linked-exile member?
+/// mana source, a hidden linked-exile member or a hidden card's card id?
 fn source_context_names_hidden_member(
     context: &crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) -> bool {
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
+        || hidden_card_ids.contains(&context.card_id)
 }
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
@@ -5618,11 +5816,12 @@ fn source_context_names_hidden_member(
 fn redact_public_zone_change_record(
     record: &mut crate::types::game_state::ZoneChangeRecord,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     record.departure_copy = None;
     redact_linked_exile_members(&mut record.linked_exile_snapshot, hidden_ids);
     if let Some(context) = record.trigger_source_context.as_mut() {
-        redact_source_context_hidden_members(context, hidden_ids);
+        redact_source_context_hidden_members(context, hidden_ids, hidden_card_ids);
     }
 }
 
@@ -5633,6 +5832,7 @@ fn redact_public_zone_change_record(
 fn redact_ability_payment(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     // CR 602.2a + CR 602.5c: the announcement-bound usage key and the
     // activation record are engine authority — never shown to a viewer.
@@ -5642,13 +5842,13 @@ fn redact_ability_payment(
     ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
     if let Some(context) = ability.trigger_source.as_mut() {
-        redact_source_context_hidden_members(context, hidden_ids);
+        redact_source_context_hidden_members(context, hidden_ids, hidden_card_ids);
     }
     if let Some(noted) = ability.noted_mana_payment.as_mut() {
         redact_payment_source_snapshots(&mut noted.mana_spent_source_snapshots, hidden_ids);
     }
     for (_, child) in ability.child_links_mut() {
-        redact_ability_payment(child, hidden_ids);
+        redact_ability_payment(child, hidden_ids, hidden_card_ids);
     }
 }
 
@@ -5665,21 +5865,20 @@ fn payment_names_hidden_source(
 }
 
 /// Read-only twin of `redact_ability_payment`, over the same sub/else chain: does any
-/// `trigger_source` name a hidden mana source or a hidden linked-exile member?
+/// `trigger_source` name a hidden mana source, a hidden linked-exile member or a hidden
+/// card's card id?
 fn ability_payment_names_hidden_source(
     ability: &crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) -> bool {
-    ability
-        .trigger_source
-        .as_ref()
-        .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
-        || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
-            payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
-        })
-        || ability
-            .child_links()
-            .any(|(_, child)| ability_payment_names_hidden_source(child, hidden_ids))
+    ability.trigger_source.as_ref().is_some_and(|context| {
+        source_context_names_hidden_member(context, hidden_ids, hidden_card_ids)
+    }) || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
+        payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
+    }) || ability
+        .child_links()
+        .any(|(_, child)| ability_payment_names_hidden_source(child, hidden_ids, hidden_card_ids))
 }
 
 /// A paused cast keeps its spell ability; blank only its hidden-source payment entries and
@@ -5690,8 +5889,9 @@ fn redact_pending_cast_payment(
     pending: &mut crate::types::game_state::PendingCast,
     hidden_ids: &HashSet<ObjectId>,
     hidden_identity_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
-    redact_ability_payment(&mut pending.ability, hidden_ids);
+    redact_ability_payment(&mut pending.ability, hidden_ids, hidden_card_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
     if hidden_identity_ids.contains(&pending.object_id) {
@@ -5704,9 +5904,11 @@ fn redact_pending_cast_payment(
 /// `cost_paid_object` is the out-of-scope `CostPaidObjectSnapshot` sibling (see
 /// `redact_payment_source_snapshots`).
 fn redact_pending_mana_ability_payment(
+    authoritative: &GameState,
     pending: &mut crate::types::game_state::PendingManaAbility,
     hidden_ids: &HashSet<ObjectId>,
     face_down_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     // CR 602.2a + CR 602.5c: the paused mana ability's own announced usage
     // key is engine authority — never shown to a viewer. The single
@@ -5725,9 +5927,21 @@ fn redact_pending_mana_ability_payment(
             redact_granter_lineage_node(node, hidden_ids);
         });
     }
-    redact_mana_ability_resume_payment(&mut pending.resume, hidden_ids, face_down_ids);
+    redact_mana_ability_resume_payment(
+        authoritative,
+        &mut pending.resume,
+        hidden_ids,
+        face_down_ids,
+        hidden_card_ids,
+    );
     if let Some(resume) = pending.cost_move_resume.as_mut() {
-        redact_mana_ability_resume_payment(resume, hidden_ids, face_down_ids);
+        redact_mana_ability_resume_payment(
+            authoritative,
+            resume,
+            hidden_ids,
+            face_down_ids,
+            hidden_card_ids,
+        );
     }
 }
 
@@ -5736,9 +5950,11 @@ fn redact_pending_mana_ability_payment(
 /// mana ability activated inside another's payment window keeps that outer
 /// `PendingManaAbility`, redacted the same way.
 fn redact_mana_ability_resume_payment(
+    authoritative: &GameState,
     resume: &mut crate::types::game_state::ManaAbilityResume,
     hidden_ids: &HashSet<ObjectId>,
     face_down_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     use crate::types::game_state::ManaAbilityResume;
     match resume {
@@ -5748,23 +5964,34 @@ fn redact_mana_ability_resume_payment(
             ..
         } => {
             pending_effect.terminal_report = None;
-            redact_ability_payment(pending_effect, hidden_ids);
+            redact_ability_payment(pending_effect, hidden_ids, hidden_card_ids);
             if let Some(event) = trigger_event.as_mut() {
-                redact_hidden_zone_change_event(event, hidden_ids);
+                redact_hidden_zone_change_event(event, hidden_ids, hidden_card_ids);
             }
         }
         ManaAbilityResume::EffectPayCost { ability, .. } => {
-            redact_ability_payment(ability, hidden_ids);
+            redact_ability_payment(ability, hidden_ids, hidden_card_ids);
         }
         // CR 605.3a: the outer mana ability whose payment window this one was activated in.
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
-        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
+        } => redact_pending_mana_ability_payment(
+            authoritative,
+            pending_mana_ability,
+            hidden_ids,
+            face_down_ids,
+            hidden_card_ids,
+        ),
+        // CR 400.2 + CR 708.5 (CR 406.3a in exile): the parked optional prompt's
+        // captured source name is hidden with its source, unless that face-up
+        // source's ability is still resolving on the stack (CR 405.1 + CR 608.2n).
         ManaAbilityResume::OptionalEffectPayment {
             source_id,
             source_display_name,
             ..
-        } if hidden_ids.contains(source_id) || face_down_ids.contains(source_id) => {
+        } if (hidden_ids.contains(source_id) || face_down_ids.contains(source_id))
+            && !is_bounced_resolving_stack_source(authoritative, *source_id) =>
+        {
             *source_display_name = Default::default();
         }
         // CR 400.2 + CR 702.143a: a foretell card in hand is in a hidden zone,
@@ -5799,16 +6026,26 @@ fn redact_mana_ability_resume_payment(
 
 /// A mana color choice keeps either the paused mana ability or the resolving ability.
 fn redact_mana_choice_context_payment(
+    authoritative: &GameState,
     context: &mut crate::types::game_state::ManaChoiceContext,
     hidden_ids: &HashSet<ObjectId>,
     face_down_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     use crate::types::game_state::ManaChoiceContext;
     match context {
         ManaChoiceContext::ManaAbility(pending) => {
-            redact_pending_mana_ability_payment(pending, hidden_ids, face_down_ids);
+            redact_pending_mana_ability_payment(
+                authoritative,
+                pending,
+                hidden_ids,
+                face_down_ids,
+                hidden_card_ids,
+            );
         }
-        ManaChoiceContext::ResolvingEffect(ability) => redact_ability_payment(ability, hidden_ids),
+        ManaChoiceContext::ResolvingEffect(ability) => {
+            redact_ability_payment(ability, hidden_ids, hidden_card_ids)
+        }
     }
 }
 
@@ -5832,16 +6069,18 @@ fn redact_mana_choice_context_payment(
 /// `ManaChoiceContext` must be listed here or in `pending_cast_mut`; the compiler does not
 /// enforce it.
 fn redact_waiting_for_payment(
+    authoritative: &GameState,
     waiting_for: &mut WaitingFor,
     hidden_ids: &HashSet<ObjectId>,
     hidden_identity_ids: &HashSet<ObjectId>,
     face_down_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     use crate::types::game_state::{CollectEvidenceResume, CostResume};
     // Every casting prompt that holds a `PendingCast` (including a `PayCost` spell resume
     // and a casting `CollectEvidenceChoice`); the match below covers only the rest.
     if let Some(pending) = waiting_for.pending_cast_mut() {
-        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids, hidden_card_ids);
     }
     match waiting_for {
         WaitingFor::UnlessPayment { pending_effect, .. }
@@ -5852,18 +6091,18 @@ fn redact_waiting_for_payment(
         | WaitingFor::UnlessBlightChoice { pending_effect, .. }
         => {
             pending_effect.terminal_report = None;
-            redact_ability_payment(pending_effect, hidden_ids);
+            redact_ability_payment(pending_effect, hidden_ids, hidden_card_ids);
         }
         WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
         => {
-            redact_ability_payment(pending_effect, hidden_ids);
+            redact_ability_payment(pending_effect, hidden_ids, hidden_card_ids);
         }
         WaitingFor::RemoveCountersChoice { available, pending_effect, result_producer, .. } => {
             available.retain(|row| !hidden_ids.contains(&row.object_id));
             *result_producer = None;
-            redact_ability_payment(pending_effect, hidden_ids);
+            redact_ability_payment(pending_effect, hidden_ids, hidden_card_ids);
         }
         WaitingFor::MultiTargetSelection {
             pending_ability, ..
@@ -5876,11 +6115,11 @@ fn redact_waiting_for_payment(
         // source leaks to opponents and unseated viewers.
         | WaitingFor::ChooseTokenHost {
             pending_ability, ..
-        } => redact_ability_payment(pending_ability, hidden_ids),
+        } => redact_ability_payment(pending_ability, hidden_ids, hidden_card_ids),
         WaitingFor::RepeatDecision { ability, .. }
         | WaitingFor::ClashChooseOpponent { ability, .. }
         | WaitingFor::ChooseFromZoneOpponentChooser { ability, .. } => {
-            redact_ability_payment(ability, hidden_ids);
+            redact_ability_payment(ability, hidden_ids, hidden_card_ids);
         }
         // CR 605.3a + CR 117.1d: both the hybrid-choice prompt and the payment window hold
         // the activation (and, through its resume cursors, the outer ability it pays for).
@@ -5891,7 +6130,13 @@ fn redact_waiting_for_payment(
         | WaitingFor::ManaAbilityManaPayment {
             pending_mana_ability,
             ..
-        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
+        } => redact_pending_mana_ability_payment(
+            authoritative,
+            pending_mana_ability,
+            hidden_ids,
+            face_down_ids,
+            hidden_card_ids,
+        ),
         // CR 605.3b: a reveal selection inside a mana ability's immediate
         // resolution (Metalworker) carries the paused activation.
         WaitingFor::PayAmountChoice {
@@ -5903,15 +6148,33 @@ fn redact_waiting_for_payment(
             ..
         } => {
             if let Some(pending) = pending_mana_ability.as_deref_mut() {
-                redact_pending_mana_ability_payment(pending, hidden_ids, face_down_ids);
+                redact_pending_mana_ability_payment(
+                    authoritative,
+                    pending,
+                    hidden_ids,
+                    face_down_ids,
+                    hidden_card_ids,
+                );
             }
         }
         WaitingFor::ChooseManaColor { context, .. } => {
-            redact_mana_choice_context_payment(context, hidden_ids, face_down_ids);
+            redact_mana_choice_context_payment(
+                authoritative,
+                context,
+                hidden_ids,
+                face_down_ids,
+                hidden_card_ids,
+            );
         }
         WaitingFor::PayCost { resume, .. } => match resume {
             CostResume::ManaAbility { mana_ability } => {
-                redact_pending_mana_ability_payment(mana_ability, hidden_ids, face_down_ids);
+                redact_pending_mana_ability_payment(
+                    authoritative,
+                    mana_ability,
+                    hidden_ids,
+                    face_down_ids,
+                    hidden_card_ids,
+                );
             }
             // The spell resumes are the `pending_cast_mut()` call above.
             // `TeamTapPayment`'s creature ids are public board state (already
@@ -5924,18 +6187,24 @@ fn redact_waiting_for_payment(
             | CostResume::Resolution
             | CostResume::TurnFaceUp { .. } => {}
             CostResume::TeamTapPayment { ability, .. } => {
-                redact_ability_payment(ability, hidden_ids);
+                redact_ability_payment(ability, hidden_ids, hidden_card_ids);
             }
         },
         WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_mut() {
             CollectEvidenceResume::Effect { pending_ability } => {
-                redact_ability_payment(pending_ability, hidden_ids);
+                redact_ability_payment(pending_ability, hidden_ids, hidden_card_ids);
             }
             // Carries only the source id: no ability payment to redact.
             CollectEvidenceResume::Resolution { .. } => {}
             CollectEvidenceResume::ManaAbility {
                 pending_mana_ability,
-            } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
+            } => redact_pending_mana_ability_payment(
+                authoritative,
+                pending_mana_ability,
+                hidden_ids,
+                face_down_ids,
+                hidden_card_ids,
+            ),
             // The casting resume is the `pending_cast_mut()` call above.
             CollectEvidenceResume::Casting { .. } => {}
         },
@@ -5959,31 +6228,32 @@ fn redact_paused_ability_payment(
     state: &mut GameState,
     hidden_ids: &HashSet<ObjectId>,
     hidden_identity_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
 ) {
     if let Some(pending) = state.pending_cast.as_deref_mut() {
-        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids, hidden_card_ids);
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
-        redact_ability_payment(&mut choice.ability, hidden_ids);
+        redact_ability_payment(&mut choice.ability, hidden_ids, hidden_card_ids);
     }
     if let Some(choice) = state.pending_player_scope_choice.as_mut() {
-        redact_ability_payment(&mut choice.ability, hidden_ids);
+        redact_ability_payment(&mut choice.ability, hidden_ids, hidden_card_ids);
     }
     if let Some(pending) = state.pending_player_scope_unless_payment.as_deref_mut() {
         pending.pending_effect.terminal_report = None;
-        redact_ability_payment(&mut pending.pending_effect, hidden_ids);
+        redact_ability_payment(&mut pending.pending_effect, hidden_ids, hidden_card_ids);
     }
     if let Some(poll) = state.pending_simultaneous_unless.as_deref_mut() {
-        redact_ability_payment(&mut poll.ability, hidden_ids);
+        redact_ability_payment(&mut poll.ability, hidden_ids, hidden_card_ids);
     }
     if let Some(poll) = state.pending_player_scope_unless_punishment.as_deref_mut() {
         poll.terminal_report = None;
-        redact_ability_payment(&mut poll.ability, hidden_ids);
+        redact_ability_payment(&mut poll.ability, hidden_ids, hidden_card_ids);
     }
     if let Some(search) = state.pending_scoped_library_search.as_mut() {
-        redact_ability_payment(&mut search.ability, hidden_ids);
+        redact_ability_payment(&mut search.ability, hidden_ids, hidden_card_ids);
         if let Some(after_scope) = search.after_scope.as_deref_mut() {
-            redact_ability_payment(after_scope, hidden_ids);
+            redact_ability_payment(after_scope, hidden_ids, hidden_card_ids);
         }
     }
     if let Some(crate::types::game_state::LibrarySearchDeliveryResume::Scoped {
@@ -5991,16 +6261,16 @@ fn redact_paused_ability_payment(
         ..
     }) = state.pending_library_search_delivery.as_deref_mut()
     {
-        redact_ability_payment(after_scope, hidden_ids);
+        redact_ability_payment(after_scope, hidden_ids, hidden_card_ids);
     }
     for epic in &mut state.epic_effects {
-        redact_ability_payment(&mut epic.spell, hidden_ids);
+        redact_ability_payment(&mut epic.spell, hidden_ids, hidden_card_ids);
     }
     // CR 615.5 + CR 400.2: the arena keeps every rider for the rest of the game, including
     // riders whose shield ended and riders whose host this projection hid (`hide_card` ran
     // above and cleared the host's definitions). An entry that no `runtime_execute` in the
     // projected state names, and that names a hidden object as its source, or whose latched
-    // source context names a hidden mana source or linked-exile member, becomes an inert
+    // source context names a hidden mana source, linked-exile member or card id, becomes an inert
     // `NoOp` with source `ObjectId(0)`, so a single snapshot
     // cannot pair that hidden id with the rider's effect. Its position stays, because live
     // handles resolve by position. A rider some definition still names keeps the payment
@@ -6012,7 +6282,7 @@ fn redact_paused_ability_payment(
         .enumerate()
         .filter(|(_, rider)| {
             hidden_ids.contains(&rider.source_id)
-                || ability_payment_names_hidden_source(rider, hidden_ids)
+                || ability_payment_names_hidden_source(rider, hidden_ids, hidden_card_ids)
         })
         .map(|(index, _)| index)
         .collect();
@@ -6037,10 +6307,13 @@ fn redact_paused_ability_payment(
         }
     }
     for index in 0..state.replacement_continuations.len() {
-        if ability_payment_names_hidden_source(&state.replacement_continuations[index], hidden_ids)
-        {
+        if ability_payment_names_hidden_source(
+            &state.replacement_continuations[index],
+            hidden_ids,
+            hidden_card_ids,
+        ) {
             if let Some(rider) = state.replacement_continuations.get_mut(index) {
-                redact_ability_payment(rider, hidden_ids);
+                redact_ability_payment(rider, hidden_ids, hidden_card_ids);
             }
         }
     }
@@ -6137,9 +6410,1041 @@ fn lineage_node_names_hidden(node: DefinitionNode<'_>, hidden_ids: &HashSet<Obje
     }
 }
 
+/// CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: a resolving ability stays on
+/// the stack, a public zone, until it finishes, so its source's name stays
+/// public after a face-up source returned to a hand or library. Reads the
+/// authoritative `state`: the projection has already hidden the card.
+fn is_bounced_resolving_stack_source(state: &GameState, source_id: ObjectId) -> bool {
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .is_some_and(|entry| entry.source_id == source_id)
+        && state.objects.get(&source_id).is_some_and(|source| {
+            matches!(source.zone, Zone::Hand | Zone::Library) && !source.face_down
+        })
+}
+
+/// One stack entry from a hidden source drops every reference to that source:
+/// the entry's source ids, wherever its abilities name it, and the permanent a
+/// keyword action acts for. The event its trigger retained drops every hidden
+/// card in one pass over all retained trigger events
+/// (`redact_hidden_event_object_ids`).
+fn redact_hidden_stack_entry_sources(entry: &mut StackEntry, hidden_ids: &HashSet<ObjectId>) {
+    let source_id = entry.source_id;
+    if !hidden_ids.contains(&source_id) {
+        return;
+    }
+    entry.source_id = ObjectId(0);
+    match &mut entry.kind {
+        StackEntryKind::Spell { ability, .. } => {
+            if let Some(ability) = ability.as_deref_mut() {
+                redact_ability_source_references(ability, source_id);
+            }
+        }
+        StackEntryKind::ActivatedAbility {
+            source_id: kind_source_id,
+            ability,
+        } => {
+            redact_object_id(kind_source_id, source_id);
+            redact_ability_source_references(ability, source_id);
+        }
+        StackEntryKind::TriggeredAbility {
+            source_id: kind_source_id,
+            ability,
+            ..
+        } => {
+            redact_object_id(kind_source_id, source_id);
+            redact_ability_source_references(ability, source_id);
+        }
+        StackEntryKind::KeywordAction { action } => {
+            redact_keyword_action_ids(action, &|id| id == source_id);
+        }
+        // Pre-M10 combat damage holds the creatures' assignments, not a
+        // source's ability.
+        StackEntryKind::CombatDamage { .. } => {}
+    }
+}
+
+/// CR 400.2 + CR 702.6a / CR 702.122a / CR 702.171a / CR 702.184a: the keyword
+/// action stays public (equip, crew, saddle or station), but names no card
+/// `is_hidden` picks: neither the permanent it was activated for, nor its
+/// declared target or the creatures paid for it once they are cards this
+/// viewer can't identify.
+fn redact_keyword_action_ids(
+    action: &mut crate::types::ability::KeywordAction,
+    is_hidden: &impl Fn(ObjectId) -> bool,
+) {
+    use crate::types::ability::KeywordAction;
+    let redact = |id: &mut ObjectId| {
+        if is_hidden(*id) {
+            *id = ObjectId(0);
+        }
+    };
+    match action {
+        KeywordAction::Equip {
+            equipment,
+            target_creature,
+        } => {
+            redact(&mut equipment.object_id);
+            redact(&mut target_creature.object_id);
+        }
+        KeywordAction::Crew {
+            vehicle_id: permanent,
+            paid_creature_ids,
+        }
+        | KeywordAction::Saddle {
+            mount_id: permanent,
+            paid_creature_ids,
+        } => {
+            redact(permanent);
+            paid_creature_ids.iter_mut().for_each(&redact);
+        }
+        KeywordAction::Station {
+            spacecraft_id,
+            paid_creature_id,
+            snapshot_power: _,
+        } => {
+            redact(spacecraft_id);
+            redact(paid_creature_id);
+        }
+    }
+}
+
+/// CR 113.7a + CR 400.2: the single redaction authority for an ability whose
+/// source the projection hid, wherever the ability is held: a stack, resolving
+/// or departed entry, a prompt, a pending trigger or mana ability, or a parked
+/// copy of the resolving ability. Every node of the chain drops that source:
+/// its source id, the captured source context (its name and namelessness are
+/// already public on the entry or kept by the projection), a target that is
+/// that source with its pin and its share of a division, and the source as an
+/// object the ability carries from a cost, an event or its creation.
+fn redact_ability_source_references(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    source_id: ObjectId,
+) {
+    use crate::types::ability::CostPaidObjectRecord;
+    redact_ability_node_source(ability, source_id);
+    if ability
+        .force_block_attacker
+        .is_some_and(|attacker| attacker.object_id == source_id)
+    {
+        ability.force_block_attacker = None;
+    }
+    redact_node_targets(ability, &|id| id == source_id);
+    for snapshot in ability
+        .effect_context_object
+        .iter_mut()
+        .chain(ability.cost_paid_object.iter_mut())
+        .chain(ability.amassed_army_object.iter_mut())
+    {
+        redact_object_snapshot_source(snapshot, source_id);
+    }
+    for record in ability.cost_paid_objects.iter_mut() {
+        match record {
+            CostPaidObjectRecord::Captured(snapshot) => {
+                redact_object_snapshot_source(snapshot, source_id)
+            }
+            CostPaidObjectRecord::MembershipOnly(id) => redact_object_id(id, source_id),
+        }
+    }
+    if let Some(event) = ability.context.creation_lookback_event.as_deref_mut() {
+        redact_event_object_id(event, source_id);
+    }
+    for (_, child) in ability.child_links_mut() {
+        redact_ability_source_references(child, source_id);
+    }
+}
+
+/// CR 115.1 + CR 400.2: the targets one ability node declared drop each hidden
+/// card: its id, its pin and its share of a division.
+fn redact_node_targets(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    is_hidden: &impl Fn(ObjectId) -> bool,
+) {
+    use crate::types::ability::TargetRef;
+    ability
+        .target_incarnations
+        .retain(|pin| !is_hidden(pin.object_id));
+    ability
+        .legacy_selected_target_incarnations
+        .retain(|pin| !is_hidden(pin.object_id));
+    let targets = ability
+        .targets
+        .iter_mut()
+        .chain(
+            ability
+                .distribution
+                .iter_mut()
+                .flatten()
+                .map(|(target, _)| target),
+        )
+        .chain(ability.context.chain_root_targets.iter_mut());
+    for target in targets {
+        match target {
+            TargetRef::Object(id) => {
+                if is_hidden(*id) {
+                    *id = ObjectId(0);
+                }
+            }
+            TargetRef::Player(_) => {}
+        }
+    }
+    for pin in ability.target_pins.iter_mut() {
+        if pin.is_some_and(|pin| is_hidden(pin.object_id)) {
+            *pin = None;
+        }
+    }
+}
+
+/// CR 400.2 + CR 400.7: a spell or ability on the stack keeps the targets it
+/// declared, but a target that moved to a hand or library is a new object this
+/// viewer can't identify, so no node of the chain names it. Nor does a node
+/// name such a card as the spell whose cast triggered it (CR 601.2i), which
+/// its retained cast event already names by no id.
+fn redact_hidden_ability_targets(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    redact_node_targets(ability, &|id| hidden_ids.contains(&id));
+    if ability
+        .context
+        .triggering_spell
+        .is_some_and(|spell| hidden_ids.contains(&spell.object_id))
+    {
+        ability.context.triggering_spell = None;
+    }
+    for (_, child) in ability.child_links_mut() {
+        redact_hidden_ability_targets(child, hidden_ids);
+    }
+}
+
+/// CR 400.2: an object an ability carries keeps its last known information,
+/// but names the hidden source nowhere: not by its own id, nor a permanent
+/// attached to it, nor a card it chose (CR 607.2d: Koh, the Face Stealer's
+/// chosen card). It walks the snapshot with the id walker retained events
+/// use, so both reach the same ids.
+fn redact_object_snapshot_source(
+    snapshot: &mut crate::types::ability::CostPaidObjectSnapshot,
+    source_id: ObjectId,
+) {
+    crate::types::events::visit_cost_paid_object_snapshot_object_ids(snapshot, &mut |id| {
+        redact_object_id(id, source_id)
+    });
+}
+
+/// CR 400.2: a retained event keeps its public record of what happened, but
+/// names the hidden source by no id.
+fn redact_event_object_id(event: &mut GameEvent, source_id: ObjectId) {
+    // A creation look-back event is a battlefield departure (CR 603.7): its
+    // only card id is its record's own, which goes with the source's record.
+    event.for_each_object_id_mut(
+        RecordIdReach::Whole,
+        &mut |id| redact_object_id(id, source_id),
+        &mut |subject| redact_hidden_event_subject(subject, &|id| id == source_id, &|_| false),
+    );
+}
+
+/// CR 400.2: a retained trigger event keeps its public record of what happened,
+/// but names no card in `hidden_ids` by id: not in its own fields, nor in what
+/// a zone-change record or source context latched (attachments, the subject's
+/// identity and last known information, combat and co-moving objects), nor by
+/// the card id numbered with it, and the zone-change record of such a card
+/// carries no journal coordinates that locate its entry. A payment snapshot's
+/// mana source and a linked-exile member keep the redaction their carrier
+/// already took (`redact_source_context_hidden_members`).
+fn redact_hidden_event_object_ids(
+    event: &mut GameEvent,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
+) {
+    event.for_each_object_id_mut(
+        RecordIdReach::ExceptPaymentAndLinkedExile,
+        &mut |id| {
+            if hidden_ids.contains(id) {
+                *id = ObjectId(0);
+            }
+        },
+        &mut |subject| {
+            redact_hidden_event_subject(subject, &|id| hidden_ids.contains(&id), &|card| {
+                hidden_card_ids.contains(&card)
+            })
+        },
+    );
+}
+
+/// CR 400.2 + CR 707.10 + CR 111.13: a copy of a spell has no spell card
+/// associated with it, but it is numbered with the card id of the card it
+/// copied, and keeps it as the token a copied permanent spell becomes. Once
+/// that card is one this viewer can't identify, the shared card id would pair
+/// the copy's public characteristics, which it keeps, with the hidden card, so
+/// no public object carries it. Stack entries, departed spells and latched
+/// source contexts drop it where the projection already redacts them.
+fn redact_hidden_card_ids_of_copies(filtered: &mut GameState, hidden_card_ids: &HashSet<CardId>) {
+    // A read-only pass selects the copies, so no other object is copied out of
+    // the shared map.
+    let copies: Vec<ObjectId> = filtered
+        .objects
+        .iter()
+        .filter(|(_, object)| hidden_card_ids.contains(&object.card_id))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in copies {
+        if let Some(object) = filtered.objects.get_mut(&id) {
+            object.card_id = CardId(0);
+        }
+    }
+}
+
+fn redact_hidden_card_id(card_id: &mut CardId, hidden_card_ids: &HashSet<CardId>) {
+    if hidden_card_ids.contains(card_id) {
+        *card_id = CardId(0);
+    }
+}
+
+/// CR 400.2: what an event latched that identifies a hidden card beyond its id
+/// goes too. The projected `zone_changes_this_turn` keeps the hidden card's
+/// entries under its id, so the coordinates that locate one of them (turn,
+/// index, entered incarnation) would pair the card's public name with that id;
+/// they reset to the values of a record never written to the journal. A card
+/// id names its card as the card's object id does, so a hidden card's card id
+/// goes wherever the event carries it, its record's own context included.
+fn redact_hidden_event_subject(
+    subject: EventSubject<'_>,
+    is_hidden: &impl Fn(ObjectId) -> bool,
+    is_hidden_card: &impl Fn(CardId) -> bool,
+) {
+    match subject {
+        EventSubject::Record(record) => {
+            if is_hidden(record.object_id) {
+                record.object_id = ObjectId(0);
+                reset_zone_change_journal_coordinates(record);
+                if let Some(context) = record.trigger_source_context.as_mut() {
+                    context.card_id = CardId(0);
+                }
+            }
+        }
+        EventSubject::Card(card_id) => {
+            if is_hidden_card(*card_id) {
+                *card_id = CardId(0);
+            }
+        }
+    }
+}
+
+fn reset_zone_change_journal_coordinates(record: &mut crate::types::game_state::ZoneChangeRecord) {
+    record.turn_zone_change_index = 0;
+    record.recorded_turn_number = 0;
+    record.entered_incarnation = None;
+}
+
+fn redact_object_id(id: &mut ObjectId, source_id: ObjectId) {
+    if *id == source_id {
+        *id = ObjectId(0);
+    }
+}
+
+/// One node of an ability chain drops its hidden source: the source id, the
+/// captured source context, and the source of the trigger definition that
+/// produced it.
+fn redact_ability_node_source(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    source_id: ObjectId,
+) {
+    redact_object_id(&mut ability.source_id, source_id);
+    if ability
+        .trigger_source
+        .as_ref()
+        .is_some_and(|context| context.identity.reference.object_id == source_id)
+    {
+        ability.trigger_source = None;
+    }
+    if let Some(definition) = ability.trigger_definition_ref.as_mut() {
+        redact_trigger_definition_ref(definition, source_id);
+    }
+    if let Some(origin) = ability.may_trigger_origin.as_mut() {
+        redact_may_trigger_origin(origin, source_id);
+    }
+}
+
+fn redact_may_trigger_origin(
+    origin: &mut crate::types::game_state::MayTriggerOrigin,
+    source_id: ObjectId,
+) {
+    use crate::types::game_state::MayTriggerOrigin;
+    match origin {
+        MayTriggerOrigin::Definition { definition_ref } => {
+            redact_trigger_definition_ref(definition_ref, source_id);
+        }
+        MayTriggerOrigin::Printed { .. } | MayTriggerOrigin::Keyword { .. } => {}
+    }
+}
+
+/// A trigger definition is named by its source and, for an expanded grant, by
+/// the provider definition it was expanded from; each can be the hidden source.
+fn redact_trigger_definition_ref(
+    definition: &mut crate::types::ability::TriggerDefinitionRef,
+    source_id: ObjectId,
+) {
+    crate::types::events::visit_trigger_definition_ref_object_ids(definition, &mut |id| {
+        redact_object_id(id, source_id)
+    });
+}
+
+/// A mana ability's payment window can park the prompt the resolving ability
+/// raised (an "unless" payment, an effect's cost, an optional effect).
+fn redact_pending_mana_ability_stack_source(
+    pending: &mut crate::types::game_state::PendingManaAbility,
+    source_id: ObjectId,
+) {
+    redact_object_id(&mut pending.source_id, source_id);
+    redact_mana_ability_resume_stack_source(&mut pending.resume, source_id);
+    if let Some(resume) = pending.cost_move_resume.as_mut() {
+        redact_mana_ability_resume_stack_source(resume, source_id);
+    }
+}
+
+fn redact_mana_ability_resume_stack_source(
+    resume: &mut crate::types::game_state::ManaAbilityResume,
+    source_id: ObjectId,
+) {
+    use crate::types::game_state::ManaAbilityResume;
+    match resume {
+        // CR 118.12a: an "unless" payment can be about the source itself.
+        ManaAbilityResume::UnlessPayment {
+            pending_effect,
+            affected_object,
+            ..
+        } => {
+            redact_ability_source_references(&mut pending_effect.ability, source_id);
+            if let Some(id) = affected_object.as_mut() {
+                redact_object_id(id, source_id);
+            }
+        }
+        ManaAbilityResume::EffectPayCost { ability, .. } => {
+            redact_ability_source_references(ability, source_id);
+        }
+        ManaAbilityResume::ManaAbilityManaPayment {
+            pending_mana_ability,
+        } => redact_pending_mana_ability_stack_source(pending_mana_ability, source_id),
+        // CR 603.5: the object an optional choice decides about can be the
+        // source itself ("you may sacrifice it").
+        ManaAbilityResume::OptionalEffectPayment {
+            source_id: parked_source,
+            decision_subject_id,
+            may_trigger_key,
+            ..
+        } => {
+            redact_object_id(parked_source, source_id);
+            if let Some(id) = decision_subject_id.as_mut() {
+                redact_object_id(id, source_id);
+            }
+            redact_may_trigger_key(may_trigger_key, source_id);
+        }
+        // None of these holds the resolving ability or its source.
+        ManaAbilityResume::Priority
+        | ManaAbilityResume::CompanionToHand { .. }
+        | ManaAbilityResume::PlanarDieRoll { .. }
+        | ManaAbilityResume::TurnFaceUp { .. }
+        | ManaAbilityResume::EndContinuousEffect { .. }
+        | ManaAbilityResume::RoomUnlock { .. }
+        | ManaAbilityResume::Foretell { .. }
+        | ManaAbilityResume::ManaPayment { .. }
+        | ManaAbilityResume::ManaSourceSelection { .. }
+        | ManaAbilityResume::CombatTaxPayment { .. }
+        | ManaAbilityResume::PhyrexianCastPayment { .. }
+        | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
+    }
+}
+
+/// CR 608.2: a resolving ability parked across a player-scoped choice or hand
+/// reveal, an "unless" poll, a library search or a token's battlefield entry keeps a copy
+/// of itself or its source; once the projection hid that source on the
+/// resolving entry, the parked copy drops it too.
+fn redact_parked_resolution_stack_source(filtered: &mut GameState, source_id: ObjectId) {
+    use crate::types::game_state::LibrarySearchDeliveryResume;
+    if let Some(choice) = filtered.pending_player_scope_sacrifice_choice.as_mut() {
+        redact_ability_source_references(&mut choice.ability, source_id);
+    }
+    if let Some(choice) = filtered.pending_player_scope_choice.as_mut() {
+        redact_ability_source_references(&mut choice.ability, source_id);
+    }
+    if let Some(pending) = filtered.pending_player_scope_unless_payment.as_deref_mut() {
+        redact_ability_source_references(&mut pending.pending_effect.ability, source_id);
+    }
+    if let Some(poll) = filtered.pending_simultaneous_unless.as_deref_mut() {
+        redact_ability_source_references(&mut poll.ability, source_id);
+    }
+    if let Some(poll) = filtered
+        .pending_player_scope_unless_punishment
+        .as_deref_mut()
+    {
+        redact_ability_source_references(&mut poll.ability, source_id);
+    }
+    if let Some(search) = filtered.pending_scoped_library_search.as_mut() {
+        redact_ability_source_references(&mut search.ability, source_id);
+        if let Some(after_scope) = search.after_scope.as_deref_mut() {
+            redact_ability_source_references(after_scope, source_id);
+        }
+    }
+    if let Some(entry) = filtered.pending_token_battlefield_entry.as_deref_mut() {
+        redact_object_id(&mut entry.source_id, source_id);
+    }
+    if let Some(reveal) = filtered.pending_player_scope_reveal.as_mut() {
+        redact_object_id(&mut reveal.source_id, source_id);
+    }
+    match filtered.pending_library_search_delivery.as_deref_mut() {
+        Some(LibrarySearchDeliveryResume::Scoped {
+            source_id: id,
+            after_scope,
+            ..
+        }) => {
+            redact_object_id(id, source_id);
+            if let Some(after_scope) = after_scope.as_deref_mut() {
+                redact_ability_source_references(after_scope, source_id);
+            }
+        }
+        Some(LibrarySearchDeliveryResume::Standard { .. }) | None => {}
+    }
+}
+
+/// CR 118.12a + CR 608.2c: the source of the ability whose "unless" payment is
+/// open. A popped ability can leave its carrier before that payment finishes
+/// (`stack::DetachedUnlessReport`), and the payment then holds the ability: a
+/// retained poll, the payment prompt, or that prompt parked behind a mana
+/// ability activated to pay it (CR 605.3a).
+fn open_unless_payment_source(state: &GameState) -> Option<ObjectId> {
+    state
+        .pending_player_scope_unless_punishment
+        .as_deref()
+        .map(|poll| poll.ability.source_id)
+        .or_else(|| {
+            state
+                .pending_player_scope_unless_payment
+                .as_deref()
+                .map(|poll| poll.pending_effect.source_id)
+        })
+        .or_else(|| {
+            state
+                .pending_simultaneous_unless
+                .as_deref()
+                .map(|poll| poll.ability.source_id)
+        })
+        .or_else(|| {
+            state
+                .waiting_for
+                .pending_unless_effect()
+                .map(|pending| pending.source_id)
+        })
+        .or_else(|| {
+            state
+                .waiting_for
+                .continued_mana_ability()
+                .and_then(parked_unless_payment_source)
+        })
+}
+
+/// The "unless" payment a mana ability's activation returns to once it
+/// finishes, directly or through the mana ability it was activated to pay.
+fn parked_unless_payment_source(
+    pending: &crate::types::game_state::PendingManaAbility,
+) -> Option<ObjectId> {
+    use crate::types::game_state::ManaAbilityResume;
+    std::iter::once(&pending.resume)
+        .chain(pending.cost_move_resume.as_ref())
+        .find_map(|resume| match resume {
+            ManaAbilityResume::UnlessPayment { pending_effect, .. } => {
+                Some(pending_effect.source_id)
+            }
+            ManaAbilityResume::ManaAbilityManaPayment {
+                pending_mana_ability,
+            } => parked_unless_payment_source(pending_mana_ability),
+            ManaAbilityResume::Priority
+            | ManaAbilityResume::CompanionToHand { .. }
+            | ManaAbilityResume::PlanarDieRoll { .. }
+            | ManaAbilityResume::TurnFaceUp { .. }
+            | ManaAbilityResume::EndContinuousEffect { .. }
+            | ManaAbilityResume::RoomUnlock { .. }
+            | ManaAbilityResume::Foretell { .. }
+            | ManaAbilityResume::ManaPayment { .. }
+            | ManaAbilityResume::ManaSourceSelection { .. }
+            | ManaAbilityResume::CombatTaxPayment { .. }
+            | ManaAbilityResume::PhyrexianCastPayment { .. }
+            | ManaAbilityResume::FinalizePendingManaPayment { .. }
+            | ManaAbilityResume::EffectPayCost { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. } => None,
+        })
+}
+
+/// CR 603.5: an optional trigger's remembered answer is keyed by its source.
+fn redact_may_trigger_key(
+    key: &mut Option<crate::types::game_state::MayTriggerAutoChoiceKey>,
+    source_id: ObjectId,
+) {
+    if let Some(key) = key.as_mut() {
+        redact_object_id(&mut key.source_id, source_id);
+        redact_may_trigger_origin(&mut key.origin, source_id);
+    }
+}
+
+/// CR 608.2: the prompt a resolving ability raises, or a trigger being put on
+/// the stack raises (CR 603.3c + CR 603.3d), records that ability's source;
+/// once the projection hid that source on the stack entry, the prompt drops
+/// it too.
+fn redact_waiting_for_stack_source(waiting_for: &mut WaitingFor, source_id: ObjectId) {
+    use crate::types::game_state::{CollectEvidenceResume, CostResume, ManaChoiceContext};
+    match waiting_for {
+        WaitingFor::CopyTargetChoice { source_id: id, .. }
+        | WaitingFor::RippleRevealChoice { source_id: id, .. }
+        | WaitingFor::RippleBottomOrder { source_id: id, .. }
+        | WaitingFor::DigBottomOrder { source_id: id, .. }
+        | WaitingFor::SearchPartitionChoice { source_id: id, .. }
+        | WaitingFor::OutsideGameChoice { source_id: id, .. }
+        | WaitingFor::ChooseFromZoneChoice { source_id: id, .. }
+        | WaitingFor::EmpowerJaceChoice { source_id: id, .. }
+        | WaitingFor::MemberOrderChoice { source_id: id, .. }
+        | WaitingFor::ConniveDiscard { source_id: id, .. }
+        | WaitingFor::DiscardChoice { source_id: id, .. }
+        | WaitingFor::EffectZoneChoice { source_id: id, .. }
+        | WaitingFor::DrawnThisTurnTopdeckChoice { source_id: id, .. }
+        | WaitingFor::ManifestDreadChoice { source_id: id, .. }
+        | WaitingFor::SpellbookDraft { source_id: id, .. }
+        | WaitingFor::AbilityModeChoice { source_id: id, .. }
+        | WaitingFor::ResolutionOptionalPaymentChoice { source_id: id, .. }
+        | WaitingFor::PairChoice { source_id: id, .. }
+        | WaitingFor::TributeChoice { source_id: id, .. }
+        | WaitingFor::RevealUntilKeptChoice { source_id: id, .. }
+        | WaitingFor::PopulateChoice { source_id: id, .. }
+        | WaitingFor::PhysicalContest { source_id: id, .. }
+        | WaitingFor::VoteChoice { source_id: id, .. }
+        | WaitingFor::SeparatePilesChooseOpponent { source_id: id, .. }
+        | WaitingFor::SeparatePilesPartition { source_id: id, .. }
+        | WaitingFor::SeparatePilesChoice { source_id: id, .. }
+        | WaitingFor::CategoryChoice { source_id: id, .. }
+        | WaitingFor::EachPlayerCopyChosenSelection { source_id: id, .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { source_id: id, .. }
+        | WaitingFor::KeepExactPermanentsChoice { source_id: id, .. } => {
+            redact_object_id(id, source_id)
+        }
+        // CR 701.20a: the reveal's completion marker names the source whose
+        // ability revealed the cards.
+        WaitingFor::RevealUntilBottomOrder {
+            source_id: id,
+            emit_reveal_until_resolved,
+            ..
+        } => {
+            redact_object_id(id, source_id);
+            if let Some(id) = emit_reveal_until_resolved.as_mut() {
+                redact_object_id(id, source_id);
+            }
+        }
+        // CR 603.5: the object an optional choice decides about can be the
+        // source itself ("you may sacrifice it").
+        WaitingFor::OpponentMayChoice {
+            source_id: id,
+            decision_subject_id,
+            ..
+        } => {
+            redact_object_id(id, source_id);
+            if let Some(id) = decision_subject_id.as_mut() {
+                redact_object_id(id, source_id);
+            }
+        }
+        WaitingFor::OptionalEffectChoice {
+            source_id: id,
+            may_trigger_key,
+            decision_subject_id,
+            ..
+        } => {
+            redact_object_id(id, source_id);
+            redact_may_trigger_key(may_trigger_key, source_id);
+            if let Some(id) = decision_subject_id.as_mut() {
+                redact_object_id(id, source_id);
+            }
+        }
+        WaitingFor::DigChoice { source_id: id, .. }
+        | WaitingFor::DigRestSplitChoice { source_id: id, .. }
+        | WaitingFor::TriggerTargetSelection { source_id: id, .. }
+        | WaitingFor::CopyRetarget {
+            effect_source_id: id,
+            ..
+        } => {
+            if let Some(id) = id.as_mut() {
+                redact_object_id(id, source_id);
+            }
+        }
+        WaitingFor::ExploreChoice {
+            source_id: id,
+            pending_effect: ability,
+            ..
+        }
+        | WaitingFor::ReturnAsAuraTarget {
+            source_id: id,
+            pending_effect: ability,
+            ..
+        }
+        | WaitingFor::ChooseTokenHost {
+            source_id: id,
+            pending_ability: ability,
+            ..
+        }
+        | WaitingFor::MoveCountersDistribution {
+            source_id: id,
+            pending_effect: ability,
+            ..
+        } => {
+            redact_object_id(id, source_id);
+            redact_ability_source_references(ability, source_id);
+        }
+        WaitingFor::ChooseOneOfBranch {
+            source_id: id,
+            continuation,
+            ..
+        } => {
+            redact_object_id(id, source_id);
+            if let Some(ability) = continuation.as_deref_mut() {
+                redact_ability_source_references(ability, source_id);
+            }
+        }
+        WaitingFor::PayAmountChoice {
+            source_id: id,
+            pending_mana_ability,
+            ..
+        } => {
+            redact_object_id(id, source_id);
+            if let Some(pending) = pending_mana_ability.as_deref_mut() {
+                redact_pending_mana_ability_stack_source(pending, source_id);
+            }
+        }
+        WaitingFor::MultiTargetSelection {
+            pending_ability: ability,
+            ..
+        }
+        | WaitingFor::RemoveCountersChoice {
+            pending_effect: ability,
+            ..
+        }
+        | WaitingFor::RepeatDecision { ability, .. }
+        | WaitingFor::ClashChooseOpponent { ability, .. }
+        | WaitingFor::ChooseFromZoneOpponentChooser { ability, .. }
+        | WaitingFor::DistributeAmong {
+            scope:
+                DistributionScope::ResolutionCandidates {
+                    pending_effect: ability,
+                },
+            ..
+        }
+        | WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ResolvingEffect(ability),
+            ..
+        } => redact_ability_source_references(ability, source_id),
+        // CR 118.12a: an "unless" payment can be about the source itself.
+        WaitingFor::UnlessPayment {
+            pending_effect,
+            affected_object,
+            ..
+        }
+        | WaitingFor::UnlessPaymentChooseCost {
+            pending_effect,
+            affected_object,
+            ..
+        }
+        | WaitingFor::UnlessBlightChoice {
+            pending_effect,
+            affected_object,
+            ..
+        } => {
+            redact_ability_source_references(&mut pending_effect.ability, source_id);
+            if let Some(id) = affected_object.as_mut() {
+                redact_object_id(id, source_id);
+            }
+        }
+        WaitingFor::WardDiscardChoice { pending_effect, .. }
+        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
+        | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
+            redact_ability_source_references(&mut pending_effect.ability, source_id);
+        }
+        WaitingFor::PayManaAbilityMana {
+            pending_mana_ability,
+            ..
+        }
+        | WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability,
+            ..
+        }
+        | WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ManaAbility(pending_mana_ability),
+            ..
+        } => redact_pending_mana_ability_stack_source(pending_mana_ability, source_id),
+        WaitingFor::RevealChoice {
+            pending_mana_ability,
+            ..
+        } => {
+            if let Some(pending) = pending_mana_ability.as_deref_mut() {
+                redact_pending_mana_ability_stack_source(pending, source_id);
+            }
+        }
+        WaitingFor::PayCost { resume, .. } => match resume {
+            CostResume::TeamTapPayment { ability, .. } => {
+                redact_ability_source_references(ability, source_id);
+            }
+            CostResume::ManaAbility { mana_ability } => {
+                redact_pending_mana_ability_stack_source(mana_ability, source_id);
+            }
+            // A cast's cost and a face-down permanent turning face up are
+            // paid for no resolving ability; `Resolution` records none.
+            CostResume::Spell { .. }
+            | CostResume::SpellCost { .. }
+            | CostResume::Resolution
+            | CostResume::TurnFaceUp { .. } => {}
+        },
+        WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_mut() {
+            CollectEvidenceResume::Effect { pending_ability } => {
+                redact_ability_source_references(pending_ability, source_id);
+            }
+            CollectEvidenceResume::Resolution { source_id: id } => redact_object_id(id, source_id),
+            CollectEvidenceResume::ManaAbility {
+                pending_mana_ability,
+            } => redact_pending_mana_ability_stack_source(pending_mana_ability, source_id),
+            CollectEvidenceResume::Casting { .. } => {}
+        },
+        // CR 608.2d: a choice the resolving ability offers binds its source.
+        WaitingFor::NamedChoice {
+            source,
+            decision_subject_id,
+            ..
+        } => {
+            if let Some(id) = decision_subject_id.as_mut() {
+                redact_object_id(id, source_id);
+            }
+            if let Some(source) = source.as_mut() {
+                redact_object_id(&mut source.prompt.identity.reference.object_id, source_id);
+                if source
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.identity.reference.object_id == source_id)
+                {
+                    source.context = None;
+                }
+                if let Some(pending) = source.pending_mana_ability.as_deref_mut() {
+                    redact_pending_mana_ability_stack_source(pending, source_id);
+                }
+            }
+        }
+        WaitingFor::OpponentGuess { source, owner, .. } => {
+            redact_object_id(&mut source.prompt.identity.reference.object_id, source_id);
+            if owner
+                .as_ref()
+                .is_some_and(|owner| owner.context.identity.reference.object_id == source_id)
+            {
+                *owner = None;
+            }
+        }
+        WaitingFor::MeldPairChoice { choices, .. } => {
+            for choice in choices.iter_mut() {
+                redact_object_id(&mut choice.source_id, source_id);
+            }
+        }
+        WaitingFor::MeldAttackTargetChoice { context, .. } => {
+            redact_object_id(&mut context.source_id, source_id);
+        }
+        // CR 608.2g: a cast offered mid-resolution records the resolving source.
+        WaitingFor::CastOffer { kind, .. } => match kind {
+            CastOfferKind::Cascade { source_id: id, .. }
+            | CastOfferKind::Discover { source_id: id, .. }
+            | CastOfferKind::Ripple { source_id: id, .. } => redact_object_id(id, source_id),
+            CastOfferKind::FreeCastWindow { face_policy, .. } => {
+                redact_object_id(&mut face_policy.source_id, source_id)
+            }
+            CastOfferKind::GraveyardPaidCast { cleanup, .. } => {
+                redact_object_id(&mut cleanup.source_id, source_id)
+            }
+            // The card offered, not the resolving source.
+            CastOfferKind::Adventure { .. }
+            | CastOfferKind::Miracle { .. }
+            | CastOfferKind::Madness { .. }
+            | CastOfferKind::Paradigm { .. } => {}
+        },
+        // These record no resolving or constructing ability's source.
+        WaitingFor::Priority { .. }
+        | WaitingFor::ResolveAllConsent { .. }
+        | WaitingFor::ResolveAllReady { .. }
+        | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::MulliganDecision { .. }
+        | WaitingFor::OpeningHandBottomCards { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::ManaSourceSelection { .. }
+        | WaitingFor::AssistChoosePlayer { .. }
+        | WaitingFor::AssistPayment { .. }
+        | WaitingFor::ChooseXValue { .. }
+        | WaitingFor::TargetSelection { .. }
+        | WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::UntapChoice { .. }
+        | WaitingFor::ChooseUntapSubset { .. }
+        | WaitingFor::ExertChoice { .. }
+        | WaitingFor::EnlistChoice { .. }
+        | WaitingFor::GameOver { .. }
+        | WaitingFor::ReplacementChoice { .. }
+        | WaitingFor::ReplacementDecisionOrder { .. }
+        | WaitingFor::EntryControllerChoice { .. }
+        | WaitingFor::OrderTriggers { .. }
+        | WaitingFor::EquipTarget { .. }
+        | WaitingFor::CrewVehicle { .. }
+        | WaitingFor::StationTarget { .. }
+        | WaitingFor::SaddleMount { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::ScryChoice { .. }
+        | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+        | WaitingFor::RedistributeLifeTotals { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. }
+        | WaitingFor::DieKeepChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::BeholdChoice { .. }
+        | WaitingFor::HeroEventChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::BetweenGamesSideboard { .. }
+        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
+        | WaitingFor::DamageSourceChoice { .. }
+        | WaitingFor::ModeChoice { .. }
+        | WaitingFor::DiscardToHandSize { .. }
+        | WaitingFor::OptionalCostChoice { .. }
+        | WaitingFor::ChooseGiftRecipient { .. }
+        | WaitingFor::SpliceOffer { .. }
+        | WaitingFor::DefilerPayment { .. }
+        | WaitingFor::OrderCostReductions { .. }
+        | WaitingFor::ModalFaceChoice { .. }
+        | WaitingFor::AlternativeCastChoice { .. }
+        | WaitingFor::MutateMergeChoice { .. }
+        | WaitingFor::CipherEncodeChoice { .. }
+        | WaitingFor::CastingVariantChoice { .. }
+        | WaitingFor::ChoosePermanentTypeSlot { .. }
+        | WaitingFor::MiracleReveal { .. }
+        | WaitingFor::LoopShortcut { .. }
+        | WaitingFor::RespondToShortcut { .. }
+        | WaitingFor::PrecastCopyShortcutOffer { .. }
+        | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::ChooseRingBearer { .. }
+        | WaitingFor::ChooseRoomDoor { .. }
+        | WaitingFor::ChooseDungeon { .. }
+        | WaitingFor::ChooseDungeonRoom { .. }
+        | WaitingFor::SpecializeColor { .. }
+        | WaitingFor::ActivationCostOneOfChoice { .. }
+        | WaitingFor::CostTypeChoice { .. }
+        | WaitingFor::BlightChoice { .. }
+        | WaitingFor::HarmonizeTapChoice { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::ChooseAnnouncingOpponent { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::SecretAgendaChoice { .. }
+        | WaitingFor::CompanionReveal { .. }
+        | WaitingFor::ChooseLegend { .. }
+        | WaitingFor::CommanderZoneChoice { .. }
+        | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::AssignCombatDamage { .. }
+        | WaitingFor::AssignBlockerDamage { .. }
+        | WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::CombatTaxPayment { .. }
+        | WaitingFor::PhyrexianPayment { .. } => {}
+    }
+}
+
+/// CR 113.7a + CR 400.7 + CR 405.1 + CR 608.2n: the name each live ability on
+/// the stack was put there with, for those whose source this viewer can no
+/// longer identify. The ability is public on the stack; the hidden card's exit
+/// LKI is not, so only the name, or the source's lack of one, is carried,
+/// keyed by stack entry.
+///
+/// An activated ability whose face-up source moved to a hand or library is
+/// named as `activated_ability_incarnation_name` reads it: a card cycled from a
+/// hand (CR 702.29a) was discarded to pay the cost after the ability was put
+/// on the stack (CR 602.2a, CR 602.2b + CR 601.2h), the hand keeps no exit
+/// LKI, so its graveyard incarnation, the one recorded after payment, names
+/// it. A source activated face down is nameless (CR 708.2a), and stays so
+/// after it turned face up on its way to a library. A card in a hand or
+/// library is not identified (CR 400.2 + CR 401.2), nor is a face-down
+/// permanent or spell (CR 708.5).
+///
+/// A triggered ability latched its source's name as it was put on the stack,
+/// and that name is public on the entry; one that latched none from a
+/// nameless source stays nameless after the projection drops the source's
+/// captured context (`redact_ability_source_references`).
+fn project_stack_source_names(
+    state: &GameState,
+    hidden_ids: &HashSet<ObjectId>,
+) -> Option<BTreeMap<ObjectId, ProjectedStackSourceName>> {
+    let names: BTreeMap<ObjectId, ProjectedStackSourceName> = state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.iter())
+        .filter(|entry| hidden_ids.contains(&entry.source_id))
+        .filter_map(|entry| {
+            let name = match &entry.kind {
+                StackEntryKind::ActivatedAbility { ability, .. } => {
+                    projected_activated_ability_source_name(state, entry.source_id, ability)
+                }
+                StackEntryKind::TriggeredAbility {
+                    source_name,
+                    ability,
+                    ..
+                } => (source_name.is_empty()
+                    && crate::game::triggers::trigger_source_was_nameless(
+                        state,
+                        entry.source_id,
+                        ability,
+                    ))
+                .then_some(ProjectedStackSourceName::Nameless),
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. } => None,
+            }?;
+            Some((entry.id, name))
+        })
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// The name an activated ability keeps after its face-up source moved to a
+/// hand or library (see `project_stack_source_names`).
+fn projected_activated_ability_source_name(
+    state: &GameState,
+    source_id: ObjectId,
+    ability: &crate::types::ability::ResolvedAbility,
+) -> Option<ProjectedStackSourceName> {
+    let source = state.objects.get(&source_id)?;
+    if !matches!(source.zone, Zone::Hand | Zone::Library) || source.face_down {
+        return None;
+    }
+    match crate::game::triggers::activated_ability_incarnation_name(state, source_id, ability) {
+        (StackSourceName::Named(name), Some(incarnation)) if incarnation != source.incarnation => {
+            Some(ProjectedStackSourceName::Named(name.to_string()))
+        }
+        (StackSourceName::Nameless, Some(incarnation)) if incarnation != source.incarnation => {
+            Some(ProjectedStackSourceName::Nameless)
+        }
+        (
+            StackSourceName::Named(_) | StackSourceName::Nameless | StackSourceName::Unrecorded,
+            _,
+        ) => None,
+    }
+}
+
 /// Projection only: authoritative state keeps the full records the engine reads for
 /// look-back (CR 608.2h, CR 603.10a).
-fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
+fn redact_hidden_identity_side_tables(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
+) {
     for id in hidden_ids {
         state.lki_cache.remove(id);
         state.lki_by_incarnation.remove(id);
@@ -6244,7 +7549,8 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         .departed_triggered_abilities
         .retain(|_, entry| !hidden_ids.contains(&entry.source_id));
     // CR 601.2h + CR 400.2: only public-id departed spells remain; each keeps its entry and
-    // object, and loses the last-known identity of any hidden mana source that paid for it.
+    // object, and loses the last-known identity of any hidden mana source that paid for it,
+    // and a copy the card id of the hidden card it copied (CR 707.10).
     // A read-only pass selects the incarnations that name a hidden source; only those are
     // taken mutably, so this pass does not force a copy of any other departed spell.
     let departed_to_redact: Vec<(ObjectId, u64)> = state
@@ -6257,9 +7563,14 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
                     payment_names_hidden_source(
                         &departed.object.mana_spent_source_snapshots,
                         hidden_ids,
-                    ) || departed.entry.ability().is_some_and(|ability| {
-                        ability_payment_names_hidden_source(ability, hidden_ids)
-                    })
+                    ) || hidden_card_ids.contains(&departed.object.card_id)
+                        || departed.entry.ability().is_some_and(|ability| {
+                            ability_payment_names_hidden_source(
+                                ability,
+                                hidden_ids,
+                                hidden_card_ids,
+                            )
+                        })
                 })
                 .map(move |(incarnation, _)| (*id, *incarnation))
         })
@@ -6274,8 +7585,14 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
                 &mut departed.object.mana_spent_source_snapshots,
                 hidden_ids,
             );
+            // CR 707.10: a departed copy of a spell drops the card id of the card it
+            // copied once that card is hidden.
+            redact_hidden_card_id(&mut departed.object.card_id, hidden_card_ids);
+            if let StackEntryKind::Spell { card_id, .. } = &mut departed.entry.kind {
+                redact_hidden_card_id(card_id, hidden_card_ids);
+            }
             if let Some(ability) = departed.entry.ability_mut() {
-                redact_ability_payment(ability, hidden_ids);
+                redact_ability_payment(ability, hidden_ids, hidden_card_ids);
             }
         }
     }
@@ -6317,7 +7634,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         if hidden_ids.contains(&record.object_id) {
             redact_zone_change_record(record);
         } else {
-            redact_public_zone_change_record(record, hidden_ids);
+            redact_public_zone_change_record(record, hidden_ids, hidden_card_ids);
         }
     }
     for record in state.damage_dealt_this_turn.iter_mut() {
@@ -6592,6 +7909,9 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.printed_loyalty = None;
         obj.defense = None;
         obj.card_types = Default::default();
+        // CR 400.2: how its creature types settled (Maskwood Nexus reaching a
+        // creature card in hand) says what the card is.
+        obj.creature_type_grant = CreatureTypeGrant::Unchanged;
         obj.mana_cost = Default::default();
         obj.color.clear();
         obj.trigger_definitions.clear();
@@ -6669,6 +7989,7 @@ fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::G
         obj.chosen_attributes.clear();
         redact_secret_agenda_choices(obj);
         obj.card_types = Default::default();
+        obj.creature_type_grant = CreatureTypeGrant::Unchanged;
         obj.mana_cost = crate::types::mana::ManaCost::NoCost;
         obj.clear_keywords();
         obj.color.clear();
@@ -6983,7 +8304,7 @@ mod tests {
         let hidden_ids: HashSet<ObjectId> = [hidden].into_iter().collect();
 
         let mut top_level = entry.clone();
-        redact_hidden_zone_change_event(&mut top_level, &hidden_ids);
+        redact_hidden_zone_change_event(&mut top_level, &hidden_ids, &HashSet::new());
         // Reach guard: the redaction acts on the top-level copy.
         assert_ne!(top_level, entry);
 
@@ -6994,7 +8315,7 @@ mod tests {
             origin: TriggeredAbilityOrigin::SourceAbility,
             causes: vec![entry],
         };
-        redact_hidden_zone_change_event(&mut observed, &hidden_ids);
+        redact_hidden_zone_change_event(&mut observed, &hidden_ids, &HashSet::new());
         let GameEvent::AbilityTriggered { causes, .. } = observed else {
             panic!("the event keeps its variant");
         };
@@ -10427,6 +11748,110 @@ mod tests {
             pending_effect.context.parent_target_iteration_members, None,
             "a viewer snapshot must not expose the private look-result object ids"
         );
+    }
+
+    /// CR 400.2 + CR 603.7: a delayed ability's look-back departure of its
+    /// hidden source names that source neither by its record's id nor by the
+    /// card id its record's own context latched.
+    #[test]
+    fn a_look_back_record_of_a_hidden_source_names_it_by_no_card_id() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(31),
+            PlayerId(0),
+            "Departed Source".to_string(),
+            Zone::Battlefield,
+        );
+        let record = state.objects[&source].snapshot_for_zone_change(
+            source,
+            Some(Zone::Battlefield),
+            Zone::Graveyard,
+        );
+        let mut event = GameEvent::ZoneChanged {
+            object_id: source,
+            from: Some(Zone::Battlefield),
+            to: Zone::Graveyard,
+            record: Box::new(record),
+        };
+        redact_event_object_id(&mut event, source);
+        let GameEvent::ZoneChanged {
+            object_id, record, ..
+        } = &event
+        else {
+            unreachable!("the redaction keeps the event's variant")
+        };
+        assert_eq!((*object_id, record.object_id), (ObjectId(0), ObjectId(0)));
+        let context = record
+            .trigger_source_context
+            .as_ref()
+            .expect("reach guard: the record latches its source's context");
+        assert_eq!(context.card_id, CardId(0));
+        assert_eq!(context.identity.reference.object_id, ObjectId(0));
+    }
+
+    /// CR 118.12a + CR 603.5 + CR 605.3a: an "unless" payment or optional
+    /// effect parked behind a mana ability can be about the resolving
+    /// ability's source itself. Once that source is hidden, the parked copy
+    /// names it by no id; an object other than the source keeps its id.
+    #[test]
+    fn a_parked_payment_about_its_hidden_source_drops_that_source() {
+        let (source, other) = (ObjectId(7), ObjectId(8));
+        let pending_effect: Box<crate::types::game_state::PendingUnlessEffect> = Box::new(
+            ResolvedAbility::new(
+                Effect::unimplemented("parked unless probe", "parked unless probe"),
+                vec![],
+                source,
+                PlayerId(0),
+            )
+            .into(),
+        );
+        let unless_about = |affected_object| ManaAbilityResume::UnlessPayment {
+            outer_player: None,
+            cost: Box::new(AbilityCost::PayLife {
+                amount: QuantityExpr::Fixed { value: 2 },
+            }),
+            pending_effect: pending_effect.clone(),
+            trigger_event: None,
+            effect_description: None,
+            remaining: Vec::new(),
+            affected_object: Some(affected_object),
+            repeat: None,
+        };
+        let optional_about = |decision_subject_id| ManaAbilityResume::OptionalEffectPayment {
+            player: PlayerId(0),
+            decision_subject_id: Some(decision_subject_id),
+            source_id: source,
+            source_display_name: DisplayOnly::new(None),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        let parked_subject = |resume: &ManaAbilityResume| match resume {
+            ManaAbilityResume::UnlessPayment {
+                affected_object, ..
+            } => *affected_object,
+            ManaAbilityResume::OptionalEffectPayment {
+                decision_subject_id,
+                ..
+            } => *decision_subject_id,
+            other => panic!("a parked payment, got {other:?}"),
+        };
+
+        for (resume, kept) in [
+            (unless_about(source), None),
+            (unless_about(other), Some(other)),
+            (optional_about(source), None),
+            (optional_about(other), Some(other)),
+        ] {
+            let mut redacted = resume.clone();
+            redact_mana_ability_resume_stack_source(&mut redacted, source);
+            assert_eq!(
+                parked_subject(&redacted),
+                Some(kept.unwrap_or(ObjectId(0))),
+                "{resume:?}"
+            );
+        }
     }
 
     /// CR 608.2d: the paused resolution-time division effect is retained in
@@ -15874,6 +17299,120 @@ mod tests {
         }
     }
 
+    /// CR 113.7a + CR 400.2 + CR 405.1 + CR 608.2n: a source returned to a
+    /// hand while its ability resolves keeps its captured name on the prompt,
+    /// because the resolving ability is still on the public stack. CR 406.3a: a
+    /// source exiled face down while its ability resolves stays hidden.
+    #[test]
+    fn optional_source_display_name_stays_public_while_its_ability_resolves() {
+        for opponent_may in [false, true] {
+            for (zone, face_down, stays_public) in
+                [(Zone::Hand, false, true), (Zone::Exile, true, false)]
+            {
+                let mut state = GameState::new_two_player(42);
+                let source = create_object(
+                    &mut state,
+                    CardId(80_020),
+                    PlayerId(1),
+                    "Returned Source".to_string(),
+                    zone,
+                );
+                state.objects.get_mut(&source).unwrap().face_down = face_down;
+                state.resolving_stack_entry = Some(StackEntry {
+                    id: ObjectId(80_021),
+                    source_id: source,
+                    controller: PlayerId(1),
+                    kind: StackEntryKind::TriggeredAbility {
+                        source_id: source,
+                        ability: Box::new(ResolvedAbility::new(
+                            Effect::NoOp,
+                            Vec::new(),
+                            source,
+                            PlayerId(1),
+                        )),
+                        condition: None,
+                        trigger_event: None,
+                        description: None,
+                        source_name: "Captured Name".to_string(),
+                        subject_match_count: None,
+                        damage_total: None,
+                        die_result: None,
+                        provenance: None,
+                    },
+                });
+                let captured = Some("Captured Name".to_string());
+                state.waiting_for = if opponent_may {
+                    WaitingFor::OpponentMayChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: crate::types::display_only::DisplayOnly::new(
+                            captured.clone(),
+                        ),
+                        description: None,
+                        remaining: vec![PlayerId(0)],
+                    }
+                } else {
+                    WaitingFor::OptionalEffectChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: crate::types::display_only::DisplayOnly::new(
+                            captured.clone(),
+                        ),
+                        description: None,
+                        may_trigger_key: None,
+                        same_card_may_trigger_choice_available: false,
+                    }
+                };
+
+                let projected = filter_state_for_viewer(&state, PlayerId(0));
+                assert!(
+                    !interaction_object_identity_is_visible(&projected, source),
+                    "reach guard: the source is hidden from the viewer"
+                );
+                let (WaitingFor::OptionalEffectChoice {
+                    source_display_name: projected_name,
+                    ..
+                }
+                | WaitingFor::OpponentMayChoice {
+                    source_display_name: projected_name,
+                    ..
+                }) = &projected.waiting_for
+                else {
+                    panic!(
+                        "projection changed the prompt variant: {:?}",
+                        projected.waiting_for
+                    );
+                };
+                assert_eq!(
+                    projected_name.get().clone(),
+                    captured.clone().filter(|_| stays_public),
+                    "a resolving ability's captured name stays public unless the source is face down"
+                );
+                let (WaitingFor::OptionalEffectChoice {
+                    source_display_name: authoritative_name,
+                    ..
+                }
+                | WaitingFor::OpponentMayChoice {
+                    source_display_name: authoritative_name,
+                    ..
+                }) = &state.waiting_for
+                else {
+                    panic!(
+                        "authoritative prompt changed variant: {:?}",
+                        state.waiting_for
+                    );
+                };
+                assert_eq!(
+                    authoritative_name.get().clone(),
+                    captured,
+                    "projection must not mutate the authoritative prompt"
+                );
+            }
+        }
+    }
+
     #[test]
     fn optional_decision_subject_identity_is_projected_for_both_prompt_siblings() {
         for opponent_may in [false, true] {
@@ -19076,7 +20615,7 @@ mod tests {
                 "reach guard: the source is hidden and the host is public"
             );
             let mut expected = state.replacement_continuations[0].clone();
-            redact_ability_payment(&mut expected, &hidden);
+            redact_ability_payment(&mut expected, &hidden, &HashSet::new());
             assert_eq!(
                 opponent.replacement_continuations[0], expected,
                 "a live rider keeps today's projection (floating={floating})"
@@ -19427,5 +20966,131 @@ mod tests {
             reveal_candidates(&filter_state_for_viewer(&state, PlayerId(0)).waiting_for),
             vec![a, b]
         );
+    }
+
+    /// CR 113.7a + CR 400.2 + CR 405.1: a live activated ability on the stack
+    /// keeps the name of the source it was activated from after that source
+    /// was shuffled into a library, while the hidden card's exit LKI is still
+    /// dropped from the projection (CR 400.2). A face-down source
+    /// (CR 708.2a + CR 708.5) records no name.
+    #[test]
+    fn a_live_activation_keeps_its_source_name_after_the_source_is_hidden() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let looter = scenario.add_creature(P0, "Merfolk Looter", 1, 1).id();
+        let masked = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        for (entry_id, source) in [(ObjectId(900), looter), (ObjectId(901), masked)] {
+            let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, P0);
+            ability.announced_source_incarnation = Some(state.objects[&source].incarnation);
+            state.stack.push_back(StackEntry {
+                id: entry_id,
+                source_id: source,
+                controller: P0,
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id: source,
+                    ability: Box::new(ability),
+                },
+            });
+        }
+        let mut events = Vec::new();
+        move_to_zone(state, looter, Zone::Library, &mut events);
+        move_to_zone(state, masked, Zone::Hand, &mut events);
+        state.objects.get_mut(&masked).expect("masked").face_down = true;
+        let state = runner.state().clone();
+        assert!(
+            state.objects[&looter].zone == Zone::Library
+                && state.lki_by_incarnation.contains_key(&looter)
+                && state.lki_by_incarnation.contains_key(&masked),
+            "reach guard: both sources left with exit LKI"
+        );
+
+        let filtered = filter_state_for_viewer(&state, P1);
+        assert_eq!(filtered.objects[&looter].name, HIDDEN_CARD_NAME);
+        assert!(!filtered.lki_by_incarnation.contains_key(&looter));
+        assert!(!filtered.lki_by_incarnation.contains_key(&masked));
+        assert_eq!(
+            filtered.projected_stack_source_names.get().as_ref(),
+            Some(&BTreeMap::from([(
+                ObjectId(900),
+                ProjectedStackSourceName::Named("Merfolk Looter".to_string())
+            )])),
+            "only the face-up source's activation keeps its name"
+        );
+        // CR 400.2: the public name is not paired with the hidden card's id.
+        for entry in &filtered.stack {
+            let StackEntryKind::ActivatedAbility { source_id, ability } = &entry.kind else {
+                panic!("an activated ability, got {:?}", entry.kind);
+            };
+            assert_eq!(
+                (entry.source_id, *source_id, ability.source_id),
+                (ObjectId(0), ObjectId(0), ObjectId(0)),
+                "{:?}",
+                entry.id
+            );
+        }
+        assert_eq!(
+            crate::game::triggers::stack_entry_pinned_source_name(
+                &filtered,
+                &filtered.stack[0],
+                filtered.stack[0].source_id
+            ),
+            StackSourceName::Named("Merfolk Looter")
+        );
+        assert!(
+            state.projected_stack_source_names.get().is_none()
+                && state.objects[&looter].name == "Merfolk Looter",
+            "authoritative state is untouched"
+        );
+    }
+
+    /// CR 400.2 + CR 608.2 + CR 614.12: a token's battlefield entry parked
+    /// while its copy choice is unanswered records the resolving ability's
+    /// source. The engine parks one only on the copy-choice token route, so the
+    /// entry is built directly here. Once that source is a card in its owner's
+    /// hand, the opponent's projection drops it there as it does on the
+    /// resolving entry; its owner still sees it.
+    #[test]
+    fn a_parked_token_entry_drops_the_resolving_abilitys_hidden_source() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::game_state::PendingTokenBattlefieldEntry;
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_creature(P0, "Metallic Mimic", 2, 1).id();
+        let token = scenario.add_creature(P0, "Metallic Mimic", 2, 1).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(900),
+            source_id: source,
+            controller: P0,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], source, P0)),
+            },
+        });
+        state.pending_token_battlefield_entry = Some(Box::new(PendingTokenBattlefieldEntry {
+            object_id: token,
+            name: "Metallic Mimic".to_string(),
+            source_id: source,
+            blocking_attacker: None,
+        }));
+        let mut events = Vec::new();
+        move_to_zone(state, source, Zone::Hand, &mut events);
+        let state = runner.state().clone();
+
+        let parked = |viewer| {
+            filter_state_for_viewer(&state, viewer)
+                .pending_token_battlefield_entry
+                .map(|entry| (entry.object_id, entry.source_id))
+        };
+        assert_eq!(parked(P0), Some((token, source)));
+        assert_eq!(parked(P1), Some((token, ObjectId(0))));
     }
 }

@@ -310,7 +310,14 @@ fn census(needle: &str) -> Vec<Hit> {
 /// its exhaustive `=> FollowsAnnouncement` arm: a classifier taking `&self` that maps each prompt
 /// to its activation-announcement stage for the checked restore's refusal of legacy saves. It
 /// mints no offer, certifies nothing, reads none of the offer's fields, and its arm cannot run
-/// unless an offer is already open.
+/// unless an offer is already open. A twelfth benign read, `redact_waiting_for_stack_source` in
+/// `game/visibility.rs`, names the variant only in its exhaustive no-op arm: a per-viewer
+/// projection pass over an already-open prompt that drops a hidden stack source's id. It mints
+/// no offer, certifies nothing and reads none of the offer's fields. A thirteenth benign read,
+/// `WaitingFor::for_each_prompt_trigger_event_mut` in `types/game_state.rs`, names the variant
+/// only in its exhaustive no-op arm: a walker over the trigger events a prompt holds, which the
+/// per-viewer projection runs over an already-open prompt. It mints no offer, certifies nothing
+/// and reads none of the offer's fields.
 ///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
@@ -343,7 +350,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (34, 25),
+        (36, 25),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -381,8 +388,8 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/game/interaction.rs".to_string(), 5),
             ("engine/src/game/play_trace.rs".to_string(), 1),
             ("engine/src/game/scenario.rs".to_string(), 1),
-            ("engine/src/game/visibility.rs".to_string(), 3),
-            ("engine/src/types/game_state.rs".to_string(), 8),
+            ("engine/src/game/visibility.rs".to_string(), 4),
+            ("engine/src/types/game_state.rs".to_string(), 9),
             ("phase-ai/src/decision_kind.rs".to_string(), 1),
             ("phase-ai/src/policies/loop_shortcut.rs".to_string(), 1),
             ("phase-ai/src/projection.rs".to_string(), 1),
