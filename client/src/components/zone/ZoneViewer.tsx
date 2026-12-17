@@ -80,13 +80,7 @@ function OrganizerControls({ onEscape, children }: { onEscape: () => void; child
   );
 }
 
-/** Keyed by pile, so a viewer moved to another pile for a choice starts over
- *  rather than hiding that pile's cards with the filter set on the last one. */
-export function ZoneViewer(props: ZoneViewerProps) {
-  return <ZoneViewerPanel key={`${props.zone}:${props.playerId}`} {...props} />;
-}
-
-function ZoneViewerPanel({
+export function ZoneViewer({
   zone,
   playerId,
   onClose,
@@ -149,6 +143,7 @@ function ZoneViewerPanel({
   // Each prompt, and each step of one, starts unfiltered: its cards can differ
   // from the last step's under the same prompt type (Grim Discovery's creature
   // target, then its land target), so a filter left on could hide all of them.
+  // A viewer moves to another pile only for a prompt, so this covers that too.
   const prompt = canActForWaitingState && !hasPriority ? waitingFor : null;
   const [lastPrompt, setLastPrompt] = useState(prompt);
   if (prompt !== lastPrompt) {
@@ -205,7 +200,7 @@ function ZoneViewerPanel({
   return (
     <ModalPanelShell
       title={
-        canOrganize && organizer.filter !== "none"
+        canOrganize && organizer.filter !== "none" && cards.length > 0
           ? t("zone.zoneTitleFiltered", {
               zone: zoneLabel,
               shown: shownCards.length,

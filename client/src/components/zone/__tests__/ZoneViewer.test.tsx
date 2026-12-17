@@ -369,6 +369,9 @@ describe("ZoneViewer", () => {
     const land = basicLand(12, "Forest");
     const sorcery = makeObject({ id: 13, name: "Flame Jab" });
     const ids = [creature.id, land.id, sorcery.id];
+    // Flame Jab's retrace costs {R} and a land card discarded from hand.
+    const landInHand = { ...basicLand(16, "Mountain"), zone: "Hand" as const };
+    const redSource = { ...basicLand(17, "Mountain"), zone: "Battlefield" as const };
 
     function seed(zone: "graveyard" | "exile") {
       const base = makeState(creature);
@@ -379,10 +382,15 @@ describe("ZoneViewer", () => {
       );
       const gameState = {
         ...base,
-        objects: buildObjectMap(...objects),
+        objects: buildObjectMap(...objects, landInHand, redSource),
+        battlefield: [redSource.id],
         exile: zone === "exile" ? ids : [],
         players: [
-          { ...base.players[0], graveyard: zone === "graveyard" ? ids : [] },
+          {
+            ...base.players[0],
+            graveyard: zone === "graveyard" ? ids : [],
+            hand: [landInHand.id],
+          },
           base.players[1],
         ],
       };
@@ -428,11 +436,12 @@ describe("ZoneViewer", () => {
       ["creatures", ["Grizzly Bears"]],
       ["lands", ["Forest"]],
       ["nonland", ["Grizzly Bears", "Flame Jab"]],
-      // The engine offers an action for Flame Jab alone.
+      // Of these, the engine offers an action for Flame Jab alone.
       ["playable", ["Flame Jab"]],
     ])("shows only the cards the %s filter keeps, and says how many", (filter, expected) => {
       seed("graveyard");
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      expect(screen.getByRole("dialog", { name: "Graveyard (3)" })).toBeInTheDocument();
       openOrganizer();
       choose(/^Show/, filter);
 
@@ -489,28 +498,6 @@ describe("ZoneViewer", () => {
       }
     });
 
-    it("starts unfiltered when the open viewer moves to another graveyard", () => {
-      seed("graveyard");
-      const current = useGameStore.getState().gameState!;
-      useGameStore.setState({
-        gameState: {
-          ...current,
-          objects: buildObjectMap(land, sorcery, { ...creature, owner: 1, controller: 1 }),
-          players: current.players.map((player) => ({
-            ...player,
-            graveyard: player.id === 1 ? [creature.id] : [land.id, sorcery.id],
-          })),
-        },
-      });
-      const { rerender } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
-      openOrganizer();
-      choose(/^Show/, "lands");
-      expect(shownNames()).toEqual(["Forest"]);
-
-      rerender(<ZoneViewer zone="graveyard" playerId={1} onClose={vi.fn()} />);
-      expect(shownNames()).toEqual(["Grizzly Bears"]);
-    });
-
     /** A prompt step, or Priority, for `waitingFor`'s player. */
     const arrive = (
       waitingFor: WaitingFor,
@@ -559,21 +546,16 @@ describe("ZoneViewer", () => {
           ),
         },
       });
+      arrive(step(0));
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
       openOrganizer();
-      choose(/^Show/, "lands");
-      expect(shownNames()).toEqual(["Forest", "Island"]);
-
-      arrive(step(0));
-      expect(shownNames()).toEqual(everyName);
-
       choose(/^Show/, "creatures");
       expect(shownNames()).toEqual(["Grizzly Bears", "Llanowar Elves"]);
       arrive(step(1));
       expect(shownNames()).toEqual(everyName);
     });
 
-    it("shows every card again when a second trigger asks for the same kind of target", () => {
+    it("shows every card again when a trigger asks for a target, and when a second one does", () => {
       const trigger = () =>
         buildTriggerTargetSelectionWaitingFor({
           data: {
@@ -585,7 +567,11 @@ describe("ZoneViewer", () => {
       seed("graveyard");
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
       openOrganizer();
+      choose(/^Show/, "lands");
+      expect(shownNames()).toEqual(["Forest"]);
+
       arrive(trigger());
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
       choose(/^Show/, "lands");
       expect(shownNames()).toEqual(["Forest"]);
 
@@ -679,6 +665,7 @@ describe("ZoneViewer", () => {
       render(<LaunchedViewer open />);
       await waitFor(() => expect(screen.getByRole("dialog", { name: /Graveyard \(/ })).toHaveFocus());
       await user.click(screen.getByRole("button", { name: "Organize graveyard" }));
+      choose(/^Show/, "lands");
       act(() => screen.getByLabelText(/Sort/).focus());
 
       const current = useGameStore.getState().gameState!;
@@ -688,6 +675,8 @@ describe("ZoneViewer", () => {
           gameState: {
             ...current,
             objects: buildObjectMap(
+              landInHand,
+              redSource,
               ...[creature, land, sorcery].map((card) => ({ ...card, zone: "Exile" as const })),
             ),
             exile: ids,
