@@ -80,8 +80,9 @@ fn booster_product_reads_last_turn_damage(product: &BoosterProduct) -> bool {
 }
 
 /// CR 120.1 + CR 603.4: whether any executable face AST on `obj` reads
-/// `GameState::damage_dealt_last_turn`. Destructured with no `..`: every new
-/// AST-bearing object field must be classified here.
+/// `GameState::damage_dealt_last_turn`. The pattern names every public field
+/// explicitly; `..` skips only the ten private inert numeric/counter fields
+/// below, so new public fields must still be added here.
 fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
     let GameObject {
         // ---- inert: ids, ownership/control/zone, display, state flags ----
@@ -265,11 +266,11 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         protection_provenance,
         protection_start_grants,
         mana_spent_to_activate,
-        // The typed power/toughness and counter authority owns these private
+        // The typed power/toughness and counter authority owns these ten private
         // numeric/counter fields with no AST payload: damage_marked, counters,
         // power, toughness, layer_base_power, layer_base_toughness, loyalty,
-        // defense, base_power, base_toughness. They cannot be named here; the
-        // `..` below also marks where a future public field must be classified.
+        // defense, base_power, base_toughness. They cannot be named here; `..`
+        // skips only those fields, so a new public field must be classified above.
         ..
     } = obj;
 
