@@ -12,6 +12,10 @@ import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { presentEffect } from "../../choreography/index.ts";
+import { stepLandings } from "../../stepLandings.ts";
+import type { StepEffect } from "../../types.ts";
+import { createCardVfxPresenter } from "../cardVfx.ts";
 import { createClassicPresenter } from "../classic.ts";
 
 function presenter(reduceMotion: boolean | null = false, board?: DOMRect) {
@@ -123,6 +127,53 @@ describe("combat on a focused board", () => {
     pile.remove();
     tab.remove();
     expect(classic.damageTargetPosition({ Object: 200 }, true)).toBeNull();
+  });
+
+  it("aims inside the part of a split board's seat tab that its scrollport shows", () => {
+    const creature = buildGameObject({ id: 200, owner: 0, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: creature } }) });
+    // The seats scroll between two side tracks of one wider board column.
+    const seats = nodeAt("data-split-seats", "", 200, 80, 600, 400);
+    const tab = nodeAt("data-player-hud", "1", 100, 104, 256, 58);
+    seats.append(tab);
+    const classic = presenter(false, new DOMRect(0, 0, 1000, 800));
+
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 204, y: 133 });
+
+    // Only 6px of the tab still shows: the aim stays inside that strip.
+    tab.getBoundingClientRect = () => new DOMRect(794, 104, 256, 58);
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 797, y: 133 });
+
+    // Scrolled out, its raw box still lies over the column's side track.
+    tab.getBoundingClientRect = () => new DOMRect(820, 104, 160, 58);
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toBeNull();
+  });
+
+  it("settles a hit on a wholly clipped seat tab with its sound and no impact", () => {
+    const creature = buildGameObject({ id: 200, owner: 0, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: creature } }) });
+    const seats = nodeAt("data-split-seats", "", 200, 80, 600, 400);
+    seats.append(nodeAt("data-player-hud", "1", 820, 104, 160, 58));
+    const classic = presenter(false, new DOMRect(0, 0, 1000, 800));
+    const impacts = [
+      vi.spyOn(classic, "landDamageHit"),
+      vi.spyOn(classic, "spawnFloat"),
+      vi.spyOn(classic.particles, "slamImpact"),
+    ];
+    const effect: StepEffect = {
+      event: { type: "DamageDealt", data: { source_id: 100, target: { Object: 200 }, amount: 2, is_combat: true } },
+      duration: 400,
+    };
+    const stepEffects = [effect];
+
+    presentEffect(effect, {
+      stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+      classic, cardVfx: createCardVfxPresenter(() => null),
+    });
+
+    expect(audioManager.playSfx).toHaveBeenCalledExactlyOnceWith("DamageDealt");
+    expect(stepLandings(stepEffects).isPending(effect)).toBe(false);
+    for (const impact of impacts) expect(impact).not.toHaveBeenCalled();
   });
 
   it("keeps the return hit at the pile's home while its representative swings", () => {

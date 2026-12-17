@@ -320,7 +320,8 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
       const controller = useGameStore.getState().gameState?.objects[id]?.controller;
       const seat = controller == null ? null : playerHudSurface(controller);
       if (!seat) return null;
-      const rect = seat.getBoundingClientRect();
+      // A crowded split board scrolls its seat headers with their panes.
+      const rect = visibleRect(seat);
       const centre = visibleCentre(rect, bounds);
       if (!centre) return null;
       // Life changes (including simultaneous lifelink) use the seat centre.
