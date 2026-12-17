@@ -17,7 +17,7 @@
 //! exile since is a new object and isn't returned, even if it was exiled again.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::zones::move_to_zone;
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -195,12 +195,40 @@ fn resolve_end_step_return(runner: &mut GameRunner) {
     );
 }
 
-/// Move an exiled card out of exile and back, making it a new object (CR 400.7).
-fn exile_again(runner: &mut GameRunner, card: ObjectId) {
-    let mut events = Vec::new();
-    move_to_zone(runner.state_mut(), card, Zone::Graveyard, &mut events);
-    move_to_zone(runner.state_mut(), card, Zone::Exile, &mut events);
-    assert_zones(runner, &[card], Zone::Exile);
+/// Stage "Pull from Eternity" and "Cremate" in P0's hand with the Plains and
+/// Swamp needed to cast them.
+fn add_reexile_spells(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card fixture loads");
+    let pull = scenario.add_real_card(P0, "Pull from Eternity", Zone::Hand, db);
+    let cremate = scenario.add_real_card(P0, "Cremate", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    (pull, cremate)
+}
+
+/// Move an exiled card to its owner's graveyard with Pull from Eternity and
+/// back to exile with Cremate, producing a new object (CR 603.7c + CR 400.7).
+fn reexile_via_pull_and_cremate(
+    runner: &mut GameRunner,
+    pull: ObjectId,
+    cremate: ObjectId,
+    card: ObjectId,
+) {
+    let before_incarnation = runner.state().objects[&card].incarnation;
+    runner
+        .cast(pull)
+        .target_object(card)
+        .resolve()
+        .assert_zone(&[card], Zone::Graveyard);
+    runner
+        .cast(cremate)
+        .target_object(card)
+        .resolve()
+        .assert_zone(&[card], Zone::Exile);
+    assert!(
+        runner.state().objects[&card].incarnation > before_incarnation,
+        "CR 400.7: leaving exile and returning via Pull from Eternity + Cremate must advance incarnation"
+    );
 }
 
 fn assert_zones(runner: &GameRunner, cards: &[ObjectId], zone: Zone) {
@@ -254,6 +282,10 @@ fn issue_10255_ghostway_returns_exiled_creatures_at_next_end_step() {
     assert_zones(&runner, &[own_a, own_b, borrowed], Zone::Exile);
     assert_zones(&runner, &[opponents], Zone::Battlefield);
     assert!(!token_on_battlefield(&runner), "the token was exiled");
+    assert!(
+        !runner.state().objects.contains_key(&token),
+        "CR 111.7 + CR 704.5d: exiled token ID {token:?} must cease to exist, not remain in exile"
+    );
 
     resolve_end_step_return(&mut runner);
 
@@ -265,6 +297,10 @@ fn issue_10255_ghostway_returns_exiled_creatures_at_next_end_step() {
         !token_on_battlefield(&runner),
         "CR 111.7: the exiled token ceased to exist and isn't returned"
     );
+    assert!(
+        !runner.state().objects.contains_key(&token),
+        "CR 111.7 + CR 704.5d: exiled token ID {token:?} must cease to exist, not remain in exile"
+    );
 }
 
 /// CR 603.7c + CR 400.7: a card that left exile and was exiled again is a new
@@ -273,13 +309,14 @@ fn issue_10255_ghostway_returns_exiled_creatures_at_next_end_step() {
 fn ghostway_return_skips_a_card_exiled_again() {
     let mut scenario = main_phase();
     let ghostway = add_white_instant(&mut scenario, "Ghostway", GHOSTWAY);
+    let (pull, cremate) = add_reexile_spells(&mut scenario);
     let stays_exiled = scenario.add_vanilla(P0, 2, 2);
     let reexiled = scenario.add_vanilla(P0, 3, 3);
     let mut runner = scenario.build();
 
     runner.cast(ghostway).resolve();
     assert_zones(&runner, &[stays_exiled, reexiled], Zone::Exile);
-    exile_again(&mut runner, reexiled);
+    reexile_via_pull_and_cremate(&mut runner, pull, cremate, reexiled);
 
     resolve_end_step_return(&mut runner);
 
@@ -370,6 +407,7 @@ fn yorion_choosing_nothing_does_not_return_an_earlier_spells_cards() {
 fn eerie_interlude_returns_its_targets_still_in_exile() {
     let mut scenario = main_phase();
     let interlude = add_white_instant(&mut scenario, "Eerie Interlude", EERIE_INTERLUDE);
+    let (pull, cremate) = add_reexile_spells(&mut scenario);
     let stays_exiled = scenario.add_vanilla(P0, 2, 2);
     let reexiled = scenario.add_vanilla(P0, 3, 3);
     let untargeted = scenario.add_vanilla(P0, 4, 4);
@@ -381,7 +419,7 @@ fn eerie_interlude_returns_its_targets_still_in_exile() {
         .resolve();
     assert_zones(&runner, &[stays_exiled, reexiled], Zone::Exile);
     assert_zones(&runner, &[untargeted], Zone::Battlefield);
-    exile_again(&mut runner, reexiled);
+    reexile_via_pull_and_cremate(&mut runner, pull, cremate, reexiled);
 
     resolve_end_step_return(&mut runner);
 

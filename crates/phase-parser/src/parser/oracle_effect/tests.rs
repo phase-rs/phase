@@ -15016,18 +15016,19 @@ fn plural_recall_rebind_marks_the_delayed_payload_as_a_tracked_set_consumer() {
 #[test]
 fn plural_recall_anaphor_reads_the_clause_head() {
     for plural in [
-        "return them to the battlefield",
-        "return those cards to the battlefield",
-        "put them into their owners' hands",
-        "put those cards into their owners' hands",
+        // Verbatim clause heads from printed cards (MTGJSON AtomicCards):
+        "return them to the battlefield", // Continue? / Golden Argosy
+        "return those cards to the battlefield", // Ghostway / Eerie Interlude
+        "put them into your hand",        // Aang's Journey / Alpine Houndmaster
+        "put those cards onto the battlefield under your control", // Afterlife from the Loam / Breach the Multiverse
     ] {
         assert!(starts_with_plural_recall_anaphor(plural), "{plural}");
     }
     for other in [
-        "return it to the battlefield",
-        "return that card to the battlefield",
-        "exile those cards",
-        "exile those cards from your graveyard",
+        "return it to the battlefield",        // Abuelo, Ancestral Echo
+        "return that card to the battlefield", // Flickerwisp
+        "exile those cards",                   // Invasive Surgery
+        "exile those cards face down",         // Extract Power / Lobelia, Defender of Bag End
     ] {
         assert!(!starts_with_plural_recall_anaphor(other), "{other}");
     }
