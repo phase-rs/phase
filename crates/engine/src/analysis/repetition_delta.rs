@@ -784,6 +784,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired,
         battlefield_entries_this_turn,
         damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn,
         assassin_or_commander_dealt_combat_damage_this_turn,
@@ -959,6 +960,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_cast,
         legacy_unrouted_pending_casts,
         legacy_unmarked_placement_queue,
+        legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
@@ -1032,6 +1034,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attacker_declarations_this_turn, created_tokens_this_turn, counter_added_this_turn,
         sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
         instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
         pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
@@ -1122,7 +1125,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_damage_delivery_owner_id, next_attach_operation_id, pending_player_scope_reveal,
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
-        legacy_unmarked_placement_queue,
+        legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
     );
     compare!(by_render:
