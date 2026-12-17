@@ -1700,8 +1700,10 @@ fn strongarm_tactics_public_creature_discard_avoids_four_life_loss() {
 
 /// CR 608.2c + CR 608.2f + CR 101.4: both players answer Strongarm Tactics's
 /// discard across the interactive pause and each reader sees only its own
-/// public discard. P0 discards a Forest (noncreature) and P1 discards a Grizzly
-/// Bears (creature), so P0 loses 4 life while P1 does not.
+/// public discard. P0 discards a Grizzly Bears (creature) and P1 discards a
+/// Forest (noncreature), so P1 loses 4 life while P0 does not. P0 answers
+/// first, so a settlement that kept only the latest seat's result would leave
+/// P0 with no creature discard and cost P0 4 life.
 #[test]
 fn strongarm_tactics_two_player_pause_keeps_both_seats_discards_for_their_own_readers() {
     let db = crate::support::shared_card_db().expect("integration card database");
@@ -1736,7 +1738,7 @@ fn strongarm_tactics_two_player_pause_keeps_both_seats_discards_for_their_own_re
                         "reach guard: P0's discard pool holds both cards: {cards:?}"
                     );
                     p0_discard_prompts += 1;
-                    p0_forest
+                    p0_bears
                 } else {
                     assert_eq!(player, P1, "only P0 and P1 take part: {player:?}");
                     assert!(
@@ -1744,7 +1746,7 @@ fn strongarm_tactics_two_player_pause_keeps_both_seats_discards_for_their_own_re
                         "reach guard: P1's discard pool holds both cards: {cards:?}"
                     );
                     p1_discard_prompts += 1;
-                    p1_bears
+                    p1_forest
                 };
                 runner
                     .act(GameAction::SelectCards {
@@ -1771,25 +1773,25 @@ fn strongarm_tactics_two_player_pause_keeps_both_seats_discards_for_their_own_re
         "reach guard: P1 answered a discard pause"
     );
     assert_eq!(
-        runner.state().objects[&p0_forest].zone,
+        runner.state().objects[&p0_bears].zone,
         Zone::Graveyard,
-        "P0 publicly discarded the Forest, not the creature"
+        "P0 publicly discarded the Grizzly Bears"
     );
-    assert_eq!(runner.state().objects[&p0_bears].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&p0_forest].zone, Zone::Hand);
     assert_eq!(
-        runner.state().objects[&p1_bears].zone,
+        runner.state().objects[&p1_forest].zone,
         Zone::Graveyard,
-        "P1 publicly discarded the Grizzly Bears"
+        "P1 publicly discarded the Forest, not the creature"
     );
-    assert_eq!(runner.state().objects[&p1_forest].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&p1_bears].zone, Zone::Hand);
     assert_eq!(
         life_total(&runner, P0),
-        16,
-        "P0's own discard was a noncreature card, so P0 loses 4 life"
+        20,
+        "P0's earlier creature discard survives the pause, so P0 avoids the 4-life loss"
     );
     assert_eq!(
         life_total(&runner, P1),
-        20,
-        "P1's own discard was a creature card, so P1 avoids the 4-life loss"
+        16,
+        "P1's own discard was a noncreature card, so P1 loses 4 life"
     );
 }
