@@ -15290,6 +15290,28 @@ fn ordinary_priority_actor(
     .then_some(actor)
 }
 
+/// CR 117.3a + CR 508.2 + CR 509.2: the player a combat declaration this action
+/// finished gives priority to: the one its handler named, which is the active
+/// player. `None` when the action finished no declaration.
+///
+/// A declaration answers one of its own prompts, except that a tax payment can
+/// pause on a choice belonging to the mana source (CR 508.1j + CR 509.1f); the
+/// answer to that choice then pays the tax and finishes the declaration.
+fn finished_declaration_recipient(
+    pre_action_play_window: PreActionPlayWindow,
+    events: &[GameEvent],
+    produced: &WaitingFor,
+) -> Option<PlayerId> {
+    let WaitingFor::Priority { player } = *produced else {
+        return None;
+    };
+    (pre_action_play_window.declares_combat
+        || events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CombatTaxPaid { .. })))
+    .then_some(player)
+}
+
 /// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
 /// read through a borrow. Never clone the prompt: a `TargetSelection` owns a
 /// boxed `PendingCast` and its slot vector.
@@ -15302,6 +15324,9 @@ struct PreActionPlayWindow {
     /// Whether the wait is a pause the announcement settlement itself opened
     /// (state-based-action or replacement choice) and so still owes a seat.
     continues_settlement: bool,
+    /// Whether the wait is a step of declaring attackers or blockers
+    /// (CR 508.1 + CR 509.1).
+    declares_combat: bool,
 }
 
 impl PreActionPlayWindow {
@@ -15313,6 +15338,14 @@ impl PreActionPlayWindow {
             },
             chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
             continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
+            declares_combat: matches!(
+                waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+                    | WaitingFor::DeclareBlockers { .. }
+                    | WaitingFor::CombatTaxPayment { .. }
+                    | WaitingFor::ExertChoice { .. }
+                    | WaitingFor::EnlistChoice { .. }
+            ),
         }
     }
 
@@ -20869,6 +20902,9 @@ fn apply_non_priority_pass_action(
                     team_priority_acting,
                     &waiting_for,
                 )
+            })
+            .or_else(|| {
+                finished_declaration_recipient(pre_action_play_window, &events, &waiting_for)
             });
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
