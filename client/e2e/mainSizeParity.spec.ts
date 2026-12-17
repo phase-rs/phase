@@ -172,14 +172,14 @@ for (const [width, height, scale] of [[1920, 1080, 1], [2560, 1440, 4 / 3], [384
     const header = (await measure(page)).header!;
     expect(header.fontSize).toBeCloseTo(11.5 * scale, 1);
     expect(header.padding).toBeCloseTo(6 * scale, 1);
-    // It never takes a larger share of the card than the 18% it is sized from.
+    // Allow rounding when checking the measured land header against 18% of the card height.
     expect(header.share).toBeLessThanOrEqual(0.181);
   });
 }
 
 // How far a capital's accent and a letter's tail reach past each name's clip
 // edges, from the font's own metrics in layout pixels, so a tapped card's turn
-// does not change the reading. The sample stands in for names in any language.
+// does not change the reading. The sample covers accented Latin capitals and the descenders in g, y and p.
 const nameClips = (page: Page) => page.evaluate(() => {
   const context = document.createElement("canvas").getContext("2d")!;
   return Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card] div.shrink-0.z-10 > span")).map((name) => {
