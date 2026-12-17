@@ -6598,7 +6598,9 @@ impl ResolutionStack {
 /// writers report a bare integer and an older reader cannot decode the object.
 /// A reported or parked life loss may also name its damage source
 /// (`damage_source`); an earlier save decodes with none.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 25;
+/// Version 26 serializes `SettledDiscardReceipt` as `{discards, ledger_binding}`;
+/// earlier writers serialize a bare array and decode with `DiscardLedgerBinding::Current`.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -8108,6 +8110,7 @@ impl ResolutionStateWire {
             | 22
             | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
             | 24
+            | 25
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -15273,7 +15276,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 25);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 26);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15288,6 +15291,7 @@ mod tests {
             22,
             LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
             24,
+            25,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -15775,7 +15779,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15790,6 +15794,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(23, 22).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(24, 23).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(25, 24).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(26, 25).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

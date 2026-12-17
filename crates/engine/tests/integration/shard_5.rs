@@ -129,6 +129,7 @@ mod search_shuffle_found_card_referent;
 mod search_tracked_set_delivery;
 mod season_pawprint_modes;
 mod season_points_budget_modal;
+mod seasoned_cryomancer;
 mod seasoned_dungeoneer_initiative_room_trigger;
 mod secret_of_bloodbending_control_window;
 mod security_bypass_attacking_alone;
