@@ -4774,8 +4774,10 @@ fn observed_subject_matches(
     observed_subject_matches_filter(state, trigger.valid_card.as_ref(), subject, source_context)
 }
 
-/// CR 400.7 + CR 603.10a: a `valid_card` filter judged on an event's observed
-/// subject snapshot: `SelfRef` by exact incarnation, `SpecificObject` by id,
+/// CR 400.7 + CR 603.10a / CR 701.44c: a `valid_card` filter judged on an
+/// event's observed subject snapshot (look-back triggers read it per CR
+/// 603.10a; an explore's departed explorer is judged by its last known
+/// information per CR 701.44c): `SelfRef` by exact incarnation, `SpecificObject` by id,
 /// and any other filter only when the snapshot can answer it exactly. Shared
 /// by trigger matching and batch subject counting so both read one predicate.
 fn observed_subject_matches_filter(

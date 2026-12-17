@@ -378,14 +378,14 @@ pub(crate) fn publish_explored(
     events: &mut Vec<GameEvent>,
 ) {
     let explorer = completion.explorer;
-    let snapshot = match state.objects.get(&explorer.object_id) {
-        Some(live)
-            if live.zone == crate::types::zones::Zone::Battlefield
-                && ObjectIncarnationRef::from_object(live) == explorer =>
-        {
-            state.capture_event_object_snapshot(explorer.object_id)
-        }
-        _ => state.capture_departed_event_object_snapshot(explorer),
+    let on_battlefield = state
+        .objects
+        .get(&explorer.object_id)
+        .is_some_and(|live| live.zone == crate::types::zones::Zone::Battlefield);
+    let snapshot = if on_battlefield && explorer.is_current(state) {
+        state.capture_event_object_snapshot(explorer.object_id)
+    } else {
+        state.capture_departed_event_object_snapshot(explorer)
     };
     let Some(snapshot) = snapshot else {
         return;
@@ -416,46 +416,26 @@ pub(crate) fn resolve_explore_effect(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let explorer_id = explorer.object_id;
-    // CR 701.44a + CR 701.44c: whose library the explore reveals from. A
-    // carried pin names the exact exploring incarnation, so its
-    // incarnation-keyed controller (live while current, else the departure
-    // record) answers first. Without a pin, a live battlefield explorer uses
-    // its current controller; a departed SELF (bare `Explore` heads take no
-    // pins) uses its source incarnation's LKI - `source_incarnation` is
-    // stamped on every triggered/activated ability at stack push; otherwise
-    // the ability controller. Replacement-nested explores carry the explorer
-    // pin `replacement::stamp_explore_chain` writes, so a departed explorer's
-    // controller comes from its incarnation here, not from this fallback.
-    // Live-first ordering keeps blinked-and-back selves on today's behavior;
-    // the LKI rung only answers departed explorers.
-    let live_battlefield_controller = state
-        .objects
-        .get(&explorer_id)
-        .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
-        .map(|object| object.controller);
-    let controller = match explorer_pin {
-        Some(pin) => crate::game::ability_utils::incarnation_controller(
-            state,
-            pin.object_id,
-            pin.incarnation,
-        )
-        .or(live_battlefield_controller)
-        .unwrap_or(ability.controller),
-        None => live_battlefield_controller
-            .or_else(|| {
-                (explorer_id == ability.source_id)
-                    .then_some(ability.source_incarnation)
-                    .flatten()
-                    .and_then(|incarnation| {
-                        crate::game::ability_utils::incarnation_controller(
-                            state,
-                            ability.source_id,
-                            incarnation,
-                        )
-                    })
-            })
-            .unwrap_or(ability.controller),
-    };
+    // CR 701.44a + CR 701.44c: whose library the explore reveals from. The
+    // bound incarnation (`bind_explorer_identity`: keyed pin, else the live
+    // battlefield object, else a departed self's source incarnation) answers
+    // through its incarnation-keyed controller: live while current, else its
+    // last known information. A live battlefield object at the id, then the
+    // ability controller, answer only when no record of that incarnation
+    // remains.
+    let controller = crate::game::ability_utils::incarnation_controller(
+        state,
+        explorer_id,
+        explorer.incarnation,
+    )
+    .or_else(|| {
+        state
+            .objects
+            .get(&explorer_id)
+            .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
+            .map(|object| object.controller)
+    })
+    .unwrap_or(ability.controller);
 
     // Find the controller's library
     let player = state

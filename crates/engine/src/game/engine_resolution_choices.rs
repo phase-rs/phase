@@ -384,7 +384,7 @@ pub(crate) fn settle_dig_choice_after_departure(
             .get(id)
             .is_some_and(|object| object.zone == Zone::Library)
     };
-    // CR 608.2m + CR 608.2n: an explore whose resolution has started keeps
+    // CR 608.2m + CR 800.4a: an explore whose resolution has started keeps
     // resolving after any player leaves. Its prompt is put to the explorer's
     // controller about the top card of their own library (CR 701.44a), so a
     // departed chooser's card left the game with them (CR 800.4a) and no choice
