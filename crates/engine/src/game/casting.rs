@@ -1507,6 +1507,7 @@ pub(crate) fn is_blocked_by_cant_play_lands(
                         stack_trigger_context: None,
                         pre_entry_battlefield: None,
                         linked_pile: None,
+                        last_created_set: None,
                     };
                     // CR 712.12 + CR 101.2: a spell//land modal card is played
                     // as its land back face, so the prohibition is read on that
@@ -31278,6 +31279,7 @@ fn apply_mana_spell_grants(
                 stack_trigger_context: None,
                 pre_entry_battlefield: None,
                 linked_pile: None,
+                last_created_set: None,
             };
             if !crate::game::filter::matches_target_filter(
                 rider_view.as_ref().unwrap_or(state),
