@@ -5179,7 +5179,7 @@ fn apply_shield_counter_replacement(
             // CR 122.1c + CR 510.2 + CR 615.12: the single shield effect owes
             // one counter removal for the recipient across the simultaneous
             // batch. Record the application with zero prevented damage.
-            if is_prevention_disabled(state, &event) {
+            if is_prevention_disabled(state, &event, None) {
                 if let Some(tally) = state.combat_prevention_tally.as_mut() {
                     tally
                         .entry((applied_key, target))
@@ -7569,7 +7569,7 @@ fn joint_damage_amount(state: &GameState, event: &ProposedEvent, rid: Replacemen
     matches!(event, ProposedEvent::Damage { amount: 1.., .. })
         && stored_replacement_definition(state, rid).is_some_and(|def| {
             joint_damage_definition(def)
-                && (!prevention_leaves_damage_unchanged(state, event, def)
+                && (!prevention_leaves_damage_unchanged(state, event, def, None)
                     || has_unpreventable_prevention_rider(state, event, rid, def))
         })
 }
@@ -7594,7 +7594,7 @@ fn batch_prevention_capacity(
         && !def.is_consumed
         && matches!(def.mode, ReplacementMode::Mandatory)
         && def.damage_modification.is_none()
-        && !prevention_leaves_damage_unchanged(state, event, def)
+        && !prevention_leaves_damage_unchanged(state, event, def, None)
         && !shield_has_per_event_execute_followup(state, rid)
         && !shield_rider_reflects_per_event(state, rid))
     .then_some(n)
@@ -8430,7 +8430,12 @@ impl DamageOffer<'_> {
         if self.operation.destination.is_some() {
             return None;
         }
-        if prevention_leaves_damage_unchanged(state, &damage_proposal(self.members[0].leg), def) {
+        if prevention_leaves_damage_unchanged(
+            state,
+            &damage_proposal(self.members[0].leg),
+            def,
+            None,
+        ) {
             return Some(vec![0; self.members.len()]);
         }
         let incoming = self.incoming();
@@ -10590,7 +10595,7 @@ fn replacement_spends_shared_capacity(
 ) -> bool {
     stored_replacement_definition(state, rid).is_some_and(|definition| {
         replacement_definition_spends_shared_capacity(definition)
-            && !prevention_leaves_damage_unchanged(state, proposed, definition)
+            && !prevention_leaves_damage_unchanged(state, proposed, definition, None)
     })
 }
 
@@ -10750,7 +10755,11 @@ pub(crate) fn protection_prevents_stack_damage_with_statics(
         })
 }
 
-fn is_prevention_disabled(state: &GameState, proposed: &ProposedEvent) -> bool {
+fn is_prevention_disabled(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    damage_statics: Option<&[DamageStatic<'_>]>,
+) -> bool {
     let ProposedEvent::Damage {
         source_id,
         source_incarnation,
@@ -10761,7 +10770,14 @@ fn is_prevention_disabled(state: &GameState, proposed: &ProposedEvent) -> bool {
     else {
         return false;
     };
-    damage_prevention_disabled(state, *source_id, *source_incarnation, target, *is_combat)
+    damage_prevention_disabled_with_statics(
+        state,
+        *source_id,
+        *source_incarnation,
+        target,
+        *is_combat,
+        damage_statics,
+    )
 }
 
 /// CR 615.12: the proportional, mandatory self-removal class reads the damage
@@ -11054,8 +11070,10 @@ fn prevention_leaves_damage_unchanged(
     state: &GameState,
     event: &ProposedEvent,
     definition: &ReplacementDefinition,
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
-    is_damage_prevention_replacement(definition) && is_prevention_disabled(state, event)
+    is_damage_prevention_replacement(definition)
+        && is_prevention_disabled(state, event, damage_statics)
 }
 
 /// CR 615.12: only prevention with additional work changes the outcome of
@@ -12663,6 +12681,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     rid: ReplacementId,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
     let liminal_obj = liminal_entry_ref(event)
         .filter(|entry_ref| *entry_ref == rid.source)
@@ -13052,7 +13071,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     {
         return false;
     }
-    if prevention_leaves_damage_unchanged(state, event, repl_def)
+    if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
     {
         return false;
@@ -13670,7 +13689,7 @@ fn legacy_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[])
+    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
 }
 
 /// CR 614.5 + CR 707.5: a staged copy that exposes its acquired replacements keeps the
@@ -13731,6 +13750,7 @@ fn liminal_entry_replacement_candidates<'a>(
     registry: &'a IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&'a GameState>,
     spent_by_event: &'a [ReplacementId],
+    damage_statics: Option<&'a [DamageStatic<'a>]>,
 ) -> impl Iterator<Item = ReplacementId> + 'a {
     liminal_entry_ref(event)
         .and_then(|source| {
@@ -13754,6 +13774,7 @@ fn liminal_entry_replacement_candidates<'a>(
                 rid,
                 entry_board,
                 spent_by_event,
+                damage_statics,
             )
         })
 }
@@ -13764,6 +13785,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     let mut candidates: Vec<_> = super::functioning_abilities::active_replacements(state)
         .filter_map(|(index, obj, _)| {
@@ -13784,6 +13806,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
                 rid,
                 entry_board,
                 spent_by_event,
+                damage_statics,
             )
             .then_some(rid)
         })
@@ -13794,6 +13817,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     ));
     candidates
 }
@@ -13816,6 +13840,7 @@ fn indexed_object_replacement_candidates_from_index(
         registry,
         None,
         &[],
+        None,
     )
 }
 
@@ -13825,6 +13850,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     let mut entries: Vec<ReplacementIndexEntry> = replacement_event_keys_for_event(event)
         .iter()
@@ -13850,6 +13876,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
                 entry.id,
                 entry_board,
                 spent_by_event,
+                damage_statics,
             )
             .then_some(entry.id)
         })
@@ -13861,6 +13888,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     ));
 
     candidates
@@ -13872,7 +13900,7 @@ fn indexed_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[])
+    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
 }
 
 fn indexed_object_replacement_candidates_on_entry_board(
@@ -13881,6 +13909,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     #[cfg(test)]
     INDEXED_OBJECT_REPLACEMENT_CANDIDATE_CONSULTS.with(|consults| {
@@ -13893,6 +13922,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     );
 
     #[cfg(all(debug_assertions, not(test)))]
@@ -13903,6 +13933,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         );
         debug_assert_eq!(
             candidates, legacy,
@@ -13916,6 +13947,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         );
         assert_eq!(
             candidates, legacy,
@@ -13932,6 +13964,7 @@ fn object_replacement_candidates_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     if state.replacement_index.pipeline_active
         && state.replacement_index.initialized
@@ -13943,6 +13976,7 @@ fn object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         )
     } else {
         // Count fallback discovery separately from debug index parity audits.
@@ -13954,6 +13988,7 @@ fn object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         )
     }
 }
@@ -14711,6 +14746,7 @@ fn find_applicable_replacements_for_batch(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     ));
 
     // CR 614.1a + CR 615.3: Also scan game-state-level (floating) replacements
@@ -14845,7 +14881,7 @@ fn find_applicable_replacements_for_batch(
                             continue;
                         }
                     }
-                    if prevention_leaves_damage_unchanged(state, event, repl_def)
+                    if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
                         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
                     {
                         continue;
@@ -15441,6 +15477,8 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplacementWork {
+    /// Nonzero first-strike assignments checked for a possible change before simulation.
+    pub first_step_discoveries: u64,
     /// Speculative first-strike resolutions, including those that pause.
     pub first_step_previews: u64,
     /// Initial pipeline entries served by an unchanged preview board's index.
@@ -16877,8 +16915,9 @@ fn apply_replacement_with(
         })
         .and_then(|ability| discard_library_placement(&proposed, Some(ability)))
         .cloned();
-    let unpreventable_prevention = repl_def_ref
-        .is_some_and(|definition| prevention_leaves_damage_unchanged(state, &proposed, definition));
+    let unpreventable_prevention = repl_def_ref.is_some_and(|definition| {
+        prevention_leaves_damage_unchanged(state, &proposed, definition, None)
+    });
     let grouped_prevention = collecting_damage(state)
         && matches!(proposed, ProposedEvent::Damage { .. })
         && repl_def_ref.is_some_and(optional_damage_prevention);
@@ -20026,6 +20065,7 @@ impl CounterPlacementProhibitions {
                         *rid,
                         None,
                         &[],
+                        None,
                     )
                 })
         };
@@ -24677,7 +24717,7 @@ fn continue_replacement_impl(
             (ReplacementBranch::Execute, _) if grouped_prevention => {}
             (ReplacementBranch::Execute, post)
                 if stored_replacement_definition(state, rid).is_some_and(|definition| {
-                    prevention_leaves_damage_unchanged(state, &proposed, definition)
+                    prevention_leaves_damage_unchanged(state, &proposed, definition, None)
                 }) =>
             {
                 let continuation = stored_replacement_definition(state, rid)
@@ -33026,6 +33066,52 @@ mod tests {
         ];
         for key in &expected {
             assert!(registry.contains_key(key), "registry missing key: {}", key);
+        }
+    }
+
+    /// CR 615.12: both hosted and floating shields are inert under Torment
+    /// when neither has an additional effect. Reuse discovery for both stores.
+    #[test]
+    fn prepared_damage_discovery_shares_statics_across_prevention_stores() {
+        for unpreventable in [false, true] {
+            let mut scenario = GameScenario::new();
+            let shield = ReplacementDefinition::new(ReplacementEvent::DamageDone)
+                .prevention_shield(PreventionAmount::All);
+            let source = scenario.add_creature(P0, "Attacker", 2, 2).id();
+            let recipient = scenario
+                .add_creature(P1, "Blocker", 1, 1)
+                .with_replacement_definition(shield.clone())
+                .id();
+            if unpreventable {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            runner.state_mut().pending_damage_replacements.push(shield);
+            let state = runner.state();
+            let proposed = ProposedEvent::Damage {
+                source_id: source,
+                target: TargetRef::Object(recipient),
+                amount: 2,
+                is_combat: true,
+                source_name: None,
+                source_incarnation: Some(state.objects[&source].incarnation),
+                applied: HashSet::new(),
+            };
+            let candidates = find_applicable_replacements(state, &proposed, replacement_registry());
+            assert_eq!(candidates.len(), if unpreventable { 0 } else { 2 });
+            let mut prepared = PreparedDamageReplacements::new(state);
+            prepared.prepare();
+            let (_, work) = measure_replacement_work(|| {
+                for _ in 0..8 {
+                    assert_eq!(prepared.damage_has_replacement(&proposed), !unpreventable);
+                }
+            });
+            assert_eq!(work.static_walks, u64::from(unpreventable), "{work:?}");
+            assert_eq!(work.legacy_object_scans, 0, "{work:?}");
         }
     }
 

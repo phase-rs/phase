@@ -108,11 +108,11 @@ impl super::deal_damage::CombatDamageForecast<'_> {
     }
 }
 
-fn entry_reach<'a>(
-    state: &GameState,
+fn entry_reach<'a, 'board>(
+    state: &'board GameState,
     entry: &'a StackEntry,
     gate: ReplacementGate,
-    replacements: Option<&crate::game::replacement::PreparedDamageReplacements<'_>>,
+    replacements: Option<&crate::game::replacement::PreparedDamageReplacements<'board>>,
 ) -> Vec<NodeReach<'a>> {
     let Some(root) = entry.ability() else {
         return Vec::new();
@@ -129,9 +129,21 @@ fn entry_reach<'a>(
         Some((board, prepared)) => (Some(board), Cow::Owned(prepared)),
         None => (None, Cow::Borrowed(root)),
     };
-    if let (Some(board), Some(prepared)) = (&mut board, replacements) {
-        prepared.seed_index(board);
-    }
+    // An independent entry shares lazy static discovery across all its damage
+    // events. Only a caller with a prepared board can also seed the index.
+    let local;
+    let replacements = match replacements {
+        Some(shared) => {
+            if let Some(board) = &mut board {
+                shared.seed_index(board);
+            }
+            shared
+        }
+        None => {
+            local = crate::game::replacement::PreparedDamageReplacements::new(state);
+            &local
+        }
+    };
     let walk = Walk {
         replacements,
         root: &prepared,
@@ -243,7 +255,7 @@ impl Written {
 }
 
 struct Walk<'w, 'board> {
-    replacements: Option<&'w crate::game::replacement::PreparedDamageReplacements<'board>>,
+    replacements: &'w crate::game::replacement::PreparedDamageReplacements<'board>,
     /// The root as `resolution_board` rewrote it. The chain resolver copies its
     /// `context` to every later instruction (`apply_parent_chain_context`).
     root: &'w ResolvedAbility,
@@ -777,7 +789,7 @@ fn replacement_may_apply(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
-    replacements: Option<&crate::game::replacement::PreparedDamageReplacements<'_>>,
+    replacements: &crate::game::replacement::PreparedDamageReplacements<'_>,
 ) -> bool {
     let hidden_move_replaced =
         non_mill_library_edge_destination(&bound.effect).is_some_and(|destination| {
@@ -788,15 +800,11 @@ fn replacement_may_apply(
         });
     hidden_move_replaced
         || proposed_events(board, bound, acted_on).iter().any(|event| {
-            replacements
-                .filter(|_| matches!(event, ProposedEvent::Damage { .. }))
-                .map_or_else(
-                    || {
-                        !find_applicable_replacements(board, event, replacement_registry())
-                            .is_empty()
-                    },
-                    |prepared| prepared.resolution_has_replacement(board, event),
-                )
+            if matches!(event, ProposedEvent::Damage { .. }) {
+                replacements.resolution_has_replacement(board, event)
+            } else {
+                !find_applicable_replacements(board, event, replacement_registry()).is_empty()
+            }
         })
 }
 

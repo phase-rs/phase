@@ -65,7 +65,11 @@ impl<'a> StackForecast<'a> {
         self.reaches
             .entry(entry.id)
             .or_insert_with(|| {
-                if chain_has_effect(entry, is_damage) {
+                // CR 701.14a + CR 701.14c: fights also propose damage events
+                // during reach discovery, even though the fighters are the dealers.
+                if chain_has_effect(entry, |effect| {
+                    is_damage(effect) || matches!(effect, Effect::Fight { .. })
+                }) {
                     self.damage.stack_reach(entry)
                 } else {
                     stack_entry_node_reach(self.damage.original(), entry)

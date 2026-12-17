@@ -19379,31 +19379,89 @@ mod tests {
         distribution
     }
 
+    fn sire_attack(
+        count: usize,
+    ) -> (
+        GameScenario,
+        Vec<(ObjectId, engine::game::combat::AttackTarget)>,
+    ) {
+        use engine::game::combat::AttackTarget;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P1, 1);
+        add_everlasting_torment(&mut scenario);
+        let attacks: Vec<_> = (0..count)
+            .map(|_| {
+                let sire = scenario
+                    .add_creature_from_oracle(
+                        P0,
+                        "Sire of Seven Deaths",
+                        7,
+                        7,
+                        "Reach, first strike\nVigilance, menace\nTrample, lifelink\nWard—Pay 7 life.",
+                    )
+                    .id();
+                (sire, AttackTarget::Player(P1))
+            })
+            .collect();
+        (scenario, attacks)
+    }
+
+    fn assert_first_strike_block_work(mut runner: GameRunner, count: usize) {
+        use engine::game::replacement::measure_replacement_work;
+
+        for _ in 0..4 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.pass_holding_team().expect("pass attack priority");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DeclareBlockers { player: P1, .. }
+            ),
+            "expected P1 to block, got {:?}",
+            state.waiting_for
+        );
+        let contract = test_contract(state);
+        let session = AiSession::arc_from_game(state);
+        let (choice, work) = measure_replacement_work(|| {
+            choose_action_with_issued_contract(
+                state,
+                &AiConfig::default(),
+                &mut SmallRng::seed_from_u64(42),
+                &session,
+                &contract,
+            )
+            .expect("choose blockers")
+        });
+        assert!(contract.contains_action(state, &choice));
+        assert!(
+            matches!(&choice, GameAction::DeclareBlockers { assignments } if assignments.len() >= 2),
+            "{choice:?}"
+        );
+        runner.act(choice).expect("submit legal blocks");
+        assert!((1..=32).contains(&work.first_step_previews), "{work:?}");
+        if count >= 8 {
+            assert_eq!(work.first_step_previews, 32, "{work:?}");
+        }
+        assert!(work.legacy_object_scans <= 32 * 16, "{work:?}");
+        assert!(work.static_walks <= 32 * 24 + 32, "{work:?}");
+        assert!(work.index_rebuilds <= 32 * 16 + 1, "{work:?}");
+        assert!(
+            (work.first_step_previews..=32).contains(&work.first_step_discoveries),
+            "{work:?}"
+        );
+    }
+
     /// CR 702.111b + CR 120.3d: each menace attacker needs a gang and
     /// the first strike against those blockers puts counters on them.
     #[test]
     fn first_strike_block_decision_bounds_discovery() {
-        use engine::game::combat::AttackTarget;
-        use engine::game::replacement::measure_replacement_work;
-
         for count in [1, 8, 16] {
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain).with_life(P1, 1);
-            add_everlasting_torment(&mut scenario);
-            let attacks: Vec<_> = (0..count)
-                .map(|_| {
-                    let sire = scenario
-                        .add_creature_from_oracle(
-                            P0,
-                            "Sire of Seven Deaths",
-                            7,
-                            7,
-                            "Reach, first strike\nVigilance, menace\nTrample, lifelink\nWard—Pay 7 life.",
-                        )
-                        .id();
-                    (sire, AttackTarget::Player(P1))
-                })
-                .collect();
+            let (mut scenario, attacks) = sire_attack(count);
             for _ in 0..(count * 4 + 4) {
                 scenario.add_creature(P1, "Wolf", 2, 2);
             }
@@ -19412,46 +19470,64 @@ mod tests {
             runner
                 .declare_attackers(&attacks)
                 .expect("attack with the Sires");
-            for _ in 0..4 {
-                if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-                    break;
-                }
-                runner.pass_holding_team().expect("pass attack priority");
-            }
-            let state = runner.state();
-            assert!(
-                matches!(
-                    state.waiting_for,
-                    WaitingFor::DeclareBlockers { player: P1, .. }
-                ),
-                "expected P1 to block, got {:?}",
-                state.waiting_for
-            );
-            let contract = test_contract(state);
-            let session = AiSession::arc_from_game(state);
-            let (choice, work) = measure_replacement_work(|| {
-                choose_action_with_issued_contract(
-                    state,
-                    &AiConfig::default(),
-                    &mut SmallRng::seed_from_u64(42),
-                    &session,
-                    &contract,
+            assert_first_strike_block_work(runner, count);
+        }
+    }
+
+    /// CR 615.12 + CR 702.111b: Torment leaves the Captain's shield in place.
+    /// Against one Sire, only the Captain and the remaining Soldier can block together.
+    #[test]
+    fn first_strike_block_decision_bounds_floating_prevention_discovery() {
+        for count in [1, 8, 16] {
+            let (mut scenario, attacks) = sire_attack(count);
+            scenario.add_basic_land(P1, ManaColor::White);
+            let captain = scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Knight-Captain of Eos",
+                    2,
+                    2,
+                    "When this creature enters, create two 1/1 white Soldier creature tokens.\n{W}, Sacrifice a Soldier: Prevent all combat damage that would be dealt this turn.",
                 )
-                .expect("choose blockers")
-            });
-            assert!(contract.contains_action(state, &choice));
-            assert!(
-                matches!(&choice, GameAction::DeclareBlockers { assignments } if assignments.len() >= 2),
-                "{choice:?}"
-            );
-            runner.act(choice).expect("submit legal blocks");
-            assert!((1..=32).contains(&work.first_step_previews), "{work:?}");
-            if count >= 8 {
-                assert_eq!(work.first_step_previews, 32, "{work:?}");
+                .with_subtypes(vec!["Human", "Knight"])
+                .id();
+            let payment = scenario
+                .add_creature(P1, "Soldier", 1, 1)
+                .with_subtypes(vec!["Soldier"])
+                .with_color(vec![ManaColor::White])
+                .id();
+            scenario
+                .add_creature(P1, "Soldier", 1, 1)
+                .with_subtypes(vec!["Soldier"])
+                .with_color(vec![ManaColor::White]);
+            if count == 1 {
+                scenario.with_life(P1, 5);
+            } else {
+                for _ in 0..count * 4 {
+                    scenario.add_creature(P1, "Wolf", 2, 2);
+                }
             }
-            assert!(work.legacy_object_scans <= 32 * 16, "{work:?}");
-            assert!(work.static_walks <= 32 * 24 + 32, "{work:?}");
-            assert!(work.index_rebuilds <= 32 * 16 + 1, "{work:?}");
+            let mut runner = scenario.build();
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&attacks)
+                .expect("attack with the Sires");
+            runner.pass_holding_team().expect("pass to the defender");
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            );
+            let outcome = runner.activate(captain, 0).pay_with(&[payment]).resolve();
+            outcome.assert_zone(&[payment], Zone::Graveyard);
+            assert!(outcome.state().stack.is_empty());
+            assert!(matches!(
+                outcome.final_waiting_for(),
+                WaitingFor::Priority { .. }
+            ));
+            let shields = &runner.state().pending_damage_replacements;
+            assert_eq!(shields.len(), 1);
+            assert_eq!(shields[0].source_object, Some(captain));
+            assert_first_strike_block_work(runner, count);
         }
     }
 
