@@ -11551,30 +11551,40 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         // intentionally NOT handled here. They require PutAtLibraryPosition (positional
         // placement without shuffling), not ChangeZone (which auto-shuffles).
     ];
-    // The former back-face rows outranked even a later tapped or controlled
-    // destination. Locate that destination first, then continue parsing the
-    // remaining clauses just as for an ordinary return.
-    let preferred = nom_primitives::scan_last_valid_at_word_boundaries_with_offset(
-        &lower,
-        |i| {
-            let (tail, _) = tag("to the battlefield").parse(i)?;
-            let (rest, riders) = strip_trailing_battlefield_riders(tail);
-            if riders.transformed {
-                Ok((rest, riders))
-            } else {
-                Err(oracle_err(i))
-            }
-        },
-        |offset| offset > 0 && lower.as_bytes()[offset - 1] == b' ',
-    )
-    .map(|(pos, riders, rest)| {
-        (
-            pos,
-            lower.len() - rest.len(),
-            Zone::Battlefield,
-            None,
-            riders,
+    // Preserve the former row order, taking the last match within each rank.
+    // Only a control clause immediately after the riders affects precedence.
+    let preferred = (0..=3).find_map(|rank| {
+        nom_primitives::scan_last_valid_at_word_boundaries_with_offset(
+            &lower,
+            |i| {
+                let (tail, _) = tag("to the battlefield").parse(i)?;
+                let (rest, riders) = strip_trailing_battlefield_riders(tail);
+                if !riders.transformed {
+                    return Err(oracle_err(i));
+                }
+                let (rest, control) = opt(parse_leading_control_clause).parse(rest)?;
+                let priority = match (riders.enter_tapped, control) {
+                    (true, Some(ControlClausePossessor::Owner)) => 0,
+                    (false, Some(ControlClausePossessor::You)) => 1,
+                    (false, Some(ControlClausePossessor::Owner)) => 2,
+                    _ => 3,
+                };
+                if priority != rank {
+                    return Err(oracle_err(i));
+                }
+                Ok((rest, (control, riders)))
+            },
+            |offset| offset > 0 && lower.as_bytes()[offset - 1] == b' ',
         )
+        .map(|(pos, (control, riders), rest)| {
+            (
+                pos,
+                lower.len() - rest.len(),
+                Zone::Battlefield,
+                control,
+                riders,
+            )
+        })
     });
 
     // CR 708.3: "face down" is turned on before the permanent enters the

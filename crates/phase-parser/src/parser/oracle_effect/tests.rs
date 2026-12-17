@@ -47071,6 +47071,50 @@ fn back_face_entry_return_preserves_control_and_remainder() {
     }
 }
 
+fn assert_control_outranks_bare_destination(word: &str) {
+    let rest = format!(", then return another card to the battlefield {word}");
+    let text = format!("it to the battlefield {word} under your control{rest}");
+    let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+    assert_eq!(target, "it", "{word}");
+    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::You));
+    assert_eq!(remainder, rest);
+}
+
+#[test]
+fn back_face_entry_transformed_control_outranks_later_bare_destination() {
+    assert_control_outranks_bare_destination("transformed");
+}
+
+#[test]
+fn back_face_entry_converted_control_outranks_later_bare_destination() {
+    assert_control_outranks_bare_destination("converted");
+}
+
+#[test]
+fn back_face_entry_last_of_equal_rank_wins() {
+    let prefix =
+        "it to the battlefield transformed under its owner's control, then return another card";
+    let rest = ", then return a third card to the battlefield transformed";
+    let text = format!("{prefix} to the battlefield transformed under its owner's control{rest}");
+    let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+    assert_eq!(target, prefix);
+    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+    assert_eq!(remainder, rest);
+}
+
+#[test]
+fn back_face_entry_tapped_owner_outranks_later_your_control() {
+    let rest = ", then return another card to the battlefield transformed under your control";
+    let text =
+        format!("it to the battlefield tapped and transformed under its owner's control{rest}");
+    let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+    assert_eq!(target, "it");
+    let dest = dest.unwrap();
+    assert!(dest.enter_tapped);
+    assert_eq!(dest.control, Some(ControlClausePossessor::Owner));
+    assert_eq!(remainder, rest);
+}
+
 #[test]
 fn back_face_entry_fronted_return_keeps_the_target() {
     // Fronted fragments using the entry modifiers on Optimus and Aclazotz.
