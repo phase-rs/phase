@@ -4,6 +4,7 @@
 //! CR 121.2 + CR 608.2h + CR 122.1: Count individual draws at resolution
 //! to determine how many +1/+1 counters the selected creature receives.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -81,7 +82,7 @@ fn select_target(runner: &mut GameRunner, target: ObjectId, other: ObjectId, opp
 
 fn counters(runner: &GameRunner, target: ObjectId) -> u32 {
     runner.state().objects[&target]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

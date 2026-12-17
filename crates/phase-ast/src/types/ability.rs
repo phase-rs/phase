@@ -13331,8 +13331,9 @@ pub enum DoorLockOp {
 /// reads: the turn in progress, or the turn most recently completed ("last
 /// turn" in Oracle text, e.g. the werewolf transform clause).
 ///
-/// A leaf-level axis shared by every per-player turn-history quantity
-/// (`SpellsCast`, `LifeLost`) instead of a `*LastTurn` sibling per family.
+/// A leaf-level axis shared by every turn-history quantity
+/// (`SpellsCast`, `LifeLost`, `DamageDealtThisTurn`) instead of a `*LastTurn`
+/// sibling per family.
 /// "Last turn" is the immediately preceding turn actually taken: an extra
 /// turn (CR 500.7) is a turn, and a skipped turn (CR 614.10) never begins, so
 /// it is never latched as a zero turn.
@@ -16084,8 +16085,11 @@ pub enum QuantityRef {
         function: AggregateFunction,
         property: ObjectProperty,
     },
-    /// CR 120.1 + CR 120.9 + CR 603.4: Damage dealt this turn matching a source
-    /// object filter and a recipient filter, optionally grouped by a key
+    /// CR 120.1 + CR 120.2a + CR 120.2b + CR 120.6 + CR 120.9 + CR 120.10 +
+    /// CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10: Damage dealt during the
+    /// selected `window` (`TurnWindow::ThisTurn` reads `GameState::damage_dealt_this_turn`,
+    /// `TurnWindow::LastTurn` reads `GameState::damage_dealt_last_turn`) matching
+    /// a source object filter and a recipient filter, optionally grouped by a key
     /// (CR 120.9 "specific source") and aggregated.
     ///
     /// `group_by: None` sums every matching record's `amount`.
@@ -16096,7 +16100,8 @@ pub enum QuantityRef {
     ///
     /// Used by intervening-if clauses such as "if this creature dealt damage to
     /// an opponent this turn", "if this creature was dealt damage this turn",
-    /// and "if a source you controlled dealt 5 or more damage this turn".
+    /// "if an opponent was dealt noncombat damage last turn", and "if a source
+    /// you controlled dealt 5 or more damage this turn".
     DamageDealtThisTurn {
         source: Box<TargetFilter>,
         target: Box<TargetFilter>,
@@ -16128,6 +16133,11 @@ pub enum QuantityRef {
             deserialize_with = "deserialize_damage_channel_compat"
         )]
         channel: DamageChannel,
+        /// CR 500.1 + CR 500.7 + CR 614.10: Which turn's damage ledger this
+        /// reference reads (`ThisTurn` = `GameState::damage_dealt_this_turn`,
+        /// `LastTurn` = `GameState::damage_dealt_last_turn`).
+        #[serde(default, skip_serializing_if = "TurnWindow::is_this_turn")]
+        window: TurnWindow,
     },
     /// Digital-only Alchemy (no CR entry): the resolving player's noted
     /// number (`Player::noted_number`) — "where X is the noted number"
@@ -56178,6 +56188,7 @@ mod tests {
             group_by: None,
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern_total).unwrap()).unwrap();
@@ -56219,11 +56230,56 @@ mod tests {
             group_by: None,
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Excess,
+            window: TurnWindow::ThisTurn,
         };
         let json = serde_json::to_string(&modern_excess).unwrap();
         assert_eq!(
             serde_json::from_str::<QuantityRef>(&json).unwrap(),
             modern_excess
+        );
+    }
+
+    /// CR 120.1 + CR 500.1: `TurnWindow::ThisTurn` is elided during
+    /// serialization so existing JSON keeps its shape, omitted `"window"`
+    /// deserializes to `ThisTurn`, and `LastTurn` serializes and round-trips.
+    #[test]
+    fn damage_dealt_turn_window_serde_defaults_and_round_trips() {
+        let this_turn = QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Any),
+            aggregate: default_sum_aggregate(),
+            group_by: None,
+            damage_kind: default_damage_kind(),
+            channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
+        };
+        let this_turn_json = serde_json::to_string(&this_turn).unwrap();
+        assert!(
+            !this_turn_json.contains("\"window\""),
+            "default TurnWindow::ThisTurn must be elided, got {this_turn_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&this_turn_json).unwrap(),
+            this_turn
+        );
+
+        let last_turn = QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Any),
+            aggregate: default_sum_aggregate(),
+            group_by: None,
+            damage_kind: DamageKindFilter::NoncombatOnly,
+            channel: DamageChannel::Total,
+            window: TurnWindow::LastTurn,
+        };
+        let last_turn_json = serde_json::to_string(&last_turn).unwrap();
+        assert!(
+            last_turn_json.contains("\"window\":\"LastTurn\""),
+            "TurnWindow::LastTurn must serialize explicitly, got {last_turn_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&last_turn_json).unwrap(),
+            last_turn
         );
     }
 

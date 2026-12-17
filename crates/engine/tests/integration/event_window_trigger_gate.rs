@@ -18,6 +18,7 @@
 //! `active_player` or `waiting_for` through `state_mut()`.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -56,7 +57,7 @@ fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0)
 }

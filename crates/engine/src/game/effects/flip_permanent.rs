@@ -106,10 +106,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],

@@ -3184,6 +3184,7 @@ pub fn generate_player_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::object_reads::Reader;
     use engine::types::game_state::CounterRemovalResponse;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -8748,7 +8749,7 @@ mod tests {
             .objects
             .get_mut(&bearer)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         let pending = ResolvedAbility::new(
             Effect::RemoveCounter {
@@ -8802,7 +8803,7 @@ mod tests {
             "intermediate removal must be accepted, not rejected as illegal: {result:?}"
         );
         let removed_to = mgr.try_session(&code).unwrap().state.objects[&bearer]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);

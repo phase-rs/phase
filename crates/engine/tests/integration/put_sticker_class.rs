@@ -17,6 +17,7 @@
 //! 123.6e; letter occurrences, CR 123.6d).
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::stickers::set_player_sticker_sheets;
 use engine::game::zones::move_to_zone;
@@ -318,7 +319,7 @@ fn drive(
         stack_empty: state.stack.is_empty(),
         red: state.players[0].mana_pool.count_color(ManaType::Red),
         counters_p1p1: object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1491,8 +1492,8 @@ fn finishing_move_keeps_two_targets_and_splits_name_actors_through_restore() {
             assert_placement_idle(&runner);
             let state = runner.state();
             assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
-            assert_eq!(state.objects[&source].damage_marked, 0);
-            assert_eq!(state.objects[&damaged].damage_marked, 2);
+            assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
+            assert_eq!(state.objects[&damaged].damage_marked(Reader::Outside), 2);
             assert_eq!(
                 state.players[0].player_counter(&PlayerCounterKind::Ticket),
                 2
@@ -1565,8 +1566,14 @@ fn finishing_move_decline_and_no_sheet_preserve_ticket_and_independent_damage() 
         }
         assert_placement_idle(&runner);
         assert_eq!(optional, usize::from(sheet));
-        assert_eq!(runner.state().objects[&damaged].damage_marked, 2);
-        assert_eq!(runner.state().objects[&source].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&damaged].damage_marked(Reader::Outside),
+            2
+        );
+        assert_eq!(
+            runner.state().objects[&source].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
         assert_eq!(
             runner.state().players[0].player_counter(&PlayerCounterKind::Ticket),
@@ -2074,7 +2081,10 @@ fn sticker_count_and_locator_pauses_preserve_live_trigger_amount() {
         }
         assert_placement_idle(&runner);
         assert_eq!((counts, locators, positions), (1, 1, 1));
-        assert_eq!(runner.state().objects[&recipient].damage_marked, 3);
+        assert_eq!(
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
+            3
+        );
         assert_eq!(runner.state().objects[&recipient].stickers.len(), 1);
         assert_eq!(
             runner.state().players[0].life,
@@ -2451,9 +2461,15 @@ fn finishing_move_retargets_only_its_two_printed_targets() {
     assert_placement_idle(&runner);
     assert_eq!(retargets, 1);
     assert!(optionals >= 1);
-    assert_eq!(runner.state().objects[&new_victim].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&new_victim].damage_marked(Reader::Outside),
+        3
+    );
     for id in [original_source, original_victim, new_source] {
-        assert_eq!(runner.state().objects[&id].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&id].damage_marked(Reader::Outside),
+            0
+        );
     }
     assert_eq!(
         runner.state().players[0].player_counter(&PlayerCounterKind::Ticket),

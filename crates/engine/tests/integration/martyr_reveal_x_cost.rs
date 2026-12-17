@@ -15,6 +15,7 @@
 //! Tithe"). CR 601.2a: the spell being cast is on the stack, so it is never a
 //! card in hand that could pay its own reveal.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::ai_support::legal_actions;
@@ -347,7 +348,10 @@ fn martyr_of_spores_target_gets_plus_x_plus_x() {
     resolve(&mut runner);
     let bear_obj = &runner.state().objects[&bear];
     assert_eq!(
-        (bear_obj.power, bear_obj.toughness),
+        (
+            bear_obj.power(Reader::Outside),
+            bear_obj.toughness(Reader::Outside)
+        ),
         (Some(4), Some(4)),
         "the target gets +X/+X with X = 2"
     );
@@ -569,10 +573,14 @@ fn martyr_of_ashes_deals_x_damage_to_each_creature_without_flying() {
     let obj = |id: ObjectId| &runner.state().objects[&id];
     assert_eq!(obj(bear).zone, Zone::Graveyard, "2 damage destroys the 2/2");
     assert_eq!(obj(wall).zone, Zone::Battlefield);
-    assert_eq!(obj(wall).damage_marked, 2, "the 0/3 is dealt X = 2");
+    assert_eq!(
+        obj(wall).damage_marked(Reader::Outside),
+        2,
+        "the 0/3 is dealt X = 2"
+    );
     assert_eq!(obj(own).zone, Zone::Battlefield);
     assert_eq!(
-        obj(own).damage_marked,
+        obj(own).damage_marked(Reader::Outside),
         2,
         "each creature without flying, the activator's included"
     );
@@ -581,7 +589,7 @@ fn martyr_of_ashes_deals_x_damage_to_each_creature_without_flying() {
         Zone::Battlefield,
         "the flier is not dealt damage"
     );
-    assert_eq!(obj(bird).damage_marked, 0);
+    assert_eq!(obj(bird).damage_marked(Reader::Outside), 0);
 }
 
 /// Martyr of Frost above a real opponent spell.

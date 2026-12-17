@@ -27,6 +27,12 @@ const persistence = vi.hoisted(() => ({
   ),
 }));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../services/draftPersistence", () => persistence);
 
 import { EMPTY_DRAFT_POOL_GROUPS, type DraftPlayerView } from "../draft-adapter";
@@ -1489,6 +1495,31 @@ describe("P2P draft guest receive ordering", () => {
       expect(persistence.clearDraftGuestRecovery).not.toHaveBeenCalled();
     },
   );
+
+  // Review F1: every engine view publishes `addable_cards`, and the deck
+  // builder reads it as it renders. A frame without it never reaches the
+  // guest's view; the same frame with an empty list installs.
+  it("never installs a view without its addable names, and installs an empty list", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { guest, conn, events } = createGuest({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+    const initialized = guest.initialize();
+    await conn.receiveRaw(rawMessage(welcome(view(1))));
+    await initialized;
+    events.length = 0;
+
+    const { addable_cards: _omitted, ...withoutAddables } = view(2);
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: withoutAddables as DraftPlayerView }));
+    expect(warn.mock.calls
+      .filter(([label]) => label === "[DraftPeerSession] decode error:")
+      .map(([, error]) => String(error)))
+      .toEqual(["Error: Invalid draft message: addable_cards must be an array of at most 1011 entries"]);
+    expect(events.some((event) => event.type === "viewUpdated")).toBe(false);
+    expect(guest.view).toEqual(view(1));
+
+    const empty = { ...view(2), addable_cards: [] };
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: empty }));
+    await vi.waitFor(() => expect(guest.view).toEqual(empty));
+  });
 
   it("still reports an active handshake persistence failure", async () => {
     persistence.saveDraftGuestSession.mockRejectedValueOnce(new Error("IDB unavailable"));

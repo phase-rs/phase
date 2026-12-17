@@ -25,6 +25,7 @@
 //!   * CR 701.23 — Search. CR 120.10 — excess damage. CR 611.2c — the +1/+0 EOT
 //!     set is fixed at resolution.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::DelayedTriggerCondition;
 use engine::types::counter::CounterType;
@@ -57,7 +58,7 @@ fn green_units(n: usize) -> Vec<ManaUnit> {
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

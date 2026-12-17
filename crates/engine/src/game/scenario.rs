@@ -4,6 +4,7 @@
 //! `GameRunner` (step-by-step execution), and `GameSnapshot` (insta-compatible projections).
 //! Zero filesystem dependencies -- all cards are constructed inline.
 
+use crate::game::object_reads::Reader;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -141,8 +142,8 @@ fn build_face_from_oracle(
 
     let mut face = CardFace {
         name: obj.name.clone(),
-        power: obj.power.map(PtValue::Fixed),
-        toughness: obj.toughness.map(PtValue::Fixed),
+        power: obj.power(Reader::Outside).map(PtValue::Fixed),
+        toughness: obj.toughness(Reader::Outside).map(PtValue::Fixed),
         card_type: obj.card_types.clone(),
         mana_cost: obj.mana_cost.clone(),
         oracle_text: Some(oracle_text.to_string()),
@@ -332,7 +333,7 @@ impl GameScenario {
                 .objects
                 .get_mut(&object_id)
                 .expect("object must exist")
-                .counters
+                .counters_mut(Reader::Outside)
                 .entry(counter)
                 .or_insert(0) += count;
         }
@@ -380,10 +381,10 @@ impl GameScenario {
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(entered_turn);
         // CR 302.6: Scenario builder places pre-existing creatures (entered
         // on a prior turn), so they are not summoning-sick. `create_object`
@@ -523,10 +524,10 @@ impl GameScenario {
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
 
         CardBuilder {
             state: &mut self.state,
@@ -555,10 +556,10 @@ impl GameScenario {
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
 
         CardBuilder {
             state: &mut self.state,
@@ -630,10 +631,10 @@ impl GameScenario {
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
 
         CardBuilder {
             state: &mut self.state,
@@ -855,8 +856,8 @@ impl GameScenario {
         // dependency on an incidental layer pass rather than repairing a
         // permanent loss.
         let obj = builder.state.objects.get_mut(&id).unwrap();
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         builder
     }
@@ -1063,10 +1064,10 @@ impl GameScenario {
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         self.place_on_library_top(player, id);
 
         CardBuilder {
@@ -1486,14 +1487,15 @@ impl<'a> CardBuilder<'a> {
             obj.card_types.core_types.push(CoreType::Planeswalker);
         }
         obj.card_types.subtypes = vec![subtype.to_string()];
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
-        obj.loyalty = Some(loyalty);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_loyalty(Some(loyalty));
         obj.base_loyalty = Some(loyalty);
         if obj.zone == Zone::Battlefield {
-            obj.counters.insert(CounterType::Loyalty, loyalty);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, loyalty);
         }
         self.sync_base_card_types();
         self
@@ -1617,14 +1619,22 @@ impl<'a> CardBuilder<'a> {
     /// Add +1/+1 counters to this creature.
     pub fn with_plus_counters(&mut self, count: u32) -> &mut Self {
         let counter = crate::types::counter::CounterType::Plus1Plus1;
-        *self.obj().counters.entry(counter).or_insert(0) += count;
+        *self
+            .obj()
+            .counters_mut(Reader::Outside)
+            .entry(counter)
+            .or_insert(0) += count;
         self
     }
 
     /// Add -1/-1 counters to this creature.
     pub fn with_minus_counters(&mut self, count: u32) -> &mut Self {
         let counter = crate::types::counter::CounterType::Minus1Minus1;
-        *self.obj().counters.entry(counter).or_insert(0) += count;
+        *self
+            .obj()
+            .counters_mut(Reader::Outside)
+            .entry(counter)
+            .or_insert(0) += count;
         self
     }
 
@@ -1645,7 +1655,7 @@ impl<'a> CardBuilder<'a> {
 
     /// Pre-mark damage on this permanent (for SBA / deathtouch tests).
     pub fn with_damage_marked(&mut self, damage: u32) -> &mut Self {
-        self.obj().damage_marked = damage;
+        self.obj().set_damage_marked(damage);
         self
     }
 
@@ -4558,7 +4568,7 @@ impl Outcome {
         self.state
             .objects
             .get(&obj)
-            .and_then(|o| o.counters.get(&kind).copied())
+            .and_then(|o| o.counters(Reader::Outside).get(&kind).copied())
             .unwrap_or(0)
     }
 
@@ -4606,7 +4616,12 @@ impl Outcome {
         self.state
             .objects
             .get(&obj)
-            .map(|o| (o.power.unwrap_or(0), o.toughness.unwrap_or(0)))
+            .map(|o| {
+                (
+                    o.power(Reader::Outside).unwrap_or(0),
+                    o.toughness(Reader::Outside).unwrap_or(0),
+                )
+            })
             .unwrap_or((0, 0))
     }
 
@@ -4622,7 +4637,7 @@ impl Outcome {
         self.state
             .objects
             .get(&obj)
-            .map(|o| o.damage_marked)
+            .map(|o| o.damage_marked(Reader::Outside))
             .unwrap_or(0)
     }
 
@@ -4897,10 +4912,10 @@ impl GameSnapshot {
             .map(|o| BattlefieldEntry {
                 name: o.name.clone(),
                 owner: o.owner.0,
-                power: o.power,
-                toughness: o.toughness,
+                power: o.power(Reader::Outside),
+                toughness: o.toughness(Reader::Outside),
                 tapped: o.tapped,
-                damage: o.damage_marked,
+                damage: o.damage_marked(Reader::Outside),
                 keywords: o.keywords.iter().map(|k| format!("{:?}", k)).collect(),
             })
             .collect();
@@ -6601,10 +6616,10 @@ mod tests {
 
         let obj = &state.objects[&bear_id];
         assert_eq!(obj.name, "Bear");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert_eq!(obj.zone, Zone::Battlefield);
         // Not summoning sick by default (entered previous turn)
@@ -6623,8 +6638,8 @@ mod tests {
 
         let obj = &state.objects[&id];
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.zone, Zone::Battlefield);
     }
 
@@ -7008,10 +7023,10 @@ mod tests {
         let obj = &runner.state().objects[&id];
 
         assert_eq!(obj.name, "Bear");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     }
 
@@ -7135,8 +7150,16 @@ mod tests {
         assert!(obj.card_types.core_types.contains(&CoreType::Instant));
         assert!(!obj.abilities.is_empty());
         // Instants/sorceries must not have power/toughness
-        assert_eq!(obj.power, None, "instants should not have power");
-        assert_eq!(obj.toughness, None, "instants should not have toughness");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            None,
+            "instants should not have power"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            None,
+            "instants should not have toughness"
+        );
     }
 
     #[test]
@@ -7152,7 +7175,7 @@ mod tests {
 
         assert!(obj.keywords.contains(&Keyword::Flying));
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7172,7 +7195,7 @@ mod tests {
         let obj = &runner.state().objects[&id];
 
         assert_eq!(obj.name, "Vanilla Bear");
-        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
         assert!(obj.abilities.is_empty());
         assert!(obj.keywords.is_empty());
     }
@@ -7252,7 +7275,7 @@ mod tests {
             "CR 701.19b: a regenerated creature is tapped"
         );
         assert_eq!(
-            outcome.state().objects[&victim].damage_marked,
+            outcome.state().objects[&victim].damage_marked(Reader::Outside),
             0,
             "CR 701.19a: regeneration removes all marked damage"
         );
@@ -7347,16 +7370,16 @@ mod tests {
 
         // (c) CR 613.4b: base power and toughness set to 1/1.
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(1),
             "effective power must be 1, got {:?}",
-            obj.power
+            obj.power(Reader::Outside)
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(1),
             "effective toughness must be 1, got {:?}",
-            obj.toughness
+            obj.toughness(Reader::Outside)
         );
     }
 }

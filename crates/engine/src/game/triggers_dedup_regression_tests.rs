@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::object_reads::Reader;
 use crate::game::zones::create_object;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
@@ -50,10 +51,10 @@ fn make_creature(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
     id
 }
 
@@ -194,7 +195,7 @@ fn singleton_attack_events_retain_duplicate_declaration_records() {
     let attacker = make_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
     let first = state.objects[&attacker].snapshot_for_attack_declaration(attacker);
     let mut second = first.clone();
-    second.lki.power = Some(4);
+    second.lki.power = (Some(4)).into();
 
     let events = singleton_attack_events(
         PlayerId(1),
@@ -215,7 +216,7 @@ fn singleton_attack_events_retain_duplicate_declaration_records() {
     assert_eq!(
         declaration_records
             .iter()
-            .map(|record| record.lki.power)
+            .map(|record| record.lki.power.read(Reader::Outside))
             .collect::<Vec<_>>(),
         vec![Some(2), Some(4)],
         "record-level filtering must not deduplicate declarations by object id"
@@ -1806,8 +1807,8 @@ fn delney_parsed_static_doubles_low_power_creature_trigger() {
     {
         let obj = state.objects.get_mut(&observer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     let _delney = install_delney(&mut state);
@@ -1843,8 +1844,8 @@ fn delney_parsed_static_does_not_double_high_power_creature_trigger() {
     {
         let obj = state.objects.get_mut(&observer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
     }
 
     let _delney = install_delney(&mut state);

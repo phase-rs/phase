@@ -32,6 +32,7 @@ use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::triggers::{trigger_matcher, trigger_source_context_for_latch};
 use engine::parser::oracle::parse_oracle_text;
@@ -127,10 +128,10 @@ fn fatal_fissure_earthbend_animates_land_with_four_counters() {
         let obj = runner.state_mut().objects.get_mut(&land).unwrap();
         obj.card_types.core_types = vec![CoreType::Land];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
 
     let resolved =
@@ -150,7 +151,7 @@ fn fatal_fissure_earthbend_animates_land_with_four_counters() {
         "earthbent land is still a land"
     );
     let plus = obj
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

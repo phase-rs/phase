@@ -9,6 +9,7 @@ import { RichLabel } from "../mana/RichLabel.tsx";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
 
 export interface ChoiceStepView {
   label: string;
@@ -199,7 +200,8 @@ export function ChoiceModal({
     || options.some((option) => option.tone === "discards");
   // A trapped chooser that is peeked away is hidden and inert; a stray
   // activation (assistive tech, a host that ignores `inert`) must not commit.
-  const hiddenByPeek = useOptionalDialogPeek()?.peeked === true && trapFocus;
+  const peek = useOptionalDialogPeek();
+  const hiddenByPeek = peek?.peeked === true && trapFocus;
 
   // The control that had focus when the chooser opened, kept for as long as the
   // prompt is up: the focus scope's own record of it is spent when a peek
@@ -409,7 +411,7 @@ export function ChoiceModal({
           </ol>
         </div>
       )}
-      <div className={styles.body}>
+      <div className={`${styles.body} ${peek && resolvedLayout === "columns" ? "[@media(min-width:640px)]:pointer-coarse:pr-9" : ""}`}>
         {preview && (
           <div className={styles.cardColumn}>
             {preview}
@@ -423,7 +425,7 @@ export function ChoiceModal({
             )}
           </div>
         )}
-        <div className={styles.actionColumn}>
+        <div className={`${styles.actionColumn} ${peek && resolvedLayout === "stacked" ? PEEK_OPTION_CLEARANCE : ""}`}>
           <div className={styles.options}>{optionButtons}</div>
           {footer && <div className={styles.footer}>{footer}</div>}
         </div>

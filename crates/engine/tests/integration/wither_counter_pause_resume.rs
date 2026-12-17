@@ -47,6 +47,7 @@
 use crate::support::shared_card_db as load_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -129,7 +130,7 @@ fn counter_count(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(kind).copied())
+        .and_then(|obj| obj.counters(Reader::Outside).get(kind).copied())
         .unwrap_or(0)
 }
 
@@ -465,7 +466,7 @@ fn combat_wither_with_inapplicable_doubling_applies_constrictor_only() {
         "CR 704.5h: the check after combat damage consumed the inline leg's deathtouch record"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -557,7 +558,7 @@ fn combat_wither_doubling_plus_constrictor_lands_three() {
         "reach-guard: CR 120.1 must record the combat leg exactly once"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -712,7 +713,7 @@ fn constrictor_only_auto_applies_with_remainder_inline() {
         "CR 704.5h: the check after combat damage consumed the leg's deathtouch record"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -799,7 +800,7 @@ fn puncture_blast_single_target_pause_resumes() {
         "no deathtouch source, no flag — paired with the record guard proving the leg ran"
     );
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -900,7 +901,7 @@ fn village_pillagers_etb_each_leg_pauses_and_resumes() {
             "CR 704.5h: the check after the resume consumed victim {name}'s deathtouch record"
         );
         assert_eq!(
-            runner.state().objects[&victim].damage_marked,
+            runner.state().objects[&victim].damage_marked(Reader::Outside),
             0,
             "CR 120.3d: wither damage is never marked ({name})"
         );
@@ -1110,10 +1111,18 @@ fn animate_gideon(runner: &mut GameRunner, gideon: ObjectId) {
         "CR 205.1b: Gideon must remain a planeswalker, got {:?}",
         obj.card_types.core_types
     );
-    assert_eq!(obj.power, Some(4), "animated Gideon must be 4/4");
-    assert_eq!(obj.toughness, Some(4), "animated Gideon must be 4/4");
     assert_eq!(
-        obj.loyalty,
+        obj.power(Reader::Outside),
+        Some(4),
+        "animated Gideon must be 4/4"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
+        Some(4),
+        "animated Gideon must be 4/4"
+    );
+    assert_eq!(
+        obj.loyalty(Reader::Outside),
         Some(3),
         "the [0] costs no loyalty: Gideon must still sit at three"
     );
@@ -1204,7 +1213,7 @@ fn gideon_wither_inline_records_no_excess() {
     );
     // CR 120.3c: planeswalker damage removes loyalty (3 -> 1).
     assert_eq!(
-        runner.state().objects[&gideon].loyalty,
+        runner.state().objects[&gideon].loyalty(Reader::Outside),
         Some(1),
         "the 2 damage must leave Gideon at one loyalty"
     );
@@ -1408,7 +1417,7 @@ fn combat_wither_under_doubling_season_is_not_doubled() {
         "reach-guard: CR 120.1 must record the combat leg exactly once"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -1476,7 +1485,7 @@ fn effect_wither_under_doubling_season_still_doubles() {
         "reach-guard: CR 120.1 must record the leg exactly once"
     );
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -1531,7 +1540,7 @@ fn loyalty_cost_under_doubling_season_is_not_doubled() {
             "{label}: the activation must settle to priority, got {:?}",
             runner.state().waiting_for
         );
-        let loyalty = runner.state().objects[&gideon].loyalty;
+        let loyalty = runner.state().objects[&gideon].loyalty(Reader::Outside);
         assert!(
             loyalty.is_some_and(|l| l > 3),
             "{label} reach-guard: the [+1] must resolve and raise loyalty, got {loyalty:?}"
@@ -1593,7 +1602,7 @@ fn loyalty_cost_under_doubling_season_and_vorinclex_compounds_to_seven() {
         runner.state().stack.is_empty(),
         "the stack must be empty after the activation"
     );
-    let loyalty = runner.state().objects[&gideon].loyalty;
+    let loyalty = runner.state().objects[&gideon].loyalty(Reader::Outside);
     assert!(
         loyalty.is_some_and(|l| l > 3),
         "reach-guard: the [+1] must resolve and raise loyalty, got {loyalty:?}"
@@ -1730,11 +1739,11 @@ fn saga_lore_turn_based_action_is_not_doubled() {
                 .state()
                 .objects
                 .get(&saga)
-                .and_then(|o| o.counters.get(&CounterType::Lore).copied())
+                .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Lore).copied())
                 .unwrap_or(0),
             expected,
             "{label}: the CR 714.3c turn-based action must place exactly 1 lore (2 under cause-blind Vorinclex), got {:?}",
-            runner.state().objects.get(&saga).and_then(|o| o.counters.get(&CounterType::Lore).copied())
+            runner.state().objects.get(&saga).and_then(|o| o.counters(Reader::Outside).get(&CounterType::Lore).copied())
         );
     }
 }

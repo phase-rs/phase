@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, WaitingFor } from "../../adapter/types.ts";
+import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
@@ -81,6 +81,10 @@ function OptionalEffectPrompt({
         return t("optionalEffect.title", { name: sourceName });
     }
   })();
+  const drawText = (player: PlayerRef, count: number) =>
+    player.type === "You"
+      ? t("choicePrompt.draw", { count })
+      : t("choicePrompt.drawPlayer", { player: seat(player.id), count });
   const labelText = (label: ChoiceOutcomeLabel) => {
     switch (label.type) {
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
@@ -94,9 +98,7 @@ function OptionalEffectPrompt({
           : t("choicePrompt.alwaysShufflePlayer", { player: seat(label.library.id) });
       case "NeverShuffle": return t("choicePrompt.neverShuffle");
       case "DrawCards":
-        return label.player.type === "You"
-          ? t("choicePrompt.draw", { count: label.count })
-          : t("choicePrompt.drawPlayer", { player: seat(label.player.id), count: label.count });
+        return drawText(label.player, label.count);
       case "AlwaysDraw":
         return label.player.type === "You"
           ? t("choicePrompt.alwaysDraw", { count: label.count })
@@ -133,7 +135,17 @@ function OptionalEffectPrompt({
         sourceName: presentation.source?.name,
         steps: [
           ...presentation.trigger_events.map(({ label }) => ({ label, state: "done" as const })),
+          ...(presentation.done_steps ?? []).map(({ library, count }) => ({
+            label: library.type === "You"
+              ? t("choicePrompt.step.lookAtTop", { count })
+              : t("choicePrompt.step.lookAtTopPlayer", { player: seat(library.id), count }),
+            state: "done" as const,
+          })),
           { label: questionText, state: "current" },
+          ...(presentation.later_steps ?? []).map(({ player, count }) => ({
+            label: drawText(player, count),
+            state: "later" as const,
+          })),
         ],
       }}
       defaultOptionId={presentation?.default_answer?.type}

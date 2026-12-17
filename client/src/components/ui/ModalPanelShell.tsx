@@ -53,6 +53,8 @@ export function ModalPanelShell({
               <motion.div
                 ref={overlayRef}
                 key="modal-panel-shell"
+                // A moved-aside dialog's restore tab yields while a panel is open over the board.
+                data-peek-yields=""
                 className={`fixed inset-0 flex items-stretch px-0 py-0 lg:items-center lg:justify-center lg:px-4 lg:py-6 ${overlayClassName}`}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}

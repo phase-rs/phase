@@ -4,6 +4,7 @@
 //!
 //! Oracle text is verbatim from Scryfall, except fixtures labelled synthetic.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{Effect, PtValue, TargetFilter, TargetRef};
@@ -1441,7 +1442,10 @@ fn an_unattached_equipment_does_not_pump_its_former_host() {
         let bear_now = &runner.state().objects[&bear];
         let expected = if blink { (2, 2) } else { (4, 4) };
         assert_eq!(
-            (bear_now.power.unwrap_or(0), bear_now.toughness.unwrap_or(0)),
+            (
+                bear_now.power(Reader::Outside).unwrap_or(0),
+                bear_now.toughness(Reader::Outside).unwrap_or(0)
+            ),
             expected,
             "blink={blink}"
         );
@@ -1536,7 +1540,10 @@ fn a_blinked_equipment_does_not_pump_its_former_host() {
         let bear_now = &runner.state().objects[&bear];
         let expected = if blink { (2, 2) } else { (4, 4) };
         assert_eq!(
-            (bear_now.power.unwrap_or(0), bear_now.toughness.unwrap_or(0)),
+            (
+                bear_now.power(Reader::Outside).unwrap_or(0),
+                bear_now.toughness(Reader::Outside).unwrap_or(0)
+            ),
             expected,
             "blink={blink}"
         );

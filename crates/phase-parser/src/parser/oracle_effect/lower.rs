@@ -31,11 +31,11 @@ use super::super::oracle_quantity::{
     parse_player_attribute_attr_clause, parse_quantity_ref,
 };
 use super::super::oracle_target::{
-    parse_bare_was_dealt_damage_suffix, parse_block_history_clause,
-    parse_controller_predicate_leaves, parse_except_for_qualified_subset, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_that_clause_suffix,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
-    TargetSyntax,
+    exclude_last_created_from_others, parse_bare_was_dealt_damage_suffix,
+    parse_block_history_clause, parse_controller_predicate_leaves,
+    parse_except_for_qualified_subset, parse_target, parse_target_with_ctx,
+    parse_target_with_syntax, parse_that_clause_suffix, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, TargetSyntax,
 };
 use super::super::oracle_util::{
     parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
@@ -77,9 +77,10 @@ use crate::types::zones::{EtbTapState, Zone};
 use super::subject;
 use super::{
     declared_player_controller_ref, each_target_filter_mut, has_typed_target,
-    is_broadcast_population_filter, parse_effect_clause, parse_event_context_ref_with_ctx,
-    parse_for_each_object_copy_parts, refine_damage_target_remainder, replace_player_anaphor,
-    scan_contains_phrase, target_filter_controller_ref, ParsedEffectClause,
+    is_broadcast_population_filter, mass_population_filter_mut, parse_effect_clause,
+    parse_event_context_ref_with_ctx, parse_for_each_object_copy_parts,
+    refine_damage_target_remainder, replace_player_anaphor, scan_contains_phrase,
+    target_filter_controller_ref, ParsedEffectClause,
 };
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::generic_effect_population_filter;
@@ -3825,6 +3826,49 @@ pub(super) fn exclude_this_way_cards_from_other_linked_pile(def: &mut AbilityDef
     }
     if let Some(els) = def.else_ability.as_deref_mut() {
         exclude_this_way_cards_from_other_linked_pile(els);
+    }
+}
+
+/// CR 608.2c + CR 111.1 + CR 701.7a: when a token-creating instruction
+/// (`Effect::is_token_creator`: `Token`, `CopyTokenOf`, `Populate`) is
+/// immediately followed by a mass-population effect whose filter carries
+/// `"other"` (`FilterProp::Another`), `"other"` excludes the token(s) just
+/// created (`FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`),
+/// not the resolving ability's source (Command the Stage, Abyssal Harvester,
+/// Martial Coup, White Sun's Twilight).
+///
+/// Restricted to the direct `sub_ability` boundary: an intervening selection
+/// step (Brudiclad, Telchor Engineer: create token → choose a token → each
+/// other token becomes a copy of that token; Gatherer ruling 2018-07-13)
+/// separates token creation from the mass-copy clause, so `"other"` there
+/// excludes the chosen token rather than the created token.
+pub(super) fn exclude_created_tokens_from_other_population(def: &mut AbilityDefinition) {
+    if is_token_creating_effect(def.effect.as_ref()) {
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            // Reuse `super::mass_population_filter_mut` (which also covers
+            // `Effect::SetTapState { scope: EffectScope::All, .. }` automatically)
+            // with a local `ChangeZoneAll`/`GoadAll` match arm (single mutable borrow)
+            // rather than widening `mass_population_filter_arms!` globally —
+            // widening the shared macro would also widen `clause_ir_mass_population`,
+            // `oracle.rs::producer_population`, and
+            // `oracle_trigger.rs::retarget_each_other_to_attached_host_in_effect`
+            // across unrelated `ChangeZoneAll` cards.
+            let filter = match sub.effect.as_mut() {
+                Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target, .. } => {
+                    Some(target)
+                }
+                effect => mass_population_filter_mut(effect),
+            };
+            if let Some(filter) = filter {
+                exclude_last_created_from_others(filter);
+            }
+        }
+    }
+    if let Some(sub) = def.sub_ability.as_deref_mut() {
+        exclude_created_tokens_from_other_population(sub);
+    }
+    if let Some(els) = def.else_ability.as_deref_mut() {
+        exclude_created_tokens_from_other_population(els);
     }
 }
 
@@ -19890,7 +19934,9 @@ mod where_x_tests {
 
     #[test]
     fn where_x_damage_dealt_preserves_suffix_meaning() {
-        use crate::types::ability::{AggregateFunction, DamageChannel, DamageKindFilter};
+        use crate::types::ability::{
+            AggregateFunction, DamageChannel, DamageKindFilter, TurnWindow,
+        };
 
         assert_eq!(
             parse_where_x_quantity_expression("the damage dealt to target opponent this turn"),
@@ -19909,6 +19955,7 @@ mod where_x_tests {
                     group_by: None,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 },
             })
         );

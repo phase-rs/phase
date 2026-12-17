@@ -259,6 +259,7 @@ fn has_sufficient_mana_sources(ctx: &PolicyContext<'_>, exclude_land: ObjectId) 
 
 #[cfg(test)]
 mod tests {
+    use engine::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -773,7 +774,7 @@ mod tests {
         );
         let counters = |state: &GameState| {
             state.objects[&barrens]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
         };
@@ -894,7 +895,10 @@ mod tests {
         );
         let state = runner.state();
         assert_eq!(
-            (state.objects[&vault].power, state.objects[&vault].toughness),
+            (
+                state.objects[&vault].power(Reader::Outside),
+                state.objects[&vault].toughness(Reader::Outside)
+            ),
             (Some(1), Some(1)),
             "reach guard: the later effect overrides the animation's 2/2"
         );
@@ -996,8 +1000,8 @@ mod tests {
         let state = runner.state();
         assert_eq!(
             (
-                state.objects[&stones].power,
-                state.objects[&stones].toughness
+                state.objects[&stones].power(Reader::Outside),
+                state.objects[&stones].toughness(Reader::Outside)
             ),
             (Some(1), Some(1)),
             "reach guard: the later effect overrides the animation's 3/3"
@@ -2282,7 +2286,7 @@ mod tests {
                 .as_artifact_creature()
                 .id()
         });
-        let power = |state: &GameState| state.objects[&construct].power;
+        let power = |state: &GameState| state.objects[&construct].power(Reader::Outside);
         let without = played_out(runner.state(), None);
         let with = played_out(runner.state(), Some(activate(vault, index)));
         assert_eq!(

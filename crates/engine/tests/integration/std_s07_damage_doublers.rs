@@ -18,6 +18,7 @@
 //!   increment captures the `while` delirium gate that was previously dropped;
 //!   the (c) and (e) tests below fail if that capture is reverted.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
@@ -96,7 +97,12 @@ fn trance_kuja_wizard_source_damage_doubles() {
     let mut runner = scenario.build();
     run_combat(&mut runner, vec![wizard], vec![(blocker, wizard)]);
 
-    let marked = runner.state().objects.get(&blocker).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&blocker)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 4,
         "CR 614.1a: a Wizard you control's 2 damage must double to 4"
@@ -126,7 +132,12 @@ fn trance_kuja_non_wizard_source_not_doubled() {
     let mut runner = scenario.build();
     run_combat(&mut runner, vec![bear], vec![(blocker, bear)]);
 
-    let marked = runner.state().objects.get(&blocker).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&blocker)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 2,
         "a non-Wizard source must not be doubled (Wizard source filter)"
@@ -199,7 +210,12 @@ fn rollercrusher_noncombat_doubles_when_delirium_met() {
     let mut runner = scenario.build();
     runner.cast(bolt).target_object(target).resolve();
 
-    let marked = runner.state().objects.get(&target).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&target)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 6,
         "delirium met: 3 noncombat damage from a source you control must double to 6"
@@ -223,7 +239,12 @@ fn rollercrusher_noncombat_not_doubled_when_delirium_unmet() {
     let mut runner = scenario.build();
     runner.cast(bolt).target_object(target).resolve();
 
-    let marked = runner.state().objects.get(&target).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&target)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 3,
         "delirium unmet: gate false, 3 noncombat damage must stay 3 (not doubled)"
@@ -254,7 +275,12 @@ fn rollercrusher_combat_damage_not_doubled() {
     let mut runner = scenario.build();
     run_combat(&mut runner, vec![attacker], vec![(blocker, attacker)]);
 
-    let marked = runner.state().objects.get(&blocker).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&blocker)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 2,
         "NoncombatOnly: combat damage must not double even with delirium met"

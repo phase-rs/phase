@@ -1,22 +1,52 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DraftCardInstance,
   DraftPoolGroupKind,
   DraftPoolGroups,
 } from "../../../adapter/draft-adapter";
+import { resolveWorkspacePolicyFake } from "../../../test/helpers/draftWorkspaceEngineFake";
 import {
+  addWorkspaceAddition,
   appendWorkspaceInstanceToResolvedDestination,
+  applyWorkspaceSuggestion,
   createDraftWorkspaceState,
+  clearWorkspaceDeck,
   moveWorkspaceInstance,
+  NO_DECK_ONLY_IDS,
+  projectWorkspaceRegistration,
+  reconcileDraftWorkspace,
+  registeredWorkspace,
   placeArrivingPoolCards,
   resolveWorkspacePickPlacement,
   rebuildWorkspaceZone,
   reconcileWorkspaceState,
   updateWorkspacePlacement,
 } from "../workspace/workspacePlacement";
-import type { DraftWorkspaceState, DraftZone } from "../workspace/types";
+import { MAX_MATERIALIZED_VIRTUAL_BASICS, type DraftWorkspaceState, type DraftZone } from "../workspace/types";
 import type { DraftBoardPreferences } from "../workspace/workspacePreferences";
 import { addVirtualBasic } from "../workspace/workspaceProjection";
+
+// The engine's workspace policy is a controlled courier here: each test names
+// the answer it hands back, and asserts what the client does with it.
+const policyEngine = vi.hoisted(() => ({
+  resolve: vi.fn(),
+  plan: vi.fn(),
+  register: vi.fn(),
+}));
+vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../adapter/draft-adapter")>(),
+  resolveWorkspacePolicy: (request: unknown) => policyEngine.resolve(request),
+  planWorkspaceSuggestion: (request: unknown) => policyEngine.plan(request),
+  resolveDeckRegistration: (request: unknown) => policyEngine.register(request),
+}));
+afterEach(() => {
+  policyEngine.resolve.mockReset();
+  policyEngine.plan.mockReset();
+  policyEngine.register.mockReset();
+});
 
 function card(instanceId: string, name = "Shared Name"): DraftCardInstance {
   return {
@@ -262,7 +292,7 @@ describe("workspace placement", () => {
 
     it("places_a_batch_of_arrivals_into_the_merged_column_after_a_group_empties_out", () => {
       const { pool, preferences, rebuilt } = sortedBoard(
-        "color", COLOR_KINDS, 6, COLOR_TRAITS, "deck",
+        "color", COLOR_KINDS, 6, COLOR_TRAITS, "sideboard",
       );
       const arrivals = ["multicolor", "colorless"].map((kind) => (
         { ...pool.find((entry) => entry.name === kind)!, instance_id: `arrive-${kind}` }
@@ -276,9 +306,9 @@ describe("workspace placement", () => {
         ...rebuilt,
         placements: {
           ...rebuilt.placements,
-          black: { ...rebuilt.placements.black, zone: "sideboard" },
+          black: { ...rebuilt.placements.black, zone: "deck" },
           ...Object.fromEntries(arrivals.map((entry) => [
-            entry.instance_id, { zone: "deck", row: 0, column: 0, order: 0 },
+            entry.instance_id, { zone: "sideboard", row: 0, column: 0, order: 0 },
           ])),
         },
       };
@@ -413,14 +443,14 @@ describe("workspace placement", () => {
 
       const away = moveWorkspaceInstance(sorted, pool, poolGroups, zonePreferences, "satyr", {
         zone: "sideboard", column: 0, beforeInstanceId: null,
-      });
+      }, NO_DECK_ONLY_IDS);
       expect(away.placements.satyr.zone).toBe("sideboard");
       const satyr = pool.find(({ instance_id }) => instance_id === "satyr")!;
       const returned = moveWorkspaceInstance(away, pool, poolGroups, zonePreferences, "satyr", {
         zone: "deck",
         ...resolveWorkspacePickPlacement(satyr, "deck", pool, poolGroups, away, preferences),
         beforeInstanceId: null,
-      });
+      }, NO_DECK_ONLY_IDS);
       expect(returned.placements.satyr).toMatchObject({ zone: "deck", column: 5 });
 
       const unclassified = card("drafted-island", "Island");
@@ -428,7 +458,7 @@ describe("workspace placement", () => {
       const reconciled = reconcileWorkspaceState(away, expandedPool);
       const mixed = moveWorkspaceInstance(reconciled, expandedPool, poolGroups, zonePreferences, unclassified.instance_id, {
         zone: "deck", column: 5, beforeInstanceId: null,
-      });
+      }, NO_DECK_ONLY_IDS);
       expect(column(mixed, unclassified.instance_id)).toBe(5);
       expect(pickFor({ ...board, pool: expandedPool }, mixed, "satyr", "deck")).toBe(0);
     });
@@ -493,7 +523,7 @@ describe("workspace placement", () => {
     const base = reconcileWorkspaceState(createDraftWorkspaceState(), pool);
 
     const placed = placeArrivingPoolCards(
-      base, ["cheap", "costly"], pool, groups(), boardPreferences().deck,
+      base, ["cheap", "costly"], pool, groups(), boardPreferences().sideboard,
     );
 
     // Six columns under a `cmc` sort, so `manaValueColumn` truncates and clamps
@@ -503,16 +533,16 @@ describe("workspace placement", () => {
     expect(placed.placements.costly.column).toBe(5);
   });
 
-  it("leaves_an_arriving_card_alone_when_its_placement_is_in_the_sideboard", () => {
+  it("leaves_an_arriving_card_alone_when_its_placement_is_in_the_deck", () => {
     const pool = [{ ...card("costly"), cmc: 5 }];
-    const sideboarded = { zone: "sideboard", row: 0, column: 0, order: 0 } as const;
+    const sideboarded = { zone: "deck", row: 0, column: 0, order: 0 } as const;
     const base: DraftWorkspaceState = {
       ...createDraftWorkspaceState(),
       placements: { costly: sideboarded },
     };
 
     const placed = placeArrivingPoolCards(
-      base, ["costly"], pool, groups(), boardPreferences().deck,
+      base, ["costly"], pool, groups(), boardPreferences().sideboard,
     );
 
     expect(placed.placements.costly).toEqual(sideboarded);
@@ -532,7 +562,7 @@ describe("workspace placement", () => {
     };
 
     const placed = placeArrivingPoolCards(
-      base, ["ghost"], pool, groups(), boardPreferences().deck,
+      base, ["ghost"], pool, groups(), boardPreferences().sideboard,
     );
 
     expect(placed.placements.ghost).toEqual(ghost);
@@ -553,8 +583,8 @@ describe("workspace placement", () => {
 
     expect(reconciled.placements.first).toBe(manual);
     expect(reconciled.placements).not.toHaveProperty("removed");
-    expect(reconciled.placements.second).toEqual({ zone: "deck", row: 0, column: 0, order: 0 });
-    expect(reconciled.placements.virtual).toEqual({ zone: "deck", row: 0, column: 0, order: 1 });
+    expect(reconciled.placements.second).toEqual({ zone: "sideboard", row: 0, column: 0, order: 0 });
+    expect(reconciled.placements.virtual).toEqual({ zone: "deck", row: 0, column: 0, order: 0 });
     expect(reconciled.virtualBasics).toEqual([{ instanceId: "virtual", name: "Island" }]);
   });
 
@@ -563,8 +593,8 @@ describe("workspace placement", () => {
     const moved = updateWorkspacePlacement(
       initial,
       [card("one"), card("two")],
-      "two",
-      { zone: "sideboard", row: 0, column: 0, order: 0 },
+      "one",
+      { zone: "deck", row: 0, column: 0, order: 0 },
     );
 
     const reconciled = reconcileWorkspaceState(moved, [card("two"), card("one")]);
@@ -573,7 +603,7 @@ describe("workspace placement", () => {
     expect(reconciled.placements.two.zone).toBe("sideboard");
   });
 
-  it("uses only Deck row-zero column-zero orders for missing instances", () => {
+  it("uses independent Pool and Deck row-zero column-zero orders for missing copies", () => {
     const state: DraftWorkspaceState = {
       ...createDraftWorkspaceState(),
       placements: {
@@ -581,12 +611,14 @@ describe("workspace placement", () => {
         otherRow: { zone: "deck", row: 1, column: 0, order: 99 },
         sideboard: { zone: "sideboard", row: 0, column: 0, order: 200 },
       },
+      virtualBasics: [{ instanceId: "basic", name: "Wastes" }],
     };
 
     const reconciled = reconcileWorkspaceState(state, [
       card("deck"), card("otherRow"), card("sideboard"), card("missing"),
     ]);
-    expect(reconciled.placements.missing.order).toBe(7);
+    expect(reconciled.placements.missing).toEqual({ zone: "sideboard", row: 0, column: 0, order: 201 });
+    expect(reconciled.placements.basic).toEqual({ zone: "deck", row: 0, column: 0, order: 7 });
   });
 
   it("drops virtual identities that collide with the authoritative pool", () => {
@@ -656,16 +688,287 @@ describe("workspace placement", () => {
 
     const moved = moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "source", {
       zone: "deck", column: 3, row: 0, beforeInstanceId: "first",
-    });
+    }, NO_DECK_ONLY_IDS);
     expect(moved.placements.source.order).toBe(0);
     expect(moved.placements.first.order).toBe(1);
     expect(moved.placements.second.order).toBe(2);
 
     expect(moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "source", {
       zone: "deck", column: 3, row: 0, beforeInstanceId: "missing",
-    })).toBe(state);
+    }, NO_DECK_ONLY_IDS)).toBe(state);
     expect(moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "source", {
       zone: "deck", column: 3, row: 0, beforeInstanceId: "source",
-    })).toBe(state);
+    }, NO_DECK_ONLY_IDS)).toBe(state);
+  });
+});
+
+describe("clearing the Deck by the engine's classification", () => {
+  const pool = [
+    card("drafted", "The Prismatic Piper"),
+    card("copy-in-pool", "The Prismatic Piper"),
+    // A legacy instance whose printed type line says nothing: only the
+    // engine's classification marks it basic.
+    { ...card("snow", "Snow-Covered Wastes"), type_line: "" },
+    { ...card("ruins", "Academy Ruins"), type_line: "Legendary Land" },
+    { ...card("unknown", "Mystery Card"), type_line: "Creature" },
+  ];
+  const deck = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+  const side = { zone: "sideboard", row: 1, column: 2, order: 3 } as const;
+  const state: DraftWorkspaceState = {
+    ...createDraftWorkspaceState(),
+    placements: {
+      drafted: { ...deck, column: 2 }, snow: { ...deck, order: 1 },
+      ruins: { ...deck, order: 2 }, "copy-in-pool": side, unknown: { ...deck, order: 5 },
+      grant: { ...deck, order: 3 }, custom: { ...deck, order: 4 }, basic: { ...deck, column: 4 },
+      "pool-custom": { ...side, order: 4 },
+    },
+    virtualBasics: [
+      { instanceId: "grant", name: "The Prismatic Piper" },
+      { instanceId: "custom", name: "Academy Ruins" },
+      { instanceId: "basic", name: "Snow-Covered Wastes" },
+      { instanceId: "pool-custom", name: "Walking Corpse" },
+    ],
+  };
+  // What `analyze_workspace_deck` answers for this workspace: Mystery Card is
+  // unresolved, so it is in neither list. Review F4: the engine names only Deck
+  // additions; "pool-custom" is listed anyway to prove Clear never takes a
+  // Pool copy whatever it is handed.
+  const analysis = {
+    nonbasic_physical_deck_ids: ["drafted", "ruins"],
+    removable_virtual_ids: ["grant", "custom", "pool-custom"],
+  };
+
+  it("returns classified nonbasics, removes classified Deck additions and keeps basics, unknowns and the Pool", () => {
+    const cleared = clearWorkspaceDeck(state, pool, groups(), boardPreferences(), analysis);
+    expect(cleared).toMatchObject({ returned: 2, removed: 2 });
+    const { workspace } = cleared;
+    expect(workspace.placements.drafted.zone).toBe("sideboard");
+    expect(workspace.placements.ruins.zone).toBe("sideboard");
+    expect(workspace.placements["copy-in-pool"].zone).toBe("sideboard");
+    expect(workspace.placements.snow).toMatchObject({ zone: "deck", row: 0, column: 0 });
+    expect(workspace.placements.unknown.zone).toBe("deck");
+    expect(workspace.placements.basic).toBe(state.placements.basic);
+    expect(workspace.placements).not.toHaveProperty("grant");
+    expect(workspace.placements).not.toHaveProperty("custom");
+    // An ordinary addition already in the Pool stays in the Pool.
+    expect(workspace.placements["pool-custom"]?.zone).toBe("sideboard");
+    expect(workspace.virtualBasics).toEqual([
+      { instanceId: "basic", name: "Snow-Covered Wastes" },
+      { instanceId: "pool-custom", name: "Walking Corpse" },
+    ]);
+    // Clearing again with the engine's answer for the cleared Deck is a no-op.
+    expect(clearWorkspaceDeck(workspace, pool, groups(), boardPreferences(), {
+      nonbasic_physical_deck_ids: [],
+      removable_virtual_ids: [],
+    }).workspace).toBe(workspace);
+  });
+
+  it("refuses a Pool move only for the engine's Deck-only copies", () => {
+    const target = { zone: "sideboard", column: 2, row: 1, beforeInstanceId: null } as const;
+    const deckOnly = new Set(["grant"]);
+    expect(moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "drafted", target, deckOnly)
+      .placements.drafted.zone).toBe("sideboard");
+    expect(moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "grant", target, deckOnly)).toBe(state);
+    // The capability, not the card's name, decides: the same grant copy moves
+    // when the engine does not list it, and an ordinary addition is refused
+    // when it does.
+    expect(moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "grant", target, NO_DECK_ONLY_IDS)
+      .placements.grant.zone).toBe("sideboard");
+    expect(moveWorkspaceInstance(state, pool, groups(), boardPreferences(), "custom", target, new Set(["custom"])))
+      .toBe(state);
+  });
+});
+
+describe("reconciling through the engine's workspace policy", () => {
+  const view = {
+    pool: [card("drafted", "The Prismatic Piper")],
+    addable_cards: ["Plains"],
+    grantable_commander_fillers: [
+      { card_name: "The Prismatic Piper", max_copies: 2 },
+      { card_name: "Faceless One", max_copies: 2 },
+    ],
+  };
+  const deck = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+  const side = { zone: "sideboard", row: 1, column: 2, order: 3 } as const;
+  const legacy: DraftWorkspaceState = {
+    ...createDraftWorkspaceState(),
+    placements: {
+      drafted: side,
+      kept: deck,
+      displaced: { ...side, order: 4 },
+      "faceless-kept": { ...deck, order: 1 },
+    },
+    virtualBasics: [
+      { instanceId: "kept", name: "The Prismatic Piper" },
+      { instanceId: "displaced", name: "The Prismatic Piper" },
+      { instanceId: "faceless-kept", name: "Faceless One" },
+    ],
+  };
+
+  it("projects exact virtual identities and zones, and applies exactly the returned removals", () => {
+    // A controlled answer naming one id the client would never pick by name.
+    policyEngine.resolve.mockReturnValue({
+      addable: [], remaining_materialization: 997, virtual_deck_only_ids: [], remove_virtual_ids: ["faceless-kept"],
+    });
+    const { workspace, repairedIds } = reconcileDraftWorkspace(legacy, view);
+    expect(policyEngine.resolve).toHaveBeenCalledWith({
+      addable_cards: ["Plains"],
+      grantable_commander_fillers: view.grantable_commander_fillers,
+      virtual_copies: [
+        { instance_id: "kept", name: "The Prismatic Piper", zone: "deck" },
+        { instance_id: "displaced", name: "The Prismatic Piper", zone: "pool" },
+        { instance_id: "faceless-kept", name: "Faceless One", zone: "deck" },
+      ],
+    });
+    expect(repairedIds).toEqual(["faceless-kept"]);
+    expect(workspace.virtualBasics.map(({ instanceId }) => instanceId)).toEqual(["kept", "displaced"]);
+    expect(workspace.placements).not.toHaveProperty("faceless-kept");
+    expect(workspace.placements.drafted).toBe(side);
+  });
+
+  it("repairs the displaced grant with its placement and keeps the drafted twin", () => {
+    policyEngine.resolve.mockImplementation(resolveWorkspacePolicyFake);
+    const { workspace, repairedIds } = reconcileDraftWorkspace(legacy, view);
+    expect(repairedIds).toEqual(["displaced"]);
+    expect(workspace.virtualBasics.map(({ instanceId }) => instanceId)).toEqual(["kept", "faceless-kept"]);
+    expect(workspace.placements).not.toHaveProperty("displaced");
+    expect(workspace.placements.drafted).toBe(side);
+    expect(workspace.placements.kept).toBe(deck);
+    // An already repaired workspace is returned unchanged: no publication echo.
+    expect(reconcileDraftWorkspace(workspace, view)).toEqual({ workspace, repairedIds: [] });
+  });
+
+  it("never asks the engine about colliding identities and skips a workspace without additions", () => {
+    policyEngine.resolve.mockImplementation(resolveWorkspacePolicyFake);
+    const collided: DraftWorkspaceState = {
+      ...legacy,
+      virtualBasics: [...legacy.virtualBasics, { instanceId: "drafted", name: "The Prismatic Piper" }],
+    };
+    reconcileDraftWorkspace(collided, view);
+    expect(policyEngine.resolve.mock.calls[0][0].virtual_copies.map(
+      ({ instance_id }: { instance_id: string }) => instance_id,
+    )).toEqual(["kept", "displaced", "faceless-kept"]);
+    policyEngine.resolve.mockClear();
+    const empty = reconcileWorkspaceState(createDraftWorkspaceState(), view.pool);
+    expect(reconcileDraftWorkspace(empty, view).workspace).toBe(empty);
+    expect(policyEngine.resolve).not.toHaveBeenCalled();
+  });
+
+  it("adds a replacement against the repaired workspace, installing both together", () => {
+    policyEngine.resolve.mockImplementation(resolveWorkspacePolicyFake);
+    const atCap: DraftWorkspaceState = {
+      ...legacy,
+      virtualBasics: legacy.virtualBasics.filter(({ instanceId }) => instanceId !== "faceless-kept"),
+    };
+    const next = addWorkspaceAddition(atCap, view, "The Prismatic Piper");
+    expect(next).not.toBeNull();
+    const ids = next!.virtualBasics.map(({ instanceId }) => instanceId);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe("kept");
+    expect(ids).not.toContain("displaced");
+    expect(next!.placements).not.toHaveProperty("displaced");
+    expect(next!.placements[ids[1]].zone).toBe("deck");
+    // At the exact cap the engine admits no third copy.
+    expect(addWorkspaceAddition(next!, view, "The Prismatic Piper")).toBeNull();
+    // Without the engine nothing is added.
+    policyEngine.resolve.mockReturnValue(null);
+    expect(addWorkspaceAddition(atCap, view, "Plains")).toBeNull();
+  });
+
+  it("applies the engine's suggestion plan and sanitizes quantities at the boundary", () => {
+    policyEngine.plan.mockReturnValue({
+      remove_virtual_ids: ["displaced"],
+      additions: [{ name: "Plains", count: 2 }],
+    });
+    const next = applyWorkspaceSuggestion(legacy, view, "AutoLands", {
+      Plains: 2, Island: -3, Swamp: Number.NaN, Forest: "7", Mountain: 2.5,
+    });
+    expect(policyEngine.plan).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "AutoLands",
+      requested: { Plains: 2, Mountain: 2 },
+    }));
+    expect(next!.virtualBasics.map(({ name }) => name)).toEqual([
+      "The Prismatic Piper", "Faceless One", "Plains", "Plains",
+    ]);
+    expect(next!.placements).not.toHaveProperty("displaced");
+    policyEngine.plan.mockReturnValue({ remove_virtual_ids: [], additions: [] });
+    expect(applyWorkspaceSuggestion(legacy, view, "AutoLands", {})).toBe(legacy);
+  });
+});
+
+describe("the materialization ceiling", () => {
+  it("matches draft-core's MAX_MATERIALIZED_VIRTUAL_ADDITIONS", () => {
+    const rust = readFileSync(resolve(__dirname, "../../../../../crates/draft-core/src/workspace.rs"), "utf8");
+    const declared = /pub const MAX_MATERIALIZED_VIRTUAL_ADDITIONS: u32 = (\d+);/.exec(rust);
+    expect(Number(declared?.[1])).toBe(MAX_MATERIALIZED_VIRTUAL_BASICS);
+  });
+});
+
+// Fix review F1: the registration is the engine's; the client builds the
+// request from Deck membership and applies the engine's answer as placement
+// geometry only.
+describe("the engine-resolved deck registration", () => {
+  const forest = card("forest", "Forest");
+  const bear1 = card("bear-1", "Bear");
+  const bear2 = card("bear-2", "Bear");
+  const pool = [forest, bear1, bear2];
+  const seat = (zone: "deck" | "sideboard", order: number) => ({ zone, row: 0, column: 0, order });
+  const workspace: DraftWorkspaceState = {
+    ...createDraftWorkspaceState(),
+    placements: {
+      forest: seat("sideboard", 0), "bear-1": seat("deck", 0), "bear-2": seat("sideboard", 1),
+      "added-forest": seat("deck", 1), "added-island": seat("deck", 2), "staged-ruins": seat("sideboard", 2),
+    },
+    virtualBasics: [
+      { instanceId: "added-forest", name: "Forest" },
+      { instanceId: "added-island", name: "Island" },
+      { instanceId: "staged-ruins", name: "Academy Ruins" },
+    ],
+  };
+  const answer = {
+    main_deck: ["Bear", "Forest", "Island"],
+    sideboard: ["Bear"],
+    sideboard_instance_ids: ["bear-2"],
+    stand_ins: [{ added_instance_id: "added-forest", drafted_instance_id: "forest" }],
+  };
+
+  it.each(["names", "exact-copies"] as const)("asks the engine on the %s route about the Deck alone", (route) => {
+    policyEngine.register.mockReturnValue(answer);
+    expect(projectWorkspaceRegistration(workspace, pool, route)).toEqual({
+      mainDeck: answer.main_deck, sideboard: answer.sideboard,
+    });
+    expect(policyEngine.register).toHaveBeenCalledWith({
+      route,
+      pool: [
+        { instance_id: "forest", name: "Forest" },
+        { instance_id: "bear-1", name: "Bear" },
+        { instance_id: "bear-2", name: "Bear" },
+      ],
+      main_deck: [
+        { kind: "drafted", instance_id: "bear-1" },
+        { kind: "added", instance_id: "added-forest", name: "Forest" },
+        { kind: "added", instance_id: "added-island", name: "Island" },
+      ],
+    });
+  });
+
+  it("seats each drafted stand-in where its addition sat, and drops staged additions", () => {
+    policyEngine.register.mockReturnValue(answer);
+    const registered = registeredWorkspace(workspace, pool, "names")!;
+    expect(registered.placements.forest).toEqual(workspace.placements["added-forest"]);
+    expect(registered.virtualBasics).toEqual([{ instanceId: "added-island", name: "Island" }]);
+    expect(registered.placements).not.toHaveProperty("added-forest");
+    expect(registered.placements).not.toHaveProperty("staged-ruins");
+    // No stand-ins (the exact-copy route): the drafted Forest stays in the Pool.
+    policyEngine.register.mockReturnValue({ ...answer, stand_ins: [] });
+    const exact = registeredWorkspace(workspace, pool, "exact-copies")!;
+    expect(exact.placements.forest).toEqual(workspace.placements.forest);
+    expect(exact.virtualBasics.map(({ name }) => name)).toEqual(["Forest", "Island"]);
+  });
+
+  it("resolves nothing while the engine is not prepared", () => {
+    policyEngine.register.mockReturnValue(null);
+    expect(projectWorkspaceRegistration(workspace, pool, "names")).toBeNull();
+    expect(registeredWorkspace(workspace, pool, "names")).toBeNull();
   });
 });

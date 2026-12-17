@@ -177,6 +177,7 @@
 use engine::game::coverage::unimplemented_mechanics;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ChosenAttribute, ContinuousModification, EffectKind, ExileConcealment,
@@ -727,7 +728,7 @@ fn call_a_surprise_witness_counter_comes_after_watcher_checks_the_entry() {
     assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&bears]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Keyword(KeywordKind::Flying))
             .copied(),
         Some(1),
@@ -744,7 +745,7 @@ fn call_a_surprise_witness_counter_comes_after_watcher_checks_the_entry() {
     );
     assert!(runner.state().stack.is_empty(), "stack must be empty");
     assert_eq!(
-        runner.state().objects[&watcher].power,
+        runner.state().objects[&watcher].power(Reader::Outside),
         Some(2),
         "Watcher of the Spheres must not trigger"
     );
@@ -779,7 +780,7 @@ fn call_a_surprise_witness_printed_flier_triggers_watcher() {
     );
     assert!(runner.state().stack.is_empty(), "stack must be empty");
     assert_eq!(
-        runner.state().objects[&watcher].power,
+        runner.state().objects[&watcher].power(Reader::Outside),
         Some(3),
         "Watcher of the Spheres saw the flier enter"
     );
@@ -861,7 +862,7 @@ fn assert_priority_with_empty_stack(runner: &GameRunner) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1124,7 +1125,10 @@ fn zombify_returned_grist_enters_with_loyalty() {
     let grist_obj = &runner.state().objects[&grist];
     assert_eq!(grist_obj.zone, Zone::Battlefield);
     assert_eq!(
-        grist_obj.counters.get(&CounterType::Loyalty).copied(),
+        grist_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         Some(3)
     );
 }
@@ -1158,7 +1162,7 @@ fn mystic_fenrir_board(returner: Returner) -> (GameRunner, ObjectId, ObjectId, O
 
 fn lore_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -1307,7 +1311,10 @@ fn assert_one_batched_trigger(runner: &GameRunner, grist: ObjectId, bears: Objec
         grist_obj.card_types
     );
     assert_eq!(
-        grist_obj.counters.get(&CounterType::Loyalty).copied(),
+        grist_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         Some(3)
     );
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
@@ -1457,7 +1464,11 @@ fn xu_ifit_returned_boot_nipper_offers_no_counter_choice() {
     let nipper_obj = &runner.state().objects[&nipper];
     assert_eq!(nipper_obj.zone, Zone::Battlefield);
     assert!(subtypes(&runner, nipper).iter().any(|t| t == "Skeleton"));
-    assert!(nipper_obj.counters.is_empty(), "{:?}", nipper_obj.counters);
+    assert!(
+        nipper_obj.counters(Reader::Outside).is_empty(),
+        "{:?}",
+        nipper_obj.counters(Reader::Outside)
+    );
 }
 
 /// R15c — control: with Zombify, P0 is offered Boot Nipper's counter choice.
@@ -2100,7 +2111,7 @@ fn storm_of_souls_returned_creatures_each_get_mimics_counter() {
         assert!(subtypes(&runner, id).iter().any(|t| t == "Spirit"));
         assert_eq!(plus_one_counters(&runner, id), 1, "{}", obj.name);
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(2), Some(2)),
             "{}",
             obj.name
@@ -2338,7 +2349,7 @@ fn ashiok_returns_the_bears(runner: &mut GameRunner, ashiok: ObjectId, bears: Ob
     assert!(subtypes(runner, bears).iter().any(|t| t == "Nightmare"));
     assert_eq!(
         runner.state().objects[&ashiok]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(1)
@@ -3920,7 +3931,10 @@ fn assert_giant_zombie_juggernaut(runner: &GameRunner, giant: ObjectId, pt: (i32
     }
     let giant_obj = &runner.state().objects[&giant];
     assert_eq!(
-        (giant_obj.power, giant_obj.toughness),
+        (
+            giant_obj.power(Reader::Outside),
+            giant_obj.toughness(Reader::Outside)
+        ),
         (Some(pt.0), Some(pt.1))
     );
 }

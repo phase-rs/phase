@@ -2,7 +2,25 @@
   "default_answer": {
     "type": "Decline"
   },
+  "done_steps": [
+    {
+      "count": 3,
+      "library": {
+        "type": "You"
+      },
+      "type": "LookAtTop"
+    }
+  ],
   "interaction_id": "ponder.0.1",
+  "later_steps": [
+    {
+      "count": 1,
+      "player": {
+        "type": "You"
+      },
+      "type": "Draw"
+    }
+  ],
   "outcomes": [
     {
       "answer": {

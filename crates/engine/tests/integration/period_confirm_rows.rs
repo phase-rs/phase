@@ -22,6 +22,7 @@ use engine::game::keywords::effective_foretell_cost;
 use engine::game::log::resolve_log_entries;
 use engine::game::mana_abilities::is_mana_ability;
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{self, play_trace_counters};
 use engine::game::period_confirm::{
     confirm_for_tests, performed_for_tests, OfferRefusal, PeriodPerformance,
@@ -3392,7 +3393,10 @@ fn a_second_seats_order_the_offer_does_not_name_is_never_answered_from_the_first
         "the declaration is handed back, no reply window"
     );
     assert_eq!(lives(handed_back.state()), [21, 18, 20, 20]);
-    assert_eq!(handed_back.state().objects[&p3_giant].damage_marked, 0);
+    assert_eq!(
+        handed_back.state().objects[&p3_giant].damage_marked(Reader::Outside),
+        0
+    );
 
     let mut performed = re_aimed(P2);
     assert!(
@@ -4713,7 +4717,9 @@ fn a_hellkite_charger_period_is_offered_at_its_next_combat_and_taken() {
         "{mode:?}"
     );
     assert_eq!(combats_begun(state), 2, "{mode:?}");
-    let power = state.objects[&charger].power.expect("the Charger's power");
+    let power = state.objects[&charger]
+        .power(Reader::Outside)
+        .expect("the Charger's power");
     let life = state.players[1].life;
     let n = fixed(&count);
     assert_eq!(n, ((life + power - 1) / power) as u32, "{mode:?}");
@@ -4763,7 +4769,11 @@ fn a_hellkite_charger_period_beside_moraug_is_counted_over_its_growing_damage_an
     // The Charger has attacked in each combat begun: 5 printed, 2 from Bear Umbra, and one
     // per attack from Moraug.
     let first = 7 + combats_begun(state) as i32;
-    assert_eq!(state.objects[&charger].power, Some(first), "{mode:?}");
+    assert_eq!(
+        state.objects[&charger].power(Reader::Outside),
+        Some(first),
+        "{mode:?}"
+    );
     let life = state.players[1].life;
     let n = (1..)
         .find(|&n: &i32| (0..n).map(|k| first + k).sum::<i32>() >= life)
@@ -4818,7 +4828,7 @@ fn a_hellkite_charger_period_beside_moraug_on_three_seats_attacks_the_last_defen
     let (mut runner, charger) = charger_moraug_offer(3, db);
     let state = runner.state();
     assert_eq!(combats_begun(state), 2);
-    assert_eq!(state.objects[&charger].power, Some(9));
+    assert_eq!(state.objects[&charger].power(Reader::Outside), Some(9));
     assert_eq!(lives(state), [20, 192, 200]);
     let WaitingFor::LoopShortcut {
         schema,
@@ -5504,7 +5514,9 @@ fn charger_defender_offer(
     for (id, (.., loyalty)) in placed_ids.iter().zip(placed) {
         if let Some(loyalty) = loyalty {
             let object = runner.state_mut().objects.get_mut(id).expect("placed");
-            object.counters.insert(CounterType::Loyalty, *loyalty);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, *loyalty);
         }
     }
     let aura = place(runner.state_mut(), P0, "Bear Umbra", db);
@@ -6906,12 +6918,19 @@ fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     let state = runner.state();
     assert!(state.objects[&myr].has_keyword(&Keyword::Indestructible));
     assert_eq!(offered_fixed(state), 1000, "{mode:?}");
-    let (damage, made) = (state.objects[&myr].damage_marked, tokens(state, P0).len());
+    let (damage, made) = (
+        state.objects[&myr].damage_marked(Reader::Outside),
+        tokens(state, P0).len(),
+    );
     assert!(damage > 0, "{mode:?}: the hand-driven cycle marked damage");
     take(&mut runner, 1000);
     let state = runner.state();
     assert_eq!(state.objects[&myr].zone, Zone::Battlefield, "{mode:?}");
-    assert_eq!(state.objects[&myr].damage_marked, damage + 1000, "{mode:?}");
+    assert_eq!(
+        state.objects[&myr].damage_marked(Reader::Outside),
+        damage + 1000,
+        "{mode:?}"
+    );
     assert_eq!(tokens(state, P0).len(), made + 1000, "{mode:?}");
     assert!(marks_tokens(state, P0), "{mode:?}");
 }
@@ -6926,7 +6945,11 @@ fn a_period_damaging_an_opponents_permanent_is_performed() {
     let (mut runner, wall) = altar_devil_offered(mode, P1, "Steel Wall", db);
     let state = runner.state();
     let made = tokens(state, P0).len();
-    assert_eq!(state.objects[&wall].damage_marked, 1, "{mode:?}");
+    assert_eq!(
+        state.objects[&wall].damage_marked(Reader::Outside),
+        1,
+        "{mode:?}"
+    );
     assert_eq!(offered_fixed(state), 3, "{mode:?}");
     let points = announced_points(state);
     assert_eq!(points.len(), 1, "{points:?}");
@@ -6952,7 +6975,11 @@ fn a_period_damaging_the_proposers_zilortha_ends_at_its_power_lethal_damage() {
     let (mut runner, zilortha) = altar_devil_offered(mode, P0, "Zilortha, Strength Incarnate", db);
     let state = runner.state();
     let made = tokens(state, P0).len();
-    assert_eq!(state.objects[&zilortha].damage_marked, 1, "{mode:?}");
+    assert_eq!(
+        state.objects[&zilortha].damage_marked(Reader::Outside),
+        1,
+        "{mode:?}"
+    );
     assert_eq!(offered_fixed(state), 6, "{mode:?}");
     take(&mut runner, 6);
     let state = runner.state();
@@ -7413,7 +7440,11 @@ fn an_aggravated_assault_period_paid_by_a_population_it_untaps_is_offered_and_ta
             let state = runner.state();
             let n = carried_combat_offer(state, &case);
             assert_eq!(combats_begun(state), 2, "{case}");
-            assert_eq!(state.objects[&drive.attacker].power, Some(power), "{case}");
+            assert_eq!(
+                state.objects[&drive.attacker].power(Reader::Outside),
+                Some(power),
+                "{case}"
+            );
             assert_eq!(
                 n,
                 ((state.players[1].life + power - 1) / power) as u32,
@@ -7647,7 +7678,7 @@ fn a_period_beside_cards_it_never_uses_is_offered_as_it_is_without_them() {
         let state = runner.state();
         let (_, without @ (_, _, life, count)) = carried_offer(state, &control);
         let power = state.objects[&drive.attacker]
-            .power
+            .power(Reader::Outside)
             .expect("the attacker's power");
         assert_eq!(count, ((life + power - 1) / power) as u32, "{control}");
         for &(idle, reach) in beside {
@@ -7696,7 +7727,9 @@ fn a_hellkite_charger_period_beside_cards_it_never_uses_is_offered_as_it_is_with
     let (runner, charger) = offered(None, mode);
     let state = runner.state();
     let (_, without @ (_, _, life, count)) = carried_offer(state, &control);
-    let power = state.objects[&charger].power.expect("the Charger's power");
+    let power = state.objects[&charger]
+        .power(Reader::Outside)
+        .expect("the Charger's power");
     assert_eq!(count, ((life + power - 1) / power) as u32, "{control}");
     for idle in [
         Idle("World at War", Zone::Graveyard, false),
@@ -7766,7 +7799,7 @@ fn a_period_paying_life_its_own_trigger_regains_is_offered_and_taken() {
     );
     assert_eq!(state.players[0].life, 20, "{case}");
     let lost_each_cycle = state.objects[&drive.attacker]
-        .power
+        .power(Reader::Outside)
         .expect("the attacker's power")
         + 1;
     assert_eq!(
@@ -7815,7 +7848,9 @@ fn an_aggravated_assault_period_paid_by_neheb_and_lands_is_offered_and_taken() {
             ),
             "{case}"
         );
-        let power = state.objects[&drive.attacker].power.expect("Neheb's power");
+        let power = state.objects[&drive.attacker]
+            .power(Reader::Outside)
+            .expect("Neheb's power");
         assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
         let differs = assault_take_differs(state, drive, 2);
         assert!(differs.is_empty(), "{case}: {differs:?}");
@@ -7895,7 +7930,9 @@ fn an_aggravated_assault_period_paid_by_neheb_alone_is_offered_and_taken() {
                 "{case}"
             );
             assert!(!mana_ability_outside_library(state), "{case}");
-            let power = state.objects[&drive.attacker].power.expect("a power");
+            let power = state.objects[&drive.attacker]
+                .power(Reader::Outside)
+                .expect("a power");
             assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
             let differs = assault_take_differs(state, drive, 3);
             assert!(differs.is_empty(), "{case}: {differs:?}");
@@ -8086,7 +8123,9 @@ fn a_retraced_waves_of_aggression_period_paid_by_neheb_is_offered_and_taken() {
             ),
             "{case}"
         );
-        let power = state.objects[&attacker].power.expect("a power");
+        let power = state.objects[&attacker]
+            .power(Reader::Outside)
+            .expect("a power");
         assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
 
         let taken = taken(&state, 3);
@@ -9479,7 +9518,7 @@ fn take_change(
             .iter()
             .map(|id| {
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .values()
                     .map(|n| i64::from(*n))
                     .sum::<i64>()
@@ -10453,7 +10492,7 @@ fn a_life_gaining_period_is_offered_within_the_representable_life_total() {
             .objects
             .get_mut(&feeder)
             .expect("Spike Feeder")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let index = runner.state().objects[&feeder]
             .abilities
@@ -10841,7 +10880,7 @@ fn spike_thune_slice_reapplies_its_counter_records() {
         .objects
         .get_mut(&feeder)
         .expect("Spike Feeder")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     let index = runner.state().objects[&feeder]
         .abilities
@@ -10924,7 +10963,7 @@ fn spike_feeder_offer(p1_life: i32, with: &[(PlayerId, &str)]) -> GameState {
         .objects
         .get_mut(&feeder)
         .expect("Spike Feeder")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     let index = runner.state().objects[&feeder]
         .abilities
@@ -11034,7 +11073,7 @@ fn a_stretch_whose_counter_records_read_layered_values_settles_at_each_point() {
     let feeder = battlefield_id(&offer, "Spike Feeder");
     let plus = |state: &GameState, id: ObjectId| {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -11096,8 +11135,8 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
         Some(malignus)
     );
     assert_eq!(
-        starts[0].objects[&malignus].power,
-        starts[1].objects[&malignus].power
+        starts[0].objects[&malignus].power(Reader::Outside),
+        starts[1].objects[&malignus].power(Reader::Outside)
     );
     assert_eq!(settles, Settles::AtEachPoint);
     let (offer, _) = heliod_offer(400);
@@ -11118,8 +11157,8 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
         let (taken, counted) = take_both_ways(&offer, n);
         assert!(counted.applied > 0, "take of {n}");
         assert_ne!(
-            taken.objects[&malignus].power,
-            offer.objects[&malignus].power
+            taken.objects[&malignus].power(Reader::Outside),
+            offer.objects[&malignus].power(Reader::Outside)
         );
         counted.settled
     });
@@ -11180,7 +11219,7 @@ fn an_observer_of_an_explore_before_a_paused_explore_triggers_in_every_repetitio
     let offer = runner.state().clone();
     let plus = |state: &GameState| {
         state.objects[&walker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -13058,7 +13097,7 @@ fn feeder_frames(life: i32, p0: &[&str], p1: &[&str], db: &CardDatabase) -> [Gam
         .objects
         .get_mut(&feeder)
         .expect("Spike Feeder")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     let index = runner.state().objects[&feeder]
         .abilities
@@ -13211,7 +13250,7 @@ fn survival_precedes_the_spend_pool() {
         .copied()
         .find(|id| frames[2].objects[id].name == "Walking Ballista")
         .expect("Walking Ballista");
-    let counters = frames[2].objects[&ballista].counters[&CounterType::Plus1Plus1];
+    let counters = frames[2].objects[&ballista].counters(Reader::Outside)[&CounterType::Plus1Plus1];
     assert!(
         counters < 20,
         "reach: the counters run out before P1's life"
@@ -13606,7 +13645,7 @@ fn an_extremum_read_inside_a_measured_repetition_performs_the_take() {
     );
     assert_eq!(lives(&offer), [22, 198], "reach: the offer's lives");
     assert_eq!(
-        offer.objects[&pridemate].toughness,
+        offer.objects[&pridemate].toughness(Reader::Outside),
         Some(4),
         "reach: Pridemate"
     );
@@ -13808,7 +13847,7 @@ fn an_extremum_read_is_noted_at_its_evaluation() {
     });
     assert_eq!(
         runner.state().objects[&sponge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2)
     );
@@ -13873,7 +13912,10 @@ fn an_extremum_read_is_noted_at_its_evaluation() {
         17,
         "reach: Lightning Bolt hit P1"
     );
-    assert_eq!(runner.state().objects[&malignus].power, Some(9));
+    assert_eq!(
+        runner.state().objects[&malignus].power(Reader::Outside),
+        Some(9)
+    );
 
     assert_eq!(
         [spell, replacement, trigger, one_mana, x_mana, layers],
@@ -13901,7 +13943,7 @@ fn a_bolster_recipient_is_an_extremum_read() {
     });
     let counters = |id: ObjectId| {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
     };
@@ -14206,7 +14248,7 @@ and/or players, then give each another counter of each kind already there. Then 
     assert_eq!(choices, 2, "reach: each proliferate asks its choice");
     assert_eq!(
         runner.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3)
     );
@@ -14240,7 +14282,7 @@ and/or players, then give each another counter of each kind already there. Then 
     }
     assert_eq!(
         replay.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3)
     );
@@ -14411,16 +14453,20 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     let (runner, swiftspear) = isochron_drive(true, db);
     let offered = runner.state();
     assert!(is_offer(offered), "{:?}", latest_verdict(offered));
-    let power = offered.objects[&swiftspear].power.expect("a creature");
-    let toughness = offered.objects[&swiftspear].toughness.expect("a creature");
+    let power = offered.objects[&swiftspear]
+        .power(Reader::Outside)
+        .expect("a creature");
+    let toughness = offered.objects[&swiftspear]
+        .toughness(Reader::Outside)
+        .expect("a creature");
     let pool = offered.players[0].mana_pool.total();
     let (state, counted) = take_both_ways(offered, 5);
     assert_eq!(counted.applied, 2, "{counted:?}");
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(
         (
-            state.objects[&swiftspear].power,
-            state.objects[&swiftspear].toughness
+            state.objects[&swiftspear].power(Reader::Outside),
+            state.objects[&swiftspear].toughness(Reader::Outside)
         ),
         (Some(power + 5), Some(toughness + 5))
     );
@@ -14809,7 +14855,7 @@ const VENGEANCE_MISSION: &str = "Whenever a creature dies, put a quest counter o
 
 fn quest_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("quest".into()))
         .copied()
         .unwrap_or(0)
@@ -14837,7 +14883,7 @@ fn a_vengeance_mission_death_costs_the_targeted_opponent_two_from_its_seventh_co
         .objects
         .get_mut(&mission)
         .expect("the Mission")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".into()), 5);
     let aims_p1 = |action: &GameAction| {
         i32::from(matches!(
@@ -15107,7 +15153,7 @@ impl AltarLoop {
             .objects
             .get_mut(&mission)
             .expect("the Mission")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("quest".into()), count);
         self
     }
@@ -15499,7 +15545,7 @@ fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
     assert_eq!(winner(&after), Some(P0));
     assert_eq!(quest_counters(&after, mission), quest + count);
     assert!(!after.objects[&mission]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 }
 
@@ -15527,7 +15573,7 @@ fn a_support_mission_offer_the_crossing_re_signs_is_performed() {
     assert_eq!(winner(&after), Some(P0));
     assert_eq!(quest_counters(&after, mission), 3 + 19);
     assert!(!after.objects[&mission]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
     board.decline();
     board.offers(1);
@@ -15554,7 +15600,7 @@ fn a_support_mission_from_card_data_puts_two_counters_from_its_fifth_quest_count
             .objects
             .get_mut(&mission)
             .expect("the Mission")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("quest".into()), quest);
         cast(&mut runner, corpse, vec![], CastPaymentMode::Auto);
         settle(&mut runner, &|_| 0);
@@ -15563,14 +15609,14 @@ fn a_support_mission_from_card_data_puts_two_counters_from_its_fifth_quest_count
         assert_eq!(quest_counters(state, mission), quest + 1);
         assert_eq!(
             state.objects[&corpse]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(plus),
             "from {quest} quest counters"
         );
         assert!(!state.objects[&mission]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
     }
 }
@@ -16188,7 +16234,7 @@ fn card_counters(state: &GameState, name: &str, counter: CounterType) -> u32 {
         .find(|id| state.objects[*id].name == name && !state.objects[*id].is_token)
         .unwrap_or_else(|| panic!("no {name}"));
     state.objects[id]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)
@@ -17998,7 +18044,7 @@ fn damage_on(state: &GameState, name: &str) -> u32 {
         .map(|id| &state.objects[id])
         .find(|object| object.name == name)
         .unwrap_or_else(|| panic!("{name} on the battlefield"))
-        .damage_marked
+        .damage_marked(Reader::Outside)
 }
 
 /// CR 601.2c + CR 119.3: on the Devil board the candidates include objects, so no seat split
@@ -18327,7 +18373,9 @@ fn a_token_made_attacking_a_different_destination_is_not_the_one_it_replaces() {
         let jace = place(state, P1, "Jace Beleren", db);
         // CR 306.5b: Jace enters with its printed loyalty.
         let object = state.objects.get_mut(&jace).expect("Jace");
-        object.counters.insert(CounterType::Loyalty, 3);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 3);
         (runner, charger, ids)
     };
     assert!(frames_certify(&charger_beside_frames(board(), at_p1)));
@@ -18374,7 +18422,9 @@ fn a_charger_period_beside_a_token_made_attacking_a_battle_each_combat_is_offere
         let siege = place(state, P0, "Invasion of Ikoria", db);
         let object = state.objects.get_mut(&siege).expect("Siege");
         // CR 310.4b + CR 310.12a: a Siege enters with its printed defense, protected by an opponent.
-        object.counters.insert(CounterType::Defense, 6);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 6);
         object.chosen_attributes.push(ChosenAttribute::Player(P1));
         board
     };
@@ -18391,7 +18441,10 @@ fn a_charger_period_beside_a_token_made_attacking_a_battle_each_combat_is_offere
     let AttackTarget::Battle(siege) = ragavan.attack_target else {
         panic!("Ragavan attacks the Siege");
     };
-    assert_eq!(offered.objects[&siege].counters[&CounterType::Defense], 4);
+    assert_eq!(
+        offered.objects[&siege].counters(Reader::Outside)[&CounterType::Defense],
+        4
+    );
     assert_eq!(lives(offered), [20, 12]);
 }
 

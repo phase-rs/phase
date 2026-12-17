@@ -22,6 +22,7 @@
 //! redirect to battlefield -> deliver), and asserts the redirected creature ends
 //! with exactly ONE +1/+1 counter.
 
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameScenario, P1};
 use engine::types::ability::{
@@ -116,7 +117,9 @@ fn sba_lethal_damage_redirect_to_battlefield_applies_counter_exactly_once() {
     // CR 614.5: the discriminating assertion. The one-shot redirect must apply
     // exactly once per SBA fixpoint — re-delivery would stack counters above 1.
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "a lethal-damage death redirected to the battlefield must receive the \
          CR 614.1c additional counter EXACTLY ONCE (re-delivery stacks counters)"

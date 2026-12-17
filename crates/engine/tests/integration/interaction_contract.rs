@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::analysis::decision_template::{
@@ -3374,12 +3375,12 @@ fn from_among_counter_cost_projects_and_submits_typed_amount_assignments() {
     )
     .expect("typed per-object/per-counter assignments pay the real cost");
     let remaining = runner.state().objects[&first]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)
         + runner.state().objects[&second]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0);

@@ -1,6 +1,7 @@
 //! Source-bound intervening-if conditions on an Aura's attached creature.
 
 use engine::game::effects::attach::attach_to_with_events;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::card_type::CoreType;
@@ -125,7 +126,10 @@ fn cz309_end_step_rechecks_host_power_on_resolution() {
         assert_eq!(runner.state().stack.len(), 1, "{name}");
         runner.cast(shrink).target_object(host).commit();
         runner.resolve_top();
-        assert_eq!(runner.state().objects[&host].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&host].power(Reader::Outside),
+            Some(2)
+        );
         assert_eq!(
             runner.state().stack.len(),
             1,

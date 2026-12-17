@@ -4282,8 +4282,25 @@ impl ResolvedRulesJournal {
     /// Records one exact bounded resolution-frame transition under its causal node.
     pub fn record_frame_transition(
         &mut self,
-        command: ResolvedFrameTransitionCommand,
+        mut command: ResolvedFrameTransitionCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        // The journal keeps only the rules operands that replay and CR 733.1
+        // reversal need. A private look is presentation for its live frame and
+        // never enters history.
+        match &mut command.transition {
+            ResolvedFrameTransition::Push { frame }
+            | ResolvedFrameTransition::InsertParentOfActive { frame }
+            | ResolvedFrameTransition::ParkBeneathLivePrompt { frame }
+            | ResolvedFrameTransition::ReplaceActive { frame } => match frame {
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    frame.pending.pending_look = Default::default();
+                    frame.pending.predecessor_look = Default::default();
+                }
+                ResolutionFrame::OptionalEffect(frame) => frame.completed_look = Default::default(),
+                _ => {}
+            },
+            ResolvedFrameTransition::PopExpected { .. } => {}
+        }
         self.append_command(
             command.cause,
             ResolvedRulesCommand::FrameTransition(Box::new(command)),
@@ -7882,7 +7899,7 @@ mod tests {
         scope(&mut scoped);
         assert!(record != scoped && rendered_eq(&record, &scoped));
 
-        assert!(row_rewrite(rows, index, |row| row.power = Some(9)).is_some());
+        assert!(row_rewrite(rows, index, |row| row.power = (Some(9)).into()).is_some());
         assert!(row_rewrite(rows, index, scope).is_none());
         let is_zone_record =
             |command: &ResolvedRulesCommand| matches!(command, ResolvedRulesCommand::ZoneRecord(_));
@@ -7908,7 +7925,7 @@ mod tests {
             }
         };
         let mut powered = record.clone();
-        powered.power = Some(9);
+        powered.power = (Some(9)).into();
         let replay = ResolvedZoneRecordCommand {
             edit: rewrite(&scoped, &powered),
             cause: a_cause(&state),

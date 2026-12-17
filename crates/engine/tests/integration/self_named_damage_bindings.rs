@@ -1,6 +1,7 @@
 //! Production regressions for self-named damage sources and their recipients.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -499,7 +500,10 @@ fn pyretic_rebirth_returns_its_card_and_damages_its_independent_target() {
 
     outcome.assert_zone(&[returned], Zone::Hand);
     outcome.assert_zone(&[spell], Zone::Graveyard);
-    assert_eq!(outcome.state().objects[&recipient].loyalty, Some(5));
+    assert_eq!(
+        outcome.state().objects[&recipient].loyalty(Reader::Outside),
+        Some(5)
+    );
     assert!(
         outcome.events().iter().any(|event| matches!(
             event,
@@ -905,7 +909,7 @@ fn reach_sin_prodder_choice(runner: &mut GameRunner) {
 
 fn quest_counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("quest".to_string()))
         .copied()
         .unwrap_or(0)

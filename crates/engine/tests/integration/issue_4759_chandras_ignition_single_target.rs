@@ -35,6 +35,7 @@
 //! `types/ability.rs`) — so this reproduces as ALREADY FIXED, not a live
 //! bug. This test pins that so a future regression is caught.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -125,15 +126,18 @@ fn chandras_ignition_prompts_for_exactly_one_target_with_multiple_creatures() {
     // CR 120.1 + CR 208.1: the source's power (4) is dealt to every OTHER
     // creature and each opponent; the source itself takes none.
     assert_eq!(
-        state.objects[&source].damage_marked, 0,
+        state.objects[&source].damage_marked(Reader::Outside),
+        0,
         "the chosen source creature must NOT damage itself (\"each OTHER creature\")"
     );
     assert_eq!(
-        state.objects[&other_own].damage_marked, 4,
+        state.objects[&other_own].damage_marked(Reader::Outside),
+        4,
         "the controller's other creature must take damage equal to the source's power (4)"
     );
     assert_eq!(
-        state.objects[&opp_creature].damage_marked, 4,
+        state.objects[&opp_creature].damage_marked(Reader::Outside),
+        4,
         "the opponent's creature must take damage equal to the source's power (4)"
     );
 

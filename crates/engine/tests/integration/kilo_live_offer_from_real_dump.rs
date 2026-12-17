@@ -17,6 +17,7 @@ use engine::game::engine::apply;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
 };
+use engine::game::object_reads::Reader;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -252,7 +253,7 @@ fn kilo_migrated_dump_fires_object_growth_offer() {
     );
     assert_eq!(
         state.objects[&PENTAD]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Generic(
                 "charge".into()
             ))
@@ -409,7 +410,7 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
     );
     // Baseline: the REAL charge count at the offer (grew 3→4 in the driven cycle).
     let baseline = state.objects[&PENTAD]
-        .counters
+        .counters(Reader::Outside)
         .get(&charge)
         .copied()
         .unwrap_or(0);
@@ -422,7 +423,10 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
 
     // (2) EXACTLY +N counters (the measured 4→9 for N=5), each from a real CR 701.34a proliferate.
     assert_eq!(
-        state.objects[&PENTAD].counters.get(&charge).copied(),
+        state.objects[&PENTAD]
+            .counters(Reader::Outside)
+            .get(&charge)
+            .copied(),
         Some(baseline + N),
         "the accepted ∞-charge loop delivers EXACTLY baseline+N charge counters at the take"
     );
@@ -511,7 +515,7 @@ fn kilo_reported_capture_offer_states_the_full_ceiling_it_publishes() {
     let charge = engine::types::counter::CounterType::Generic("charge".into());
     let charges = |state: &GameState| {
         state.objects[&CAPTURE_IDS.pentad]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied()
             .unwrap_or(0)

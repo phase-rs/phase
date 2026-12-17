@@ -1,4 +1,5 @@
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -438,7 +439,10 @@ fn muse_pump_in_response(source_leaves: bool) {
     runner.cast(pump).target_object(muse).commit();
     runner.pass_both_players();
     assert_eq!(runner.state().stack.len(), 1);
-    assert_eq!(runner.state().objects[&muse].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&muse].power(Reader::Outside),
+        Some(5)
+    );
 
     if source_leaves {
         fund(&mut runner, 1, &[ManaType::Black, ManaType::Black]);
@@ -470,7 +474,10 @@ fn muse_pump_in_response(source_leaves: bool) {
             .activate(bonesplitter, 0)
             .target_object(muse)
             .resolve();
-        assert_eq!(runner.state().objects[&muse].power, Some(7));
+        assert_eq!(
+            runner.state().objects[&muse].power(Reader::Outside),
+            Some(7)
+        );
     }
     assert_wind_payment(&mut runner, payoff, 4);
 }
@@ -512,7 +519,7 @@ fn mutated_cultist_reduces_the_next_spell_by_counters_actually_removed() {
     let fear = runner.state_mut().objects.get_mut(&fear).unwrap();
     fear.card_types.core_types.push(CoreType::Enchantment);
     fear.base_card_types = fear.card_types.clone();
-    let initial = &runner.state().objects[&target].counters;
+    let initial = runner.state().objects[&target].counters(Reader::Outside);
     assert_eq!(initial.get(&CounterType::Plus1Plus1), Some(&2));
     assert_eq!(initial.get(&CounterType::Stun), Some(&1));
 
@@ -524,7 +531,7 @@ fn mutated_cultist_reduces_the_next_spell_by_counters_actually_removed() {
         WaitingFor::Priority { .. }
     ));
     outcome.assert_zone(&[cultist], Zone::Battlefield);
-    let remaining = &outcome.state().objects[&target].counters;
+    let remaining = outcome.state().objects[&target].counters(Reader::Outside);
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining.get(&CounterType::Stun), Some(&1));
     assert_inspiration_payment(&mut runner, inspiration, 2);

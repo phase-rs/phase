@@ -49,6 +49,7 @@ use super::rules::{
     GameAction, GameRunner, GameScenario, ObjectId, Phase, WaitingFor, Zone, P0, P1,
 };
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, TargetRef};
 
@@ -133,7 +134,10 @@ fn remembered_cards(runner: &GameRunner, host: ObjectId) -> Vec<ObjectId> {
 /// `(power, toughness)` after the current layer state.
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 /// Zenos in hand plus a 3/3 board: one P0 creature (`own_other`), two P1

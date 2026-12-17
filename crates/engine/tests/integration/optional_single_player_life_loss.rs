@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::{
     database::card_db::CardDatabase,
     game::{
@@ -537,7 +538,7 @@ fn ob_nixilis_counters_depend_on_its_target_being_able_to_lose_life() {
         );
         assert_eq!(
             r.state().objects[&ob]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

@@ -8,6 +8,7 @@ use engine::ai_support::candidate_actions;
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::engine::{apply, EngineError};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -847,7 +848,13 @@ fn creature_planeswalker_threshold_is_its_loyalty_not_its_toughness() {
     attack(&mut runner, &[(thrasta, AttackTarget::Planeswalker(karn))]);
     let walker = &runner.state().objects[&karn];
     assert!(walker.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!((walker.toughness, walker.loyalty), (Some(7), Some(6)));
+    assert_eq!(
+        (
+            walker.toughness(Reader::Outside),
+            walker.loyalty(Reader::Outside)
+        ),
+        (Some(7), Some(6))
+    );
     block(&mut runner, &[]);
     assert_eq!(chooser(&mut runner, thrasta), P0);
     assert_no_blocker_split_prompt(&runner, 7, 6);

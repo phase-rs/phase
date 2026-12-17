@@ -33,6 +33,7 @@
 //! and the land's last controller are different players.
 
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -230,12 +231,14 @@ impl Board {
             "CR 701.66a: the land becomes a 0/0 creature with haste"
         );
         assert_eq!(
-            land.counters.get(&CounterType::Plus1Plus1).copied(),
+            land.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(counters),
             "+1/+1 counters on the animated land (CR 701.66a, CR 614.1a)"
         );
         assert_eq!(
-            (land.power, land.toughness),
+            (land.power(Reader::Outside), land.toughness(Reader::Outside)),
             (Some(counters as i32), Some(counters as i32)),
             "0/0 plus {counters} +1/+1 counters"
         );
@@ -281,7 +284,7 @@ fn solid_ground_earthbend_places_four_counters_through_its_replacement() {
         !island.card_types.core_types.contains(&CoreType::Creature),
         "P1's Island was not earthbent"
     );
-    assert!(island.counters.is_empty());
+    assert!(island.counters(Reader::Outside).is_empty());
 
     // (c) CR 701.66b: the bend is registered, observable as an Earthbend event
     // for its controller plus the turn's bending tracking.
@@ -384,7 +387,7 @@ fn solid_ground_earthbend_places_three_counters_when_an_opponent_holds_the_repla
         !returned.card_types.core_types.contains(&CoreType::Creature),
         "the returned card is an ordinary land again (a new object)"
     );
-    assert!(returned.counters.is_empty());
+    assert!(returned.counters(Reader::Outside).is_empty());
     board.assert_settled();
 }
 

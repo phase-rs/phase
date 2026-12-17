@@ -2,6 +2,7 @@
 //! names that player (CR 115.1 + CR 608.2c), never a second target slot and never the caster.
 //! Three players: caster P0, declared/searched player P1 (P2 in the name-hate rows), bystander.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ChosenGroupId, Effect,
@@ -670,7 +671,7 @@ fn fertilids_favor_shuffle_is_dropped_when_the_declared_player_is_gone() {
     );
     assert_eq!(
         r.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2),
         "the chain ran to its last clause"
@@ -952,7 +953,7 @@ fn an_illegal_declared_player_affects_no_one_while_the_rest_of_the_chain_resolve
     );
     assert_eq!(
         r.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "the chain ran to its last clause"
@@ -1051,7 +1052,7 @@ fn an_optional_that_player_instruction_is_offered_to_the_declared_player() {
             },
         );
         let counters = r.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied();
         (hands(&r), counters, seen.optional_by)
@@ -1173,7 +1174,7 @@ const GAIN_THEY_DRAW: &str =
 
 fn counters_on(r: &GameRunner, id: ObjectId) -> Option<u32> {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
 }
