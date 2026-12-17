@@ -1126,14 +1126,14 @@ fn domineering_will_rejects_attacking_creatures_and_hands_off_nonattackers() {
             .with_mana_cost(ManaCost::zero())
             .id();
         let mut r = s.build();
-        r.state_mut().objects.get_mut(&ally).unwrap().tapped = true;
         r.advance_to_combat();
         r.declare_attackers(&[]).expect("enter combat priority");
+        r.state_mut().objects.get_mut(&ally).unwrap().tapped = true;
         let alarum_cid = r.state().objects[&alarum].card_id;
         r.act(GameAction::CastSpell {
             object_id: alarum,
             card_id: alarum_cid,
-            targets: vec![TargetRef::Object(ally)],
+            targets: vec![ally],
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("cast Alarum targeting nonattacking creature");
