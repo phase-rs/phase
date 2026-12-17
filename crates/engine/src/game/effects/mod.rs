@@ -19067,6 +19067,12 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
             return true;
         }
     }
+    // A resolution selection consumes its filter without announcing a target.
+    if let Effect::ChooseObjectsIntoTrackedSet { filter, .. } = effect {
+        if filter_consumes_tracked_set(filter) {
+            return true;
+        }
+    }
     if let Effect::ChangeZoneAll { target, .. } = effect {
         // CR 608.2c: a mass zone move can consume the selected set through a
         // typed property as well as a bare `TrackedSet` leg. In particular,
@@ -19968,6 +19974,14 @@ fn phase_result_objects(
     }
 }
 
+// CR 122.6 + CR 614.6: only a committed object placement creates a recipient.
+fn counter_recipient(event: &GameEvent) -> Option<ObjectId> {
+    match event {
+        GameEvent::CounterAdded { object_id, .. } => Some(*object_id),
+        _ => None,
+    }
+}
+
 fn affected_objects_from_events(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -20194,17 +20208,12 @@ fn affected_objects_from_events(
                 _ => None,
             })
             .collect(),
-        Effect::PutCounter { .. }
+        Effect::Proliferate
+        | Effect::PutCounter { .. }
         | Effect::PutCounterAll { .. }
         | Effect::MultiplyCounter { .. }
         | Effect::ReproduceEventCounters { .. }
-        | Effect::MoveCounters { .. } => events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::CounterAdded { object_id, .. } => Some(*object_id),
-                _ => None,
-            })
-            .collect(),
+        | Effect::MoveCounters { .. } => events.iter().filter_map(counter_recipient).collect(),
         // CR 701.26a/b + CR 608.2c: tap/untap publishes the affected set for
         // downstream continuations that bind to "those creatures" / "they".
         // Single-target tap/untap feeds "each of those <type>" riders (Urge to
@@ -35100,16 +35109,45 @@ fn resolve_chain_body(
         if draw_pinned_owned.is_some() {
             state.chain_tracked_set_id = None;
         }
-        publish_tracked_set_with_damage_delivery(
-            state,
-            ability,
-            TrackedSetPublicationInput::ResolvedEvents {
+        // CR 701.34a + CR 614.6: this window only opened the choice or
+        // completed without recipients. Counters from nested replacement
+        // instructions do not belong to it. Start an independent result even
+        // when empty; the placement queue extends it across all repetitions.
+        if matches!(ability.effect, Effect::Proliferate) {
+            let set = publish_fresh_tracked_set(state, Vec::new());
+            if let Some(mut owner) = state
+                .resolution_stack
+                .active_proliferate_at_child_boundary(child_stack_start)
+                .cloned()
+            {
+                owner.referent_set = Some(set);
+                state
+                    .replace_active_proliferate_frame(owner)
+                    .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
+            } else if let Some(crate::types::proposed_event::ProposedEvent::Proliferate {
+                referent_set,
+                ..
+            }) = state
+                .pending_replacement
+                .as_mut()
+                .map(|pending| &mut pending.proposed)
+            {
+                // The pending event lives outside the frame journal. On resume
+                // the first proliferate push records this set with its owner.
+                *referent_set = Some(set);
+            }
+        } else {
+            publish_tracked_set_with_damage_delivery(
+                state,
                 ability,
-                events: &events[events_before..],
-                selection: &selection_before,
-            },
-            damage_records.as_deref(),
-        );
+                TrackedSetPublicationInput::ResolvedEvents {
+                    ability,
+                    events: &events[events_before..],
+                    selection: &selection_before,
+                },
+                damage_records.as_deref(),
+            );
+        }
         // CR 608.2c + CR 603.7a: a CopyToken owner parked at this producer's boundary completes
         // the instruction later; bind it to the set just published so its remaining tokens join
         // "those tokens".
@@ -62578,6 +62616,24 @@ mod tests {
             3,
             "repeat_for=3 with Draw(1) should draw 3 cards"
         );
+    }
+
+    #[test]
+    fn proliferate_choice_filter_consumes_the_incoming_set_without_a_reader() {
+        let effect = Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Controller,
+            filter: TargetFilter::TrackedSetFiltered {
+                id: crate::types::identifiers::TrackedSetId(0),
+                filter: Box::new(TargetFilter::Typed(TypedFilter::permanent())),
+                caused_by: None,
+            },
+            min: 0,
+            max: None,
+            cardinality: Some(crate::types::ability::ObjectSelectionCardinality::AnyNumber),
+            eligibility: None,
+        };
+        assert!(effect.target_filter().is_none());
+        assert!(super::effect_references_tracked_set(&effect));
     }
 
     /// CR 608.2c + CR 701.34a: Engine e2e for Expand the Sphere's swallowed

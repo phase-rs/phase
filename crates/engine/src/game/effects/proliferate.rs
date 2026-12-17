@@ -8,7 +8,7 @@ use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, WaitingFor,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, ProposedEvent};
 use crate::types::resolution::{PendingProliferateActions, ResolutionFrame};
@@ -50,6 +50,7 @@ pub(crate) enum ProliferateThroughReplacementOutcome {
 }
 
 fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
+    // CR 702.26b: phased-out permanents are absent for this choice.
     let mut eligible: Vec<TargetRef> = state
         .battlefield
         .iter()
@@ -57,7 +58,9 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
             state
                 .objects
                 .get(id)
-                .map(|obj| has_positive_counters(obj.counters(Reader::Ability)))
+                .map(|obj| {
+                    obj.is_phased_in() && has_positive_counters(obj.counters(Reader::Ability))
+                })
                 .unwrap_or(false)
         })
         .map(|id| TargetRef::Object(*id))
@@ -77,6 +80,20 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     eligible
 }
 
+/// CR 701.34a + CR 702.26b: older saves could offer phased-out permanents.
+/// Preserve the saved order and allow an empty choice if none remain eligible.
+pub(crate) fn restore_proliferate_choice(state: &mut GameState) {
+    if !matches!(state.waiting_for, WaitingFor::ProliferateChoice { .. }) {
+        return;
+    }
+    let live = collect_proliferate_eligible(state);
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::ProliferateChoice { eligible, .. } = prompt {
+            eligible.retain(|recipient| live.contains(recipient));
+        }
+    });
+}
+
 fn emit_empty_proliferate_action(actor: PlayerId, events: &mut Vec<GameEvent>) {
     events.push(GameEvent::PlayerPerformedAction {
         player_id: actor,
@@ -93,6 +110,7 @@ fn drive_single_proliferate_action(
     state: &mut GameState,
     actor: PlayerId,
     source_id: ObjectId,
+    referent_set: Option<TrackedSetId>,
     remaining_after_this: u32,
     events: &mut Vec<GameEvent>,
 ) -> bool {
@@ -107,6 +125,7 @@ fn drive_single_proliferate_action(
             ResolutionFrame::Proliferate(PendingProliferateActions {
                 actor,
                 source_id,
+                referent_set,
                 remaining: remaining_after_this,
             }),
             WaitingFor::ProliferateChoice {
@@ -124,40 +143,30 @@ pub(crate) fn drive_proliferate_actions(
     state: &mut GameState,
     actor: PlayerId,
     source_id: ObjectId,
+    referent_set: Option<TrackedSetId>,
     count: u32,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    if count == 0 {
-        return true;
+    // CR 608.2c: the tail reads this instruction's result even if the last
+    // action placed nothing or replacement ordering left no actions to perform.
+    if let Some(set) = referent_set {
+        state.chain_tracked_set_id = Some(set);
     }
 
     for index in 0..count {
         let remaining_after_this = count - index - 1;
-        if !drive_single_proliferate_action(state, actor, source_id, remaining_after_this, events) {
+        if !drive_single_proliferate_action(
+            state,
+            actor,
+            source_id,
+            referent_set,
+            remaining_after_this,
+            events,
+        ) {
             return false;
         }
     }
     true
-}
-
-/// CR 614.6 + CR 614.11: Apply a post-replacement `ProposedEvent::Proliferate`.
-pub fn apply_proliferate_after_replacement(
-    state: &mut GameState,
-    event: ProposedEvent,
-    events: &mut Vec<GameEvent>,
-) {
-    let ProposedEvent::Proliferate {
-        player_id, count, ..
-    } = event
-    else {
-        debug_assert!(
-            false,
-            "apply_proliferate_after_replacement called with non-Proliferate ProposedEvent"
-        );
-        return;
-    };
-
-    let _ = drive_proliferate_actions(state, player_id, ObjectId(0), count, events);
 }
 
 /// CR 701.34a + CR 614.1a: Resume a proliferate frame after its
@@ -171,6 +180,7 @@ pub fn resume_proliferate_actions(
         state,
         pending.actor,
         pending.source_id,
+        pending.referent_set,
         pending.remaining,
         events,
     )
@@ -222,22 +232,26 @@ pub(crate) fn continue_proliferate_actions(
     true
 }
 
-/// CR 614.6 + CR 614.11: Single authority for propose → replace → apply.
+/// CR 614.6 + CR 614.1a: Single authority for propose → replace → apply.
 pub(crate) fn proliferate_through_replacement(
     state: &mut GameState,
     actor: PlayerId,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> ProliferateThroughReplacementOutcome {
-    let proposed = ProposedEvent::proliferate(actor, 1);
+    let proposed = ProposedEvent::proliferate(actor, source_id, 1);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(ProposedEvent::Proliferate {
-            player_id, count, ..
+            player_id,
+            source_id,
+            referent_set,
+            count,
+            ..
         }) => {
             if count == 0 {
                 return ProliferateThroughReplacementOutcome::Prevented;
             }
-            if drive_proliferate_actions(state, player_id, source_id, count, events) {
+            if drive_proliferate_actions(state, player_id, source_id, referent_set, count, events) {
                 ProliferateThroughReplacementOutcome::Completed
             } else {
                 ProliferateThroughReplacementOutcome::PausedForChoice
@@ -345,9 +359,11 @@ pub fn apply_proliferate(
     }
 
     let additions = proliferate_addition_plan(state, actor, selected);
+    let referent_set = completion.proliferate_referent_set();
 
     for (index, addition) in additions.iter().cloned().enumerate() {
-        if !apply_counter_addition_plan_item(state, addition, events) {
+        if !super::counters::apply_counter_addition_plan_item(state, addition, referent_set, events)
+        {
             super::counters::stash_pending_counter_additions(
                 state,
                 additions[index + 1..].to_vec(),
@@ -425,55 +441,6 @@ fn proliferate_addition_plan(
     additions
 }
 
-fn apply_counter_addition_plan_item(
-    state: &mut GameState,
-    addition: PendingCounterAddition,
-    events: &mut Vec<GameEvent>,
-) -> bool {
-    match addition {
-        PendingCounterAddition::Object {
-            actor,
-            object_id,
-            counter_type,
-            count,
-            cause,
-        } => super::counters::add_counter_with_replacement(
-            state,
-            actor,
-            object_id,
-            counter_type,
-            count,
-            cause,
-            events,
-        ),
-        PendingCounterAddition::Player {
-            actor,
-            player_id,
-            counter_kind,
-            count,
-            cause,
-        } => {
-            super::player_counter::add_player_counter_with_replacement(
-                state,
-                actor,
-                player_id,
-                counter_kind,
-                count,
-                cause,
-                events,
-            ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
-        }
-        PendingCounterAddition::Energy {
-            actor,
-            player_id,
-            count,
-            cause,
-        } => super::energy::add_energy_with_replacement(
-            state, actor, player_id, count, cause, events,
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +464,27 @@ mod tests {
     /// build the real chooser-driven one instead.
     fn proliferate_test_completion() -> PendingEffectResolved {
         PendingEffectResolved::new(EffectKind::Proliferate, ObjectId(100))
+    }
+
+    #[test]
+    fn proliferate_frame_preserves_its_set_and_decodes_legacy_choices() {
+        let mut pending = PendingProliferateActions {
+            actor: PlayerId(0),
+            source_id: ObjectId(100),
+            referent_set: Some(TrackedSetId(7)),
+            remaining: 1,
+        };
+        let mut wire = serde_json::to_value(&pending).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PendingProliferateActions>(wire.clone()).unwrap(),
+            pending
+        );
+        wire.as_object_mut().unwrap().remove("referent_set");
+        pending.referent_set = None;
+        assert_eq!(
+            serde_json::from_value::<PendingProliferateActions>(wire).unwrap(),
+            pending
+        );
     }
 
     /// CR 701.34a + CR 614.1a: Tekuthal-style proliferate replacement doubles
@@ -533,7 +521,7 @@ mod tests {
         let mut events = Vec::new();
         match replace_event(
             &mut state,
-            ProposedEvent::proliferate(PlayerId(0), 1),
+            ProposedEvent::proliferate(PlayerId(0), ObjectId(42), 1),
             &mut events,
         ) {
             ReplacementResult::Execute(ProposedEvent::Proliferate { count, .. }) => {
@@ -953,6 +941,7 @@ mod tests {
         let pending_frame = PendingProliferateActions {
             actor: PlayerId(0),
             source_id: ObjectId(77),
+            referent_set: None,
             remaining: 1,
         };
         let mut events = Vec::new();
