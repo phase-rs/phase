@@ -126,13 +126,73 @@ fn first_proliferate_prompt_replays_with_its_result_set() {
 }
 
 #[test]
+fn restored_proliferate_choice_excludes_phased_out_permanents() {
+    use engine::types::game_state::PersistedGameState;
+    use engine::types::zones::Zone;
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bear = s
+        .add_creature_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+        .id();
+    let recipient = ballista_with_counter(&mut s);
+    let draw = s
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let slip = s.add_spell_to_hand_from_oracle(P0, "Slip Out the Back", true,
+        "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)").id();
+    let plan = s.add_spell_to_hand_from_oracle(P0, "Contentious Plan", false,
+        "Proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)\nDraw a card.").id();
+    let mut r = s.build();
+    r.cast(slip).target_object(bear).resolve();
+    assert!(r.state().objects[&bear].is_phased_out());
+    assert_eq!(plus(&r, bear), 1);
+    r.cast(plan).resolve();
+    let expected = WaitingFor::ProliferateChoice {
+        player: P0,
+        eligible: vec![TargetRef::Object(recipient)],
+    };
+    assert_eq!(r.state().waiting_for, expected);
+    assert_eq!(r.state().objects[&draw].zone, Zone::Library);
+
+    // The v0.145.0 writer also offered the phased-out Bears.
+    let mut saved =
+        serde_json::to_value(PersistedGameState::Raw(Box::new(r.state().clone()))).unwrap();
+    saved["waiting_for"]["data"]["eligible"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(TargetRef::Object(bear)).unwrap());
+    let restored = serde_json::from_value::<PersistedGameState>(saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    let mut r = GameRunner::from_state(restored);
+    assert_eq!(r.state().waiting_for, expected);
+    assert!(r.act(select(&[bear])).is_err());
+    assert_eq!(r.state().waiting_for, expected);
+    assert_eq!(plus(&r, bear), 1);
+    proliferate(&mut r, &[recipient]);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().stack.is_empty() && r.state().resolution_stack.is_empty());
+    assert_eq!(r.state().objects[&draw].zone, Zone::Hand);
+    assert!(r.state().objects[&bear].is_phased_out());
+    assert_eq!([plus(&r, bear), plus(&r, recipient)], [1, 2]);
+}
+
+#[test]
 fn rebased_proliferate_frame_owns_the_recast_spells_result_set() {
     use engine::analysis::repetition_delta::grouped_rebase_for_tests;
+    use engine::types::game_state::PendingCounterPostAction;
     use engine::types::zones::Zone;
 
     let mut s = GameScenario::new();
     let spell = ripples(&mut s);
     let ballista = ballista_with_counter(&mut s);
+    let season = doubling_season(&mut s);
+    s.add_enchantment_from_oracle(P0, "Hardened Scales", "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.");
     let regrowth = s
         .add_spell_to_hand_from_oracle(
             P0,
@@ -153,9 +213,12 @@ fn rebased_proliferate_frame_owns_the_recast_spells_result_set() {
         .referent_set
         .unwrap();
     proliferate(&mut r, &[ballista]);
+    let first_replacement = r.state().clone();
+    assert!(first_replacement.active_counter_additions().is_some());
+    choose_counter_replacement(&mut r, ballista, season);
     pool(&r, &[ballista]);
     finish(&mut r, &[], &[ballista]);
-    assert_eq!(plus(&r, ballista), 2);
+    assert_eq!(plus(&r, ballista), 4);
 
     r.cast(regrowth)
         .target_object(spell)
@@ -163,7 +226,7 @@ fn rebased_proliferate_frame_owns_the_recast_spells_result_set() {
         .assert_zone(&[spell], Zone::Hand);
     let before_second = r.state().clone();
     let cast = r.cast(spell).commit();
-    let mut replay = cast.state().clone();
+    let committed_second = cast.state().clone();
     cast.resolve();
     let live = r.state();
     let second = live
@@ -172,20 +235,25 @@ fn rebased_proliferate_frame_owns_the_recast_spells_result_set() {
         .referent_set
         .unwrap();
     assert_ne!(first, second);
-    assert!(!replay.tracked_object_sets.contains_key(&second));
-    let advanced = grouped_rebase_for_tests(
-        [&before_first, &committed_first, &first_prompt],
-        [&before_second, &replay],
-    )
-    .expect("rebase the first resolution onto the second cast");
-    for command in advanced
-        .entries
-        .iter()
-        .filter_map(|entry| entry.command.as_ref())
-    {
-        crate::support::try_apply_resolved_command(&mut replay, command)
-            .unwrap_or_else(|error| panic!("{command:?} refused: {error}"));
-    }
+    assert!(!committed_second.tracked_object_sets.contains_key(&second));
+    let replay_through = |end| {
+        let mut replay = committed_second.clone();
+        let advanced = grouped_rebase_for_tests(
+            [&before_first, &committed_first, end],
+            [&before_second, &replay],
+        )
+        .expect("rebase the first resolution onto the second cast");
+        for command in advanced
+            .entries
+            .iter()
+            .filter_map(|entry| entry.command.as_ref())
+        {
+            crate::support::try_apply_resolved_command(&mut replay, command)
+                .unwrap_or_else(|error| panic!("{command:?} refused: {error}"));
+        }
+        replay
+    };
+    let replay = replay_through(&first_prompt);
     assert_eq!(
         replay.tracked_object_sets[&second],
         live.tracked_object_sets[&second]
@@ -195,9 +263,31 @@ fn rebased_proliferate_frame_owns_the_recast_spells_result_set() {
         Some(second)
     );
     proliferate(&mut r, &[ballista]);
+    let replay = replay_through(&first_replacement);
+    assert!(matches!(
+        replay.waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    assert_eq!(
+        replay.tracked_object_sets[&second],
+        r.state().tracked_object_sets[&second]
+    );
+    let completion = replay
+        .active_counter_additions()
+        .expect("rebase must park counter additions at the replacement choice")
+        .completion
+        .as_ref()
+        .expect("the queue must retain the proliferate completion");
+    let [PendingCounterPostAction::ContinueProliferateActions { pending }] =
+        completion.post_actions.as_slice()
+    else {
+        panic!("expected queued proliferate completion: {completion:?}");
+    };
+    assert_eq!(pending.referent_set, Some(second));
+    choose_counter_replacement(&mut r, ballista, season);
     pool(&r, &[ballista]);
     finish(&mut r, &[ballista], &[]);
-    assert_eq!(plus(&r, ballista), 3);
+    assert_eq!(plus(&r, ballista), 7);
 }
 
 #[test]

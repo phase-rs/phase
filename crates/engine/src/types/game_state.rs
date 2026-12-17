@@ -12967,14 +12967,17 @@ pub struct PendingEffectResolved {
 }
 
 impl PendingEffectResolved {
-    /// Destination owned by the proliferate action this batch completes, if any.
-    pub(crate) fn proliferate_referent_set(&self) -> Option<TrackedSetId> {
-        self.post_actions.iter().find_map(|action| match action {
-            PendingCounterPostAction::ContinueProliferateActions { pending } => {
-                pending.referent_set
-            }
+    fn proliferate_continuations(&self) -> impl Iterator<Item = &PendingProliferateActions> {
+        self.post_actions.iter().filter_map(|action| match action {
+            PendingCounterPostAction::ContinueProliferateActions { pending } => Some(pending),
             _ => None,
         })
+    }
+
+    /// Destination owned by the proliferate action this batch completes, if any.
+    pub(crate) fn proliferate_referent_set(&self) -> Option<TrackedSetId> {
+        self.proliferate_continuations()
+            .find_map(|pending| pending.referent_set)
     }
 
     pub fn new(kind: EffectKind, source_id: ObjectId) -> Self {
@@ -13717,6 +13720,16 @@ pub struct PendingCounterAdditionQueue {
     pub remaining: Vec<PendingCounterAddition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<PendingEffectResolved>,
+}
+
+impl PendingCounterAdditionQueue {
+    /// The queue owns the proliferate continuation while a replacement is pending.
+    /// Replay must advance that frame just as it advances the direct choice.
+    fn continues_proliferate(&self) -> bool {
+        self.completion
+            .as_ref()
+            .is_some_and(|completion| completion.proliferate_continuations().next().is_some())
+    }
 }
 
 /// CR 701.12c + CR 119.7 + CR 119.8 + CR 616.1: Remaining deltas from a
@@ -44340,7 +44353,14 @@ impl GameState {
 
     /// Park a new CounterAdditions queue as the active inner frame.
     pub fn push_counter_additions(&mut self, pending: PendingCounterAdditionQueue) {
-        self.resolution_stack.push_counter_additions(pending);
+        if !pending.continues_proliferate() {
+            self.resolution_stack.push_counter_additions(pending);
+            return;
+        }
+        self.resolve_and_apply_frame_transition(ResolvedFrameTransition::Push {
+            frame: ResolutionFrame::CounterAdditions(pending),
+        })
+        .expect("a counter-additions frame must push atomically");
     }
 
     /// Insert a CounterAdditions queue immediately below the active child.
@@ -44370,8 +44390,15 @@ impl GameState {
         &mut self,
         pending: PendingCounterAdditionQueue,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack
-            .replace_active_counter_additions(pending)
+        if !self
+            .active_counter_additions()
+            .is_some_and(PendingCounterAdditionQueue::continues_proliferate)
+        {
+            return self
+                .resolution_stack
+                .replace_active_counter_additions(pending);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::CounterAdditions(pending))
     }
 
     /// Consume exactly the active CounterAdditions queue after its final entry
@@ -44379,7 +44406,15 @@ impl GameState {
     pub fn take_active_counter_additions(
         &mut self,
     ) -> Result<Option<PendingCounterAdditionQueue>, ResolutionStackError> {
-        self.resolution_stack.take_active_counter_additions()
+        let Some(queue) = self
+            .active_counter_additions()
+            .filter(|queue| queue.continues_proliferate())
+            .cloned()
+        else {
+            return self.resolution_stack.take_active_counter_additions();
+        };
+        self.pop_active_frame_journaled(FrameKind::CounterAdditions)?;
+        Ok(Some(queue))
     }
 
     /// Returns the CopyToken owner only when its typed frame owns the stack top.

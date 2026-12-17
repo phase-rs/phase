@@ -77,6 +77,20 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     eligible
 }
 
+/// CR 701.34a + CR 702.26b: older saves could offer phased-out permanents.
+/// Preserve the saved order and allow an empty choice if none remain eligible.
+pub(crate) fn restore_proliferate_choice(state: &mut GameState) {
+    if !matches!(state.waiting_for, WaitingFor::ProliferateChoice { .. }) {
+        return;
+    }
+    let live = collect_proliferate_eligible(state);
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::ProliferateChoice { eligible, .. } = prompt {
+            eligible.retain(|recipient| live.contains(recipient));
+        }
+    });
+}
+
 fn emit_empty_proliferate_action(actor: PlayerId, events: &mut Vec<GameEvent>) {
     events.push(GameEvent::PlayerPerformedAction {
         player_id: actor,
