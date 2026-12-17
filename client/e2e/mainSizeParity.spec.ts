@@ -265,12 +265,14 @@ for (const [width, height, seats] of [[1920, 1080, 2], [1920, 1080, 6], [3840, 2
 }
 
 // The bar is about 8px tall here, too short for a 6.5px name's accent as well as
-// its tails: the card frame cuts the accent, and only the tails are whole.
-test("568x320 2 seats: art-crop names are painted with whole tails", async ({ page }) => {
+// its tails: the card frame cuts the accent, and only the tails are whole. Only
+// untapped cards are read: a tapped card's tilt is as tall as this bar, so a cut
+// above the name and one below it cannot be told apart there.
+test("568x320 2 seats: untapped art-crop names are painted with whole tails", async ({ page }) => {
   await loadAccentedNames(page, 568, 320, 2);
   await expect(async () => {
-    const names = await paintedNames(page);
-    const accented = names.filter(({ name, upright }) => upright && name === eowyn.name);
+    const names = (await paintedNames(page)).filter(({ upright }) => upright);
+    const accented = names.filter(({ name }) => name === eowyn.name);
     expect(accented.some(({ tailInk }) => tailInk > 0), "a tail is painted").toBe(true);
     expect(names.filter(({ cutBelow }) => cutBelow > 0)).toEqual([]);
   }).toPass({ timeout: 20_000 });
