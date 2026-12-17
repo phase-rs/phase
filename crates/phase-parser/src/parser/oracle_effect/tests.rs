@@ -15192,6 +15192,74 @@ fn plural_recall_rebind_marks_the_delayed_payload_as_a_tracked_set_consumer() {
     );
 }
 
+/// CR 608.2c + CR 603.7c (issue #10255): a suffix-delayed recall led by the
+/// plural demonstrative "those <noun>" names the set the chain's exile
+/// published, exactly like the pronoun "them". Ghostway and Yorion exile a
+/// non-targeted population, so a `ParentTarget` payload had no referent and
+/// returned nothing. The singular "that card" (Venser, the Sojourner) keeps its
+/// parent-object binding.
+#[test]
+fn plural_demonstrative_delayed_recall_binds_the_published_set() {
+    fn delayed(def: &AbilityDefinition) -> Option<(&Effect, bool)> {
+        if let Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set,
+            ..
+        } = &*def.effect
+        {
+            return Some((&*effect.effect, *uses_tracked_set));
+        }
+        def.sub_ability.as_deref().and_then(delayed)
+    }
+    for (name, text, plural) in [
+        (
+            "Ghostway",
+            "Exile each creature you control. Return those cards to the battlefield under their owner's control at the beginning of the next end step.",
+            true,
+        ),
+        (
+            "Yorion, Sky Nomad",
+            "Exile any number of other nonland permanents you own and control. Return those cards to the battlefield at the beginning of the next end step.",
+            true,
+        ),
+        (
+            "Venser, the Sojourner",
+            "Exile target permanent you own. Return it to the battlefield under your control at the beginning of the next end step.",
+            false,
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let (payload, uses_tracked_set) =
+            delayed(&def).unwrap_or_else(|| panic!("{name}: expected a delayed return"));
+        let Effect::ChangeZone {
+            origin,
+            destination: Zone::Battlefield,
+            target,
+            ..
+        } = payload
+        else {
+            panic!("{name}: expected a delayed ChangeZone, got {payload:?}");
+        };
+        assert_eq!(*origin, Some(Zone::Exile), "{name}: origin stamp survives");
+        if plural {
+            assert_eq!(
+                target,
+                &TargetFilter::TrackedSet {
+                    id: crate::types::identifiers::TrackedSetId(0)
+                },
+                "{name}: the plural recall names the published set"
+            );
+            assert!(uses_tracked_set, "{name}: the payload reads the set");
+        } else {
+            assert_eq!(
+                target,
+                &TargetFilter::ParentTarget,
+                "{name}: the singular recall keeps its parent referent"
+            );
+        }
+    }
+}
+
 #[test]
 fn hideaway_ltb_put_exiled_card_binds_exiled_by_source() {
     let parsed = parse_oracle_text(

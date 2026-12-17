@@ -4704,7 +4704,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 .iter()
                 .any(|d| publishes_tracked_set_from_resolution(&d.effect));
             // CR 608.2c + CR 603.7c: a clause whose own head is the PLURAL recall
-            // anaphor ("Return them …", Golden Argosy) names the set this chain
+            // anaphor ("Return them …", Golden Argosy; "Return those cards …",
+            // Ghostway) names the set this chain
             // published. Applied AFTER the origin stamp below, so the CR 400.7 zone
             // guard that stamp establishes rides along with the set binding;
             // changing the referent must not drop the zone the referent is in.

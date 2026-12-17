@@ -4835,17 +4835,16 @@ pub(super) fn resolve_all_with_arrivals(
     // trigger's concrete referent.
     let tracked_members_name_parent_object = tracked_set_filter_names_parent_object(&target_filter);
 
-    // CR 603.7a + CR 608.2c: A delayed tracked-set move whose member filter
-    // names a `ParentTarget` must bind that anaphor to the creating ability's
-    // targets before the mass scan. When the creating ability has no targets
-    // (Ghostway's "each creature you control" is not a target — "those cards"
-    // refers to every object in the published set), `ParentTarget` degrades to
-    // `Any` so the whole tracked set is returned instead of matching nothing.
-    let effective_filter = if tracked_members_name_parent_object {
-        bind_delayed_parent_target_filter(&effective_filter, &ability.targets)
-    } else {
-        effective_filter
-    };
+    // A delayed `ChangeZone` that named its parent object is upgraded to a
+    // tracked-set mass move. The pin distinguishes stale later incarnations;
+    // this binding supplies the one immediate successor that the delayed return
+    // is allowed to find in the tracked set.
+    let effective_filter =
+        if tracked_members_name_parent_object && !ability.target_incarnations.is_empty() {
+            bind_delayed_parent_target_filter(&effective_filter, &ability.targets)
+        } else {
+            effective_filter
+        };
 
     // CR 608.2c: Re-derive scan zones after the tracked-set sentinel binds —
     // the initial `origin`/`target` snapshot may have defaulted to the
