@@ -28,6 +28,7 @@ import type {
   SubmitResult,
 } from "../../adapter/types";
 import { nextSnapshotSeq } from "../../adapter/types";
+import { COMBAT_STRIKE_BANDS } from "../../animation/combatStrike";
 import { normalizeEvents } from "../../animation/eventNormalizer";
 import { audioManager } from "../../audio/AudioManager";
 import { useAnimationStore } from "../../stores/animationStore";
@@ -516,25 +517,55 @@ describe("processRemoteUpdate queue coalescing", () => {
 
   it("keeps combat and death visible behind a burst of remote priority passes", async () => {
     const commits = recordCommits();
+    const originalEnqueue = useAnimationStore.getState().enqueueSteps;
     const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const attacker = gameObjectFactory.withId(1).creature(5, 5).onBattlefield().build();
+    const blocker = gameObjectFactory.withId(2).creature(1, 1).onBattlefield().build();
     const waiting = processRemoteUpdate(snapshot(1), lifeEvent());
     const passes: GameEvent[] = Array.from({ length: 8 }, (_, index) =>
       ({ type: "PriorityPassed", data: { player_id: index % 2 } }));
-    const pendingPasses = passes.map((event, index) =>
-      processRemoteUpdate(snapshot(index + 2), [event], [logEntry(`pass-${index}`)]));
-    const damage: GameEvent = {
-      type: "DamageDealt", data: { source_id: 1, target: { Object: 2 }, amount: 2, is_combat: true },
+    const pendingPasses = passes.map((event, index) => {
+      const pass = snapshot(index + 2);
+      if (index === passes.length - 1) {
+        pass.state.objects = buildObjectMap(attacker, blocker);
+        pass.state.battlefield = [1, 2];
+        pass.state.combat = {
+          attackers: [{ object_id: 1, defending_player: 1, attack_target: { type: "Player", data: 1 } }],
+          blocker_assignments: { 1: [2] }, blocker_to_attacker: { 2: [1] }, blockers_declared_by: [1],
+          pending_blocker_declaration_events: [], damage_assignments: {}, pending_damage: [],
+          first_strike_done: false, damage_step_index: null, regular_damage_done: false,
+        };
+      }
+      return processRemoteUpdate(pass, [event], [logEntry(`pass-${index}`)]);
+    });
+    const afterCombat = snapshot(10);
+    afterCombat.state.objects = buildObjectMap(attacker);
+    afterCombat.state.battlefield = [1];
+    let blockerAtPresentation: unknown;
+    enqueue.mockImplementation((steps, seq, runId) => {
+      if (seq === afterCombat.seq) blockerAtPresentation = useGameStore.getState().gameState?.objects[2];
+      originalEnqueue(steps, seq, runId);
+    });
+    const attackerHit: GameEvent = {
+      type: "DamageDealt", data: { source_id: 1, target: { Object: 2 }, amount: 5, is_combat: true },
+    };
+    const blockerHit: GameEvent = {
+      type: "DamageDealt", data: { source_id: 2, target: { Object: 1 }, amount: 1, is_combat: true },
     };
     const death: GameEvent = { type: "CreatureDestroyed", data: { object_id: 2, source_id: 1 } };
-    const combat = processRemoteUpdate(snapshot(10), [damage, death]);
+    const combat = processRemoteUpdate(afterCombat, [blockerHit, attackerHit, death]);
 
     await vi.runAllTimersAsync();
     await Promise.all([waiting, ...pendingPasses, combat]);
 
-    const presented = enqueue.mock.calls.flatMap(([steps]) =>
-      steps.flatMap((step) => step.effects.map((effect) => effect.event)));
-    expect(presented).toContainEqual(damage);
-    expect(presented).toContainEqual(death);
+    const effects = enqueue.mock.calls.find(([, seq]) => seq === afterCombat.seq)?.[0]
+      .flatMap((step) => step.effects) ?? [];
+    const hits = effects.filter(({ event }) => event.type === "DamageDealt");
+    expect(hits.map(({ event }) => event)).toEqual([attackerHit, blockerHit]);
+    expect(hits.map(({ strikeBand }) => strikeBand)).toEqual([COMBAT_STRIKE_BANDS.heavy, COMBAT_STRIKE_BANDS.heavy]);
+    expect(effects.map(({ event }) => event)).toContainEqual(death);
+    expect(blockerAtPresentation).toEqual(blocker);
+    expect(useGameStore.getState().gameState?.objects[2]).toBeUndefined();
     expect(commits).toEqual([1, 9, 10]);
     expect(useGameStore.getState().eventHistory.filter((event) => event.type === "PriorityPassed")).toEqual(passes);
     expect(logLabels()).toEqual(passes.map((_, index) => `pass-${index}`));
