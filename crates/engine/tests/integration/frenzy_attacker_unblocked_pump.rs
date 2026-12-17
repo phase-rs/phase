@@ -19,6 +19,7 @@
 //! `obj.power`/`obj.toughness`), never the parsed `Pump` effect — so a missing
 //! synthesized trigger fails the assertion.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::identifiers::ObjectId;
@@ -107,12 +108,12 @@ fn frenzy_pumps_unblocked_attacker_power_only() {
 
     let obj = &runner.state().objects[&attacker];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(4),
         "CR 702.68a: unblocked Frenzy 2 attacker is pumped +2 → power 4"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(2),
         "CR 702.68a: Frenzy is +N/+0 — toughness is unchanged at 2"
     );
@@ -161,12 +162,12 @@ fn frenzy_does_not_pump_blocked_attacker() {
 
     let obj = &runner.state().objects[&attacker];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(2),
         "CR 702.68a: a BLOCKED Frenzy attacker does not trigger → power stays 2"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(2),
         "CR 702.68a: a BLOCKED Frenzy attacker does not trigger → toughness stays 2"
     );
@@ -190,12 +191,12 @@ fn frenzy_multiple_instances_stack_per_cr_702_68b() {
 
     let obj = &runner.state().objects[&attacker];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(4),
         "CR 702.68b: two Frenzy 1 instances each fire → +1/+0 twice → power 4"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(2),
         "CR 702.68a: each instance is +N/+0 — toughness unchanged at 2"
     );
@@ -230,13 +231,13 @@ fn frenzy_sliver_grant_pumps_unblocked_sliver() {
 
     let obj = &runner.state().objects[&grantor_id];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(2),
         "granted frenzy 1 Sliver attacking unblocked is pumped +1 → power 2 \
          (regression: 'frenzy 1' grant must not fall to Unimplemented)"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(1),
         "CR 702.68a: granted frenzy is +1/+0 — toughness unchanged at 1"
     );

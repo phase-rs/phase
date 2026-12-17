@@ -18,6 +18,7 @@
 
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::oracle::parse_oracle_text;
@@ -53,8 +54,9 @@ fn pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let o = &runner.state().objects[&id];
     (
-        o.power.expect("creature has power"),
-        o.toughness.expect("creature has toughness"),
+        o.power(Reader::Outside).expect("creature has power"),
+        o.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 
@@ -77,7 +79,7 @@ fn attack(runner: &mut GameRunner, attackers: &[ObjectId]) -> usize {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

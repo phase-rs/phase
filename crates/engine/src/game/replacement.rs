@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -332,11 +333,12 @@ pub(crate) fn is_shield_counter_damage_replacement(rid: ReplacementId) -> bool {
     )
 }
 
+/// CR 122.1c: A permanent with a shield counter has the shield replacement and prevention effects.
 fn object_has_shield_counter(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Shield))
+        .and_then(|obj| obj.counters(Reader::Rule).get(&CounterType::Shield))
         .is_some_and(|count| *count > 0)
 }
 
@@ -409,7 +411,7 @@ fn object_has_finality_counter(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Finality))
+        .and_then(|obj| obj.counters(Reader::Rule).get(&CounterType::Finality))
         .is_some_and(|count| *count > 0)
 }
 
@@ -4000,7 +4002,7 @@ fn modified_damage_amount(
             let source_power = state
                 .objects
                 .get(&rid.source)
-                .and_then(|obj| obj.power)
+                .and_then(|obj| obj.power(Reader::Ability))
                 .unwrap_or(0)
                 .max(0) as u32;
             amount.max(u64::from(source_power))
@@ -5303,7 +5305,7 @@ fn apply_finality_counter_replacement(
             && state.objects.get(&rid.source).is_some_and(|obj| {
                 obj.zone == Zone::Battlefield
                     && obj
-                        .counters
+                        .counters(Reader::Rule)
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })
@@ -25344,7 +25346,9 @@ mod tests {
                 "Shielded Bear".into(),
                 Zone::Battlefield,
             );
-            target.counters.insert(CounterType::Shield, 1);
+            target
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Shield, 1);
             state.objects.insert(object_id, target);
             state.battlefield.push_back(object_id);
             let proposed = if destroy {
@@ -25373,7 +25377,9 @@ mod tests {
                 if destroy { "destroy" } else { "damage" }
             );
             assert_eq!(
-                state.objects[&object_id].counters.get(&CounterType::Shield),
+                state.objects[&object_id]
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Shield),
                 None
             );
             assert_eq!(
@@ -25430,15 +25436,15 @@ mod tests {
         for (id, power, toughness) in [(shielded, 2, 2), (attacker_a, 3, 3), (attacker_b, 3, 3)] {
             let object = state.objects.get_mut(&id).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(power);
-            object.toughness = Some(toughness);
+            object.set_power(Some(power));
+            object.set_toughness(Some(toughness));
             object.entered_battlefield_turn = Some(1);
         }
         state
             .objects
             .get_mut(&shielded)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let assignments = vec![
             (
@@ -25461,9 +25467,11 @@ mod tests {
         else {
             panic!("the simultaneous damage batch must complete");
         };
-        assert_eq!(state.objects[&shielded].damage_marked, 0);
+        assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
         assert_eq!(
-            state.objects[&shielded].counters.get(&CounterType::Shield),
+            state.objects[&shielded]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None
         );
         assert_eq!(
@@ -26151,7 +26159,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(10))
             .expect("test object exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         rebuild_replacement_index(&mut state);
         let registry = replacement_registry();
@@ -28194,7 +28202,9 @@ mod tests {
             "Shielded Bear".to_string(),
             Zone::Battlefield,
         );
-        target.counters.insert(CounterType::Shield, 1);
+        target
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
         state.objects.insert(ObjectId(30), target);
         state.battlefield.push_back(ObjectId(30));
 
@@ -28231,7 +28241,9 @@ mod tests {
             "Shielded Bear".to_string(),
             Zone::Battlefield,
         );
-        target.counters.insert(CounterType::Shield, 1);
+        target
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
         target.replacement_definitions =
             vec![ReplacementDefinition::new(ReplacementEvent::Destroy)
                 .valid_card(TargetFilter::SelfRef)
@@ -28270,7 +28282,9 @@ mod tests {
             "Shielded Bear".to_string(),
             Zone::Battlefield,
         );
-        target.counters.insert(CounterType::Shield, 1);
+        target
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
         state.objects.insert(ObjectId(30), target);
         state.battlefield.push_back(ObjectId(30));
         state
@@ -28302,7 +28316,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ObjectId(30)]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Shield),
             None
         );
@@ -30065,7 +30079,8 @@ mod tests {
         let mut reordered = vec![make_repl(ReplacementEvent::Moved)];
         reordered.extend(obj.replacement_definitions.iter_all().cloned());
         obj.replacement_definitions = reordered.into();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
 
         let event = ProposedEvent::Damage {
             source_id: ObjectId(11),
@@ -32256,7 +32271,7 @@ mod tests {
             .objects
             .get_mut(&finality_id)
             .expect("finality permanent exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let mut events = Vec::new();
 
@@ -32325,7 +32340,7 @@ mod tests {
             .objects
             .get_mut(&finality_id)
             .expect("test card exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let mut stale_events = Vec::new();
         let unchanged = apply_finality_counter_replacement(
@@ -32350,7 +32365,7 @@ mod tests {
                 .objects
                 .get_mut(&finality_id)
                 .expect("test card exists")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Finality, 1);
             let mut events = Vec::new();
             let ReplacementResult::Execute(ProposedEvent::ZoneChange { to, .. }) = replace_event(
@@ -32513,7 +32528,7 @@ mod tests {
             .objects
             .get_mut(&finality_id)
             .expect("finality permanent exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let mut competing_source = GameObject::new(
             redirect_source,
@@ -35813,7 +35828,11 @@ mod tests {
 
         // Hawkeye = ObjectId(10), controlled by P0, power 2.
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(2);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(2));
 
         // A noncombat damage source P0 controls (ObjectId(50)).
         let mut src = GameObject::new(
@@ -35823,7 +35842,7 @@ mod tests {
             "Ping".to_string(),
             Zone::Battlefield,
         );
-        src.power = Some(1);
+        src.set_power(Some(1));
         state.objects.insert(ObjectId(50), src);
         state.battlefield.push_back(ObjectId(50));
 
@@ -35847,7 +35866,11 @@ mod tests {
         }
 
         // Raise Hawkeye's power to 4 → the next event re-reads it live: 3 + 4 = 7.
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(4);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(4));
         match replace_event(&mut state, noncombat_to_opp(), &mut events) {
             ReplacementResult::Execute(ProposedEvent::Damage { amount, .. }) => {
                 assert_eq!(amount, 7, "live re-read: 3 + Hawkeye power(4)")
@@ -36822,8 +36845,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
 
             let shield = ReplacementDefinition::new(ReplacementEvent::Destroy)
                 .valid_card(TargetFilter::SelfRef)
@@ -36847,8 +36870,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let umbra = crate::game::zones::create_object(
             state,
@@ -36882,7 +36905,7 @@ mod tests {
         let (creature, umbra) = create_creature_with_umbra(&mut state, PlayerId(0));
         {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.damage_marked = 5;
+            obj.set_damage_marked(5);
             obj.dealt_deathtouch_damage = true;
             obj.tapped = false;
         }
@@ -36902,7 +36925,7 @@ mod tests {
         // regeneration (CR 701.19b) — is NOT tapped.
         assert!(state.battlefield.contains(&creature));
         let obj = state.objects.get(&creature).unwrap();
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert!(!obj.dealt_deathtouch_damage);
         assert!(
             !obj.tapped,
@@ -37134,7 +37157,7 @@ mod tests {
         assert!(state.battlefield.contains(&bear_id));
         // CR 701.19: Damage removed and tapped
         let obj = state.objects.get(&bear_id).unwrap();
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert!(obj.tapped);
         // Shield consumed
         assert!(obj.replacement_definitions[0].is_consumed);
@@ -37152,7 +37175,7 @@ mod tests {
         // Mark damage including deathtouch
         {
             let obj = state.objects.get_mut(&bear_id).unwrap();
-            obj.damage_marked = 3;
+            obj.set_damage_marked(3);
             obj.dealt_deathtouch_damage = true;
         }
 
@@ -37166,7 +37189,7 @@ mod tests {
         replace_event(&mut state, proposed, &mut events);
 
         let obj = state.objects.get(&bear_id).unwrap();
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert!(!obj.dealt_deathtouch_damage);
     }
 
@@ -37707,7 +37730,11 @@ mod tests {
         let repl = damage_repl(DamageModification::SetToSourcePower);
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
         // Set replacement source's power to 4
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(4);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(4));
         let mut events = Vec::new();
         let rid = ReplacementId {
             source: ObjectId(10),
@@ -37727,7 +37754,11 @@ mod tests {
     fn damage_applier_set_to_source_power_no_change_when_greater() {
         let repl = damage_repl(DamageModification::SetToSourcePower);
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(4);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(4));
         let mut events = Vec::new();
         let rid = ReplacementId {
             source: ObjectId(10),
@@ -38891,9 +38922,9 @@ mod tests {
             2,
             "1 soldier doubled and substituted → 2 Angels"
         );
-        assert!(tokens
-            .iter()
-            .all(|t| t.power == Some(4) && t.toughness == Some(4)));
+        assert!(tokens.iter().all(
+            |t| t.power(Reader::Outside) == Some(4) && t.toughness(Reader::Outside) == Some(4)
+        ));
     }
 
     /// CR 614.1a + CR 614.5 + CR 608.2d: Optional interactive token
@@ -39013,8 +39044,8 @@ mod tests {
         let tokens: Vec<_> = state.objects.values().filter(|obj| obj.is_token).collect();
         assert_eq!(tokens.len(), 1);
         assert_eq!(tokens[0].name, "Cat");
-        assert_eq!(tokens[0].power, Some(2));
-        assert_eq!(tokens[0].toughness, Some(2));
+        assert_eq!(tokens[0].power(Reader::Outside), Some(2));
+        assert_eq!(tokens[0].toughness(Reader::Outside), Some(2));
     }
 
     /// CR 614.6 + the Jinnie Fay ruling ("Anything else specified in the
@@ -42746,13 +42777,13 @@ mod tests {
 
         // Discriminator: Swans deals 2 to the attacker and it MUST land.
         assert_eq!(
-            runner.state().objects[&attacker].damage_marked,
+            runner.state().objects[&attacker].damage_marked(Reader::Outside),
             2,
             "Swans' own combat damage must not be prevented by its self-shield"
         );
         // Reach-guard: the attacker's 2 damage TO Swans is still prevented.
         assert_eq!(
-            runner.state().objects[&swans].damage_marked,
+            runner.state().objects[&swans].damage_marked(Reader::Outside),
             0,
             "damage dealt TO Swans must still be prevented"
         );
@@ -43254,7 +43285,7 @@ mod auto_choice_identity_tests {
 
     fn counters(state: &GameState, bear: ObjectId) -> u32 {
         state.objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -43338,7 +43369,10 @@ mod auto_choice_identity_tests {
                 })
                 .unwrap();
             runner.advance_until_stack_empty();
-            assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&bear].damage_marked(Reader::Outside),
+                0
+            );
             assert_eq!(counters(runner.state(), bear), 3);
             assert_eq!(runner.state().replacement_auto_choices.len(), 1);
 
@@ -43395,7 +43429,10 @@ mod auto_choice_identity_tests {
                 "the remembered order replays: {:?}",
                 runner.state().waiting_for
             );
-            assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&bear].damage_marked(Reader::Outside),
+                0
+            );
             assert_eq!(counters(runner.state(), bear), 6);
         }
     }

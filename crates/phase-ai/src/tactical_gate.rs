@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::ai_support::{
@@ -2136,7 +2137,7 @@ fn pump_changes_combat_outcome(
         if !blocked {
             if let AttackTarget::Player(defending) = attacker.attack_target {
                 *unblocked_per_defender.entry(defending).or_insert(0) +=
-                    attacker_obj.power.unwrap_or(0);
+                    attacker_obj.power(Reader::Outside).unwrap_or(0);
             }
         }
     }
@@ -2223,11 +2224,12 @@ fn combat_trade_improves(
         return false;
     };
 
-    let my_power = my_creature.power.unwrap_or(0);
-    let my_toughness = my_creature.toughness.unwrap_or(0) - my_creature.damage_marked as i32;
-    let opposing_power = opposing_creature.power.unwrap_or(0);
-    let opposing_toughness =
-        opposing_creature.toughness.unwrap_or(0) - opposing_creature.damage_marked as i32;
+    let my_power = my_creature.power(Reader::Outside).unwrap_or(0);
+    let my_toughness = my_creature.toughness(Reader::Outside).unwrap_or(0)
+        - my_creature.damage_marked(Reader::Outside) as i32;
+    let opposing_power = opposing_creature.power(Reader::Outside).unwrap_or(0);
+    let opposing_toughness = opposing_creature.toughness(Reader::Outside).unwrap_or(0)
+        - opposing_creature.damage_marked(Reader::Outside) as i32;
 
     let dies_without_pump = my_toughness <= opposing_power;
     let survives_with_pump = my_toughness + toughness_bonus > opposing_power;
@@ -2570,7 +2572,9 @@ mod tests {
             .expect("Slagheap source exists");
         object.card_types.core_types.push(CoreType::Land);
         object.tapped = true;
-        object.counters.insert(storage.clone(), 7);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(storage.clone(), 7);
         let abilities = Arc::make_mut(&mut object.abilities);
         abilities.push(
             AbilityDefinition::new(
@@ -5838,10 +5842,10 @@ mod tests {
                 .expect("journal witness exists");
             object.card_types.core_types.push(CoreType::Creature);
             object.base_card_types = object.card_types.clone();
-            object.power = Some(2);
-            object.toughness = Some(2);
-            object.base_power = Some(2);
-            object.base_toughness = Some(2);
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
         }
 
         let mut without_prior_cast =
@@ -10175,8 +10179,8 @@ mod tests {
             let mut runner = scenario.build();
             let state = runner.state_mut();
             let fleshgorger = state.objects.get_mut(&creature).unwrap();
-            fleshgorger.base_power = Some(current_power);
-            fleshgorger.power = Some(current_power);
+            fleshgorger.set_copiable_base_power(Some(current_power));
+            fleshgorger.set_power(Some(current_power));
 
             let decision = damage_target_decision(creature, 3);
             let candidate = choose_target_candidate(creature);
@@ -12423,7 +12427,7 @@ mod tests {
             .objects
             .get_mut(&card)
             .expect("the card")
-            .damage_marked = 2;
+            .set_damage_marked(2);
         (runner, card, value)
     }
 
@@ -12582,7 +12586,7 @@ mod tests {
                 .objects
                 .get_mut(&victim)
                 .expect("the 2/2")
-                .damage_marked = 2;
+                .set_damage_marked(2);
             let creature = &board.objects[&victim];
             assert!(
                 creature.zone == Zone::Battlefield
@@ -12695,7 +12699,7 @@ mod tests {
                     .objects
                     .get_mut(&victim)
                     .expect("the 3/3")
-                    .damage_marked = 3;
+                    .set_damage_marked(3);
             }
             let board = runner.state().clone();
             let creature = &board.objects[&victim];

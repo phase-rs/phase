@@ -1,6 +1,7 @@
 //! Runtime coverage for leg-local negative-subtype Enchant restrictions.
 //! Fixtures parse the actual Oracle text rather than exported card data.
 
+use engine::game::object_reads::Reader;
 use std::str::FromStr;
 
 use engine::game::casting::legal_target_slots_for_castable_spell;
@@ -77,7 +78,10 @@ fn assert_animated(outcome: &CastOutcome, source: ObjectId, host: ObjectId, reta
         .iter()
         .any(|subtype| subtype == "Construct"));
     // CR 613.4b: the printed ability sets base power and toughness in layer 7b.
-    assert_eq!((obj.power, obj.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(5), Some(5))
+    );
 }
 
 fn persistent_board(controller: PlayerId) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
@@ -269,7 +273,12 @@ fn puppet_crafting_illegal_aura_selection_rejected_by_apply() {
         Some(AttachTarget::Object(enchantment))
     );
     assert_eq!(
-        runner.state().objects.get(&enchantment).unwrap().power,
+        runner
+            .state()
+            .objects
+            .get(&enchantment)
+            .unwrap()
+            .power(Reader::Outside),
         Some(5)
     );
 }

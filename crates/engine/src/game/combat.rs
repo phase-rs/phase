@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
@@ -5993,14 +5994,15 @@ fn validate_blockers_core(
 
         // CR 702.118b: Skulk — cannot be blocked by creatures with strictly greater power.
         if attacker.has_keyword(&Keyword::Skulk)
-            && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+            && blocker.power(Reader::Keyword).unwrap_or(0)
+                > attacker.power(Reader::Keyword).unwrap_or(0)
         {
             return Err(format!(
                 "{:?} cannot block {:?} (skulk: blocker power {} > attacker power {})",
                 blocker_id,
                 attacker_id,
-                blocker.power.unwrap_or(0),
-                attacker.power.unwrap_or(0)
+                blocker.power(Reader::Keyword).unwrap_or(0),
+                attacker.power(Reader::Keyword).unwrap_or(0)
             ));
         }
 
@@ -10323,7 +10325,7 @@ fn capture_block_declaration_backup(
             (
                 *id,
                 object
-                    .counters
+                    .counters(Reader::Bookkeeping)
                     .iter()
                     .map(|(k, v)| (k.clone(), *v))
                     .collect(),
@@ -11267,8 +11269,10 @@ pub fn can_block_pair_with_precomputed(
     {
         return false;
     }
+    // CR 702.118b: Skulk — cannot be blocked by creatures with greater power.
     if attacker.has_keyword(&Keyword::Skulk)
-        && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+        && blocker.power(Reader::Keyword).unwrap_or(0)
+            > attacker.power(Reader::Keyword).unwrap_or(0)
     {
         return false;
     }
@@ -11315,7 +11319,7 @@ fn ring_bearer_unblockable_by_greater_power(
     // CR 701.54c: The Ring emblem says "Your Ring-bearer is legendary and
     // can't be blocked by creatures with greater power."
     super::effects::ring::is_current_ring_bearer(state, attacker.controller, attacker.id)
-        && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+        && blocker.power(Reader::Rule).unwrap_or(0) > attacker.power(Reader::Rule).unwrap_or(0)
 }
 
 /// CR 509.1a + CR 101.1: A creature blocks one attacker unless an effect (a
@@ -15833,8 +15837,8 @@ mod tests {
         {
             let o = proh.objects.get_mut(&stuck).expect("fixture object");
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
         }
         // EVERY attackable defender must control the named object, or the pairing
         // against the one that doesn't stays legal and the creature keeps a target —
@@ -16340,19 +16344,21 @@ mod tests {
             .objects
             .get_mut(&c)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         crate::game::layers::evaluate_layers(&mut state);
         for (id, label) in [(a, "A"), (b, "B"), (c, "C"), (d, "D")] {
             dp_assert_survived(&state, id, &StaticMode::CanAttackWithDefender, label);
         }
         assert_eq!(
-            state.objects[&c].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             Some(&1),
             "fixture: wall C must still hold its counter after the flush"
         );
         assert!(
-            state.objects[&d].counters.is_empty(),
+            state.objects[&d].counters(Reader::Outside).is_empty(),
             "fixture: wall D must hold NO counter"
         );
 
@@ -17412,7 +17418,7 @@ mod tests {
                     .objects
                     .get_mut(&wall)
                     .unwrap()
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, 1);
             }
             crate::game::layers::evaluate_layers(&mut state);
@@ -17994,8 +18000,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1); // entered last turn, not summoning sick
         id
     }
@@ -20192,7 +20198,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(
             validate_attackers(&state, &[id]).is_ok(),
@@ -20200,12 +20206,17 @@ mod tests {
         );
 
         // Generic counter type should also satisfy CounterMatch::Any.
-        state.objects.get_mut(&id).unwrap().counters.clear();
         state
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
+            .clear();
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("page".to_string()), 1);
         assert!(
             validate_attackers(&state, &[id]).is_ok(),
@@ -22433,7 +22444,7 @@ mod tests {
                 .objects
                 .get(&cannoneer)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1),
             "Kappa Cannoneer's trigger should put the counter on itself"
@@ -22507,8 +22518,8 @@ mod tests {
         assert!(!can_block_pair(&state, blocker, attacker));
 
         let attacker_obj = state.objects.get_mut(&attacker).unwrap();
-        attacker_obj.power = Some(4);
-        attacker_obj.base_power = Some(4);
+        attacker_obj.set_power(Some(4));
+        attacker_obj.set_copiable_base_power(Some(4));
         assert!(can_block_pair(&state, blocker, attacker));
     }
 
@@ -23770,7 +23781,7 @@ mod tests {
             .objects
             .get_mut(&blocker)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert!(
@@ -28017,13 +28028,13 @@ mod tests {
             .objects
             .get_mut(&a1)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         state
             .objects
             .get_mut(&a2)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
 
         let attacks = vec![
@@ -28546,7 +28557,7 @@ mod tests {
                     .objects
                     .get_mut(&attacker)
                     .unwrap()
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, (index % 4 + 1) as u32);
             }
             attacks.push((attacker, AttackTarget::Player(defender)));

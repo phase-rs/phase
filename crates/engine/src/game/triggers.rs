@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -19537,7 +19538,10 @@ fn latched_relative_matches(
                 .any(|attachment| attachment.kind == AttachmentKind::Equipment),
         },
         LatchedRelativeProperty::PowerGreaterThanDoubler => {
-            match (watcher.lki.power, doubler_lki.power) {
+            match (
+                watcher.lki.power.read(Reader::Ability),
+                doubler_lki.power.read(Reader::Ability),
+            ) {
                 (Some(watcher_power), Some(doubler_power)) => watcher_power > doubler_power,
                 _ => false,
             }
@@ -26212,9 +26216,14 @@ fn evaluate_trigger_condition_with_source(
             let matches_counter = |lki: &crate::types::game_state::LKISnapshot| match counter_type {
                 Some(counter_type) => lki
                     .counters
+                    .read(Reader::Ability)
                     .get(counter_type)
                     .is_some_and(|&count| count > 0),
-                None => lki.counters.values().any(|&count| count > 0),
+                None => lki
+                    .counters
+                    .read(Reader::Ability)
+                    .values()
+                    .any(|&count| count > 0),
             };
             match trigger_event {
                 Some(
@@ -30807,10 +30816,10 @@ pub mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -32149,7 +32158,7 @@ pub mod tests {
             .objects
             .get_mut(&attacker)
             .expect("attacker exists")
-            .power = Some(7);
+            .set_power(Some(7));
         move_to_zone(&mut state, attacker, Zone::Graveyard, &mut Vec::new());
 
         assert!(
@@ -32164,7 +32173,7 @@ pub mod tests {
             "the zone exit must have captured the pinned incarnation's snapshot"
         );
         assert_eq!(
-            state.objects[&attacker].power,
+            state.objects[&attacker].power(Reader::Outside),
             Some(2),
             "the live card is reverted to its printed base power"
         );
@@ -33454,7 +33463,7 @@ pub mod tests {
     /// Count `Plus1Plus1` counters on an object.
     fn plus1_counters(state: &GameState, id: ObjectId) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .iter()
             .filter(|(ct, _)| **ct == crate::types::counter::CounterType::Plus1Plus1)
             .map(|(_, n)| *n)
@@ -33689,18 +33698,18 @@ pub mod tests {
         choose_soulbond_partner(&mut state, partner);
         crate::game::layers::evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&source].power, Some(6));
-        assert_eq!(state.objects[&source].toughness, Some(6));
-        assert_eq!(state.objects[&partner].power, Some(5));
-        assert_eq!(state.objects[&partner].toughness, Some(5));
+        assert_eq!(state.objects[&source].power(Reader::Outside), Some(6));
+        assert_eq!(state.objects[&source].toughness(Reader::Outside), Some(6));
+        assert_eq!(state.objects[&partner].power(Reader::Outside), Some(5));
+        assert_eq!(state.objects[&partner].toughness(Reader::Outside), Some(5));
 
         crate::game::pairing::break_pair(&mut state, source);
         crate::game::layers::evaluate_layers(&mut state);
 
-        assert_eq!(state.objects[&source].power, Some(2));
-        assert_eq!(state.objects[&source].toughness, Some(2));
-        assert_eq!(state.objects[&partner].power, Some(1));
-        assert_eq!(state.objects[&partner].toughness, Some(1));
+        assert_eq!(state.objects[&source].power(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&source].toughness(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&partner].power(Reader::Outside), Some(1));
+        assert_eq!(state.objects[&partner].toughness(Reader::Outside), Some(1));
     }
 
     #[test]
@@ -33885,7 +33894,7 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&firebender).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
+            obj.set_power(Some(2));
             obj.keywords.push(Keyword::Firebending(QuantityExpr::Ref {
                 qty: crate::types::ability::QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
@@ -33919,7 +33928,11 @@ pub mod tests {
                 keyword: KeywordKind::Firebending,
             })
         );
-        state.objects.get_mut(&firebender).unwrap().power = Some(5);
+        state
+            .objects
+            .get_mut(&firebender)
+            .unwrap()
+            .set_power(Some(5));
         let mut events = Vec::new();
 
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
@@ -34633,8 +34646,8 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&goliath).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(6);
-            obj.toughness = Some(6);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(6));
             obj.entered_battlefield_turn = Some(0);
             obj.trigger_definitions.push(
                 TriggerDefinition::new(TriggerMode::ChangesZone)
@@ -34669,8 +34682,8 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&entering).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.entered_battlefield_turn = Some(1);
         }
 
@@ -34691,7 +34704,7 @@ pub mod tests {
 
         // Goliath should gain 4 (= entering creature's power) +1/+1 counters.
         let p1p1 = state.objects[&goliath]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -34753,8 +34766,8 @@ pub mod tests {
         let yearling = make_creature(&mut state, PlayerId(0), "Belligerent Yearling", 1, 3);
         {
             let obj = state.objects.get_mut(&yearling).unwrap();
-            obj.base_power = Some(1);
-            obj.power = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_power(Some(1));
             obj.card_types.subtypes.push("Dinosaur".to_string());
             obj.base_card_types = obj.card_types.clone();
             obj.entered_battlefield_turn = Some(0);
@@ -34766,8 +34779,8 @@ pub mod tests {
         let entering = make_creature(&mut state, PlayerId(0), "Big Dino", 5, 5);
         {
             let obj = state.objects.get_mut(&entering).unwrap();
-            obj.base_power = Some(5);
-            obj.power = Some(5);
+            obj.set_copiable_base_power(Some(5));
+            obj.set_power(Some(5));
             obj.card_types.subtypes.push("Dinosaur".to_string());
             obj.base_card_types = obj.card_types.clone();
             obj.entered_battlefield_turn = Some(1);
@@ -34813,7 +34826,7 @@ pub mod tests {
         crate::game::layers::evaluate_layers(&mut state);
 
         assert_eq!(
-            state.objects[&yearling].power,
+            state.objects[&yearling].power(Reader::Outside),
             Some(5),
             "accepting must set Belligerent Yearling's base power to the entering Dinosaur's power (5)"
         );
@@ -34841,7 +34854,7 @@ pub mod tests {
         crate::game::layers::evaluate_layers(&mut state);
 
         assert_eq!(
-            state.objects[&yearling].power,
+            state.objects[&yearling].power(Reader::Outside),
             Some(1),
             "declining the may-trigger must leave base power at its printed 1"
         );
@@ -34925,7 +34938,7 @@ pub mod tests {
         let mut events = Vec::new();
         crate::game::stack::resolve_top(&mut state, &mut events);
         let p1p1 = state.objects[&tracked]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -35128,7 +35141,7 @@ pub mod tests {
             .objects
             .get_mut(&entering)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
 
         let condition = TriggerCondition::ZoneChangeObjectMatchesFilter {
@@ -35235,8 +35248,8 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // The condition the parser produces for Hulkling: AnyOf(power>source.power,
@@ -35286,8 +35299,8 @@ pub mod tests {
             {
                 let obj = state.objects.get_mut(&entering).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
             }
             let event = zone_changed_event(
                 entering,
@@ -35354,8 +35367,8 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // The condition the parser produces for Hulkling: AnyOf(power>source.power,
@@ -35405,10 +35418,10 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&entrant).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         // The original ETB event used for the intervening-if recheck.
         let etb_event = zone_changed_event(
@@ -35427,12 +35440,17 @@ pub mod tests {
         // Non-vacuity: live obj and LKI now hold DISTINCT values. If these ever
         // coincide the positive/pre-fix discrimination below is meaningless.
         assert_eq!(
-            state.objects.get(&entrant).unwrap().power,
+            state.objects.get(&entrant).unwrap().power(Reader::Outside),
             Some(1),
             "live obj reverted to printed base (1/1) after leaving the battlefield"
         );
         assert_eq!(
-            state.lki_cache.get(&entrant).unwrap().power,
+            state
+                .lki_cache
+                .get(&entrant)
+                .unwrap()
+                .power
+                .read(Reader::Outside),
             Some(3),
             "exit LKI holds the last on-battlefield power (3/3)"
         );
@@ -35463,10 +35481,10 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&weak).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         let weak_etb_event = zone_changed_event(
             weak,
@@ -35478,7 +35496,12 @@ pub mod tests {
         let mut weak_evs = Vec::new();
         crate::game::zones::move_to_zone(&mut state, weak, Zone::Graveyard, &mut weak_evs);
         assert_eq!(
-            state.lki_cache.get(&weak).unwrap().power,
+            state
+                .lki_cache
+                .get(&weak)
+                .unwrap()
+                .power
+                .read(Reader::Outside),
             Some(1),
             "exit LKI for the weak entrant is 1/1"
         );
@@ -35518,8 +35541,8 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Hulkling's intervening-if: AnyOf(power>source.power, toughness>source.toughness)
@@ -35567,10 +35590,10 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&entrant).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
 
         // FIRST battlefield entry via the PRODUCTION path. This is the event the
@@ -35601,8 +35624,8 @@ pub mod tests {
         // printed base), which IS greater than the source's 2/2 threshold.
         {
             let obj = state.objects.get_mut(&entrant).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         // Leave to the graveyard via the production exit path: caches exit LKI
@@ -35610,7 +35633,12 @@ pub mod tests {
         let mut leave_evs = Vec::new();
         crate::game::zones::move_to_zone(&mut state, entrant, Zone::Graveyard, &mut leave_evs);
         assert_eq!(
-            state.lki_cache.get(&entrant).unwrap().power,
+            state
+                .lki_cache
+                .get(&entrant)
+                .unwrap()
+                .power
+                .read(Reader::Outside),
             Some(3),
             "exit LKI holds the last on-battlefield power (3/3)"
         );
@@ -35626,7 +35654,7 @@ pub mod tests {
             "entrant occupies the battlefield again under the same ObjectId"
         );
         assert_eq!(
-            live.power,
+            live.power(Reader::Outside),
             Some(1),
             "re-entered incarnation is printed base 1/1"
         );
@@ -35684,10 +35712,10 @@ pub mod tests {
             crate::types::game_state::LKISnapshot {
                 name: "Countered Dead".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -35697,7 +35725,7 @@ pub mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters,
+                counters: counters.into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -36463,10 +36491,10 @@ pub mod tests {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Dwarf".to_string());
-            obj.power = Some(2);
-            obj.base_power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let recipient = create_object(
             &mut state,
@@ -36478,10 +36506,10 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&recipient).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(0);
-            obj.base_power = Some(0);
-            obj.toughness = Some(9);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_toughness(Some(9));
         }
 
         let trigger_source = create_object(
@@ -36566,7 +36594,8 @@ pub mod tests {
         }
 
         assert_eq!(
-            state.objects[&recipient].damage_marked, 2,
+            state.objects[&recipient].damage_marked(Reader::Outside),
+            2,
             "two Dwarf sources each deal 1 damage to the chosen recipient"
         );
     }
@@ -43151,8 +43180,8 @@ pub mod tests {
             safety_bound -= 1;
         }
 
-        assert_eq!(state.objects[&target1].damage_marked, 1);
-        assert_eq!(state.objects[&target2].damage_marked, 3);
+        assert_eq!(state.objects[&target1].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&target2].damage_marked(Reader::Outside), 3);
     }
 
     /// CR 601.2c + CR 601.2d + CR 603.3d (runtime seam test): a triggered
@@ -44917,8 +44946,8 @@ pub mod tests {
                 (
                     object.owner,
                     object.controller,
-                    object.power,
-                    object.toughness,
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside),
                 )
             })
             .collect();
@@ -46934,8 +46963,8 @@ pub mod tests {
         for id in [creature_a, creature_b] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.toughness = Some(4);
-            obj.base_toughness = Some(4);
+            obj.set_toughness(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
         }
 
         // Earlier this turn: creature B was dealt EXCESS damage by someone.
@@ -47095,7 +47124,7 @@ pub mod tests {
             .objects
             .get_mut(&victim_id)
             .unwrap()
-            .damage_marked = 99;
+            .set_damage_marked(99);
         sba::check_state_based_actions(runner.state_mut(), &mut death_events);
 
         let pending = collect_pending_triggers(runner.state_mut(), &death_events);
@@ -47169,7 +47198,7 @@ pub mod tests {
             .objects
             .get_mut(&victim_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 2);
 
         let mut death_events = Vec::new();
@@ -47257,14 +47286,14 @@ pub mod tests {
             .objects
             .get_mut(&victim_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 2);
         runner
             .state_mut()
             .objects
             .get_mut(&rot_wolf_id)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
 
         let mut death_events = Vec::new();
         sba::check_state_based_actions(runner.state_mut(), &mut death_events);
@@ -48064,7 +48093,7 @@ pub mod tests {
             .objects
             .get_mut(&source)
             .expect("source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let source_context = trigger_source_context_for_latch(
             &state,
@@ -48074,7 +48103,7 @@ pub mod tests {
         move_to_zone(&mut state, source, Zone::Graveyard, &mut Vec::new());
         move_to_zone(&mut state, source, Zone::Battlefield, &mut Vec::new());
         assert!(
-            state.objects[&source].counters.is_empty(),
+            state.objects[&source].counters(Reader::Outside).is_empty(),
             "CR 122.2: the later live incarnation must be counterless"
         );
 
@@ -48111,7 +48140,7 @@ pub mod tests {
             .objects
             .get_mut(&subject)
             .expect("subject exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let watcher_context = trigger_source_context_for_latch(
             &state,
@@ -51213,8 +51242,8 @@ pub mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.toughness = Some(4);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(4));
         }
 
         let spell = create_object(
@@ -51308,8 +51337,8 @@ pub mod tests {
         // Topiary Lecturer shape — P1/T2.
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(2);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(2));
         }
         assert!(
             check_trigger_condition(
@@ -54373,10 +54402,10 @@ pub mod tests {
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Zombie".to_string());
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let zone_event = zone_changed_event(
@@ -54410,8 +54439,8 @@ pub mod tests {
             token.card_types.subtypes.iter().any(|s| s == "Zombie"),
             "the token must keep the copied Zombie subtype"
         );
-        assert_eq!(token.base_power, Some(2));
-        assert_eq!(token.base_toughness, Some(2));
+        assert_eq!(token.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(token.copiable_base_toughness(Reader::Outside), Some(2));
     }
 
     fn install_twilight_diviner_trigger(
@@ -55779,10 +55808,10 @@ pub mod tests {
         obj.card_types.subtypes.push("Sliver".to_string());
         obj.base_card_types = obj.card_types.clone();
         obj.entered_battlefield_turn = Some(0);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -55963,10 +55992,10 @@ pub mod tests {
             obj.card_types.subtypes.push("Bear".to_string());
             obj.base_card_types = obj.card_types.clone();
             obj.entered_battlefield_turn = Some(0);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         state.layers_dirty.mark_full();
 
@@ -56237,10 +56266,10 @@ pub mod tests {
             obj.card_types.subtypes.push("Goblin".to_string());
             obj.card_types.subtypes.push("Rogue".to_string());
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.entered_battlefield_turn = Some(1);
             obj.trigger_definitions.push(prankster_trigger());
             std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(prankster_trigger());
@@ -56360,12 +56389,12 @@ pub mod tests {
         let a = state.objects.get(&prankster_a).unwrap();
         let b = state.objects.get(&prankster_b).unwrap();
         assert_eq!(
-            a.power,
+            a.power(Reader::Outside),
             Some(2),
             "Prankster A should be 2/1 after receiving +1/+0 from B's trigger"
         );
         assert_eq!(
-            b.power,
+            b.power(Reader::Outside),
             Some(2),
             "Prankster B should be 2/1 after receiving +1/+0 from A's trigger"
         );
@@ -59602,7 +59631,9 @@ pub mod tests {
         for (ctx, count) in group.iter().zip([2, 1]) {
             let object = state.objects.get_mut(&ctx.pending.source_id).unwrap();
             object.card_types.core_types.push(CoreType::Artifact);
-            object.counters.insert(charge_counter(), count);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(charge_counter(), count);
         }
         (state, group)
     }
@@ -59627,7 +59658,7 @@ pub mod tests {
         }
         let charge_of = |index: usize| {
             state.objects[&group[index].pending.source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge_counter())
                 .copied()
                 .unwrap_or(0)
@@ -59753,7 +59784,9 @@ pub mod tests {
         });
         for (ctx, count) in group.iter().zip([3, 2]) {
             let object = state.objects.get_mut(&ctx.pending.source_id).unwrap();
-            object.counters.insert(charge_counter(), count);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(charge_counter(), count);
         }
         // Premise: the two orders really diverge.
         assert_eq!(resolve_in_order(state.clone(), &group, [0, 1]), (2, 2));
@@ -60375,7 +60408,7 @@ pub mod tests {
         // assertions fail (exiled card gets 0, Doctor gets 3).
         assert_eq!(
             state.objects[&nonland]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -60385,7 +60418,7 @@ pub mod tests {
         );
         assert_eq!(
             state.objects[&doctor]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -60458,7 +60491,7 @@ pub mod tests {
         }
         assert_eq!(
             state.objects[&nonland]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -60525,10 +60558,10 @@ pub mod tests {
             let o = state.objects.get_mut(&revealed).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
             o.base_card_types = o.card_types.clone();
-            o.power = Some(6);
-            o.toughness = Some(6);
-            o.base_power = Some(6);
-            o.base_toughness = Some(6);
+            o.set_power(Some(6));
+            o.set_toughness(Some(6));
+            o.set_copiable_base_power(Some(6));
+            o.set_copiable_base_toughness(Some(6));
         }
         // Library filler so neither player decks out.
         for player in [PlayerId(0), PlayerId(1)] {
@@ -60953,7 +60986,10 @@ pub mod tests {
         use crate::game::scenario::GameRunner;
 
         let time_counters = |state: &GameState, id: ObjectId| {
-            state.objects[&id].counters.get(&CounterType::Time).copied()
+            state.objects[&id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Time)
+                .copied()
         };
 
         let mut state = setup();
@@ -60990,7 +61026,7 @@ pub mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Time, 4);
         }
         // CR 504.1 + CR 704.5b: player 0 draws in the draw step; an empty
@@ -61116,7 +61152,10 @@ pub mod tests {
         use crate::game::scenario::GameRunner;
 
         let time_counters = |state: &GameState, id: ObjectId| {
-            state.objects[&id].counters.get(&CounterType::Time).copied()
+            state.objects[&id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Time)
+                .copied()
         };
         let has_suspend = |state: &GameState, id: ObjectId| {
             effective_off_zone_keywords(state, id)
@@ -61168,7 +61207,7 @@ pub mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Time, 4);
         }
         // CR 504.1 + CR 704.5b: player 0 draws in the draw step; an empty
@@ -61983,7 +62022,7 @@ pub mod tests {
                 .objects
                 .get_mut(&card)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Time, 3);
             // Grant Suspend to this specific exiled card via a permanent
             // continuous effect sourced from Jhoira — exactly the
@@ -62101,7 +62140,7 @@ pub mod tests {
         for &card in &suspended {
             assert_eq!(
                 state.objects[&card]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Time)
                     .copied()
                     .unwrap_or(0),
@@ -62587,7 +62626,7 @@ pub mod tests {
         // The ETB trigger's static ability buffed the pre-existing ally.
         let ally_obj = &runner.state().objects[&ally];
         assert_eq!(
-            ally_obj.power,
+            ally_obj.power(Reader::Outside),
             Some(3),
             "kicked Bushwhacker must grant +1/+0 to creatures P0 controls (2/2 -> 3/2)"
         );
@@ -62624,7 +62663,7 @@ pub mod tests {
 
         let ally_obj = &runner.state().objects[&ally];
         assert_eq!(
-            ally_obj.power,
+            ally_obj.power(Reader::Outside),
             Some(2),
             "unkicked Bushwhacker must not buff creatures (ally stays 2/2)"
         );
@@ -63232,7 +63271,7 @@ pub mod tests {
             "Undying must return the sacrificed creature to the battlefield (CR 702.93a)"
         );
         let p1p1: u32 = obj
-            .counters
+            .counters(Reader::Outside)
             .iter()
             .filter(|(ct, _)| **ct == crate::types::counter::CounterType::Plus1Plus1)
             .map(|(_, n)| *n)
@@ -63423,7 +63462,7 @@ pub mod tests {
             .objects
             .get_mut(&strangleroot)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
         let _decoy = make_creature(&mut state, PlayerId(0), "Decoy Bear", 2, 2);
 
@@ -63974,9 +64013,13 @@ pub mod tests {
 
         // Lethal damage marked on all three (as a board sweeper like Pyroclasm
         // would) so one SBA check destroys them simultaneously.
-        state.objects.get_mut(&observer).unwrap().damage_marked = 1;
-        state.objects.get_mut(&bear_a).unwrap().damage_marked = 2;
-        state.objects.get_mut(&bear_b).unwrap().damage_marked = 2;
+        state
+            .objects
+            .get_mut(&observer)
+            .unwrap()
+            .set_damage_marked(1);
+        state.objects.get_mut(&bear_a).unwrap().set_damage_marked(2);
+        state.objects.get_mut(&bear_b).unwrap().set_damage_marked(2);
 
         let mut events = Vec::new();
         crate::game::sba::check_state_based_actions(&mut state, &mut events);
@@ -70919,10 +70962,10 @@ mod entry_continuation_hold_tests {
         let obj = state.objects.get_mut(&id).expect("entrant");
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         let mut events = Vec::new();
         record_and_emit_entry_from_no_zone(state, id, &mut events).expect("entered");
         events
@@ -71461,12 +71504,12 @@ mod resolved_trigger_collection_appliers {
             .objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
         move_to_zone(&mut state, bear, Zone::Graveyard, &mut Vec::new());
         let death = state.lki_cache[&bear].clone();
         assert!(
-            !death.counters.is_empty(),
+            !death.counters.read(Reader::Outside).is_empty(),
             "reach: the death snapshot differs from the card's"
         );
         let before = state.clone();

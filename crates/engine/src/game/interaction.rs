@@ -3,6 +3,7 @@
 //! Production adapters consume this projection while the existing action UI
 //! remains the exposed authority until its separately reviewed cutover.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -6158,7 +6159,7 @@ fn object_surface(
         name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
-        power: object.power,
+        power: object.power(Reader::Outside),
         tapped: Some(object.tapped),
     })
 }
@@ -8742,7 +8743,7 @@ fn selection_power(
                 selected
                     .iter()
                     .filter_map(|object_id| filtered_state.objects.get(object_id))
-                    .filter_map(|object| object.power),
+                    .filter_map(|object| object.power(Reader::Ability)),
             )
         }
         WaitingFor::WardSacrificeChoice { .. } => {
@@ -8752,7 +8753,7 @@ fn selection_power(
             selected
                 .iter()
                 .filter_map(|object_id| filtered_state.objects.get(object_id))
-                .filter_map(|object| object.power)
+                .filter_map(|object| object.power(Reader::Ability))
                 .map(|power| power.max(0)),
         ),
     }
@@ -14076,8 +14077,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&bear).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
@@ -14894,7 +14895,7 @@ mod counter_removal_projection_tests {
                 .objects
                 .get_mut(&object_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
             CounterCostChoice {
                 object_id,
@@ -14979,13 +14980,13 @@ mod counter_removal_projection_tests {
         );
         assert_eq!(
             state.objects[&left.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&left.counter_type),
             Some(&1)
         );
         assert_eq!(
             state.objects[&right.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&right.counter_type),
             None
         );

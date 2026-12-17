@@ -1369,10 +1369,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&a).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // B: base 3/3, current 3/3. Base power 3 and base toughness 3 ⇒ NOT eligible.
@@ -1386,10 +1386,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&b).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         // C: base 0/1 ⇒ eligible (base power 0 ≤ 1). A second eligible creature
@@ -1405,10 +1405,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&c).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(0);
-            obj.base_toughness = Some(1);
-            obj.power = Some(0);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(0));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(0));
+            obj.set_toughness(Some(1));
         }
 
         let filter =
@@ -2638,7 +2638,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).expect("object exists");
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
+            obj.set_power(Some(power));
             id
         };
 
@@ -2865,10 +2865,10 @@ mod tests {
         crate::types::game_state::LKISnapshot {
             name: name.to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -2878,7 +2878,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: std::collections::HashMap::new(),
+            counters: (std::collections::HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -2904,10 +2904,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         id
     }
 
@@ -3453,10 +3453,10 @@ mod tests {
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.card_types.subtypes = vec!["Human".to_string()];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(2);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(2));
             obj.mana_cost = crate::types::mana::parse_mtgjson_mana_cost("{2}{R}");
             obj.base_mana_cost = obj.mana_cost.clone();
             obj.static_definitions

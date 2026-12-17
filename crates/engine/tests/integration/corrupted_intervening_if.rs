@@ -3,6 +3,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::players::{team_life_total, team_poison_total};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -432,7 +433,10 @@ fn glider_attack() {
         ] {
             let object = &runner.state().objects[&id];
             assert_eq!(
-                (object.power, object.toughness),
+                (
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside)
+                ),
                 (Some(power), Some(toughness))
             );
         }

@@ -25,6 +25,7 @@ use engine::game::derived::continuously_revealed_cards;
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::flush_layers;
 use engine::game::mana_sources::display_land_mana_pips;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     inline_mana_preamble, is_mana_ability, AbilityCondition, AbilityKind, ChoiceType, Effect,
@@ -880,7 +881,7 @@ fn sacrificed_charged_autogenerator_under_contamination_offers_only_black() {
     assert_is_land(&runner, autogenerator);
     assert_eq!(
         runner.state().objects[&autogenerator]
-            .counters
+            .counters(Reader::Outside)
             .get(&parse_counter_type("charge"))
             .copied(),
         Some(1),
@@ -1420,7 +1421,7 @@ fn autogenerator_board(charge_counters: u32, solemnity: bool) -> AutogeneratorBo
     let object = &runner.state().objects[&autogenerator];
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&parse_counter_type("charge"))
             .copied()
             .unwrap_or(0),
@@ -1476,7 +1477,10 @@ fn cheering_crowd_board(mut scenario: GameScenario, solemnity: bool) -> Cheering
     assert_is_land(&runner, crowd);
     let object = &runner.state().objects[&crowd];
     assert!(
-        object.counters.values().all(|count| *count == 0),
+        object
+            .counters(Reader::Outside)
+            .values()
+            .all(|count| *count == 0),
         "reach-guard: Cheering Crowd has no counters"
     );
     assert_eq!(
@@ -1649,7 +1653,7 @@ fn tapping_a_forest_autogenerator_places_its_counter_before_offering_every_color
         );
         assert_eq!(
             board.runner.state().objects[&board.autogenerator]
-                .counters
+                .counters(Reader::Outside)
                 .get(&parse_counter_type("charge"))
                 .copied()
                 .unwrap_or(0),
@@ -1726,13 +1730,16 @@ fn sacrificed_weakened_molten_core_maestro_offers_the_red_its_trigger_would_add(
     let object = &runner.state().objects[&maestro];
     assert!(
         object.attachments.contains(&weakness)
-            && object.power == Some(0)
-            && object.toughness == Some(1),
+            && object.power(Reader::Outside) == Some(0)
+            && object.toughness(Reader::Outside) == Some(1),
         "reach-guard: Weakness (\"Enchanted creature gets -2/-1.\") leaves the 2/2 Maestro \
          at 0/1"
     );
     assert!(
-        object.counters.values().all(|count| *count == 0),
+        object
+            .counters(Reader::Outside)
+            .values()
+            .all(|count| *count == 0),
         "reach-guard: the Maestro has no counters"
     );
     assert_eq!(

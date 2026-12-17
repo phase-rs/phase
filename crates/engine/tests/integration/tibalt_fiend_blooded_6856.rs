@@ -1,6 +1,7 @@
 //! Tibalt, the Fiend-Blooded [-4] must prompt for a target player and deal
 //! damage equal to that player's hand size (issue #6856 review follow-up).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -28,10 +29,11 @@ fn tibalt_minus_four_damages_targeted_player_for_their_hand_size() {
         let obj = state.objects.get_mut(&tibalt).expect("tibalt");
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.loyalty = Some(7);
-        obj.counters.insert(CounterType::Loyalty, 7);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_loyalty(Some(7));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 7);
     }
 
     let outcome = runner.activate(tibalt, 0).target_player(P1).resolve();

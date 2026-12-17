@@ -23,10 +23,10 @@ fn patch_tabernacle_as_land(
     let tab = state.objects.get_mut(&tabernacle).unwrap();
     tab.card_types.core_types = vec![CoreType::Land];
     tab.base_card_types.core_types = vec![CoreType::Land];
-    tab.power = None;
-    tab.toughness = None;
-    tab.base_power = None;
-    tab.base_toughness = None;
+    tab.set_power(None);
+    tab.set_toughness(None);
+    tab.set_copiable_base_power(None);
+    tab.set_copiable_base_toughness(None);
 }
 
 fn decline_bear_upkeep_and_assert_destroyed(

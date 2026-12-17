@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -494,17 +495,18 @@ pub fn quick_state_hash(state: &GameState) -> u64 {
     for &obj_id in &state.battlefield {
         if let Some(obj) = state.objects.get(&obj_id) {
             obj.tapped.hash(&mut hasher);
-            obj.power.hash(&mut hasher);
-            obj.toughness.hash(&mut hasher);
-            obj.damage_marked.hash(&mut hasher);
+            obj.power(Reader::Outside).hash(&mut hasher);
+            obj.toughness(Reader::Outside).hash(&mut hasher);
+            obj.damage_marked(Reader::Outside).hash(&mut hasher);
             obj.controller.hash(&mut hasher);
             // Counters: HashMap iteration order is non-deterministic, so hash
             // count + sorted positive-count entries for stability. Internal
             // zero-count map keys are absent markers under the engine's counter
             // model and must not perturb AI cache keys.
             // Sort by as_str() to break ties between Generic variants.
-            if has_positive_counters(&obj.counters) {
-                let mut counter_entries: Vec<_> = positive_counter_entries(&obj.counters).collect();
+            if has_positive_counters(obj.counters(Reader::Outside)) {
+                let mut counter_entries: Vec<_> =
+                    positive_counter_entries(obj.counters(Reader::Outside)).collect();
                 counter_entries.sort_by_key(|(counter_type, _)| counter_type.as_str());
                 counter_entries.len().hash(&mut hasher);
                 for (counter_type, count) in counter_entries {
@@ -2852,8 +2854,8 @@ pub(crate) mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(toughness);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(toughness));
         }
 
         // Exactly one TAPPED land for p0. It does double duty: `available_mana`
@@ -3157,7 +3159,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let mut positive = absent.clone();
@@ -3165,7 +3167,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert_eq!(quick_state_hash(&absent), quick_state_hash(&stale));
@@ -3292,8 +3294,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -3549,8 +3551,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_in_hand).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -6344,8 +6346,8 @@ pub(crate) mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -6729,7 +6731,7 @@ pub(crate) mod tests {
                 .as_mut()
                 .expect("a real record carries its source context");
             context.printing = DisplayOnly::new(printing.clone());
-            context.lki.power = Some(power);
+            context.lki.power = (Some(power)).into();
             record
         };
         let event = |power: i32| GameEvent::ZoneChanged {

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 
 use engine::game::commander::commander_tax;
@@ -39,8 +40,8 @@ pub(crate) fn board_presence_score(object: &GameObject) -> f64 {
     let mut score = 0.0;
 
     if object.card_types.core_types.contains(&CoreType::Creature) {
-        let power = object.power.unwrap_or(0).max(0) as f64;
-        let toughness = object.toughness.unwrap_or(0).max(0) as f64;
+        let power = object.power(Reader::Outside).unwrap_or(0).max(0) as f64;
+        let toughness = object.toughness(Reader::Outside).unwrap_or(0).max(0) as f64;
         score += ((power + toughness) / 8.0).min(0.45);
         score += keyword_pressure(object) * 0.04;
     } else if object
@@ -48,7 +49,7 @@ pub(crate) fn board_presence_score(object: &GameObject) -> f64 {
         .core_types
         .contains(&CoreType::Planeswalker)
     {
-        score += 0.28 + object.loyalty.unwrap_or(0) as f64 / 20.0;
+        score += 0.28 + object.loyalty(Reader::Outside).unwrap_or(0) as f64 / 20.0;
     } else if object.card_types.core_types.iter().any(|core_type| {
         matches!(
             core_type,
@@ -187,7 +188,7 @@ pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> 
         {
             continue;
         }
-        let power = obj.power.unwrap_or(0);
+        let power = obj.power(Reader::Outside).unwrap_or(0);
         let can_be_blocked = ai_blocker_ids
             .iter()
             .any(|&bid| slices.can_block_pair(state, bid, obj_id));
@@ -809,7 +810,7 @@ pub(crate) fn can_pay_ward_cost(
         // that would drop it to 0 as unaffordable — it leaves at least 1 life.
         WardCost::PayLife(amount) => ctx.state.players[ctx.ai_player.0 as usize].life > *amount,
         WardCost::PayLifeEqualToPower => {
-            ctx.state.players[ctx.ai_player.0 as usize].life > warded.power.unwrap_or(0).max(0)
+            ctx.state.players[ctx.ai_player.0 as usize].life > warded.power(Reader::Outside).unwrap_or(0).max(0)
         }
         // CR 702.21a + CR 701.9a + CR 118.3: the cost can be paid only if the
         // hand holds `count` cards (other than the spell being cast, which is on
@@ -961,8 +962,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Land);
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -1070,8 +1071,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         assert_eq!(
@@ -1139,8 +1140,8 @@ mod tests {
             let id = create_object(&mut state, card, AI, "Bear".to_string(), Zone::Battlefield);
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             id
         };
 
@@ -1230,8 +1231,8 @@ mod tests {
         let id = create_object(state, card, AI, "Body".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.tapped = tapped;
         id
     }
@@ -1539,8 +1540,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&commander).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.is_commander = true;
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],

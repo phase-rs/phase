@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::game::replacement::{self, ReplacementResult};
@@ -41,7 +42,7 @@ pub(crate) fn selected_total_power(state: &GameState, selected: &[ObjectId]) -> 
         selected
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .map(|object| object.power.unwrap_or(0)),
+            .map(|object| object.power(Reader::Ability).unwrap_or(0)),
     )
 }
 
@@ -735,7 +736,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),

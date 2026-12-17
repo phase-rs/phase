@@ -34,6 +34,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -271,7 +272,7 @@ fn hand_len(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn counter(runner: &GameRunner, id: ObjectId, counter_type: CounterType) -> Option<u32> {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter_type)
         .copied()
 }
@@ -298,7 +299,7 @@ fn assert_loyalty(runner: &GameRunner, id: ObjectId, count: u32, row: &str) {
         "{row}: loyalty counters"
     );
     assert_eq!(
-        runner.state().objects[&id].loyalty,
+        runner.state().objects[&id].loyalty(Reader::Outside),
         Some(count),
         "{row}: CR 306.5c loyalty"
     );
@@ -313,7 +314,7 @@ fn assert_defense(runner: &GameRunner, id: ObjectId, count: u32, row: &str) {
         "{row}: defense counters"
     );
     assert_eq!(
-        runner.state().objects[&id].defense,
+        runner.state().objects[&id].defense(Reader::Outside),
         Some(count),
         "{row}: CR 310.4c defense"
     );
@@ -1257,7 +1258,7 @@ fn a_token_that_left_the_battlefield_stays_out_of_the_simulated_entry() {
                 "{row}: precondition, the raw move checks no state-based actions"
             );
             assert!(
-                object.counters.is_empty(),
+                object.counters(Reader::Outside).is_empty(),
                 "{row}: precondition, CR 122.2: it left with no counters"
             );
 
@@ -1402,7 +1403,9 @@ fn the_zone_pipeline_refuses_battlefield_to_battlefield_and_a_returning_token() 
         "{row}: it remains in its zone"
     );
     assert!(
-        runner.state().objects[&token].counters.is_empty(),
+        runner.state().objects[&token]
+            .counters(Reader::Outside)
+            .is_empty(),
         "{row}: no counter is put on it"
     );
 
@@ -1581,7 +1584,9 @@ fn raw_debug_token_drains_no_etb_trigger() {
     );
     assert_eq!(hand_len(&runner, P0), hand, "{row}: nothing is drawn");
     assert!(
-        runner.state().objects[&visionary].counters.is_empty(),
+        runner.state().objects[&visionary]
+            .counters(Reader::Outside)
+            .is_empty(),
         "{row}: it enters with no counters"
     );
     assert!(

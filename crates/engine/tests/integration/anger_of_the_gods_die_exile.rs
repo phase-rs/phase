@@ -23,6 +23,7 @@
 //!
 //! Flame Sweep covers mass damage that spares the caster's flyers.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -219,7 +220,10 @@ fn anger_exiles_each_lethally_damaged_creature() {
     }
     outcome.assert_zone(&[opposing, own], Zone::Exile);
     assert_eq!(outcome.state().objects[&bystander].zone, Zone::Battlefield);
-    assert_eq!(outcome.state().objects[&bystander].damage_marked, 3);
+    assert_eq!(
+        outcome.state().objects[&bystander].damage_marked(Reader::Outside),
+        3
+    );
     assert!(matches!(
         outcome.final_waiting_for(),
         WaitingFor::Priority { .. }
@@ -283,7 +287,12 @@ fn die_exile_rider_exiles_for_each_printed_mass_damage_spell() {
         );
         let survivor = &board.runner.state().objects[&board.survivor];
         assert_eq!(survivor.zone, Zone::Battlefield, "{}", spell.name);
-        assert_eq!(survivor.damage_marked, spell.damage, "{}", spell.name);
+        assert_eq!(
+            survivor.damage_marked(Reader::Outside),
+            spell.damage,
+            "{}",
+            spell.name
+        );
     }
 }
 
@@ -345,7 +354,10 @@ fn a_creature_not_dealt_damage_is_not_exiled() {
         Zone::Exile,
         "reach-guard: the unprotected creature was dealt damage and exiled"
     );
-    assert_eq!(runner.state().objects[&protected].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&protected].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&protected].zone, Zone::Battlefield);
 
     add_mana(
@@ -525,7 +537,7 @@ fn the_die_exile_replacement_expires_at_cleanup() {
     runner.cast(card).resolve();
     for survivor in [same_turn, next_turn] {
         assert_eq!(
-            runner.state().objects[&survivor].damage_marked,
+            runner.state().objects[&survivor].damage_marked(Reader::Outside),
             3,
             "reach-guard: Anger damaged {survivor:?} without killing it"
         );
@@ -559,7 +571,10 @@ fn the_die_exile_replacement_expires_at_cleanup() {
         runner.state().turn_number > ending_turn,
         "the End-step passes must cross the real cleanup boundary"
     );
-    assert_eq!(runner.state().objects[&next_turn].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&next_turn].damage_marked(Reader::Outside),
+        0
+    );
 
     runner.advance_to_phase(Phase::PreCombatMain);
     if !matches!(
@@ -617,13 +632,16 @@ fn draconic_intervention_exiles_lethal_non_dragons_and_itself() {
     // Reach-guard for X (independent of the die-exile rider): the toughness-5
     // creature was dealt exactly the exiled card's mana value.
     assert_eq!(
-        outcome.state().objects[&sturdy].damage_marked,
+        outcome.state().objects[&sturdy].damage_marked(Reader::Outside),
         3,
         "X must equal the exiled card's mana value (3)"
     );
     assert_eq!(outcome.state().objects[&sturdy].zone, Zone::Battlefield);
     // The Dragon is not a legal recipient of "each non-Dragon creature".
-    assert_eq!(outcome.state().objects[&dragon].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&dragon].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.state().objects[&dragon].zone, Zone::Battlefield);
     outcome.assert_zone(&[lethal], Zone::Exile);
     outcome.assert_zone(&[murder], Zone::Exile);
@@ -719,7 +737,7 @@ fn gallifrey_falls_left_half_exiles_lethal_creatures() {
     let outcome = commit.resolve();
 
     assert_eq!(
-        outcome.state().objects[&board.sturdy].damage_marked,
+        outcome.state().objects[&board.sturdy].damage_marked(Reader::Outside),
         4,
         "reach-guard: the left half dealt 4 damage to the toughness-5 creature"
     );
@@ -780,14 +798,18 @@ fn fused_gallifrey_falls_deals_damage_then_phases_out_targeted_creature() {
     assert_eq!(targeted.zone, Zone::Battlefield);
     assert!(targeted.is_phased_out(), "No More phased it out");
     assert_eq!(
-        targeted.damage_marked, 4,
+        targeted.damage_marked(Reader::Outside),
+        4,
         "dealt 4 damage first, even with toughness 2"
     );
     // The untargeted creatures of toughness 2 are exiled by the rider that the
     // left half's chain installed, although No More's targets sit in the same
     // merged chain.
     outcome.assert_zone(&[board.lethal_opposing, board.lethal_own], Zone::Exile);
-    assert_eq!(outcome.state().objects[&board.sturdy].damage_marked, 4);
+    assert_eq!(
+        outcome.state().objects[&board.sturdy].damage_marked(Reader::Outside),
+        4
+    );
     assert_eq!(outcome.state().players[0].mana_pool.total(), 0);
     assert!(matches!(
         outcome.final_waiting_for(),
@@ -861,8 +883,13 @@ fn anger_of_the_gods_redirected_damage_does_not_exile_a_planeswalker() {
     // Reach-guard for the fixture: the real planeswalker starts at 3 loyalty (counters
     // and field), so Anger's redirected 3 damage is exactly lethal to her (CR 120.3c).
     let starting = &board.runner.state().objects[&liliana];
-    assert_eq!(starting.loyalty, Some(3));
-    assert_eq!(starting.counters.get(&CounterType::Loyalty), Some(&3));
+    assert_eq!(starting.loyalty(Reader::Outside), Some(3));
+    assert_eq!(
+        starting
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty),
+        Some(&3)
+    );
 
     let outcome = anger_answered_by_gideons_sacrifice(&mut board, liliana);
     let dealt_to = |target: ObjectId| -> Vec<u32> {
@@ -892,7 +919,7 @@ fn anger_of_the_gods_redirected_damage_does_not_exile_a_planeswalker() {
     assert!(dealt_to(shielded_bears).is_empty());
     let shielded = &outcome.state().objects[&shielded_bears];
     assert_eq!(shielded.zone, Zone::Battlefield);
-    assert_eq!(shielded.damage_marked, 0);
+    assert_eq!(shielded.damage_marked(Reader::Outside), 0);
     // (c) the rider is live: the creature the shield does not cover was dealt 3 and
     // exiled, so Liliana's destination below is the creature gate, not a missing
     // rider;
@@ -964,7 +991,7 @@ fn anger_of_the_gods_exiles_a_creature_that_received_redirected_damage() {
     assert!(dealt_to(redirected_away).is_empty());
     let away = &outcome.state().objects[&redirected_away];
     assert_eq!(away.zone, Zone::Battlefield);
-    assert_eq!(away.damage_marked, 0);
+    assert_eq!(away.damage_marked(Reader::Outside), 0);
     assert_eq!(outcome.state().objects[&exposed_bears].zone, Zone::Exile);
 
     assert_eq!(
@@ -1062,7 +1089,8 @@ fn anger_of_the_gods_rider_does_not_exile_a_damaged_creature_that_is_no_longer_a
         let object = &runner.state().objects[&ox];
         assert_eq!(object.zone, Zone::Battlefield);
         assert_eq!(
-            object.damage_marked, 3,
+            object.damage_marked(Reader::Outside),
+            3,
             "reach-guard: Anger damaged {ox:?} without killing it"
         );
     }
@@ -1083,7 +1111,7 @@ fn anger_of_the_gods_rider_does_not_exile_a_damaged_creature_that_is_no_longer_a
             "Song of the Dryads must make the Ox a noncreature: {:?}",
             object.card_types
         );
-        assert_eq!(object.damage_marked, 3);
+        assert_eq!(object.damage_marked(Reader::Outside), 3);
         assert!(object
             .replacement_definitions
             .iter_all()

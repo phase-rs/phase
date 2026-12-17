@@ -168,10 +168,10 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Mount".to_string());
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(4);
-        obj.power = Some(0);
-        obj.toughness = Some(4);
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(4));
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(4));
         id
     }
 

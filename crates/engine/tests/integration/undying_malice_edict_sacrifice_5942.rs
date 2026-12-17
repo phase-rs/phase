@@ -28,6 +28,7 @@
 //! path, not as a regression test that failed before a fix; see the issue
 //! comment for the full investigation.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -121,7 +122,9 @@ fn undying_malice_returns_creature_sacrificed_to_edict() {
     let obj = &outcome.state().objects[&victim];
     assert!(obj.tapped, "Undying Malice returns the creature tapped");
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "Undying Malice returns the creature with exactly one +1/+1 counter"
     );
@@ -170,7 +173,9 @@ fn undying_malice_returns_creature_sacrificed_to_mandatory_edict() {
     let obj = &outcome.state().objects[&victim];
     assert!(obj.tapped, "Undying Malice returns the creature tapped");
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "Undying Malice returns the creature with exactly one +1/+1 counter"
     );
@@ -230,7 +235,9 @@ fn undying_malice_returns_creature_sacrificed_to_each_player_edict() {
     let obj = &outcome.state().objects[&victim];
     assert!(obj.tapped, "Undying Malice returns the creature tapped");
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "Undying Malice returns the creature with exactly one +1/+1 counter"
     );
@@ -317,7 +324,9 @@ fn undying_malice_cast_in_response_to_edict_on_stack() {
     let obj = &outcome.state().objects[&victim];
     assert!(obj.tapped, "Undying Malice returns the creature tapped");
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "Undying Malice returns the creature with exactly one +1/+1 counter"
     );

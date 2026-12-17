@@ -3,6 +3,7 @@
 
 use engine::database::synthesis::synthesize_all;
 use engine::game::combat::can_block_pair;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::{keyword_display_name, parse_oracle_text};
 use engine::types::ability::{
@@ -251,7 +252,7 @@ fn uncivil_unrest_granted_riot_accept_enters_with_counter() {
         .expect("choose Riot counter");
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
@@ -344,7 +345,7 @@ fn tesak_granted_unleash_accept_counter_prevents_blocking() {
         .expect("choose Unleash counter");
     assert_eq!(
         runner.state().objects[&dog]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
@@ -366,7 +367,7 @@ fn tesak_granted_unleash_decline_counter_allows_blocking() {
         .expect("decline Unleash counter");
     assert_eq!(
         runner.state().objects[&dog]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         None,

@@ -5,6 +5,7 @@
 
 use super::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -313,7 +314,7 @@ fn springheart_realdb_same_landfall_order_changes_champion_counters() {
             assert!(copies.next().is_none(), "expected exactly one {name} token");
             assert_eq!((copy.owner, copy.controller), (P0, P0));
             assert_eq!(
-                copy.counters
+                copy.counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -1889,8 +1890,8 @@ fn mirror_mockery_checked_front_departure(
     assert_eq!(
         (
             previous.lki.name.as_str(),
-            previous.lki.power,
-            previous.lki.toughness
+            previous.lki.power.read(Reader::Outside),
+            previous.lki.toughness.read(Reader::Outside)
         ),
         (donor_name, Some(power), Some(toughness))
     );
@@ -2600,7 +2601,11 @@ fn mirror_mockery_copies_simultaneous_donor_before_any_departure() {
         answer_mirror_copy(&mut runner, mirror, true);
         let token = only_battlefield_token(&runner);
         assert_eq!(
-            (token.name.as_str(), token.power, token.toughness),
+            (
+                token.name.as_str(),
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             ("Serra Angel", Some(4), Some(4))
         );
         assert!(token.keywords.contains(&engine::types::Keyword::Flying));

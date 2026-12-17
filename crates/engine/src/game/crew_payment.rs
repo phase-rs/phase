@@ -312,7 +312,12 @@ mod tests {
 
         // Mutate live power AFTER the snapshot. A snapshot that (incorrectly)
         // re-read live state would now report 8; the stored value must stay 3.
-        runner.state_mut().objects.get_mut(&payer).unwrap().power = Some(8);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&payer)
+            .unwrap()
+            .set_power(Some(8));
         assert_eq!(
             snapshot.total_contribution(),
             3,
