@@ -6519,12 +6519,11 @@ impl BattlefieldEntrantProjection {
                 && scratch.objects.get(&entrant).is_some_and(|obj| {
                     obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
                 });
-            let departed_face_down =
-                if prior || exiled_face_down || from_face_down_pile {
-                    FaceState::FaceDown
-                } else {
-                    FaceState::FaceUp
-                };
+            let departed_face_down = if prior || exiled_face_down || from_face_down_pile {
+                FaceState::FaceDown
+            } else {
+                FaceState::FaceUp
+            };
             crate::game::zones::stamp_departed_face_down(
                 &mut scratch,
                 &mut events,
