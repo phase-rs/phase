@@ -3347,7 +3347,7 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
     const [pod] = initialize.mock.contexts;
     expect(pod).toBeInstanceOf(P2PDraftHost);
 
-    const adapter = new DraftAdapter();
+    const adapter = Reflect.get(pod as P2PDraftHost, "adapter") as DraftAdapter;
     const sealedPool: PoolInput = {
       ...ratPool,
       data: {
