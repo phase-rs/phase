@@ -2582,6 +2582,16 @@
     "holdForFullCard": "Gedrückt halten, um die ganze Karte zu sehen"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
+      "lookAtTop_few": "Die obersten {{count}} Karten ansehen",
+      "lookAtTop_many": "Die obersten {{count}} Karten ansehen",
+      "lookAtTop_other": "Die obersten {{count}} Karten ansehen",
+      "lookAtTopPlayer_one": "Die oberste {{count}} Karte der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_few": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_many": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_other": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen"
+    },
     "shuffleQuestion": "Deine Bibliothek mischen?",
     "shufflePlayerQuestion": "Die Bibliothek von {{player}} mischen?",
     "keepOrder": "Reihenfolge beibehalten",

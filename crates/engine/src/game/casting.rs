@@ -1507,6 +1507,7 @@ pub(crate) fn is_blocked_by_cant_play_lands(
                         stack_trigger_context: None,
                         pre_entry_battlefield: None,
                         linked_pile: None,
+                        last_created_set: None,
                     };
                     // CR 712.12 + CR 101.2: a spell//land modal card is played
                     // as its land back face, so the prohibition is read on that
@@ -31278,6 +31279,7 @@ fn apply_mana_spell_grants(
                 stack_trigger_context: None,
                 pre_entry_battlefield: None,
                 linked_pile: None,
+                last_created_set: None,
             };
             if !crate::game::filter::matches_target_filter(
                 rider_view.as_ref().unwrap_or(state),
@@ -40981,6 +40983,78 @@ fn activation_mana_component(cost: &AbilityCost) -> ManaCost {
                 super::restrictions::add_mana_cost(&total, &leg)
             }),
         _ => ManaCost::zero(),
+    }
+}
+
+/// CR 601.2f + CR 602.2b: whether an activation's locked total cost contains
+/// a positive payable mana obligation. Folds the captured
+/// snapshot under its locked order and bound Phyrexian announcement — the same
+/// inputs the lock wrote back — then checks every mana leg recursively through
+/// `Composite`. A `NoCost`/`{0}` mana leg (Chthonian Nightmare after its X
+/// energy announcement) is not a positive obligation.
+pub(crate) fn activation_locked_cost_has_positive_mana_leg(
+    snapshot: &ActivationCostSnapshot,
+    pending: &PendingCast,
+) -> bool {
+    let folded = fold_activation_cost(
+        &snapshot.base_cost,
+        snapshot.raise_total,
+        &snapshot.reductions,
+        locked_activation_order(snapshot),
+        pending_native_phyrexian(pending),
+    );
+    ability_cost_has_positive_mana_leg(&folded)
+}
+
+/// CR 601.2f: whether the activation's still-outstanding residual cost carries
+/// a positive payable mana leg.
+pub(crate) fn activation_remaining_cost_has_positive_mana_leg(pending: &PendingCast) -> bool {
+    pending
+        .activation_cost
+        .as_ref()
+        .is_some_and(ability_cost_has_positive_mana_leg)
+}
+
+/// CR 601.2f: exhaustive classification of `AbilityCost` shapes that carry a
+/// positive payable mana obligation. Compositional costs recurse; pure
+/// non-mana costs do not.
+fn ability_cost_has_positive_mana_leg(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Mana { cost } => !cost.is_without_paying_mana(),
+        AbilityCost::ManaDynamic { .. } => true,
+        AbilityCost::Waterbend { cost } => !cost.is_without_paying_mana(),
+        AbilityCost::NinjutsuFamily { mana_cost, .. } => !mana_cost.is_without_paying_mana(),
+        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+            costs.iter().any(ability_cost_has_positive_mana_leg)
+        }
+        AbilityCost::PerCounter { base, .. } => ability_cost_has_positive_mana_leg(base),
+        AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => false,
     }
 }
 

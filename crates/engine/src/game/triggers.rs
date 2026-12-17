@@ -36358,6 +36358,7 @@ pub mod tests {
 
         fn live_frame(source_id: ObjectId) -> OptionalEffectFrame {
             OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: Box::new(ResolvedAbility::new(
                     Effect::Draw {
@@ -47311,6 +47312,7 @@ pub mod tests {
                     group_by: None,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Excess,
+                    window: crate::types::ability::TurnWindow::ThisTurn,
                 },
             },
             comparator: Comparator::GE,
@@ -57605,6 +57607,7 @@ pub mod tests {
         state.push_proliferate_frame(crate::types::resolution::PendingProliferateActions {
             actor: PlayerId(0),
             source_id: ObjectId(9_502),
+            referent_set: None,
             remaining: 1,
         });
 

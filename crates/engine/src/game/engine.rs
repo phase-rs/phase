@@ -2951,6 +2951,7 @@ pub(crate) fn finalize_persisted_restore(
     finalize_rules_state(state);
     casting::restore_casting_variant_choices(state)?;
     effects::counters::restore_counter_removal_choice(state);
+    effects::proliferate::restore_proliferate_choice(state);
     // CR 509.1a + CR 101.1: a blocker prompt saved before it published
     // `block_capacities` or `block_draft_rooms` restores with an empty map,
     // which the client reads as "no grant" and "no room". Every offered
@@ -28475,6 +28476,7 @@ mod stage2_injector_tests {
         );
         optional.optional = true;
         state.push_optional_effect_frame(crate::types::resolution::OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,

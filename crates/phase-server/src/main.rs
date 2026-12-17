@@ -55237,10 +55237,30 @@ mod auto_pass_refusal_wire_tests {
 
         let (wire, derived) = sent_frame(runner.state(), P0);
         let prompt = &wire["data"]["derived"]["choice_presentation"];
+        assert_eq!(
+            prompt["done_steps"],
+            serde_json::json!([{"type":"LookAtTop","library":{"type":"You"},"count":3}])
+        );
+        assert_eq!(
+            prompt["question"],
+            serde_json::json!({"type":"ShuffleLibrary","library":{"type":"You"}})
+        );
+        assert_eq!(
+            prompt["later_steps"],
+            serde_json::json!([{"type":"Draw","player":{"type":"You"},"count":1}])
+        );
         assert_eq!(prompt["default_answer"]["type"], "Decline");
         assert_eq!(prompt["outcomes"][0]["tone"], "safe");
         assert_eq!(prompt["outcomes"][1]["tone"], "discards");
         let choice = derived.choice_presentation.unwrap();
+        assert_eq!(
+            serde_json::to_value(&choice.done_steps).unwrap(),
+            prompt["done_steps"]
+        );
+        assert_eq!(
+            serde_json::to_value(&choice.later_steps).unwrap(),
+            prompt["later_steps"]
+        );
         assert_eq!(choice.default_answer, Some(AutoMayChoice::Decline));
         assert_eq!(choice.outcomes[0].tone, ChoiceOutcomeTone::Safe);
         assert_eq!(choice.outcomes[1].tone, ChoiceOutcomeTone::Discards);

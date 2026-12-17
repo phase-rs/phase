@@ -1760,6 +1760,28 @@ pub struct FilterContext<'a> {
     /// `ExiledBySource` arm probes the link store directly. A view answers only a read made
     /// for the source it was read for ([`LinkedExilePile::serves`]).
     pub linked_pile: Option<&'a LinkedExilePile<'a>>,
+    /// CR 608.2h: the `state.last_created_token_ids` membership read once for the
+    /// population scan this context evaluates (see [`scan_last_created`]). `None`
+    /// outside a scan, where `TargetFilter::LastCreated` and
+    /// `FilterProp::DistinctFrom { reference: LastCreated }` probe
+    /// `state.last_created_token_ids` directly without allocating.
+    pub last_created_set: Option<&'a LastCreatedSet>,
+}
+
+/// CR 608.2h: O(1) membership view of `state.last_created_token_ids` built once
+/// per mass-population scan (mirroring [`LinkedExilePile`] / [`scan_linked_pile`])
+/// so `FilterProp::DistinctFrom { reference: LastCreated }` stays O(N + X) rather
+/// than O(N * X) over X created tokens (e.g. Martial Coup).
+pub struct LastCreatedSet(HashSet<ObjectId>);
+
+impl LastCreatedSet {
+    pub(crate) fn read(state: &GameState) -> Self {
+        Self(state.last_created_token_ids.iter().copied().collect())
+    }
+
+    pub(crate) fn contains(&self, object_id: ObjectId) -> bool {
+        self.0.contains(&object_id)
+    }
 }
 
 impl<'a> FilterContext<'a> {
@@ -1783,6 +1805,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: source.threshold_binding,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1862,6 +1885,25 @@ impl<'a> FilterContext<'a> {
         }
     }
 
+    /// CR 608.2h: this context scoped to the created-token membership view
+    /// [`scan_last_created`] read once for one population scan; without a view
+    /// (`None`) the context is unchanged, so a view it already carries survives.
+    pub(crate) fn scoped_to_last_created<'b>(
+        &self,
+        last_created: &'b Option<LastCreatedSet>,
+    ) -> FilterContext<'b>
+    where
+        'a: 'b,
+    {
+        match last_created {
+            Some(set) => FilterContext {
+                last_created_set: Some(set),
+                ..*self
+            },
+            None => *self,
+        }
+    }
+
     /// CR 603.4 + CR 603.6a: Rebind the triggering-object referent for the
     /// duration of one intervening-`if` evaluation. Takes `&self` and returns a
     /// fresh value (the struct is `Copy`), so the caller's borrowed context is
@@ -1935,6 +1977,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1961,6 +2004,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1983,6 +2027,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2005,6 +2050,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2030,6 +2076,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2057,6 +2104,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2079,6 +2127,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2103,6 +2152,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2130,6 +2180,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 }
@@ -2180,6 +2231,27 @@ pub(crate) fn with_scan_linked_pile<R>(
 ) -> R {
     let pile = scan_linked_pile(state, filter, ctx);
     scan(&ctx.scoped_to(&pile))
+}
+
+/// Whether `filter` names `TargetFilter::LastCreated` anywhere in its tree
+/// (including inside `FilterProp::DistinctFrom { reference: LastCreated }`),
+/// using the shared [`filter_operands_contain`] walk.
+fn names_last_created(filter: &TargetFilter) -> bool {
+    filter_operands_contain(filter, &|leaf| matches!(leaf, TargetFilter::LastCreated))
+}
+
+/// CR 608.2h: The created-token membership view one population scan of `filter`
+/// under `ctx` needs, or `None` when `filter` names no `LastCreated` or `ctx`
+/// already carries a view. Mirrors [`scan_linked_pile`] so mass-population scans
+/// (Martial Coup, White Sun's Twilight, Command the Stage, Abyssal Harvester)
+/// read `state.last_created_token_ids` once per sweep rather than per candidate.
+pub(crate) fn scan_last_created(
+    state: &GameState,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> Option<LastCreatedSet> {
+    (ctx.last_created_set.is_none() && names_last_created(filter))
+        .then(|| LastCreatedSet::read(state))
 }
 
 /// The [`FilterContext`] a [`ReplacementDefinition`]'s `valid_card` is read in.
@@ -5108,6 +5180,7 @@ pub(crate) fn matches_target_filter_on_entry_observation(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -5436,6 +5509,7 @@ pub fn matches_target_filter_including_phased_out(
         ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Live,
     )
@@ -5886,6 +5960,7 @@ pub fn matches_target_filter_in_owner_zone(
             ControllerLookup::OwnerZone,
             ctx.ability_targets,
             ctx.linked_pile,
+            ctx.last_created_set,
             ctx.threshold_binding,
             HeldObject::Live,
         );
@@ -5911,6 +5986,7 @@ pub fn matches_target_filter_in_owner_zone(
         ControllerLookup::OwnerZone,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Live,
     )
@@ -7086,6 +7162,7 @@ pub(crate) fn matches_target_filter_on_object(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -7134,6 +7211,7 @@ fn entry_filter_matches_staged(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         held,
     )
@@ -7266,6 +7344,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ControllerLookup::LiveOrLki,
                     ctx.ability_targets,
                     ctx.linked_pile,
+                    ctx.last_created_set,
                     ctx.threshold_binding,
                     HeldObject::Detached,
                 );
@@ -7341,6 +7420,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ControllerLookup::LiveOrLki,
                     ctx.ability_targets,
                     ctx.linked_pile,
+                    ctx.last_created_set,
                     ctx.threshold_binding,
                     HeldObject::Detached,
                 )
@@ -7371,6 +7451,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                 ControllerLookup::LiveOrLki,
                 ctx.ability_targets,
                 ctx.linked_pile,
+                ctx.last_created_set,
                 ctx.threshold_binding,
                 HeldObject::Detached,
             )
@@ -7664,6 +7745,7 @@ pub fn matches_target_filter_on_counter_added_record(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -7717,6 +7799,7 @@ pub fn matches_target_filter_on_attack_declaration_record(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -7803,6 +7886,7 @@ pub fn matches_target_filter_on_damage_record_source(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -8314,6 +8398,7 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
         ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -8502,6 +8587,7 @@ fn filter_inner_with_lookup(
         controller_lookup,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Live,
     )
@@ -8526,6 +8612,7 @@ fn filter_inner_for_object(
     controller_lookup: ControllerLookup,
     ability_targets: Option<ParkedTargets<'_>>,
     linked_pile: Option<&LinkedExilePile<'_>>,
+    last_created_set: Option<&LastCreatedSet>,
     threshold_binding: ThresholdBinding,
     held: HeldObject,
 ) -> bool {
@@ -8829,6 +8916,7 @@ fn filter_inner_for_object(
             source_ctx.ability_targets = ability_targets;
             source_ctx.stack_trigger_context = stack_trigger_context;
             source_ctx.threshold_binding = threshold_binding;
+            source_ctx.last_created_set = last_created_set;
             properties.iter().all(|p| match p {
                 FilterProp::Owned { controller } => {
                     zone_axis_admits(state, licensed, obj.owner, |owner| {
@@ -8868,6 +8956,7 @@ fn filter_inner_for_object(
             controller_lookup,
             ability_targets,
             linked_pile,
+            last_created_set,
             threshold_binding,
             held,
         )
@@ -8891,6 +8980,7 @@ fn filter_inner_for_object(
                 controller_lookup,
                 ability_targets,
                 linked_pile,
+                last_created_set,
                 threshold_binding,
                 held,
             )
@@ -8914,6 +9004,7 @@ fn filter_inner_for_object(
                 controller_lookup,
                 ability_targets,
                 linked_pile,
+                last_created_set,
                 threshold_binding,
                 held,
             )
@@ -8940,6 +9031,7 @@ fn filter_inner_for_object(
                     pre_entry_battlefield: None,
                     threshold_binding,
                     linked_pile: None,
+            last_created_set: None,
                 },
             )
         }
@@ -8967,7 +9059,10 @@ fn filter_inner_for_object(
             })
             .and_then(|t| t.as_object())
             .is_some_and(|attached| attached == object_id),
-        TargetFilter::LastCreated => state.last_created_token_ids.contains(&object_id),
+        TargetFilter::LastCreated => last_created_set.map_or_else(
+            || state.last_created_token_ids.contains(&object_id),
+            |set| set.contains(object_id),
+        ),
         TargetFilter::LastRevealed => state.last_revealed_ids.contains(&object_id),
         TargetFilter::LastZoneChanged => state.last_zone_changed_ids.contains(&object_id),
         // CR 608.2k: "the sacrificed/exiled/discarded <noun>" — the specific
@@ -9172,6 +9267,7 @@ fn filter_inner_for_object(
                     controller_lookup,
                     ability_targets,
                     linked_pile,
+                    last_created_set,
                     threshold_binding,
                     held,
                 )
@@ -9377,6 +9473,7 @@ fn filter_inner_for_object(
                 pre_entry_battlefield: None,
                 threshold_binding,
                 linked_pile: None,
+            last_created_set: None,
             };
             state
                 .last_chosen_damage_source
@@ -9575,6 +9672,7 @@ fn zone_change_filter_inner(
             // against `ParentTarget`) reads the same target. Every other
             // context leaves it `None`.
             source_ctx.ability_targets = ctx.ability_targets;
+            source_ctx.last_created_set = ctx.last_created_set;
 
             // CR 400.1 + CR 109.4: a zone without controllers answers the controller axis
             // for every seat reading the same container, like the live-object door.
@@ -11475,6 +11573,9 @@ pub(crate) struct SourceContext<'a> {
     /// selected-target reference (`SharesQuality`) consult this when
     /// `ability` is `None`; every other context leaves it `None`.
     pub(crate) ability_targets: Option<ParkedTargets<'a>>,
+    /// CR 608.2h: mirror of `FilterContext::last_created_set` for O(1)
+    /// `DistinctFrom { reference: LastCreated }` membership checks during a scan.
+    pub(crate) last_created_set: Option<&'a LastCreatedSet>,
 }
 
 impl<'a> SourceContext<'a> {
@@ -11522,6 +11623,7 @@ impl<'a> SourceContext<'a> {
             recipient_id: None,
             granting_object: None,
             ability_targets: None,
+            last_created_set: None,
             threshold_binding: ThresholdBinding::Ability,
         }
     }
@@ -11803,6 +11905,7 @@ fn source_context_from_filter<'a>(
         triggering_object,
         granting_object,
         ability_targets: None,
+        last_created_set: None,
     }
 }
 
@@ -12426,6 +12529,7 @@ fn aura_can_enchant_referenced_target(
                 pre_entry_battlefield: None,
                 threshold_binding: source.threshold_binding,
                 linked_pile: None,
+                last_created_set: None,
             };
             filter_inner(state, *target_id, enchant_filter, &ctx)
         }
@@ -13570,6 +13674,13 @@ fn matches_filter_prop(
                 })
             } else if let TargetFilter::GrantingObject { bound } = **reference {
                 is_stamped_granter(obj, bound.or(source.granting_object))
+            } else if matches!(**reference, TargetFilter::LastCreated) {
+                // CR 608.2h: consult the per-scan O(1) set when bound, or probe
+                // `state.last_created_token_ids` directly without allocating.
+                source.last_created_set.map_or_else(
+                    || state.last_created_token_ids.contains(&object_id),
+                    |set| set.contains(object_id),
+                )
             } else {
                 crate::game::targeting::resolve_event_context_targets(state, reference, source.id)
                     .into_iter()
@@ -15161,6 +15272,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
         recipient_id: None,
         granting_object: None,
         ability_targets: None,
+        last_created_set: None,
     }
 }
 
@@ -15379,6 +15491,7 @@ fn object_shares_quality_with_reference_filter(
         pre_entry_battlefield: None,
         threshold_binding: source.threshold_binding,
         linked_pile: None,
+        last_created_set: None,
     };
     // CR 109.2 + CR 205.3m: resolve a bare descriptive reference such as "a
     // creature you control" or "a creature card in your graveyard" to the zone
@@ -22714,6 +22827,62 @@ mod tests {
                 &other_scoped
             ),
             super::matches_target_filter(&state, cards[2], &TargetFilter::ExiledBySource, &other),
+        );
+    }
+
+    /// CR 608.2h: `scan_last_created` builds an O(1) membership view once when a
+    /// filter embeds `TargetFilter::LastCreated` (including inside
+    /// `FilterProp::DistinctFrom`), skips building a view when `LastCreated` is
+    /// absent or already bound, and agrees identically with direct evaluation.
+    #[test]
+    fn last_created_scan_view_matches_probe_under_distinct_from_and_builds_only_when_needed() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Martial Coup".into(),
+            Zone::Stack,
+        );
+        let creatures: Vec<ObjectId> = (2..7)
+            .map(|n| add_creature(&mut state, PlayerId(0), &format!("Soldier {n}")))
+            .collect();
+        state.last_created_token_ids = creatures[..2].to_vec();
+
+        let ctx = FilterContext::from_source(&state, source);
+        let distinct_from_created = TargetFilter::Typed(TypedFilter::creature().properties(vec![
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::LastCreated),
+            },
+        ]));
+        let plain = TargetFilter::Typed(TypedFilter::creature());
+
+        let direct: Vec<bool> = creatures
+            .iter()
+            .map(|id| super::matches_target_filter(&state, *id, &distinct_from_created, &ctx))
+            .collect();
+        let last_created = scan_last_created(&state, &distinct_from_created, &ctx);
+        assert!(
+            last_created.is_some(),
+            "`DistinctFrom {{ LastCreated }}` must build a per-scan membership view"
+        );
+        let scoped = ctx.scoped_to_last_created(&last_created);
+        let viewed: Vec<bool> = creatures
+            .iter()
+            .map(|id| super::matches_target_filter(&state, *id, &distinct_from_created, &scoped))
+            .collect();
+        assert_eq!(viewed, direct);
+        assert_eq!(
+            direct,
+            vec![false, false, true, true, true],
+            "reach guard: created tokens excluded, older creatures matched"
+        );
+
+        assert!(scan_last_created(&state, &TargetFilter::LastCreated, &ctx).is_some());
+        assert!(scan_last_created(&state, &plain, &ctx).is_none());
+        assert!(
+            scan_last_created(&state, &distinct_from_created, &scoped).is_none(),
+            "a context already carrying a LastCreated view must not rebuild a second one"
         );
     }
 

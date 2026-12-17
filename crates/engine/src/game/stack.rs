@@ -13026,6 +13026,7 @@ mod tests {
             state.push_proliferate_frame(PendingProliferateActions {
                 actor: PlayerId(0),
                 source_id: ObjectId(9_501),
+                referent_set: None,
                 remaining: 1,
             });
 

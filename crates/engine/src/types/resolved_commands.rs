@@ -4305,8 +4305,25 @@ impl ResolvedRulesJournal {
     /// Records one exact bounded resolution-frame transition under its causal node.
     pub fn record_frame_transition(
         &mut self,
-        command: ResolvedFrameTransitionCommand,
+        mut command: ResolvedFrameTransitionCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        // The journal keeps only the rules operands that replay and CR 733.1
+        // reversal need. A private look is presentation for its live frame and
+        // never enters history.
+        match &mut command.transition {
+            ResolvedFrameTransition::Push { frame }
+            | ResolvedFrameTransition::InsertParentOfActive { frame }
+            | ResolvedFrameTransition::ParkBeneathLivePrompt { frame }
+            | ResolvedFrameTransition::ReplaceActive { frame } => match frame {
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    frame.pending.pending_look = Default::default();
+                    frame.pending.predecessor_look = Default::default();
+                }
+                ResolutionFrame::OptionalEffect(frame) => frame.completed_look = Default::default(),
+                _ => {}
+            },
+            ResolvedFrameTransition::PopExpected { .. } => {}
+        }
         self.append_command(
             command.cause,
             ResolvedRulesCommand::FrameTransition(Box::new(command)),
