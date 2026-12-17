@@ -1978,7 +1978,7 @@ fn a_cleared_saved_order_keeps_a_refused_shorten() {
     let state = drive.runner.state_mut();
     let (first, cost) = with_entries(|| engine::game::engine::apply(state, P1, shorten_1.clone()));
     assert!(names_no_different_choice(&first), "{first:?}");
-    assert_eq!(cost, 26);
+    assert_eq!(cost, 52);
     assert_eq!(saved_order_owners(state), [P0, P0]);
     let revision = state.state_revision;
     engine::game::engine::apply(state, P0, clear_saved_orders())
@@ -2012,7 +2012,7 @@ fn a_cleared_saved_order_keeps_a_refused_shorten() {
         .expect("P0 clears its saved orders");
     let (first, cost) = with_entries(|| engine::game::engine::apply(state, P1, shorten_1.clone()));
     assert!(names_no_different_choice(&first), "{first:?}");
-    assert_eq!(cost, 26);
+    assert_eq!(cost, 52);
 }
 
 /// CR 603.3b: Altar of the Brood's and Aetherworks Marvel's triggers are put on the stack last, so

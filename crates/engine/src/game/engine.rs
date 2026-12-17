@@ -4476,7 +4476,7 @@ fn offer_draw(
     result.waiting_for = state.waiting_for.clone();
 }
 
-/// PR-7 Phase 3: build the offer certificate for an OPTIONAL winning drain. Fills the
+/// Fills the
 /// residual via the SINGLE `board_delta` population seam (`loop_check.rs` invariant — NOT
 /// `BoardDelta::default()`); empty for a constant-depth drain, non-empty for the ω growing
 /// cascade where the Phase-4 materialization consumer reads it.

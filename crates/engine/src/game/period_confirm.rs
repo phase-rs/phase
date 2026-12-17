@@ -68,6 +68,9 @@ pub enum OfferRefusal {
     IllegalReplayedPlay,
     /// CR 400.7: an object a replayed cost moved arrived somewhere other than where it did.
     ArrivalDiverged,
+    /// CR 732.2a: a take's repetition fired triggers or moved published axes other than the
+    /// holder's-view replay of it did.
+    RepetitionDiverged,
     /// CR 732.1b: the step ended or the game ended before the period came round again.
     NoRecurrence,
     /// The replay's frames do not cover one another.
@@ -168,6 +171,11 @@ pub struct ConfirmedPeriod {
     /// CR 732.2a: every seat's standing answers as the confirming frame held them.
     #[serde(default)]
     pub(crate) standing: StandingAnswers,
+    /// CR 401.2 + CR 732.2a: on a period whose departures the certificate certifies, the keys it
+    /// relieves; a take holds each live repetition to the holder's-view replay of it. `None`
+    /// judges nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    judged: Option<Vec<FiredTrigger>>,
 }
 
 /// CR 732.2a: the standing answers a period's prompts read before any choice surfaces, each
@@ -1148,6 +1156,259 @@ fn top_of_stack(state: &GameState) -> Option<TopOfStack> {
     state.stack.back().map(entry_identity)
 }
 
+/// CR 603.3a: a trigger a repetition put on the stack, by its controller, its source's name and
+/// its effect's kind; no object id, so a source the loop re-creates keys alike each repetition.
+/// Two same-named sources with one controller and one effect kind are not told apart.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct FiredTrigger {
+    controller: PlayerId,
+    source: String,
+    effect: crate::types::ability::EffectKind,
+}
+
+/// What made a trigger fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TriggerCause {
+    /// CR 603.2 + CR 401.2: a card leaving a library, whose hidden cards decide how often.
+    LibraryDeparture,
+    Other,
+}
+
+impl FiredTrigger {
+    /// `entry`'s key on `state` and its cause; `None` for an entry that is no triggered ability.
+    fn of(state: &GameState, entry: &StackEntry) -> Option<(Self, TriggerCause)> {
+        let StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event,
+            ..
+        } = &entry.kind
+        else {
+            return None;
+        };
+        let cause = match trigger_event {
+            Some(
+                GameEvent::ZoneChanged {
+                    from: Some(crate::types::zones::Zone::Library),
+                    ..
+                }
+                | GameEvent::Milled { .. },
+            ) => TriggerCause::LibraryDeparture,
+            _ => TriggerCause::Other,
+        };
+        let source = (state.objects.get(&entry.source_id))
+            .map(|object| object.name.clone())
+            .unwrap_or_default();
+        let effect = crate::types::ability::EffectKind::from(&ability.effect);
+        Some((
+            Self {
+                controller: entry.controller,
+                source,
+                effect,
+            },
+            cause,
+        ))
+    }
+
+    /// CR 401.2: the keys whose firings and resolutions the certificate relieves on `frame`: each
+    /// relieved writer's counter write and each relieved gain observer's gain.
+    fn relieved(certified: &CertifiedInstructedDeparture, frame: &GameState) -> Vec<Self> {
+        use crate::types::ability::EffectKind;
+        let keyed = |ids: &BTreeSet<ObjectId>, effect: EffectKind| -> Vec<Self> {
+            (ids.iter().filter_map(|id| frame.objects.get(id)))
+                .map(|object| Self {
+                    controller: object.controller,
+                    source: object.name.clone(),
+                    effect,
+                })
+                .collect()
+        };
+        let mut keys = keyed(&certified.relieved_writers, EffectKind::PutCounter);
+        keys.extend(keyed(
+            &certified.relieved_gain_observers,
+            EffectKind::GainLife,
+        ));
+        keys
+    }
+}
+
+/// CR 119.3 + CR 122.1: a repetition's net change on the axes an offer publishes, zero entries
+/// dropped.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Motion {
+    life: std::collections::BTreeMap<PlayerId, i64>,
+    poison: std::collections::BTreeMap<PlayerId, i64>,
+    energy: std::collections::BTreeMap<PlayerId, i64>,
+    counters: std::collections::BTreeMap<(CounterClass, ObjectClass), i64>,
+}
+
+impl Motion {
+    fn between(before: &ResourceVector, after: &ResourceVector) -> Self {
+        let delta = ResourceVector::delta(before, after);
+        let mut motion = Self::default();
+        motion.add(
+            &Self {
+                life: delta.life,
+                poison: delta.poison,
+                energy: delta.energy,
+                counters: delta.counters,
+            },
+            1,
+        );
+        motion
+    }
+
+    /// `self` plus `sign` times `other`.
+    fn add(&mut self, other: &Self, sign: i64) {
+        fn add<K: Ord + Copy>(
+            into: &mut std::collections::BTreeMap<K, i64>,
+            other: &std::collections::BTreeMap<K, i64>,
+            sign: i64,
+        ) {
+            for (&key, &value) in other {
+                *into.entry(key).or_insert(0) += sign * value;
+            }
+            into.retain(|_, value| *value != 0);
+        }
+        add(&mut self.life, &other.life, sign);
+        add(&mut self.poison, &other.poison, sign);
+        add(&mut self.energy, &other.energy, sign);
+        add(&mut self.counters, &other.counters, sign);
+    }
+}
+
+/// CR 603.2c + CR 732.2a: what one repetition did that a judged take is held to: how often each
+/// counted trigger fired, and its motion.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RepetitionResult {
+    fired: HashMap<FiredTrigger, u32>,
+    motion: Motion,
+}
+
+/// A reference replay that did not come round.
+#[derive(Debug, Clone, PartialEq)]
+struct ReferenceEnd;
+
+/// CR 732.2a: what a run does with each repetition's result.
+#[derive(Debug, Clone, Default)]
+enum Judging {
+    #[default]
+    Off,
+    /// A holder's-view replay, recording its result as the reference.
+    Reference(Option<RepetitionResult>),
+    /// A judged take's live repetition, held to the reference.
+    Against(Result<RepetitionResult, ReferenceEnd>),
+}
+
+/// One repetition's result as a judged or reference run walks it.
+struct Judge {
+    start: ResourceVector,
+    /// Every entry seen on the stack, with its key when it is a triggered ability.
+    keys: HashMap<ObjectId, Option<(FiredTrigger, TriggerCause)>>,
+    fired: HashMap<FiredTrigger, u32>,
+    /// The motion relieved keys' resolutions made.
+    relieved: Motion,
+}
+
+impl Judge {
+    /// The walk of the repetition `end` runs from `replay`; `None` when it is not judged. Entries
+    /// standing at its start are keyed for attribution, not counted.
+    fn of(replay: &GameState, end: &FrameEnd) -> Option<Self> {
+        if matches!(*end.judging.borrow(), Judging::Off) {
+            return None;
+        }
+        Some(Self {
+            start: ResourceVector::snapshot(replay),
+            keys: (replay.stack.iter())
+                .map(|entry| (entry.id, FiredTrigger::of(replay, entry)))
+                .collect(),
+            fired: HashMap::new(),
+            relieved: Motion::default(),
+        })
+    }
+
+    /// CR 603.2c: counts each entry new on the stack; a counted key firing more often than the
+    /// reference's ends the repetition before it resolves (CR 732.2a).
+    fn walk(&mut self, replay: &GameState, end: &FrameEnd) -> Result<(), OfferRefusal> {
+        let relieved = end.judged.as_deref().unwrap_or_default();
+        for entry in replay.stack.iter() {
+            if self.keys.contains_key(&entry.id) {
+                continue;
+            }
+            let keyed = FiredTrigger::of(replay, entry);
+            self.keys.insert(entry.id, keyed.clone());
+            // CR 603.2 + CR 401.2: a departure-caused firing is the hidden cards' to count, and a
+            // relieved key's is relief's.
+            let Some((key, TriggerCause::Other)) = keyed else {
+                continue;
+            };
+            if relieved.contains(&key) {
+                continue;
+            }
+            let count = self.fired.entry(key.clone()).or_insert(0);
+            *count += 1;
+            // CR 732.2a + CR 603.2c: more firings than the replay made.
+            if let Judging::Against(Ok(reference)) = &*end.judging.borrow() {
+                if *count > reference.fired.get(&key).copied().unwrap_or(0) {
+                    return Err(OfferRefusal::RepetitionDiverged);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// CR 117.4: [`pass`]; on a judged walk, its motion relieved when it resolved only relieved
+    /// keys' entries.
+    fn pass(
+        judge: Option<&mut Self>,
+        replay: &mut GameState,
+        player: PlayerId,
+        performed: &mut Vec<String>,
+        events: &mut Vec<GameEvent>,
+        end: &FrameEnd,
+    ) -> Result<(), OfferRefusal> {
+        let Some(judge) = judge else {
+            return pass(replay, player, performed, events);
+        };
+        let standing: Vec<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
+        let before = ResourceVector::snapshot(replay);
+        pass(replay, player, performed, events)?;
+        let relieved = end.judged.as_deref().unwrap_or_default();
+        let left = |id: &ObjectId| replay.stack.iter().all(|entry| entry.id != *id);
+        // CR 401.2: a pass that resolved any entry whose motion counts counts its whole motion.
+        if standing.last().is_some_and(left)
+            && standing.iter().filter(|&id| left(id)).all(
+                |id| matches!(judge.keys.get(id), Some(Some((key, _))) if relieved.contains(key)),
+            )
+        {
+            let motion = Motion::between(&before, &ResourceVector::snapshot(replay));
+            judge.relieved.add(&motion, 1);
+        }
+        Ok(())
+    }
+
+    /// CR 732.2a: at the repetition's end, records its result on a reference run, or holds a
+    /// judged one to the reference.
+    fn came_round(self, replay: &GameState, end: &FrameEnd) -> Result<(), OfferRefusal> {
+        // CR 119.3 + CR 122.1 + CR 401.2: the motion, less what relieved keys made.
+        let mut motion = Motion::between(&self.start, &ResourceVector::snapshot(replay));
+        motion.add(&self.relieved, -1);
+        let result = RepetitionResult {
+            fired: self.fired,
+            motion,
+        };
+        match &mut *end.judging.borrow_mut() {
+            Judging::Off => Ok(()),
+            Judging::Reference(recorded) => {
+                *recorded = Some(result);
+                Ok(())
+            }
+            // CR 732.2a + CR 603.2c: the replay's result, or the take stops before it.
+            Judging::Against(Ok(reference)) if *reference == result => Ok(()),
+            Judging::Against(_) => Err(OfferRefusal::RepetitionDiverged),
+        }
+    }
+}
+
 /// The one owner of cycle end and seat liveness for the six replay entry points: `replay_period`'s
 /// second cycle, `ReplayedPeriod::floors`, `mandatory_reading`, the counting replay's `Count`,
 /// `perform_declared_to` and the take's `perform_cycle`.
@@ -1175,6 +1436,9 @@ struct FrameEnd {
     /// CR 732.2a: in the confirmer's runs, the start frame's next object id; only objects below it
     /// are selected.
     selects_below: Option<u64>,
+    /// The period's relieved keys when its take is judged ([`ConfirmedPeriod`]'s `judged`).
+    judged: Option<Vec<FiredTrigger>>,
+    judging: std::cell::RefCell<Judging>,
 }
 
 /// CR 603.3b: a trigger an ordering prompt asks about, by its source and its ability with the
@@ -1284,6 +1548,8 @@ impl FrameEnd {
             cleanup: CleanupBound::Bounds,
             announced: Default::default(),
             selects_below: None,
+            judged: None,
+            judging: Default::default(),
         }
     }
 
@@ -2000,6 +2266,18 @@ impl Drop for OutcomesAdmitted {
 
 fn outcomes_admitted() -> bool {
     OUTCOMES.with(|record| record.borrow().is_some())
+}
+
+/// Runs `f` with a fresh outcome record where outcomes are admitted, restoring the held record
+/// after.
+fn with_outcomes_set_aside<R>(f: impl FnOnce() -> R) -> R {
+    let held = OUTCOMES.with(|record| {
+        let fresh = record.borrow().is_some().then(OutcomeRecord::default);
+        record.replace(fresh)
+    });
+    let out = f();
+    OUTCOMES.with(|record| *record.borrow_mut() = held);
+    out
 }
 
 thread_local! {
@@ -2779,7 +3057,11 @@ fn replay_cycle_ordered(
     let passers = seats(replay).len();
     let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
     let mut pushed = 0;
+    let mut judge = Judge::of(replay, end);
     for beat in 0.. {
+        if let Some(judge) = judge.as_mut() {
+            judge.walk(replay, end)?;
+        }
         if take {
             // Entries are pushed on top, so the new ones are those above the newest one seen.
             pushed += (replay.stack.iter().rev())
@@ -2824,6 +3106,9 @@ fn replay_cycle_ordered(
                 if cycle_complete(items, &done)
                     || (end.departed(replay) && only_answers_unmade(items, &done))
                 {
+                    if let Some(judge) = judge {
+                        judge.came_round(replay, end)?;
+                    }
                     return Ok(performed);
                 }
             }
@@ -2844,7 +3129,7 @@ fn replay_cycle_ordered(
                 _ => next,
             };
             let Some(at) = next else {
-                pass(replay, player, &mut performed, events)?;
+                Judge::pass(judge.as_mut(), replay, player, &mut performed, events, end)?;
                 continue;
             };
             let item = &items[at];
@@ -2861,7 +3146,7 @@ fn replay_cycle_ordered(
                 )?;
                 done[at] = true;
             } else {
-                pass(replay, player, &mut performed, events)?;
+                Judge::pass(judge.as_mut(), replay, player, &mut performed, events, end)?;
             }
             continue;
         }
@@ -4305,6 +4590,10 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         first_frames,
         _probe,
     } = replayed;
+    let departure_certified =
+        certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1], holder);
+    let judged =
+        (departure_certified.as_ref()).map(|certified| FiredTrigger::relieved(certified, &s_n1));
     // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
     // points the offer publishes.
     for pin in end.announced.borrow().iter() {
@@ -4350,6 +4639,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             #[cfg(any(test, feature = "test-support"))]
             performed,
             parts,
+            judged,
         }
         .stated(stated));
     }
@@ -4389,14 +4679,13 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         // is the library running out, not the period.
         Err(OfferRefusal::NoAxis)
             if second == CycleEnd::CameRound
-                && certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1], holder)
-                    .is_some_and(|certified| {
-                        certified.per_victim.keys().any(|&seat| {
-                            s_n1.players
-                                .iter()
-                                .any(|player| player.id == seat && player.library.is_empty())
-                        })
-                    }) =>
+                && departure_certified.as_ref().is_some_and(|certified| {
+                    certified.per_victim.keys().any(|&seat| {
+                        s_n1.players
+                            .iter()
+                            .any(|player| player.id == seat && player.library.is_empty())
+                    })
+                }) =>
         {
             period_sign_check(&s_n, &s_n1, holder, library_cost)
         }
@@ -4681,6 +4970,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 #[cfg(any(test, feature = "test-support"))]
                 performed: performed.clone(),
                 parts,
+                judged: judged.clone(),
             });
         }
         let parts = counted_offer(
@@ -4702,6 +4992,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             #[cfg(any(test, feature = "test-support"))]
             performed: performed.clone(),
             parts,
+            judged: judged.clone(),
         })
     };
     let mut performed_reaches = Vec::new();
@@ -4997,6 +5288,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             outcomes: Outcomes::Refused,
             receipts: AnswerReceipts::default(),
             standing: StandingAnswers::default(),
+            judged,
         },
         frames: Box::new([s_n1, replay]),
         delta,
@@ -5045,6 +5337,7 @@ struct Counted {
     #[cfg(any(test, feature = "test-support"))]
     performed: Vec<String>,
     parts: BoundedOfferParts,
+    judged: Option<Vec<FiredTrigger>>,
 }
 
 impl Counted {
@@ -5060,6 +5353,7 @@ impl Counted {
             #[cfg(any(test, feature = "test-support"))]
             performed,
             parts,
+            judged,
         } = self;
         Confirmation {
             period: ConfirmedPeriod {
@@ -5073,6 +5367,7 @@ impl Counted {
                 outcomes: Outcomes::Refused,
                 receipts: AnswerReceipts::default(),
                 standing: StandingAnswers::default(),
+                judged,
             },
             delta: ResourceVector::period(&pair[0], &pair[1]),
             growth: ResourceVector::default(),
@@ -5343,6 +5638,8 @@ pub(crate) fn mandatory_period_holds(
         outcomes: Outcomes::Admitted,
         receipts: AnswerReceipts::default(),
         standing: StandingAnswers::of(frame),
+        judged: certify_instructed_library_departure(&s_n1, &s_n2, [&s_n1, &s_n2], holder)
+            .map(|certified| FiredTrigger::relieved(&certified, &s_n2)),
     })
 }
 
@@ -6234,6 +6531,12 @@ impl<'a> Repetition<'a> {
             Frame::HolderView => {}
         }
         let _admitted = (self.outcomes == Outcomes::Admitted).then(OutcomesAdmitted::enter);
+        // CR 732.2a: holder's-view runs are never judged; their frame is the reference's.
+        let judging = match (self.frame, &self.run.0.judged) {
+            (Frame::Live, Some(_)) => Judging::Against(self.reference(state, index)),
+            (Frame::Live, None) | (Frame::HolderView, _) => Judging::Off,
+        };
+        *self.run.0.judging.borrow_mut() = judging;
         self.run.0.repeat(
             state,
             self.items,
@@ -6242,6 +6545,33 @@ impl<'a> Repetition<'a> {
             events,
             self.declared.map(|template| (template, index)),
         )
+    }
+
+    /// CR 401.2 + CR 732.2a: the repetition at `index` as the confirmer performs it from where the
+    /// take stands, on its holder's view of `state`, with the run's order memory and announced
+    /// targets and with the outcome record and occurrence tally set aside.
+    fn reference(&self, state: &GameState, index: u32) -> Result<RepetitionResult, ReferenceEnd> {
+        let mut view = crate::game::visibility::proposer_hidden_view(state, self.run.0.holder);
+        let run = FrameEnd {
+            judging: std::cell::RefCell::new(Judging::Reference(None)),
+            ..self.run.0.clone()
+        };
+        let end = with_outcomes_set_aside(|| {
+            crate::game::period_batch::with_tally_set_aside(|| {
+                run.repeat(
+                    &mut view,
+                    self.items,
+                    &mut Vec::new(),
+                    None,
+                    &mut Vec::new(),
+                    self.declared.map(|template| (template, index)),
+                )
+            })
+        });
+        match (end, run.judging.into_inner()) {
+            (CycleEnd::CameRound, Judging::Reference(Some(result))) => Ok(result),
+            _ => Err(ReferenceEnd),
+        }
     }
 
     /// The period's frame normalization, which the confirmer certifies its frames under.
@@ -6269,7 +6599,10 @@ pub(crate) struct TakeRun(FrameEnd);
 impl TakeRun {
     /// CR 603.3d + CR 732.2a: the run answers each target point the offer published as it stated.
     pub(crate) fn of(state: &GameState, period: &ConfirmedPeriod, holder: PlayerId) -> Self {
-        let run = Self(FrameEnd::of(state, holder, period.reach));
+        let run = Self(FrameEnd {
+            judged: period.judged.clone(),
+            ..FrameEnd::of(state, holder, period.reach)
+        });
         run.0.announced.borrow_mut().extend(
             (period.choices.iter())
                 .filter(|pin| {

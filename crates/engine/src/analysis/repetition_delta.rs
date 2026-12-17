@@ -1914,12 +1914,14 @@ impl Count {
                 match characteristic {
                     Characteristic::Power => obj.power(Reader::Outside).map(i128::from),
                     Characteristic::Toughness => obj.toughness(Reader::Outside).map(i128::from),
+                    // CR 208.4b + CR 613.4a + CR 613.4b: base P/T after characteristic-defining
+                    // and setting effects, as LKI and zone-change records hold it.
                     Characteristic::BasePower => {
-                        obj.copiable_base_power(Reader::Outside).map(i128::from)
+                        obj.effective_base_power(Reader::Outside).map(i128::from)
                     }
-                    Characteristic::BaseToughness => {
-                        obj.copiable_base_toughness(Reader::Outside).map(i128::from)
-                    }
+                    Characteristic::BaseToughness => obj
+                        .effective_base_toughness(Reader::Outside)
+                        .map(i128::from),
                     Characteristic::Intensity => Some(i128::from(obj.intensity)),
                     Characteristic::MarkedDamage => {
                         Some(i128::from(obj.damage_marked(Reader::Outside)))
@@ -14936,6 +14938,30 @@ mod tests {
             Zone::Battlefield,
         );
         (state, bear)
+    }
+
+    /// CR 208.4b + CR 613.4a: a base P/T read sees a characteristic-defining ability's value, not
+    /// the printed one; with nothing setting it, both agree.
+    #[test]
+    fn a_base_characteristic_reads_the_effective_base() {
+        let (mut state, bear) = board();
+        let read = |state: &GameState, characteristic| {
+            Count::Characteristic(bear, characteristic).read(state)
+        };
+        let object = state.objects.get_mut(&bear).expect("the creature");
+        object.set_copiable_base_power(Some(2));
+        object.set_copiable_base_toughness(Some(2));
+        assert_eq!(read(&state, Characteristic::BasePower), Some(2));
+        assert_eq!(read(&state, Characteristic::BaseToughness), Some(2));
+
+        // Lhurgoyf's "*/1+*" with three creature cards in graveyards.
+        let object = state.objects.get_mut(&bear).expect("the creature");
+        object.set_copiable_base_power(Some(0));
+        object.set_copiable_base_toughness(Some(1));
+        object.set_layer_base_power(Some(3));
+        object.set_layer_base_toughness(Some(4));
+        assert_eq!(read(&state, Characteristic::BasePower), Some(3));
+        assert_eq!(read(&state, Characteristic::BaseToughness), Some(4));
     }
 
     fn rendered(value: &mut impl AdvanceOperands) -> Vec<String> {

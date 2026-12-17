@@ -26,7 +26,7 @@ use crate::types::ability::{
     CostObjectCount, CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant,
     PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost,
     SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat, TapCreaturesRequirement,
-    TargetFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -185,8 +185,159 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
     }
 }
 
+/// Relaxation counterpart of [`player_filter_has_x_mana_value_constraint`]:
+/// rebuilds the nested populations with their `X` mana-value constraints
+/// stripped, leaving every other axis untouched.
+fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
+    match player {
+        PlayerFilter::AllExcept { exclude, relation } => PlayerFilter::AllExcept {
+            exclude: Box::new(relax_x_mana_value_constraint_player(exclude)),
+            relation: *relation,
+        },
+        PlayerFilter::AnyOf { filters } => PlayerFilter::AnyOf {
+            filters: filters
+                .iter()
+                .map(relax_x_mana_value_constraint_player)
+                .collect(),
+        },
+        PlayerFilter::OpponentDealtDamage {
+            window,
+            source,
+            kind,
+            min_sources,
+            relation,
+        } => PlayerFilter::OpponentDealtDamage {
+            window: *window,
+            source: source
+                .as_deref()
+                .map(|s| Box::new(relax_x_mana_value_constraint(s))),
+            kind: *kind,
+            min_sources: *min_sources,
+            relation: *relation,
+        },
+        PlayerFilter::ControlsCount {
+            filter,
+            count,
+            relation,
+            comparator,
+        } => PlayerFilter::ControlsCount {
+            filter: relax_x_mana_value_constraint(filter),
+            count: count.clone(),
+            relation: *relation,
+            comparator: *comparator,
+        },
+        PlayerFilter::TrackedSetPossessor {
+            filter,
+            relation,
+            possession,
+            caused_by,
+        } => PlayerFilter::TrackedSetPossessor {
+            filter: relax_x_mana_value_constraint(filter),
+            relation: *relation,
+            possession: *possession,
+            caused_by: *caused_by,
+        },
+        // No nested object population to relax.
+        other => other.clone(),
+    }
+}
+
 pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilter {
-    super::filter::retain_filter_properties(filter, &|p| !is_x_mana_value_constraint(p))
+    match filter {
+        TargetFilter::Typed(tf) => TargetFilter::Typed(TypedFilter {
+            properties: tf
+                .properties
+                .iter()
+                .filter(|p| !is_x_mana_value_constraint(p))
+                .cloned()
+                .collect(),
+            ..tf.clone()
+        }),
+        TargetFilter::ExiledCardByIndex { .. } => filter.clone(),
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters.iter().map(relax_x_mana_value_constraint).collect(),
+        },
+        TargetFilter::And { filters } => TargetFilter::And {
+            filters: filters.iter().map(relax_x_mana_value_constraint).collect(),
+        },
+        TargetFilter::Not { filter } => TargetFilter::Not {
+            filter: Box::new(relax_x_mana_value_constraint(filter)),
+        },
+        TargetFilter::TrackedSetFiltered {
+            id,
+            filter,
+            caused_by,
+        } => TargetFilter::TrackedSetFiltered {
+            id: *id,
+            filter: Box::new(relax_x_mana_value_constraint(filter)),
+            caused_by: *caused_by,
+        },
+        // Relax the nested populations too, or an `X` constraint
+        // inside "a player who controls ..." survives cost pre-announcement.
+        TargetFilter::PlayerMatching { player } => TargetFilter::PlayerMatching {
+            player: Box::new(relax_x_mana_value_constraint_player(player)),
+        },
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        // CR 108.3 + CR 508.1d: per-member owner anchor — no X constraint to
+        // relax, identity like the neighboring anchors.
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        // CR 201.5a: no pitch-bound X constraint to relax.
+        | TargetFilter::GrantingObject { .. }
+        // CR 608.2c: source-relative object ref — nothing to relax.
+        | TargetFilter::OriginalSource
+        | TargetFilter::AllPlayers => filter.clone(),
+    }
 }
 
 /// CR 107.3a + CR 601.2b: Before X is announced, relax its equality constraint

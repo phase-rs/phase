@@ -5872,25 +5872,6 @@ fn a_relieved_mill_observer_whose_gain_only_grows_its_counters_is_a_draw() {
 /// Sixty Lightning Bolts in P1's library: no card a land observer matches.
 const SIXTY_BOLTS: (usize, &[&str]) = (60, &["Lightning Bolt"]);
 
-/// Bristlepack Sentry: "Defender / As long as you control a creature with power 4 or greater, this
-/// creature can attack as though it didn't have defender."
-const BRISTLEPACK_SENTRY: (&str, i32, i32, &str) = (
-    "Bristlepack Sentry",
-    3,
-    3,
-    "Defender\nAs long as you control a creature with power 4 or greater, this creature can \
-     attack as though it didn't have defender.",
-);
-
-/// Lurking Green Dragon: "Flying / This creature can't attack unless defending player controls a
-/// creature with flying."
-const LURKING_GREEN_DRAGON: (&str, i32, i32, &str) = (
-    "Lurking Green Dragon",
-    4,
-    4,
-    "Flying\nThis creature can't attack unless defending player controls a creature with flying.",
-);
-
 /// `board`'s Altar mill loop on `library`, offered after its first repetition.
 fn offered_mill_loop(board: Board, library: (usize, &'static [&'static str])) -> Option<GameState> {
     let board = Board {
@@ -6022,112 +6003,320 @@ fn an_own_counter_writer_offer_is_identical_across_hidden_libraries() {
     }
 }
 
-/// CR 401.2 + CR 122.1a: Bristlepack Sentry's condition reads whether P1 controls a creature with
-/// power 4 or greater, which Slogurk becomes only by the lands milled, so the loop is refused on
-/// either hidden library.
+/// Sixty cards in P1's library: twelve Lightning Bolts on top, then Swamps.
+const BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &{
+    let mut names = ["Swamp"; 60];
+    let mut at = 0;
+    while at < 12 {
+        names[at] = "Lightning Bolt";
+        at += 1;
+    }
+    names
+});
+
+/// P0's `Fixed(n)` at `offered`, accepted by P1: the board after and the repetitions the take
+/// committed, after asserting it gave P0 priority (CR 732.2a).
+fn committed_take(offered: &GameState, n: u32, leg: &str) -> (GameState, u32) {
+    let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
+    let (taken, events) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        leg,
+    );
+    assert!(priority_to(&taken, P0), "{leg}: {:?}", taken.waiting_for);
+    (taken, repetitions(&events))
+}
+
+/// How many cards named `name` are in `seat`'s graveyard.
+fn in_graveyard(state: &GameState, seat: PlayerId, name: &str) -> usize {
+    (state.players[seat.0 as usize].graveyard.iter())
+        .filter(|id| state.objects[*id].name == name)
+        .count()
+}
+
+/// The counters of `kind` on the battlefield object named `name`.
+fn named_counters(state: &GameState, name: &str, kind: CounterType) -> u32 {
+    (state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id)))
+    .find(|object| object.name == name)
+    .and_then(|object| object.counters(Reader::Outside).get(&kind).copied())
+    .unwrap_or(0)
+}
+
+/// How many Lightning Bolts stand on top of P1's library.
+fn bolts_on_top(state: &GameState) -> usize {
+    (state.players[1].library.iter())
+        .take_while(|id| state.objects[*id].name == "Lightning Bolt")
+        .count()
+}
+
+/// CR 732.2a + CR 603.2c + CR 401.2: Slogurk, the Overslime ("Whenever a land card is put into
+/// your graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P1 grows by one for each
+/// land card Altar of the Brood mills, three a repetition. Shalai and Hallar ("Whenever one or
+/// more +1/+1 counters are put on a creature you control, Shalai and Hallar deals that much damage
+/// to target opponent.") or Simic Ascendancy ("... put that many growth counters on this
+/// enchantment.") beside it fires on that growth, which the holder's-view replay, milling blank
+/// nonland cards, never shows; so a take stops before the first repetition that mills a Swamp.
+/// With twelve Bolts on top, three are milled before the offer, and a take of 10 commits the three
+/// Bolt repetitions. Slogurk alone is relieved and never stops a take.
 #[test]
-fn a_reader_of_an_own_counter_writers_power_is_refused_on_either_library() {
-    for library in [SIXTY_SWAMPS, SIXTY_BOLTS] {
-        assert_mill_loop_refused(
-            Board {
-                p1_cards: &["Slogurk, the Overslime"],
-                p1_from_oracle: &[BRISTLEPACK_SENTRY],
+fn a_take_stops_before_a_counter_writers_growth_fires_a_trigger_the_replay_did_not() {
+    for reader in [Some("Shalai and Hallar"), Some("Simic Ascendancy"), None] {
+        for (name, library) in [
+            ("12 Bolts on Swamps", BOLTS_ON_SWAMPS),
+            ("all Bolts", SIXTY_BOLTS),
+            ("all Swamps", SIXTY_SWAMPS),
+            ("alternating", BOLTS_AND_SWAMPS),
+        ] {
+            let leg = format!("{reader:?} on {name}");
+            let cards: &'static [&'static str] = match reader {
+                Some("Shalai and Hallar") => &["Slogurk, the Overslime", "Shalai and Hallar"],
+                Some(_) => &["Slogurk, the Overslime", "Simic Ascendancy"],
+                None => &["Slogurk, the Overslime"],
+            };
+            let board = Board {
+                p1_cards: cards,
                 p0_out: true,
-                p1_library: library,
                 ..ALTAR_MILL
-            },
-            &format!("Bristlepack Sentry on {library:?}"),
-        );
+            };
+            let Some(offered) = offered_mill_loop(board, library) else {
+                return;
+            };
+            if library == BOLTS_ON_SWAMPS {
+                assert_eq!(bolts_on_top(&offered), 9, "{leg}: reach");
+            }
+            let (taken, committed) = committed_take(&offered, 10, &leg);
+            let swamps_milled =
+                in_graveyard(&taken, P1, "Swamp") - in_graveyard(&offered, P1, "Swamp");
+            let grown = named_counters(&taken, "Slogurk, the Overslime", CounterType::Plus1Plus1)
+                - named_counters(&offered, "Slogurk, the Overslime", CounterType::Plus1Plus1);
+            let expected = match (reader, library) {
+                (None, _) | (_, SIXTY_BOLTS) => 10,
+                (_, BOLTS_ON_SWAMPS) => 3,
+                _ => 0,
+            };
+            assert_eq!(committed, expected, "{leg}");
+            assert_eq!(
+                offered.players[1].library.len() - taken.players[1].library.len(),
+                3 * committed as usize,
+                "{leg}"
+            );
+            assert_eq!(grown as usize, swamps_milled, "{leg}");
+            if reader.is_some() {
+                assert_eq!(swamps_milled, 0, "{leg}");
+                assert_eq!(taken.players[0].life, offered.players[0].life, "{leg}");
+                assert_eq!(
+                    named_counters(
+                        &taken,
+                        "Simic Ascendancy",
+                        CounterType::Generic("growth".into())
+                    ),
+                    named_counters(
+                        &offered,
+                        "Simic Ascendancy",
+                        CounterType::Generic("growth".into())
+                    ),
+                    "{leg}"
+                );
+            }
+        }
     }
 }
 
-/// CR 401.2 + CR 613.1f: Abzan Falconer ("Each creature you control with a +1/+1 counter on it has
-/// flying.") gives Slogurk flying once a land is milled, so the loop is refused on either hidden
-/// library whether or not Lurking Green Dragon's attack restriction reads that flying, and neither
-/// player is offered it on either.
+/// CR 603.2 + CR 401.2 + CR 119.3: beside Glowing One ("Whenever a player mills a nonland card,
+/// you gain 1 life."), Exemplar of Light ("Whenever you gain life, put a +1/+1 counter on this
+/// creature. / Whenever you put one or more +1/+1 counters on this creature, draw a card. This
+/// ability triggers only once each turn.") under P1 drew before the offer, so on the alternating
+/// library a take of 10 commits 10, P1 draws nothing, and Exemplar grows by one for each Bolt
+/// milled. On all Swamps its draw would be the replay's, so the loop is never offered.
 #[test]
-fn a_reader_of_what_a_counter_keyed_effect_grants_a_writer_is_refused_on_either_library() {
-    let refused = |library| {
-        assert_mill_loop_refused(
-            Board {
-                p1_cards: &["Slogurk, the Overslime", "Abzan Falconer"],
-                p1_from_oracle: &[LURKING_GREEN_DRAGON],
-                p0_out: true,
-                p1_library: library,
-                ..ALTAR_MILL
-            },
-            &format!("Abzan Falconer on {library:?}"),
-        )
+fn an_exemplar_of_light_whose_draw_is_spent_is_taken() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Exemplar of Light"],
+        p0_out: true,
+        ..ALTAR_MILL
     };
-    let Some(swamps) = refused(SIXTY_SWAMPS) else {
+    let Some(offered) = offered_mill_loop(board, BOLTS_AND_SWAMPS) else {
         return;
     };
-    let bolts = refused(SIXTY_BOLTS).expect("the board builds");
-    for library in [SIXTY_SWAMPS, SIXTY_BOLTS] {
-        assert_mill_loop_refused(
-            Board {
-                p1_cards: &["Slogurk, the Overslime", "Abzan Falconer"],
-                p1_from_oracle: &[],
-                p0_out: true,
-                p1_library: library,
-                ..ALTAR_MILL
-            },
-            &format!("Abzan Falconer without the Dragon on {library:?}"),
+    let (taken, committed) = committed_take(&offered, 10, "alternating");
+    assert_eq!(committed, 10);
+    assert_eq!(taken.players[1].hand.len(), offered.players[1].hand.len());
+    let bolts =
+        in_graveyard(&taken, P1, "Lightning Bolt") - in_graveyard(&offered, P1, "Lightning Bolt");
+    assert_eq!(bolts, 15, "reach: half of thirty milled are Bolts");
+    assert_eq!(
+        named_counters(&taken, "Exemplar of Light", CounterType::Plus1Plus1)
+            - named_counters(&offered, "Exemplar of Light", CounterType::Plus1Plus1),
+        bolts as u32
+    );
+    let played = assert_mill_loop_never_offered(
+        Board {
+            p1_library: SIXTY_SWAMPS,
+            ..board
+        },
+        "Exemplar of Light on Swamps",
+    )
+    .expect("the board builds");
+    assert!(
+        mill_loop_verdicts(&played).iter().any(|verdict| matches!(
+            verdict,
+            Err(OfferRefusal::Cover(
+                ObjectGrowthVerdict::ResourceRecurrence(_)
+            ))
+        )),
+        "{:?}",
+        mill_loop_verdicts(&played)
+    );
+}
+
+/// CR 119.3 + CR 119.9 + CR 611.3a + CR 401.2: Essence Channeler ("As long as you've lost life
+/// this turn, this creature has flying and vigilance. / Whenever you gain life, put a +1/+1 counter
+/// on this creature.") beside Glowing One ("Whenever a player mills a nonland card, you gain 1
+/// life.") under P1 reads P1's life only through gains the offer relieves, so the loop is offered
+/// alike on either hidden library with no per-cycle counter or life motion, and a take of 10
+/// commits 10: P1 gains 1 life and the Channeler one counter for each nonland card milled. P1 lost
+/// no life this turn, so it has neither keyword; after two Shocks at P1 it has both, before and
+/// after the take.
+#[test]
+fn a_life_reader_beside_a_relieved_mill_observer_is_offered_and_taken() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Essence Channeler"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let Some(alternating) = offered_mill_loop(board, BOLTS_AND_SWAMPS) else {
+        return;
+    };
+    let swamps = offered_mill_loop(board, SIXTY_SWAMPS).expect("the board builds");
+    for viewer in [P0, P1] {
+        let seen =
+            |state: &GameState| format!("{:?}", filter_state_for_viewer(state, viewer).waiting_for);
+        assert_eq!(seen(&alternating), seen(&swamps), "{viewer:?}");
+    }
+    let period = &offered_signature(&alternating)
+        .expect("the offer states its period")
+        .period;
+    assert!(
+        period.delta.counters.is_empty() && period.delta.life.is_empty(),
+        "{period:?}"
+    );
+    let keywords = |state: &GameState| {
+        let channeler = (state.battlefield.iter().map(|id| &state.objects[id]))
+            .find(|object| object.name == "Essence Channeler")
+            .expect("the Channeler");
+        (
+            channeler.has_keyword(&engine::types::keywords::Keyword::Flying),
+            channeler.has_keyword(&engine::types::keywords::Keyword::Vigilance),
+        )
+    };
+    for (offered, nonland) in [(&alternating, 15), (&swamps, 0)] {
+        let (taken, committed) = committed_take(offered, 10, "Channeler");
+        assert_eq!(committed, 10);
+        assert_eq!(
+            in_graveyard(&taken, P1, "Lightning Bolt")
+                - in_graveyard(offered, P1, "Lightning Bolt"),
+            nonland,
+            "reach"
+        );
+        assert_eq!(
+            taken.players[1].life - offered.players[1].life,
+            nonland as i32
+        );
+        assert_eq!(
+            named_counters(&taken, "Essence Channeler", CounterType::Plus1Plus1)
+                - named_counters(offered, "Essence Channeler", CounterType::Plus1Plus1),
+            nonland as u32
+        );
+        assert_eq!(keywords(&taken), (false, false));
+    }
+    let shocked = offered_mill_loop(
+        Board {
+            shocks: true,
+            ..board
+        },
+        BOLTS_AND_SWAMPS,
+    )
+    .expect("the board builds");
+    assert_eq!(keywords(&shocked), (true, true));
+    let (taken, committed) = committed_take(&shocked, 10, "shocks");
+    assert_eq!((committed, keywords(&taken)), (10, (true, true)));
+}
+
+/// CR 732.2a + CR 119.3: Sanguine Bond ("Whenever you gain life, target opponent loses that much
+/// life.") beside Glowing One under P1 drains P0, the proposer, for each nonland card milled, so
+/// the offer is counted; with twelve Bolts on top the take stops at the first Swamp repetition,
+/// and a counted take that stops commits none. On all Bolts it commits its whole count.
+#[test]
+fn a_counted_take_a_divergence_stops_commits_none() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Sanguine Bond"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    for (leg, library, committed) in [
+        ("12 Bolts on Swamps", BOLTS_ON_SWAMPS, 0),
+        ("all Bolts", SIXTY_BOLTS, 5),
+    ] {
+        let Some(offered) = offered_mill_loop(board, library) else {
+            return;
+        };
+        assert_eq!(offered_count(&offered), &IterationCount::Fixed(5), "{leg}");
+        let (taken, taken_count) = committed_take(&offered, 5, &leg);
+        assert_eq!(taken_count, committed, "{leg}");
+        if committed == 0 {
+            assert_eq!(
+                (taken.players[0].life, taken.players[1].life),
+                (offered.players[0].life, offered.players[1].life),
+                "{leg}"
+            );
+        }
+    }
+}
+
+/// CR 614.1a + CR 119.9: Rhox Faithmender ("If you would gain life, you gain twice that much life
+/// instead.") doubles each of Glowing One's gains under P1, one life-gain event each, so the relief
+/// omits the doubled gains and the loop is offered: a take of 10 gains P1 two life and puts one
+/// counter on Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this creature.")
+/// for each nonland card milled; on all Swamps neither grows.
+#[test]
+fn a_doubled_relieved_gain_is_offered_and_taken() {
+    let board = Board {
+        p1_cards: &["Glowing One", "Rhox Faithmender", "Ajani's Pridemate"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    for (library, nonland) in [(BOLTS_AND_SWAMPS, 15), (SIXTY_SWAMPS, 0)] {
+        let leg = format!("{nonland} nonland");
+        let Some(offered) = offered_mill_loop(board, library) else {
+            return;
+        };
+        assert!(per_cycle_life(&offered).is_empty(), "{leg}");
+        let (taken, committed) = committed_take(&offered, 10, &leg);
+        assert_eq!(committed, 10, "{leg}");
+        assert_eq!(
+            in_graveyard(&taken, P1, "Lightning Bolt")
+                - in_graveyard(&offered, P1, "Lightning Bolt"),
+            nonland,
+            "{leg}: reach"
+        );
+        assert_eq!(
+            taken.players[1].life - offered.players[1].life,
+            2 * nonland as i32,
+            "{leg}"
+        );
+        assert_eq!(
+            named_counters(&taken, "Ajani's Pridemate", CounterType::Plus1Plus1)
+                - named_counters(&offered, "Ajani's Pridemate", CounterType::Plus1Plus1),
+            nonland as u32,
+            "{leg}"
         );
     }
-    for viewer in [P0, P1] {
-        // The frame the beats end on follows the public milled cards; only the offer is compared.
-        let offer = |run: &Run| match filter_state_for_viewer(run.state(), viewer).waiting_for {
-            offer @ WaitingFor::LoopShortcut { .. } => Some(format!("{offer:?}")),
-            _ => None,
-        };
-        assert_eq!(offer(&swamps), offer(&bolts), "{viewer:?}");
-    }
-}
-
-/// CR 603.2 + CR 401.2: Exemplar of Light ("Whenever you put one or more +1/+1 counters on this
-/// creature, draw a card. This ability triggers only once each turn.") under P1 draws when its
-/// counters grow from Glowing One's gains, so the loop is never offered.
-#[test]
-fn a_counter_added_reader_of_an_own_counter_writer_is_refused() {
-    assert_mill_loop_never_offered(
-        Board {
-            p1_cards: &["Glowing One", "Exemplar of Light"],
-            p0_out: true,
-            ..ALTAR_MILL
-        },
-        "Exemplar of Light",
-    );
-}
-
-/// CR 614.1a + CR 401.2: Hardened Scales ("If one or more +1/+1 counters would be put on a creature
-/// you control, that many plus one +1/+1 counters are put on it instead.") under P1 replaces each
-/// of Slogurk's writes, so the loop is never offered.
-#[test]
-fn a_counter_replacement_beside_an_own_counter_writer_is_refused() {
-    assert_mill_loop_never_offered(
-        Board {
-            p1_cards: &["Slogurk, the Overslime", "Hardened Scales"],
-            p0_out: true,
-            ..ALTAR_MILL
-        },
-        "Hardened Scales",
-    );
-}
-
-/// CR 119.3 + CR 401.2: Essence Channeler ("As long as you've lost life this turn, this creature
-/// has flying and vigilance.") reads P1's life history beside Glowing One's hidden gains, so the
-/// loop is never offered.
-#[test]
-fn a_life_reader_beside_a_relieved_mill_observer_is_refused() {
-    assert_mill_loop_never_offered(
-        Board {
-            p1_cards: &["Glowing One", "Essence Channeler"],
-            p0_out: true,
-            ..ALTAR_MILL
-        },
-        "Essence Channeler",
-    );
 }
 
 /// CR 400.7 + CR 603.6a: with Glowing One and Ajani's Pridemate under P0 beside Impact Tremors, the

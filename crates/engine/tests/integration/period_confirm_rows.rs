@@ -7,7 +7,7 @@ use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
     history_covers_for_tests, CounterClass, FodderCoverRefusal, ObjectClass, ObjectGrowthVerdict,
-    RecurrenceCover, ResourceAxis,
+    RecurrenceCover, ResourceAxis, SignatureScope,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -17208,23 +17208,17 @@ fn a_gaeas_blessing_or_an_anger_milled_by_liliana_is_performed() {
     assert_eq!(repetition_walks(&runner, 1)[0], (Some(1), 0));
 }
 
-/// CR 401.2 + CR 603.2c + CR 704.5a + CR 732.2a: Syr Konrad, the Grim ("Whenever another creature
-/// dies, or a creature card is put into a graveyard from anywhere other than the battlefield, or a
-/// creature card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0
-/// damages P1 2 a repetition (Gravecrawler dies and leaves P0's graveyard) and 1 more for each
-/// creature card milled. P1 at 18 is offered 9, which the holder's view counts with no Grizzly
-/// Bears in sight; Bears milled in repetitions 1, 3 and 5 take P1 to 0 in repetition 8
-/// (2·8 + 3 = 19), so the take stops at 7, tallying the Bears where it batches.
+/// CR 401.2 + CR 603.2c + CR 732.2a: Syr Konrad, the Grim ("Whenever another creature dies, or a
+/// creature card is put into a graveyard from anywhere other than the battlefield, or a creature
+/// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0 damages P1 2
+/// a repetition, as offered, and 1 more for each creature card milled, which the holder's view
+/// never shows. A Grizzly Bears at offer depth 0 is milled in repetition 1, so a take of 9 commits
+/// none; over all Swamps it commits 9 and P1 dies.
 #[test]
-fn a_syr_konrad_liliana_period_is_offered_and_its_milled_creature_cards_tally() {
+fn a_syr_konrad_liliana_take_stops_before_the_repetition_milling_a_creature_card() {
     let Some(db) = shared_card_db() else { return };
     let konrad = ["Syr Konrad, the Grim"];
-    let bears = [
-        ("Grizzly Bears", 0),
-        ("Grizzly Bears", 5),
-        ("Grizzly Bears", 9),
-    ];
-    let (mut runner, pair, placed) = board_l(db, &konrad, &[], &bears);
+    let (mut runner, pair, placed) = board_l(db, &konrad, &[], &bears(&[0, 5, 9]));
     assert!(
         drive_board_l(&mut runner, pair),
         "{:?}",
@@ -17238,8 +17232,8 @@ fn a_syr_konrad_liliana_period_is_offered_and_its_milled_creature_cards_tally() 
     let depths: Vec<Option<usize>> = placed.iter().map(|id| library.index_of(id)).collect();
     assert_eq!(depths, [Some(0), Some(5), Some(9)]);
     let (state, split) = taken_split(&runner, 9);
-    assert_eq!(split, (7, 6, 9));
-    assert_eq!(lives(&state), [20, 1]);
+    assert_eq!(split, (0, 0, 0));
+    assert_eq!(lives(&state), [20, 18]);
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -17256,18 +17250,165 @@ fn a_syr_konrad_liliana_period_is_offered_and_its_milled_creature_cards_tally() 
     assert!(state.game_end.is_some(), "reach: P1 dies in repetition 9");
 }
 
-/// CR 401.2 + CR 122.1a + CR 120.3a + CR 704.5a: beside Syr Konrad, the Grim, Glowing One
-/// ("Whenever a player mills a nonland card, you gain 1 life.") and Ajani's Pridemate ("Whenever
-/// you gain life, put a +1/+1 counter on this creature.") under P0 grow by what the hidden cards
-/// Liliana mills are, so the offered period states no counter growth. Every milled card is a
-/// Swamp, so a take of 6 gains no life and puts no counter on the Pridemate, and P1 at 18 loses 2
-/// a repetition.
+/// A take of `count` from `runner`'s offer: the board after it and the repetitions it committed.
+fn committed_take(runner: &GameRunner, count: u32) -> (GameState, u32) {
+    let mut taken = GameRunner::from_state(runner.state().clone());
+    let committed = (take(&mut taken, count).iter())
+        .filter_map(|event| match event {
+            GameEvent::ShortcutRepetition { repetition, .. } => Some(*repetition),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    (taken.state().clone(), committed)
+}
+
+/// The published per-repetition counter delta of `runner`'s offer.
+fn published_counters(
+    runner: &GameRunner,
+) -> std::collections::BTreeMap<(CounterClass, ObjectClass), i64> {
+    let (_, _, certificate) = offered_parts(runner);
+    let per_cycle = certificate.per_cycle.expect("the offer carries its period");
+    per_cycle.period.delta.counters
+}
+
+/// How many Lightning Bolts stand on top of P0's library.
+fn bolts_on_top(state: &GameState) -> usize {
+    (state.players[0].library.iter())
+        .take_while(|id| state.objects[*id].name == "Lightning Bolt")
+        .count()
+}
+
+/// Lightning Bolts at `board_l` offer depths `0..count`.
+fn bolts(count: usize) -> Vec<(&'static str, usize)> {
+    (0..count).map(|depth| ("Lightning Bolt", depth)).collect()
+}
+
+/// Grizzly Bears at `board_l` offer depths `depths`.
+fn bears(depths: &[usize]) -> Vec<(&'static str, usize)> {
+    depths
+        .iter()
+        .map(|&depth| ("Grizzly Bears", depth))
+        .collect()
+}
+
+const CREATURE_PLUS_ONES: (CounterClass, ObjectClass) =
+    (CounterClass::Plus1Plus1, ObjectClass::Creature);
+
+/// CR 401.2 + CR 122.1a + CR 119.9: beside Syr Konrad, the Grim, Glowing One ("Whenever a player
+/// mills a nonland card, you gain 1 life.") and Ajani's Pridemate ("Whenever you gain life, put a
+/// +1/+1 counter on this creature.") under P0 grow by what the hidden cards Liliana mills are, so
+/// the offered period states no counter growth. A take of 6 over Bolts gains P0 2 life and the
+/// Pridemate 2 counters a repetition; over Swamps neither grows. P1 at 18 loses 2 a repetition.
 #[test]
 fn a_relieved_counter_writer_is_published_on_no_axis() {
     let Some(db) = shared_card_db() else { return };
+    for (library, nonland) in [(bolts(24), 12), (vec![], 0)] {
+        let (mut runner, pair, _) = board_l(
+            db,
+            &["Syr Konrad, the Grim", "Glowing One", "Ajani's Pridemate"],
+            &[],
+            &library,
+        );
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{nonland}: {:?}",
+            latest_verdict(runner.state())
+        );
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(count, IterationCount::Fixed(9), "{nonland}");
+        let period = &certificate
+            .per_cycle
+            .as_ref()
+            .expect("the offer carries its period")
+            .period;
+        assert_eq!(
+            period.delta.counters.get(&CREATURE_PLUS_ONES),
+            None,
+            "{period:?}"
+        );
+        assert_eq!(
+            period.delta.life,
+            std::collections::BTreeMap::from([(P1, -2)]),
+            "reach"
+        );
+        let before = runner.state();
+        let (state, committed) = committed_take(&runner, 6);
+        assert_eq!(committed, 6, "{nonland}");
+        assert_eq!(
+            state.players[1].life,
+            before.players[1].life - 12,
+            "{nonland}"
+        );
+        assert_eq!(
+            state.players[0].life - before.players[0].life,
+            nonland,
+            "{nonland}"
+        );
+        assert_eq!(
+            card_counters(&state, "Ajani's Pridemate", CounterType::Plus1Plus1)
+                - card_counters(before, "Ajani's Pridemate", CounterType::Plus1Plus1),
+            nonland as u32,
+            "{nonland}"
+        );
+    }
+}
+
+/// CR 614.1a + CR 401.2: Hardened Scales ("If one or more +1/+1 counters would be put on a
+/// creature you control, that many plus one +1/+1 counters are put on it instead.") or Doubling
+/// Season ("If an effect would put one or more counters on a permanent you control, it puts twice
+/// that many of those counters on that permanent instead.") makes each of the Pridemate's relieved
+/// writes two counters, all of which the relief omits; a take of 3 over Bolts puts two on it for
+/// each nonland card milled.
+#[test]
+fn a_replacement_on_a_relieved_write_is_relieved_with_it() {
+    let Some(db) = shared_card_db() else { return };
+    for amplifier in ["Hardened Scales", "Doubling Season"] {
+        let (mut runner, pair, _) = board_l(
+            db,
+            &[
+                "Syr Konrad, the Grim",
+                "Glowing One",
+                "Ajani's Pridemate",
+                amplifier,
+            ],
+            &[],
+            &bolts(24),
+        );
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{amplifier}: {:?}",
+            latest_verdict(runner.state())
+        );
+        assert_eq!(
+            published_counters(&runner).get(&CREATURE_PLUS_ONES),
+            None,
+            "{amplifier}"
+        );
+        let (state, committed) = committed_take(&runner, 3);
+        assert_eq!(committed, 3, "{amplifier}");
+        assert_eq!(
+            card_counters(&state, "Ajani's Pridemate", CounterType::Plus1Plus1)
+                - card_counters(runner.state(), "Ajani's Pridemate", CounterType::Plus1Plus1),
+            12,
+            "{amplifier}"
+        );
+    }
+}
+
+/// CR 603.2 + CR 401.2: Cathars' Crusade ("Whenever a creature you control enters, put a +1/+1
+/// counter on each creature you control.") puts a counter on each of Walking Corpse, Liliana the
+/// Repentant, Syr Konrad, the Grim and Slogurk, the Overslime each repetition, when Gravecrawler
+/// enters; only Slogurk's land-caused counters are relieved, so the published creature growth is
+/// 4 a repetition. A take of 3 puts 3 on Walking Corpse and 3 plus one per Swamp milled on
+/// Slogurk. Without Crusade no counter growth is published.
+#[test]
+fn only_the_writes_the_departures_cause_are_relieved() {
+    let Some(db) = shared_card_db() else { return };
+    let konrad_slogurk = ["Syr Konrad, the Grim", "Slogurk, the Overslime"];
     let (mut runner, pair, _) = board_l(
         db,
-        &["Syr Konrad, the Grim", "Glowing One", "Ajani's Pridemate"],
+        &[konrad_slogurk[0], konrad_slogurk[1], "Cathars' Crusade"],
         &[],
         &[],
     );
@@ -17276,37 +17417,466 @@ fn a_relieved_counter_writer_is_published_on_no_axis() {
         "{:?}",
         latest_verdict(runner.state())
     );
-    let (count, _, certificate) = offered_parts(&runner);
     assert_eq!(
-        (count, lives(runner.state())),
-        (IterationCount::Fixed(9), vec![20, 18])
+        published_counters(&runner).get(&CREATURE_PLUS_ONES),
+        Some(&4)
     );
-    let period = &certificate
-        .per_cycle
-        .as_ref()
-        .expect("the offer carries its period")
-        .period;
-    let axis = (CounterClass::Plus1Plus1, ObjectClass::Creature);
-    assert_eq!(period.delta.counters.get(&axis), None, "{period:?}");
+    let (state, committed) = committed_take(&runner, 3);
+    assert_eq!(committed, 3);
+    let grown = |name: &str| {
+        card_counters(&state, name, CounterType::Plus1Plus1)
+            - card_counters(runner.state(), name, CounterType::Plus1Plus1)
+    };
+    assert_eq!(grown("Walking Corpse"), 3);
+    assert_eq!(grown("Slogurk, the Overslime"), 3 + 6);
+
+    let (mut runner, pair, _) = board_l(db, &konrad_slogurk, &[], &[]);
+    assert!(drive_board_l(&mut runner, pair), "control: offered");
     assert_eq!(
-        period.delta.life,
-        std::collections::BTreeMap::from([(P1, -2)]),
+        published_counters(&runner).get(&CREATURE_PLUS_ONES),
+        None,
+        "control"
+    );
+}
+
+/// A reader of Slogurk's counters, and the card that reads them: name, seat and how it is added.
+type CounterReader = (
+    &'static str,
+    PlayerId,
+    fn(&mut GameScenario) -> Option<ObjectId>,
+);
+
+/// CR 401.2 + CR 611.3a + CR 613.4c: Slogurk, the Overslime ("Whenever a land card is put into your
+/// graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P0 grows by one for each Swamp
+/// Liliana mills, two a repetition; a static, cost reducer or replacement that reads its counters
+/// or power puts nothing on the stack and moves no published axis, so each is offered, the growth
+/// published on no axis, and a take of 6 commits 6: Slogurk gains 12 (24 with Hardened Scales,
+/// "that many plus one"), and Luxior, Giada's Gift ("Equipped creature gets +1/+1 for each counter
+/// on it.") attached to it and Clamavus ("Each creature you control gets +1/+1 for each +1/+1
+/// counter on it.") each add one power per counter. Over Bolts Slogurk does not grow.
+#[test]
+fn after_state_readers_of_an_own_counter_writer_are_offered_and_taken() {
+    let Some(db) = shared_card_db() else { return };
+    let readers: [CounterReader; 12] = [
+        ("Luxior, Giada's Gift", P0, |scenario| {
+            Some(
+                scenario
+                    .add_artifact_from_oracle(
+                        P0,
+                        "Luxior, Giada's Gift",
+                        "Equipped creature gets +1/+1 for each counter on it.\nEquipped permanent \
+                         isn't a planeswalker and is a creature in addition to its other types. \
+                         (Loyalty abilities can still be activated.)\nEquip planeswalker \
+                         {1}\nEquip {3}",
+                    )
+                    .with_subtypes(vec!["Equipment"])
+                    .as_legendary()
+                    .id(),
+            )
+        }),
+        ("Clamavus", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Clamavus",
+                3,
+                3,
+                "Proclamator Hailer — Each creature you control gets +1/+1 for each +1/+1 counter \
+                 on it.",
+            );
+            None
+        }),
+        ("Hamza, Guardian of Arashin", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Hamza, Guardian of Arashin",
+                5,
+                5,
+                "This spell costs {1} less to cast for each creature you control with a +1/+1 \
+                 counter on it.\nCreature spells you cast cost {1} less to cast for each creature \
+                 you control with a +1/+1 counter on it.",
+            );
+            None
+        }),
+        ("Bristlepack Sentry", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Bristlepack Sentry",
+                3,
+                3,
+                "Defender\nAs long as you control a creature with power 4 or greater, this \
+                 creature can attack as though it didn't have defender.",
+            );
+            None
+        }),
+        ("Champion's Drake", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Champion's Drake",
+                1,
+                1,
+                "Flying\nThis creature gets +3/+3 as long as you control a creature with three or \
+                 more level counters on it.",
+            );
+            None
+        }),
+        ("Crabapple Cohort", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Crabapple Cohort",
+                4,
+                4,
+                "This creature gets +1/+1 as long as you control another green creature.",
+            );
+            None
+        }),
+        ("Formation Breaker", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Formation Breaker",
+                2,
+                1,
+                "Creatures with power less than this creature's power can't block it.\nAs long \
+                 as you control a creature with a counter on it, this creature gets +1/+2.",
+            );
+            None
+        }),
+        ("Foundry Hornet", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Foundry Hornet",
+                2,
+                3,
+                "Flying\nWhen this creature enters, if you control a creature with a +1/+1 \
+                 counter on it, creatures your opponents control get -1/-1 until end of turn.",
+            );
+            None
+        }),
+        ("Forgotten Creation", P1, |scenario| {
+            scenario.add_creature_from_oracle(
+                P1,
+                "Forgotten Creation",
+                3,
+                3,
+                "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the \
+                 beginning of your upkeep, you may discard all the cards in your hand. If you do, \
+                 draw that many cards.",
+            );
+            None
+        }),
+        ("Tesak, Judith's Hellhound", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Tesak, Judith's Hellhound",
+                3,
+                3,
+                "Unleash (You may have this creature enter with a +1/+1 counter on it. It can't \
+                 block as long as it has a +1/+1 counter on it.)\nOther Dogs you control have \
+                 unleash.\nCreatures you control with counters on them have haste.\nWhenever \
+                 Tesak attacks, add {R} for each attacking creature.",
+            );
+            None
+        }),
+        ("Voice of the Blessed", P0, |scenario| {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Voice of the Blessed",
+                2,
+                2,
+                "Whenever you gain life, put a +1/+1 counter on this creature.\nAs long as this \
+                 creature has four or more +1/+1 counters on it, it has flying and vigilance.\nAs \
+                 long as this creature has ten or more +1/+1 counters on it, it has indestructible.",
+            );
+            None
+        }),
+        ("Hardened Scales", P0, |_| None),
+    ];
+    for (reader, seat, add) in readers {
+        for library in [vec![], bolts(16)] {
+            let leg = format!("{reader} over {} Bolts", library.len());
+            let real: &[&str] = match reader {
+                "Hardened Scales" => &[reader],
+                _ => &[],
+            };
+            let p0: Vec<&str> = std::iter::once("Slogurk, the Overslime")
+                .chain(real.iter().copied())
+                .collect();
+            let (mut runner, pair, _, equipment) = board_l_with(db, &p0, &[], &library, add);
+            let slogurk = (runner.state().battlefield.iter().copied())
+                .find(|id| runner.state().objects[id].name == "Slogurk, the Overslime")
+                .expect("Slogurk");
+            if let Some(equipment) = equipment {
+                attach_to(runner.state_mut(), equipment, slogurk);
+            }
+            assert!(
+                drive_board_l(&mut runner, pair),
+                "{leg}: {seat:?}: {:?}",
+                latest_verdict(runner.state())
+            );
+            if !library.is_empty() {
+                assert!(bolts_on_top(runner.state()) >= 12, "{leg}: reach");
+            }
+            assert_eq!(
+                published_counters(&runner).get(&CREATURE_PLUS_ONES),
+                None,
+                "{leg}"
+            );
+            let (state, committed) = committed_take(&runner, 6);
+            assert_eq!(committed, 6, "{leg}");
+            let counters = |state: &GameState| {
+                card_counters(state, "Slogurk, the Overslime", CounterType::Plus1Plus1) as i32
+            };
+            let per_swamp = if reader == "Hardened Scales" { 2 } else { 1 };
+            let grown = if library.is_empty() {
+                12 * per_swamp
+            } else {
+                0
+            };
+            assert_eq!(counters(&state) - counters(runner.state()), grown, "{leg}");
+            if matches!(reader, "Luxior, Giada's Gift" | "Clamavus") {
+                let power = state.objects[&slogurk].power(Reader::Outside);
+                assert_eq!(power, Some(3 + 2 * counters(&state)), "{leg}");
+            }
+        }
+    }
+}
+
+/// Lurking Green Dragon: "Flying / This creature can't attack unless defending player controls a
+/// creature with flying."
+const LURKING_GREEN_DRAGON: &str =
+    "Flying\nThis creature can't attack unless defending player controls a creature with flying.";
+
+/// CR 613.1f + CR 508.1c + CR 401.2: Abzan Falconer ("Each creature you control with a +1/+1 counter
+/// on it has flying.") gives Slogurk, the Overslime flying once a Swamp is milled; Lurking Green
+/// Dragon under P1 reads it only at a declaration, outside the period, so the loop is offered and
+/// taken, after which the Dragon may attack P0. Before any land is milled Slogurk has neither
+/// counter nor flying, and the Dragon may not.
+#[test]
+fn a_reader_of_what_a_counter_keyed_effect_grants_a_writer_is_offered_and_taken() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, _, dragon) = board_l_with(
+        db,
+        &["Slogurk, the Overslime", "Abzan Falconer"],
+        &[],
+        &[],
+        |scenario| {
+            scenario
+                .add_creature_from_oracle(P1, "Lurking Green Dragon", 4, 4, LURKING_GREEN_DRAGON)
+                .id()
+        },
+    );
+    let slogurk_reading = |state: &GameState| {
+        let slogurk = (state.battlefield.iter().map(|id| &state.objects[id]))
+            .find(|object| object.name == "Slogurk, the Overslime")
+            .expect("Slogurk");
+        (
+            slogurk
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0)
+                > 0,
+            slogurk.has_keyword(&Keyword::Flying),
+        )
+    };
+    let dragon_attacks = |state: &GameState| {
+        let mut turn = state.clone();
+        turn.active_player = P1;
+        engine::game::combat::validate_attack_declaration(
+            &turn,
+            &[(dragon, AttackTarget::Player(P0))],
+            &[],
+        )
+    };
+    assert_eq!(slogurk_reading(runner.state()), (false, false));
+    let refused = dragon_attacks(runner.state()).expect_err("no creature of P0's flies");
+    assert!(refused.contains("can't attack"), "{refused}");
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let (state, committed) = committed_take(&runner, 6);
+    assert_eq!(committed, 6);
+    assert_eq!(slogurk_reading(&state), (true, true));
+    assert_eq!(dragon_attacks(&state), Ok(()));
+}
+
+/// CR 732.2a + CR 119.9 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
+/// that much life.") beside Glowing One under P0 makes P1 lose 1 for each nonland card milled. The
+/// holder's-view replay mills blank nonland cards, so the offer publishes P1 −2 a repetition, and
+/// a take stops before the first repetition whose real gains are fewer: with Bolts at the first
+/// four offer depths a take of 6 commits 2, P1 losing exactly 2 for each. Over all Bolts it commits
+/// 6; over all Swamps the drain the offer would forecast is absent from the public history, so it
+/// is never offered.
+#[test]
+fn a_life_reader_on_relieved_gains_holds_the_published_drain() {
+    let Some(db) = shared_card_db() else { return };
+    let cards = ["Glowing One", "Sanguine Bond"];
+    for (library, committed) in [(bolts(6), 2), (bolts(24), 6)] {
+        let (mut runner, pair, _) = board_l(db, &cards, &[], &library);
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{:?}",
+            latest_verdict(runner.state())
+        );
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(
+            (count, lives(runner.state())),
+            (IterationCount::Fixed(9), vec![22, 18])
+        );
+        let per_cycle = certificate.per_cycle.as_ref().expect("its period");
+        assert_eq!(
+            per_cycle.period.delta.life,
+            std::collections::BTreeMap::from([(P1, -2)])
+        );
+        assert!(certificate.unbounded.contains(&ResourceAxis::Life(P1)));
+        if library.len() == 6 {
+            assert_eq!(bolts_on_top(runner.state()), 4, "reach");
+        }
+        let (state, taken) = committed_take(&runner, 6);
+        assert_eq!(taken, committed);
+        assert_eq!(
+            lives(&state),
+            [22 + 2 * taken as i32, 18 - 2 * taken as i32]
+        );
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+    let (mut runner, pair, _) = board_l(db, &cards, &[], &[]);
+    assert!(!drive_board_l(&mut runner, pair), "all Swamps");
+    assert_eq!(
+        latest_verdict(runner.state()),
+        Err(OfferRefusal::Cover(
+            ObjectGrowthVerdict::ResourceRecurrence(None)
+        ))
+    );
+}
+
+/// CR 732.2a + CR 122.1 + CR 401.2: Simic Ascendancy ("Whenever one or more +1/+1 counters are put
+/// on a creature you control, put that many growth counters on this enchantment.") beside Glowing
+/// One and Ajani's Pridemate under P0 grows 2 a repetition in the holder's-view replay, which the
+/// offer publishes, the Pridemate's growth relieved. A take stops before the first repetition whose
+/// real growth is less: with Bolts at the first six offer depths a take of 6 commits 3, Simic and
+/// the Pridemate each gaining 2 a repetition; over all Bolts it commits 6, over all Swamps 0.
+#[test]
+fn a_published_counter_delta_holds_for_every_committed_repetition() {
+    let Some(db) = shared_card_db() else { return };
+    let growth = CounterType::Generic("growth".to_string());
+    for (library, committed) in [(bolts(6), 3), (bolts(24), 6), (vec![], 0)] {
+        let (mut runner, pair, _) = board_l(
+            db,
+            &["Glowing One", "Ajani's Pridemate", "Simic Ascendancy"],
+            &[],
+            &library,
+        );
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{:?}",
+            latest_verdict(runner.state())
+        );
+        assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(1000));
+        assert_eq!(
+            published_counters(&runner),
+            std::collections::BTreeMap::from([((CounterClass::Other, ObjectClass::Other), 2)])
+        );
+        if library.len() == 6 {
+            assert_eq!(bolts_on_top(runner.state()), 6, "reach");
+        }
+        let (state, taken) = committed_take(&runner, 6);
+        assert_eq!(taken, committed, "{}", library.len());
+        for (name, counter) in [
+            ("Simic Ascendancy", &growth),
+            ("Ajani's Pridemate", &CounterType::Plus1Plus1),
+        ] {
+            assert_eq!(
+                card_counters(&state, name, counter.clone())
+                    - card_counters(runner.state(), name, counter.clone()),
+                2 * committed,
+                "{name}"
+            );
+        }
+    }
+}
+
+/// CR 732.2a + CR 401.2 + CR 603.2c: Syr Konrad, the Grim ("Whenever another creature dies, or a
+/// creature card is put into a graveyard from anywhere other than the battlefield, or a creature
+/// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0 deals P1 2 a
+/// repetition, as offered, and 1 more for each creature card Liliana mills, which the holder's-view
+/// replay never shows. A Grizzly Bears at offer depth 4 is milled in repetition 3, so a take of 9
+/// commits 2 and P1 goes 18 to 14; over all Swamps it commits 9 and P1 dies; with Bears at every
+/// depth it commits none.
+#[test]
+fn a_konrad_take_stops_before_a_hidden_creature_cards_damage() {
+    let Some(db) = shared_card_db() else { return };
+    let every_depth: Vec<usize> = (0..30).collect();
+    for (library, committed) in [(bears(&[4]), 2), (vec![], 9), (bears(&every_depth), 0)] {
+        let leg = format!("{} Bears", library.len());
+        let (mut runner, pair, placed) = board_l(db, &["Syr Konrad, the Grim"], &[], &library);
+        assert!(drive_board_l(&mut runner, pair), "{leg}");
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(
+            (count, lives(runner.state())),
+            (IterationCount::Fixed(9), vec![20, 18]),
+            "{leg}"
+        );
+        let per_cycle = certificate.per_cycle.as_ref().expect("its period");
+        assert_eq!(per_cycle.scope, SignatureScope::EveryRepetition, "{leg}");
+        assert_eq!(
+            per_cycle.period.delta.life,
+            std::collections::BTreeMap::from([(P1, -2)]),
+            "{leg}"
+        );
+        if library.len() == 1 {
+            assert_eq!(
+                runner.state().players[0].library.index_of(&placed[0]),
+                Some(4),
+                "{leg}"
+            );
+        }
+        let (state, taken) = committed_take(&runner, 9);
+        assert_eq!(taken, committed, "{leg}");
+        assert_eq!(lives(&state), [20, 18 - 2 * committed as i32], "{leg}");
+        if committed == 9 {
+            assert!(state.game_end.is_some(), "{leg}: P1 dies");
+        } else {
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+                "{leg}"
+            );
+        }
+    }
+}
+
+/// CR 732.2a + CR 401.2: Syr Konrad, the Grim under P1 deals P0 1 when Gravecrawler dies and 1 for
+/// each creature card milled. P0 at 19 is offered a counted 6; the Grizzly Bears at offer depth 4
+/// is milled in repetition 3, so the take stops there, and a counted take that stops commits none.
+#[test]
+fn an_opposing_konrads_hidden_damage_stops_a_counted_take() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, placed) = board_l(db, &[], &["Syr Konrad, the Grim"], &bears(&[4]));
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(6), vec![19, 20])
+    );
+    assert_eq!(
+        runner.state().players[0].library.index_of(&placed[0]),
+        Some(4),
         "reach"
     );
-    assert!(
-        !certificate
-            .unbounded
-            .contains(&ResourceAxis::Counter(axis.0, axis.1)),
-        "{:?}",
-        certificate.unbounded
-    );
-    let (state, split) = taken_split(&runner, 6);
-    assert_eq!(split, (6, 3, 3));
-    assert_eq!(lives(&state), [20, 6]);
-    assert_eq!(
-        card_counters(&state, "Ajani's Pridemate", CounterType::Plus1Plus1),
-        0
-    );
+    let (state, committed) = committed_take(&runner, 6);
+    assert_eq!(committed, 0);
+    assert_eq!(lives(&state), [19, 20]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
 /// CR 603.2 + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from your library,
@@ -17418,9 +17988,10 @@ fn narcomoeba_offered(
 
 /// CR 603.5 + CR 400.7e + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from
 /// your library, you may put it onto the battlefield.") asks from the graveyard it moved to, where
-/// its controller may remember the answer for the same card; a Liliana the Repentant take answers
-/// a later Narcomoeba's may with that stored answer, and with none stops before the repetition that
-/// mills it, since the proposal cannot state a choice the mill's outcome decides (CR 732.2a).
+/// its controller may remember the answer for the same card. A Liliana the Repentant take answers
+/// a later Narcomoeba's may with a stored decline; a stored accept puts it onto the battlefield,
+/// firing Liliana beyond the holder's-view replay, so the take stops before the repetition that
+/// mills it, as it does with no stored answer.
 #[test]
 fn a_liliana_take_answers_a_milled_narcomoeba_with_the_stored_same_card_answer() {
     let Some(db) = shared_card_db() else { return };
@@ -17428,11 +17999,13 @@ fn a_liliana_take_answers_a_milled_narcomoeba_with_the_stored_same_card_answer()
 
     let (mut runner, [_, planted], available) = narcomoeba_offered(db, Some(AutoMayChoice::Accept));
     assert!(available, "reach: the same-card choice is offered");
+    let at_offer = &runner.state().players[0].library;
+    assert_eq!(at_offer.index_of(&planted), Some(24), "reach");
     let before = library(runner.state());
     take(&mut runner, 15);
     let after = runner.state();
-    assert_eq!(before - library(after), 32);
-    assert_eq!(after.objects[&planted].zone, Zone::Battlefield);
+    assert_eq!(before - library(after), 24);
+    assert_eq!(after.objects[&planted].zone, Zone::Library);
     assert!(matches!(
         after.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -17624,89 +18197,79 @@ fn a_board_that_changes_a_hidden_firings_cost_is_not_offered() {
     assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6), "reach");
 }
 
-/// CR 603.2c + CR 732.1b: Grizzly Bears at offer depths 0, 2 and 4 are milled one in each of the
+/// CR 603.2c + CR 732.2a: Grizzly Bears at offer depths 0, 2 and 4 are milled one in each of the
 /// take's first three repetitions beside Syr Konrad, the Grim ("... or a creature card is put into
 /// a graveyard from anywhere other than the battlefield, ... Syr Konrad deals 1 damage to each
-/// opponent."), so the measured window's repetitions hold equal counts. The window still
-/// certifies the tally, and P1 at 18 dies in repetition 8 (2·8 + 3 = 19).
+/// opponent."); the first moves P1's life past the holder's-view replay, so a take of 9 commits
+/// none.
 #[test]
-fn a_liliana_window_whose_repetitions_hold_equal_counts_tallies() {
+fn a_liliana_window_of_equal_counts_stops_at_its_first_creature_card() {
     let Some(db) = shared_card_db() else { return };
-    let bears = [
-        ("Grizzly Bears", 0),
-        ("Grizzly Bears", 2),
-        ("Grizzly Bears", 4),
-    ];
-    let (mut runner, pair, _) = board_l(db, &["Syr Konrad, the Grim"], &[], &bears);
+    let (mut runner, pair, _) = board_l(db, &["Syr Konrad, the Grim"], &[], &bears(&[0, 2, 4]));
     assert!(drive_board_l(&mut runner, pair), "offered");
     assert_eq!(
         (offered_parts(&runner).0, lives(runner.state())),
         (IterationCount::Fixed(9), vec![20, 18])
     );
-    let (state, split) = taken_split(&runner, 9);
-    assert_eq!(split, (7, 6, 9));
-    assert_eq!(lives(&state), [20, 1]);
+    let (state, committed) = committed_take(&runner, 9);
+    assert_eq!(committed, 0);
+    assert_eq!(lives(&state), [20, 18]);
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
 }
 
-/// CR 603.2c + CR 603.3b + CR 704.5a: beside Syr Konrad, the Grim, Grizzly Bears at offer depths
-/// 8 and 9 are milled together in repetition 5, one batch of two occurrences, and one at depth 0
-/// in repetition 1. Each repetition costs P1 2 and each Bears 1, so P1 at 18 goes 15, 13, 11, 9, 5,
-/// 3, 1 and dies in repetition 8, where the holder's view predicted 9; the drive re-drives 7, and
-/// repetition 5's batch is applied both times. Without the Bears at depth 0 the window holds no
-/// occurrence, so repetition 5 is performed and the next window opens on it.
+/// CR 603.2c + CR 732.2a: beside Syr Konrad, the Grim, Grizzly Bears at offer depths 8 and 9 are
+/// milled together in repetition 5, and one at depth 0 in repetition 1. Each repetition costs P1
+/// 2, as offered, and each Bears 1 more, so a take of 9 commits none, and without the Bears at
+/// depth 0 a take of 7 commits the 4 repetitions before the pair's, P1 going 18 to 10.
 #[test]
-fn two_creature_cards_milled_together_tally_as_one_batch() {
+fn two_creature_cards_milled_together_stop_the_take_at_their_repetition() {
     let Some(db) = shared_card_db() else { return };
     let konrad = ["Syr Konrad, the Grim"];
-    let bears = [
-        ("Grizzly Bears", 0),
-        ("Grizzly Bears", 8),
-        ("Grizzly Bears", 9),
-    ];
-    let (mut runner, pair, _) = board_l(db, &konrad, &[], &bears);
+    let (mut runner, pair, _) = board_l(db, &konrad, &[], &bears(&[0, 8, 9]));
     assert!(drive_board_l(&mut runner, pair), "offered");
     assert_eq!(
         (offered_parts(&runner).0, lives(runner.state())),
         (IterationCount::Fixed(9), vec![20, 18])
     );
-    let (state, split) = taken_split(&runner, 9);
-    assert_eq!(split, (7, 6, 9));
-    assert_eq!(lives(&state), [20, 1]);
+    let (state, committed) = committed_take(&runner, 9);
+    assert_eq!(committed, 0);
+    assert_eq!(lives(&state), [20, 18]);
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
 
-    let (mut runner, pair, _) = board_l(db, &konrad, &[], &bears[1..]);
+    let (mut runner, pair, _) = board_l(db, &konrad, &[], &bears(&[8, 9]));
     assert!(drive_board_l(&mut runner, pair), "sibling: offered");
     let (state, split) = taken_split(&runner, 7);
-    assert_eq!(split, (7, 5, 2), "sibling");
-    assert_eq!(lives(&state), [20, 2], "sibling");
+    assert_eq!(split, (4, 5, 3), "sibling");
+    assert_eq!(lives(&state), [20, 10], "sibling");
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
-/// CR 704.5j + CR 603.3b: a Syr Konrad, the Grim under each player; each creature card milled
-/// fires both, one batch of two kinds with P0's queued first. P0 at 19 is offered 6 (a
-/// repetition costs P0 1 visibly and 2 for its hidden milled cards, CR 401.2). The take of 6
-/// applies repetitions 3-5, repetition 5's batch among them, and performs 6: P0 loses 1 a
-/// repetition and 1 per Bears, P1 2 and 1 per Bears.
+/// CR 603.2c + CR 732.2a: a Syr Konrad, the Grim under each player; each creature card milled
+/// fires both. P0 at 19 is offered 6 (a repetition costs P0 1 visibly and 2 for its hidden milled
+/// cards, CR 401.2); a Grizzly Bears at offer depth 0 moves both lives past the holder's-view
+/// replay in repetition 1, so a take of 6 commits none.
 #[test]
-fn a_syr_konrad_under_each_player_tallies_two_kinds_in_one_batch() {
+fn a_syr_konrad_under_each_player_stops_the_take_at_a_milled_creature_card() {
     let Some(db) = shared_card_db() else { return };
     let konrad = ["Syr Konrad, the Grim"];
-    let bears = [("Grizzly Bears", 0), ("Grizzly Bears", 9)];
-    let (mut runner, pair, _) = board_l(db, &konrad, &konrad, &bears);
+    let (mut runner, pair, _) = board_l(db, &konrad, &konrad, &bears(&[0, 9]));
     assert!(drive_board_l(&mut runner, pair), "offered");
     assert_eq!(
         (offered_parts(&runner).0, lives(runner.state())),
         (IterationCount::Fixed(6), vec![19, 18])
     );
-    let (state, split) = taken_split(&runner, 6);
-    assert_eq!(split, (6, 3, 3));
-    assert_eq!(lives(&state), [11, 4]);
+    let (state, committed) = committed_take(&runner, 6);
+    assert_eq!(committed, 0);
+    assert_eq!(lives(&state), [19, 18]);
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -17718,40 +18281,37 @@ fn a_syr_konrad_under_each_player_tallies_two_kinds_in_one_batch() {
     assert_eq!(lives(&state), [13, 6], "reach");
 }
 
-/// CR 120.3a + CR 603.2: beside Syr Konrad, the Grim, Exquisite Blood ("Whenever an opponent loses
-/// life, you gain that much life.") triggers on each of Konrad's firings, so a Bears firing is
-/// performed, not tallied, and a window holding one certifies nothing, though its repetitions'
-/// counts are equal (Bears at offer depths 0 and 2). P1 goes 15, 12, 10, 8, 6, 4, 2 and P0 25, 28,
-/// 30, 32, 34, 36, 38.
+/// CR 120.3a + CR 732.2a: beside Syr Konrad, the Grim, Exquisite Blood ("Whenever an opponent
+/// loses life, you gain that much life.") gains P0 what each of Konrad's firings costs P1, +2/−2 a
+/// repetition. A Grizzly Bears milled fires Konrad once more than the holder's-view replay, and
+/// Exquisite Blood with it, so a take stops before the first repetition that mills one: Bears at
+/// offer depths 0 and 2 leave a take of 7 committing none, Bears at 4 and 6 a take of 6 committing
+/// 2, and over all Swamps a take of 6 commits 6.
 #[test]
-fn a_tallied_firing_that_triggers_anything_is_performed() {
+fn a_hidden_firings_life_consequence_stops_the_take() {
     let Some(db) = shared_card_db() else { return };
-    let bears = [("Grizzly Bears", 0), ("Grizzly Bears", 2)];
-    let (mut runner, pair, _) = board_l(
-        db,
-        &["Syr Konrad, the Grim", "Exquisite Blood"],
-        &[],
-        &bears,
-    );
-    assert!(drive_board_l(&mut runner, pair), "offered");
-    assert_eq!(
-        (offered_parts(&runner).0, lives(runner.state())),
-        (IterationCount::Fixed(9), vec![22, 18])
-    );
-    let walks = repetition_walks(&runner, 3);
-    assert_eq!(
-        walks[..2],
-        [(Some(1), 0); 2],
-        "each Bears repetition's walk ends"
-    );
-    assert_eq!(walks[2], (None, 0), "reach: a Swamps repetition walks on");
-    let (state, split) = taken_split(&runner, 7);
-    assert_eq!(split, (7, 7, 0));
-    assert_eq!(lives(&state), [38, 2]);
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::Priority { player: P0 }
-    ));
+    for (depths, count, committed) in [(&[0, 2][..], 7, 0), (&[4, 6][..], 6, 2), (&[][..], 6, 6)] {
+        let (mut runner, pair, _) = board_l(
+            db,
+            &["Syr Konrad, the Grim", "Exquisite Blood"],
+            &[],
+            &bears(depths),
+        );
+        assert!(drive_board_l(&mut runner, pair), "{depths:?}: offered");
+        assert_eq!(
+            (offered_parts(&runner).0, lives(runner.state())),
+            (IterationCount::Fixed(9), vec![22, 18]),
+            "{depths:?}"
+        );
+        let (state, taken) = committed_take(&runner, count);
+        assert_eq!(taken, committed, "{depths:?}");
+        let moved = 2 * committed as i32;
+        assert_eq!(lives(&state), [22 + moved, 18 - moved], "{depths:?}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{depths:?}"
+        );
+    }
 }
 
 /// The walk of each captured repetition of a take of `count` from `runner`'s offer performed in
@@ -17776,24 +18336,19 @@ fn repetition_walks(runner: &GameRunner, count: u32) -> Vec<(Option<u32>, usize)
         .collect()
 }
 
-/// CR 603.2d: Annie Joins Up ("If a triggered ability of a legendary creature you control
-/// triggers, that ability triggers an additional time.") beside Syr Konrad, the Grim: each
-/// Grizzly Bears move triggers Konrad twice, so its repetition's walk ends there and a window
-/// holding one certifies nothing. Liliana's trigger triggers twice too, so a repetition mills four
-/// cards: the Bears at offer depths 0, 6 and 16 are milled in repetitions 1, 2 and 5. P1, set to
-/// 40, is at 36 at the offer and goes 30, 24, 20, 16, 10, 6, 2.
+/// CR 603.2d + CR 732.2a: Annie Joins Up ("If a triggered ability of a legendary creature you
+/// control triggers, that ability triggers an additional time.") beside Syr Konrad, the Grim
+/// doubles Konrad's and Liliana's triggers, so a repetition mills four cards and each Grizzly
+/// Bears milled costs P1 2 past the holder's-view replay: the Bears at offer depth 0 is milled in
+/// repetition 1 and a take of 7 commits none. Without Annie Joins Up the Bears at offer depth 2
+/// is milled in repetition 2, so a take of 2 commits 1 and P1 goes 38 to 36.
 #[test]
-fn a_tallied_move_that_triggers_its_observer_twice_is_performed() {
+fn a_doubled_firing_on_a_milled_creature_card_stops_the_take() {
     let Some(db) = shared_card_db() else { return };
     // Liliana's doubled trigger mills four cards before the offer, two more than `board_l`
     // places for, so each depth is offset by 2.
-    let bears = [
-        ("Grizzly Bears", 2),
-        ("Grizzly Bears", 8),
-        ("Grizzly Bears", 18),
-    ];
     let board = |p0: &[&str]| {
-        let (mut runner, pair, _) = board_l(db, p0, &[], &bears);
+        let (mut runner, pair, _) = board_l(db, p0, &[], &bears(&[2, 8, 18]));
         runner.state_mut().players[1].life = 40;
         assert!(drive_board_l(&mut runner, pair), "{p0:?}: offered");
         runner
@@ -17803,13 +18358,9 @@ fn a_tallied_move_that_triggers_its_observer_twice_is_performed() {
         (offered_parts(&runner).0, lives(runner.state())),
         (IterationCount::Fixed(9), vec![20, 36])
     );
-    let walks = repetition_walks(&runner, 7);
-    let bears_walks: Vec<_> = [0, 1, 4].iter().map(|&at| walks[at]).collect();
-    assert_eq!(bears_walks, [(Some(1), 0); 3]);
-    assert_eq!(walks[2], (None, 0), "reach: a Swamps repetition walks on");
-    let (state, split) = taken_split(&runner, 7);
-    assert_eq!(split, (7, 7, 0));
-    assert_eq!(lives(&state), [20, 2]);
+    let (state, committed) = committed_take(&runner, 7);
+    assert_eq!(committed, 0);
+    assert_eq!(lives(&state), [20, 36]);
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -17817,21 +18368,26 @@ fn a_tallied_move_that_triggers_its_observer_twice_is_performed() {
 
     let runner = board(&["Syr Konrad, the Grim"]);
     assert_eq!(
-        repetition_walks(&runner, 2)[1],
-        (None, 1),
-        "reach: without Annie Joins Up a Bears is one occurrence"
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(19), vec![20, 38]),
+        "reach"
     );
+    let (state, committed) = committed_take(&runner, 2);
+    assert_eq!(committed, 1);
+    assert_eq!(lives(&state), [20, 36]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
-/// CR 603.2d: Panharmonicon ("If an artifact or creature entering causes a triggered ability of a
-/// permanent you control to trigger, that ability triggers an additional time.") makes Liliana's
-/// trigger resolve twice a repetition, two mills, while each Grizzly Bears still triggers Syr
-/// Konrad, the Grim once. Bears at offer depths 0, 6, 12 and 14 make repetition 4 hold one batch
-/// per mill; P1 at 18 goes 15, 12, 10, 6, 4, 2 and dies in repetition 7, so the drive re-drives 6.
-/// Bears at 0, 4 and 14 put the window's batches at the first mill and repetition 4's at the
-/// second, each laid by its own records.
+/// CR 603.2d + CR 732.2a: Panharmonicon ("If an artifact or creature entering causes a triggered
+/// ability of a permanent you control to trigger, that ability triggers an additional time.")
+/// makes Liliana's trigger resolve twice a repetition, four cards milled, while each Grizzly Bears
+/// still triggers Syr Konrad, the Grim once, 1 past the holder's-view replay. Both Bears sets hold
+/// offer depth 0, so a take of 9 commits none; over all Swamps it commits 9 and P1 dies.
 #[test]
-fn two_batches_in_one_repetition_are_laid_by_their_own_records() {
+fn two_mills_in_one_repetition_stop_the_take_at_a_creature_card() {
     let Some(db) = shared_card_db() else { return };
     let p0 = ["Syr Konrad, the Grim", "Panharmonicon"];
     // Liliana's doubled trigger mills four cards before the offer, two more than `board_l`
@@ -17839,10 +18395,7 @@ fn two_batches_in_one_repetition_are_laid_by_their_own_records() {
     let at = |depths: &[usize]| -> Vec<(&str, usize)> {
         depths.iter().map(|&d| ("Grizzly Bears", d + 2)).collect()
     };
-    for (depths, split, p1) in [
-        (&[0, 6, 12, 14][..], (6, 6, 7), 2),
-        (&[0, 4, 14][..], (7, 6, 9), 1),
-    ] {
+    for depths in [&[0, 6, 12, 14][..], &[0, 4, 14][..]] {
         let (mut runner, pair, _) = board_l(db, &p0, &[], &at(depths));
         assert!(drive_board_l(&mut runner, pair), "{depths:?}: offered");
         assert_eq!(
@@ -17850,9 +18403,13 @@ fn two_batches_in_one_repetition_are_laid_by_their_own_records() {
             (IterationCount::Fixed(9), vec![20, 18]),
             "{depths:?}"
         );
-        let (state, taken) = taken_split(&runner, 9);
-        assert_eq!(taken, split, "{depths:?}");
-        assert_eq!(lives(&state), [20, p1], "{depths:?}");
+        let (state, committed) = committed_take(&runner, 9);
+        assert_eq!(committed, 0, "{depths:?}");
+        assert_eq!(lives(&state), [20, 18], "{depths:?}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{depths:?}"
+        );
     }
     let (mut runner, pair, _) = board_l(db, &p0, &[], &[]);
     assert!(drive_board_l(&mut runner, pair), "reach: offered");
