@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
@@ -214,6 +214,72 @@ async function load(page: Page, scene: Scene): Promise<string[]> {
   // Let the entrance settle so the box measured is the resting one.
   await page.waitForTimeout(400);
   return panics;
+}
+
+/** Plays a hand card by double click (desktop width only: the mobile fan takes none). A play the
+ * board receives before it settles is dropped, so play again until the card has left the hand. */
+async function playByDoubleClick(card: Locator) {
+  await expect(async () => {
+    if (await card.isVisible()) await card.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
+    await expect(card).toHaveCount(0, { timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
+/** Scrolls with a finger until the share `ratio` of `target` shows. A board shorter than its rows
+ * scrolls (the open log halves a phone's), and so does a seat's own band, so the lower piles and the
+ * hand can start below the fold. A finger, not a scripted scroll: that would also move a box the
+ * player cannot scroll. */
+async function scrollBoardTo(page: Page, target: Locator, ratio = 0.95) {
+  const cdp = await page.context().newCDPSession(page);
+  const shown = () => target.evaluate((node) => new Promise<number>((resolve) => {
+    const observer = new IntersectionObserver(([entry]) => { observer.disconnect(); resolve(entry!.intersectionRatio); });
+    observer.observe(node);
+  }));
+  const topOf = () => target.evaluate((node) => node.getBoundingClientRect().top);
+  let higher = 0;
+  for (let drag = 0; drag < 10 && await shown() < ratio; drag += 1) {
+    const before = await topOf();
+    const from = await target.evaluate((node, higher) => {
+      // The outermost box that cuts the target off and has further to scroll.
+      const boxes: Element[] = [];
+      for (let box = node.parentElement; box; box = box.parentElement) {
+        if (/auto|scroll/.test(getComputedStyle(box).overflowY) && box.scrollTop < box.scrollHeight - box.clientHeight - 1
+          && node.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom) boxes.unshift(box);
+      }
+      const box = boxes[0];
+      if (!box) throw new Error("nothing the player can scroll cuts it off");
+      const { left, width, top, bottom } = box.getBoundingClientRect();
+      // The hand takes a drag for itself, and a box inside this one (a seat's card row, the action
+      // rail) keeps a drag that starts in it, so start where this box is the first to scroll.
+      const scrolls = (hit: Element | null) => {
+        for (let node = hit; node; node = node.parentElement) {
+          const { touchAction, overflowY } = getComputedStyle(node);
+          if (touchAction === "none") return false;
+          if (/auto|scroll/.test(overflowY)) return node === box;
+        }
+        return false;
+      };
+      // From low in the box, where the drag has room.
+      for (let y = bottom - 4 - higher; y > top; y -= 4) {
+        for (const x of [left + width * 0.45, left + width * 0.3, left + width * 0.7]) {
+          if (scrolls(document.elementFromPoint(x, y))) return { x, y };
+        }
+      }
+      throw new Error("nowhere to start the scroll");
+    }, higher);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+    for (let step = 1; step <= 6; step += 1) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 10 }] });
+    }
+    // Held still before the release, so the scroll ends with the finger.
+    await page.waitForTimeout(100);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(200);
+    // A drag that moved nothing is tried again a little higher, as a player would.
+    if (Math.abs(await topOf() - before) < 1) higher += 8;
+  }
+  expect(await shown(), "a finger scroll brings it into view").toBeGreaterThanOrEqual(ratio);
+  await cdp.detach();
 }
 
 type Probe = {
@@ -1210,7 +1276,9 @@ test.describe("stacked log Restore clear of the board", () => {
     await page.getByLabel(PEEK).tap();
     await openLog(page);
     await page.addStyleTag({ content: "html { font-size: 40px }" });
-    const pile = (await page.locator('[data-graveyard-pile="0"]').boundingBox())!;
+    const graveyard = page.locator('[data-graveyard-pile="0"]');
+    await scrollBoardTo(page, graveyard);
+    const pile = (await graveyard.boundingBox())!;
     await page.touchscreen.tap(pile.x + pile.width / 2, pile.y + pile.height / 2);
     await expect(page.getByRole("dialog").filter({ hasText: /Graveyard/i })).toBeVisible();
     await expect(page.getByLabel(RESTORE)).toHaveCount(1);
@@ -1790,13 +1858,15 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom: height === 254 ? 22 : side ? 21 : 0 } });
       await page.getByLabel(PEEK).tap();
       await openLog(page);
+      const expand = page.getByRole("button", { name: "Expand Mountain group", exact: true });
+      await scrollBoardTo(page, expand);
       const tab = await probe(page, RESTORE);
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
       expect(tab.reach.w, "touches reach that width").toBeGreaterThanOrEqual(43);
       expect(tab.tall, "and that height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
-      const count = (await page.getByRole("button", { name: "Expand Mountain group", exact: true }).boundingBox())!;
+      const count = (await expand.boundingBox())!;
       await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
       await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
       if (width === 568) {
@@ -1825,13 +1895,7 @@ test.describe("log filter space", () => {
     const handCard = (id: number) => page.locator(`[data-hand-card][data-object-id="${id}"]`);
     const scene = { ...abradeModes, save: JSON.stringify(state), open: async () => {
       await expect(handCard(312)).toBeVisible();
-      for (const id of earlier) {
-        await expect(async () => {
-          const held = handCard(id);
-          if (await held.isVisible()) await held.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
-          await expect(held).toHaveCount(0, { timeout: 2_000 });
-        }).toPass({ timeout: 15_000 });
-      }
+      for (const id of earlier) await playByDoubleClick(handCard(id));
     } };
     await load(page, inset ? withGesture(scene) : scene);
     await page.setViewportSize({ width: 568, height: 320 });
@@ -1844,6 +1908,8 @@ test.describe("log filter space", () => {
     const cdp = await page.context().newCDPSession(page);
     const lift = async (id: number) => {
       const land = handCard(id);
+      // Its row shows only the top of a resting card.
+      await scrollBoardTo(page, land, 0.2);
       // The mobile fan takes the gesture on its hand surface. Lift the land
       // while the filter still hides the list, without resizing to desktop.
       const from = await land.evaluate((card) => {
@@ -1970,8 +2036,7 @@ test.describe("log filter space", () => {
     const panics = await load(page, { ...abradeModes, save: JSON.stringify(state), open: async (p) => {
       const land = p.locator('[data-hand-card][data-object-id="312"]');
       await expect(land).toBeVisible();
-      await land.dispatchEvent("dblclick");
-      await expect(land).toHaveCount(0);
+      await playByDoubleClick(land);
       await abradeModes.open(p);
     } });
     await page.setViewportSize({ width, height });
