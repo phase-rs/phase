@@ -453,7 +453,12 @@ describe("ZoneViewer", () => {
 
     it("can clear a filter that hides every card", () => {
       seed("graveyard");
-      useGameStore.setState({ legalActions: [], legalActionsByObject: {} });
+      // Flame Jab is a sorcery, so nothing here is playable on the opponent's turn.
+      useGameStore.setState({
+        gameState: { ...useGameStore.getState().gameState!, active_player: 1 },
+        legalActions: [],
+        legalActionsByObject: {},
+      });
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
       openOrganizer();
       choose(/^Show/, "playable");
