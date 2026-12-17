@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::block_requirement_solver::{
-    AttackerSeat, BlockModel, BlockerSeat, HelperSeat, OfferedPair,
+    AttackerSeat, BlockModel, BlockerSeat, HelperGroup, HelperSeat, OfferedPair,
 };
 use super::game_object::GameObject;
 use super::players;
@@ -3722,7 +3722,7 @@ pub enum MaximumBlockDeclarationBlockability {
 }
 
 // The advisory query must avoid constructing a broad pair map or declaration
-// product while the exact declaration solver remains unrestricted.
+// product; the declaration itself is judged by the block requirement solver.
 const MAX_ADVISORY_BLOCK_PAIR_DOMAIN: usize = 64;
 const MAX_ADVISORY_BLOCK_DECLARATION_PRODUCT: usize = 64;
 
@@ -4187,9 +4187,11 @@ impl BlockDeclarationConstraints {
     /// with the fewest blocks among equals, and its score.
     ///
     /// Floors on the number of blockers make this problem hard in general, so the
-    /// solver works within a budget. Past it the score is what the best
-    /// declaration found reaches, never more than the true maximum: a legal
-    /// declaration is never refused, though one that obeys too few may be allowed.
+    /// solver works within a budget, which the boards in
+    /// `block_declaration_wide_attack` stay far inside. Past it the answer is not
+    /// exact: the score is what the best declaration found reaches, never more than
+    /// the true maximum, so a legal declaration is never refused but one that obeys
+    /// too few requirements may be allowed.
     fn maximum_free_declaration(&self, state: &GameState) -> (Vec<(ObjectId, ObjectId)>, u32) {
         let pairs = tax_free_pairs(state, self.options.iter().flat_map(BlockerOptions::pairs));
         let model = self.requirement_model(state, &pairs);
@@ -4274,7 +4276,7 @@ impl BlockDeclarationConstraints {
         BlockModel {
             blockers,
             attackers,
-            helpers: self.helper_seats(state, &attacker_ids),
+            helpers: self.helper_groups(state, &attacker_ids),
             pairs: offered,
             any_of,
             blocker_cap: self.max_new_blockers,
@@ -4350,26 +4352,51 @@ impl BlockDeclarationConstraints {
 
     /// CR 805.10d: creatures of the teammates who declare after `player`, and the
     /// attackers each could still help block.
-    fn helper_seats(&self, state: &GameState, attacker_ids: &[ObjectId]) -> Vec<HelperSeat> {
+    ///
+    /// CR 509.1d + CR 509.1f: a creature whose block costs something can help only
+    /// if its controller can pay, and all of one player's share that player's mana.
+    fn helper_groups(&self, state: &GameState, attacker_ids: &[ObjectId]) -> Vec<HelperGroup> {
         remaining_defenders_after(state, self.player)
             .into_iter()
             .flat_map(|teammate| {
-                let mut targets: Vec<(ObjectId, Vec<ObjectId>)> =
-                    get_valid_block_targets_for_player(state, teammate)
-                        .into_iter()
-                        .collect();
-                targets.sort_unstable();
-                targets
-            })
-            .filter_map(|(creature, targets)| {
-                Some(HelperSeat {
-                    capacity: extra_block_limit(state, state.objects.get(&creature)?),
-                    attackers: targets
+                let targets = get_valid_block_targets_for_player(state, teammate);
+                let mut free = Vec::new();
+                let mut taxed = Vec::new();
+                for (creature, targets) in targets {
+                    let Some(object) = state.objects.get(&creature) else {
+                        continue;
+                    };
+                    let attackers: Vec<usize> = targets
                         .iter()
                         .filter_map(|target| attacker_ids.binary_search(target).ok())
-                        .collect(),
-                })
+                        .collect();
+                    let Some(&first) = attackers.first() else {
+                        continue;
+                    };
+                    let seat = HelperSeat {
+                        capacity: extra_block_limit(state, object),
+                        attackers,
+                    };
+                    // A block tax is charged per creature, whatever it blocks.
+                    let pair = (creature, attacker_ids[first]);
+                    match compute_block_tax(state, &[pair]) {
+                        None => free.push((creature, seat)),
+                        Some((cost, _)) => taxed.push((cost.mana_value(), pair, seat)),
+                    }
+                }
+                free.sort_unstable_by_key(|&(creature, _)| creature);
+                taxed.sort_unstable_by_key(|&(value, pair, _)| (value, pair));
+                let allowance = distinct_blocker_allowance(state, teammate);
+                let payable = affordable_blockers(state, teammate, &taxed);
+                [
+                    helper_group(free.into_iter().map(|(_, seat)| seat).collect(), allowance),
+                    helper_group(
+                        taxed.into_iter().map(|(_, _, seat)| seat).collect(),
+                        allowance.min(payable),
+                    ),
+                ]
             })
+            .filter(|group| group.most > 0)
             .collect()
     }
 
@@ -4618,6 +4645,44 @@ fn defending_creatures(
                 && !object.is_phased_out()
         })
     })
+}
+
+/// CR 509.1f: how many of `taxed` (tax value, a block by that creature, its seat;
+/// cheapest first) `player` could pay for at once. Never too few: the cheapest are
+/// counted, and a tax with colored mana, where the cheapest may not be the easiest
+/// to pay, isn't limited.
+fn affordable_blockers(
+    state: &GameState,
+    player: PlayerId,
+    taxed: &[(u32, (ObjectId, ObjectId), HelperSeat)],
+) -> usize {
+    let blocks: Vec<(ObjectId, ObjectId)> = taxed.iter().map(|&(_, pair, _)| pair).collect();
+    let colored = compute_block_tax(state, &blocks).is_some_and(|(cost, _)| {
+        !matches!(
+            cost,
+            crate::types::mana::ManaCost::Cost { ref shards, .. } if shards.is_empty()
+        )
+    });
+    if colored {
+        return blocks.len();
+    }
+    (1..=blocks.len())
+        .take_while(|&count| block_tax_is_affordable(state, player, &blocks[..count]))
+        .count()
+}
+
+/// At most `creatures` of `seats` may block, so together they add no more blocks
+/// than the widest that many.
+fn helper_group(seats: Vec<HelperSeat>, creatures: usize) -> HelperGroup {
+    let mut capacities: Vec<u32> = seats.iter().map(|seat| seat.capacity).collect();
+    capacities.sort_unstable_by(|left, right| right.cmp(left));
+    HelperGroup {
+        most: capacities
+            .into_iter()
+            .take(creatures)
+            .fold(0, u32::saturating_add),
+        seats,
+    }
 }
 
 /// CR 509.1b: Maximum number of distinct blockers this defender can declare

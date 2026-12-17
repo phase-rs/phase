@@ -45,6 +45,15 @@ pub(super) struct HelperSeat {
     pub(super) attackers: Vec<usize>,
 }
 
+/// CR 805.10d: creatures of one teammate that share a limit: `most` is how many
+/// blocks all of them together can add (what that player can pay for, or a cap on
+/// how many creatures may block).
+#[derive(Debug, Clone, Default)]
+pub(super) struct HelperGroup {
+    pub(super) most: u32,
+    pub(super) seats: Vec<HelperSeat>,
+}
+
 /// One legal (blocker, attacker) pair, by seat index. `gain` is how many
 /// requirements exactly this pair obeys.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +68,7 @@ pub(super) struct OfferedPair {
 pub(super) struct BlockModel {
     pub(super) blockers: Vec<BlockerSeat>,
     pub(super) attackers: Vec<AttackerSeat>,
-    pub(super) helpers: Vec<HelperSeat>,
+    pub(super) helpers: Vec<HelperGroup>,
     pub(super) pairs: Vec<OfferedPair>,
     /// Requirements obeyed by any one of several, but not all, of an attacker's
     /// offered pairs, as indices into `pairs`.
@@ -231,15 +240,36 @@ impl BlockModel {
     /// those the fewest pairs. Remaining ties are broken the same way every time,
     /// toward earlier pairs. Examines at most `budget` steps. Blocking nothing is
     /// always judged, so running out never loses it.
+    ///
+    /// `legal` can turn down help the model counts on, so what this player can do
+    /// alone is settled first, with a budget of its own.
     pub(super) fn solve(
         &self,
         budget: usize,
         mut legal: impl FnMut(&[usize]) -> bool,
     ) -> BlockSearch {
-        let mut best = legal(&[]).then(|| BlockSolution {
+        let nothing = legal(&[]).then(|| BlockSolution {
             pairs: Vec::new(),
             score: 0,
         });
+        if self.helpers.is_empty() {
+            return self.search(budget, nothing, &mut legal);
+        }
+        let alone = Self {
+            helpers: Vec::new(),
+            ..self.clone()
+        };
+        let found = alone.search(budget, nothing, &mut legal).best;
+        self.search(budget, found, &mut legal)
+    }
+
+    /// Improve on `best`, a legal declaration already found.
+    fn search(
+        &self,
+        budget: usize,
+        mut best: Option<BlockSolution>,
+        legal: &mut impl FnMut(&[usize]) -> bool,
+    ) -> BlockSearch {
         let mut open: Vec<Step> = self.first_step().into_iter().collect();
         for _ in 0..budget {
             let Some(step) = open.pop() else {
@@ -254,7 +284,10 @@ impl BlockModel {
             let Some(relaxed) = self.relax(&step) else {
                 continue;
             };
-            if !improves(relaxed.score, relaxed.pairs.len(), best.as_ref()) {
+            let Some((most, fewest)) = self.capped_bound(&step, &relaxed) else {
+                continue;
+            };
+            if !improves(most, fewest, best.as_ref()) {
                 continue;
             }
             let score = self.score(&relaxed.pairs);
@@ -335,7 +368,9 @@ impl BlockModel {
         let own_node = |attacker: usize| blocker_node(self.blockers.len()) + attacker;
         let attacker_node = |attacker: usize| own_node(self.attackers.len()) + attacker;
         let helper_node = |helper: usize| attacker_node(self.attackers.len()) + helper;
-        let mut network = Network::new(helper_node(self.helpers.len()));
+        let helpers = self.helpers.iter().map(|group| group.seats.len());
+        let group_node = |group: usize| helper_node(helpers.clone().sum()) + group;
+        let mut network = Network::new(group_node(self.helpers.len()));
         let mut demanded = 0;
 
         let at_least = u32::try_from(step.at_least).unwrap_or(u32::MAX);
@@ -356,13 +391,7 @@ impl BlockModel {
             network.connect(OWN, node, blocker.capacity.saturating_sub(1), NOTHING);
         }
 
-        let mut any_of_gain = vec![0i64; self.pairs.len()];
-        for (group, credited) in self.any_of.iter().zip(&step.credited) {
-            match credited {
-                Some(pair) => any_of_gain[*pair] += 1,
-                None => group.iter().for_each(|&pair| any_of_gain[pair] += 1),
-            }
-        }
+        let any_of_gain = self.any_of_gain(step);
         let mut pair_edges = Vec::with_capacity(self.pairs.len());
         for (index, pair) in self.pairs.iter().enumerate() {
             let taken = match step.rules[index] {
@@ -375,7 +404,7 @@ impl BlockModel {
                 blocker_node(pair.blocker),
                 own_node(pair.attacker),
                 1,
-                (taken, i64::from(pair.gain) + any_of_gain[index], -1),
+                (taken, i64::from(pair.gain + any_of_gain[index]), -1),
             );
             pair_edges.push((index, edge));
         }
@@ -397,15 +426,16 @@ impl BlockModel {
             network.connect(attacker_node(index), Network::SINK, floor, (1, 0, 0));
             network.connect(attacker_node(index), Network::SINK, spare, NOTHING);
         }
-        for (index, helper) in self.helpers.iter().enumerate() {
-            network.connect(
-                Network::SOURCE,
-                helper_node(index),
-                helper.capacity,
-                NOTHING,
-            );
-            for &attacker in &helper.attackers {
-                network.connect(helper_node(index), attacker_node(attacker), 1, NOTHING);
+        let mut next_helper = 0;
+        for (index, group) in self.helpers.iter().enumerate() {
+            network.connect(Network::SOURCE, group_node(index), group.most, NOTHING);
+            for helper in &group.seats {
+                let node = helper_node(next_helper);
+                next_helper += 1;
+                network.connect(group_node(index), node, helper.capacity, NOTHING);
+                for &attacker in &helper.attackers {
+                    network.connect(node, attacker_node(attacker), 1, NOTHING);
+                }
             }
         }
 
@@ -426,6 +456,117 @@ impl BlockModel {
                 .collect(),
             score: u32::try_from(total.1).unwrap_or(0),
         })
+    }
+
+    /// How many requirements each offered pair may obey through `any_of`.
+    fn any_of_gain(&self, step: &Step) -> Vec<u32> {
+        let mut gain = vec![0; self.pairs.len()];
+        for (group, credited) in self.any_of.iter().zip(&step.credited) {
+            match credited {
+                Some(pair) => gain[*pair] += 1,
+                None => group.iter().for_each(|&pair| gain[pair] += 1),
+            }
+        }
+        gain
+    }
+
+    /// The creatures `step` already commits to block something.
+    fn committed_blockers(&self, step: &Step) -> HashSet<usize> {
+        let taken = self
+            .pairs
+            .iter()
+            .zip(&step.rules)
+            .filter(|&(_, &rule)| rule == PairRule::Taken)
+            .map(|(pair, _)| pair.blocker);
+        (0..self.blockers.len())
+            .filter(|&blocker| step.must_use[blocker])
+            .chain(taken)
+            .collect()
+    }
+
+    /// For each blocker, the most requirements its own blocks could obey in `step`.
+    fn blocker_values(&self, step: &Step) -> Vec<u32> {
+        let any_of = self.any_of_gain(step);
+        let mut offers = vec![Vec::new(); self.blockers.len()];
+        for (index, pair) in self.pairs.iter().enumerate() {
+            if step.rules[index] != PairRule::Barred {
+                let value =
+                    pair.gain + any_of[index] + self.attackers[pair.attacker].any_blocker_gain;
+                offers[pair.blocker].push(value);
+            }
+        }
+        offers
+            .into_iter()
+            .zip(&self.blockers)
+            .map(|(mut values, blocker)| {
+                if values.is_empty() {
+                    return 0;
+                }
+                values.sort_unstable_by(|left, right| right.cmp(left));
+                let blocks: u32 = values.iter().take(blocker.capacity as usize).sum();
+                blocks + blocker.any_block_gain
+            })
+            .collect()
+    }
+
+    /// CR 509.1b: tighten `relaxed` by the cap on distinct blockers, which the flow
+    /// applies only in part to creatures that can block several attackers. No
+    /// declaration of `step` obeys more requirements than the first number, and none
+    /// that obeys that many uses fewer pairs than the second. `None` when the step
+    /// already commits too many blockers.
+    fn capped_bound(&self, step: &Step, relaxed: &Relaxed) -> Option<(u32, usize)> {
+        if self.blocker_cap >= self.blockers.len() {
+            return Some((relaxed.score, relaxed.pairs.len()));
+        }
+        let committed = self.committed_blockers(step);
+        let places = self.blocker_cap.checked_sub(committed.len())?;
+        let (certain, mut others): (Vec<_>, Vec<_>) = self
+            .blocker_values(step)
+            .into_iter()
+            .enumerate()
+            .partition(|(blocker, _)| committed.contains(blocker));
+        others.sort_unstable_by_key(|&(_, value)| std::cmp::Reverse(value));
+        let most = certain
+            .iter()
+            .chain(others.iter().take(places))
+            .map(|&(_, value)| value)
+            .sum::<u32>()
+            .min(relaxed.score);
+        if most == relaxed.score {
+            return Some((most, relaxed.pairs.len()));
+        }
+
+        // Even the most valuable pairs, by the most valuable blockers, need this
+        // many to reach `most`.
+        let any_of = self.any_of_gain(step);
+        let mut pair_values: Vec<u32> = self
+            .pairs
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| step.rules[index] != PairRule::Barred)
+            .map(|(index, pair)| {
+                pair.gain + any_of[index] + self.attackers[pair.attacker].any_blocker_gain
+            })
+            .collect();
+        pair_values.sort_unstable_by(|left, right| right.cmp(left));
+        let mut first_gains: Vec<u32> = self
+            .blockers
+            .iter()
+            .map(|blocker| blocker.any_block_gain)
+            .collect();
+        first_gains.sort_unstable_by(|left, right| right.cmp(left));
+        first_gains.truncate(self.blocker_cap);
+        let mut reached = 0;
+        let fewest = pair_values
+            .iter()
+            .enumerate()
+            .take_while(|&(index, value)| {
+                let short = reached < most;
+                reached += value + first_gains.get(index).copied().unwrap_or(0);
+                short
+            })
+            .count();
+        Some((most, fewest))
     }
 
     /// The relaxed answer counted an `any_of` requirement once per member pair.
@@ -471,15 +612,25 @@ impl BlockModel {
     fn split_rejected(&self, step: &Step, used: &[usize]) -> Vec<Step> {
         let distinct: HashSet<usize> = used.iter().map(|&pair| self.pairs[pair].blocker).collect();
         if distinct.len() > self.blocker_cap {
-            let uncounted = used
+            // The flow let these block past the cap. Settle the one worth the most,
+            // so a good declaration turns up before the rest are ruled out.
+            let values = self.blocker_values(step);
+            let uncounted = distinct
                 .iter()
-                .map(|&pair| self.pairs[pair].blocker)
-                .find(|&blocker| self.blockers[blocker].capacity > 1 && !step.must_use[blocker]);
+                .copied()
+                .filter(|&blocker| self.blockers[blocker].capacity > 1 && !step.must_use[blocker])
+                .max_by_key(|&blocker| (values[blocker], std::cmp::Reverse(blocker)));
             if let Some(blocker) = uncounted {
                 let mut counted = step.clone();
                 counted.must_use[blocker] = true;
+                let committed = self.committed_blockers(&counted);
+                let counted = if committed.len() < self.blocker_cap {
+                    Some(counted)
+                } else {
+                    self.bar_all(&counted, |pair| !committed.contains(&pair.blocker))
+                };
                 let idle = self.bar_all(step, |pair| pair.blocker == blocker);
-                return std::iter::once(counted).chain(idle).collect();
+                return counted.into_iter().chain(idle).collect();
             }
         }
 
@@ -558,24 +709,36 @@ mod tests {
 
     /// Can the helpers bring every blocked or owed attacker to its floor together?
     fn helpers_can_finish(model: &BlockModel, by_attacker: &[u32]) -> bool {
-        fn assign(model: &BlockModel, helper: usize, missing: &mut [u32]) -> bool {
+        fn assign(
+            model: &BlockModel,
+            helper: usize,
+            most: &mut [u32],
+            missing: &mut [u32],
+        ) -> bool {
             if missing.iter().all(|&count| count == 0) {
                 return true;
             }
-            let Some(seat) = model.helpers.get(helper) else {
+            let mut seats = model
+                .helpers
+                .iter()
+                .enumerate()
+                .flat_map(|(group, helpers)| helpers.seats.iter().map(move |seat| (group, seat)));
+            let Some((group, seat)) = seats.nth(helper) else {
                 return false;
             };
             (0u32..1 << seat.attackers.len()).any(|mask| {
-                if mask.count_ones() > seat.capacity {
+                if mask.count_ones() > seat.capacity.min(most[group]) {
                     return false;
                 }
+                let mut most = most.to_vec();
+                most[group] -= mask.count_ones();
                 let mut left = missing.to_vec();
                 for (position, &attacker) in seat.attackers.iter().enumerate() {
                     if mask & (1 << position) != 0 {
                         left[attacker] = left[attacker].saturating_sub(1);
                     }
                 }
-                assign(model, helper + 1, &mut left)
+                assign(model, helper + 1, &mut most, &mut left)
             })
         }
         let mut missing: Vec<u32> = by_attacker
@@ -589,7 +752,8 @@ mod tests {
                 }
             })
             .collect();
-        assign(model, 0, &mut missing)
+        let mut most: Vec<u32> = model.helpers.iter().map(|group| group.most).collect();
+        assign(model, 0, &mut most, &mut missing)
     }
 
     /// Every restriction, judged the way `validate_blockers_core` judges them.
@@ -674,10 +838,15 @@ mod tests {
                 .collect();
         }
         let helpers = (0..[0, 0, 1, 2][rng.random_range(0..4)])
-            .map(|_| HelperSeat {
-                capacity: [1, 1, u32::MAX][rng.random_range(0..3)],
-                attackers: (0..attackers.len())
-                    .filter(|_| rng.random_range(0..3) > 0)
+            .map(|_| HelperGroup {
+                most: [1, 2, u32::MAX][rng.random_range(0..3)],
+                seats: (0..rng.random_range(1..=2))
+                    .map(|_| HelperSeat {
+                        capacity: [1, 1, u32::MAX][rng.random_range(0..3)],
+                        attackers: (0..attackers.len())
+                            .filter(|_| rng.random_range(0..3) > 0)
+                            .collect(),
+                    })
                     .collect(),
             })
             .collect();
@@ -826,12 +995,96 @@ mod tests {
             attacker,
             gain: 1,
         }));
-        model.helpers = vec![HelperSeat {
-            capacity: 1,
-            attackers: (0..8).collect(),
+        model.helpers = vec![HelperGroup {
+            most: 1,
+            seats: vec![
+                HelperSeat {
+                    capacity: 1,
+                    attackers: (0..8).collect(),
+                };
+                3
+            ],
         }];
         let search = model.solve(1024, |pairs| obeys_restrictions(&model, None, pairs));
         assert!(!search.exhausted);
         assert_eq!(search.best.expect("a declaration").score, 3);
+    }
+
+    /// What this player can do alone is found even when every step that counts on a
+    /// teammate is turned down and the budget runs out.
+    #[test]
+    fn refused_help_does_not_hide_what_one_player_can_do() {
+        let menace = AttackerSeat {
+            room: u32::MAX,
+            floor: 2,
+            ..Default::default()
+        };
+        let mut model = wide(8, menace, 1);
+        model.blockers.push(BlockerSeat {
+            capacity: 1,
+            any_block_gain: 0,
+        });
+        model.pairs.extend((0..8).map(|attacker| OfferedPair {
+            blocker: 1,
+            attacker,
+            gain: 1,
+        }));
+        let alone = model.clone();
+        model.helpers = vec![HelperGroup {
+            most: u32::MAX,
+            seats: vec![
+                HelperSeat {
+                    capacity: 1,
+                    attackers: (0..8).collect(),
+                };
+                3
+            ],
+        }];
+        let search = model.solve(1024, |pairs| obeys_restrictions(&alone, None, pairs));
+        assert_eq!(search.best.expect("a declaration").score, 2);
+    }
+
+    /// CR 509.1b: under a cap on distinct blockers, sixty creatures that can each
+    /// block both attackers cost no more steps than a few, and the two worth the
+    /// most are found.
+    #[test]
+    fn capped_wide_blockers_are_not_tried_one_by_one() {
+        let blockers: Vec<BlockerSeat> = (0..62)
+            .map(|index| BlockerSeat {
+                capacity: 2,
+                any_block_gain: u32::from(index >= 60),
+            })
+            .collect();
+        let pairs = (0..62)
+            .flat_map(|blocker| {
+                (0..2).map(move |attacker| OfferedPair {
+                    blocker,
+                    attacker,
+                    gain: 1,
+                })
+            })
+            .collect();
+        let model = BlockModel {
+            blockers,
+            attackers: vec![
+                AttackerSeat {
+                    room: u32::MAX,
+                    ..Default::default()
+                };
+                2
+            ],
+            pairs,
+            blocker_cap: 2,
+            ..Default::default()
+        };
+        let search = model.solve(16, |pairs| obeys_restrictions(&model, None, pairs));
+        assert!(!search.exhausted);
+        assert_eq!(
+            search.best,
+            Some(BlockSolution {
+                pairs: vec![120, 121, 122, 123],
+                score: 6
+            })
+        );
     }
 }

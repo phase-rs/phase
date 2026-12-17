@@ -9,6 +9,7 @@
 
 use engine::ai_support::{legal_actions, legal_actions_for_viewer};
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::engine::{apply, EngineError};
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -24,6 +25,10 @@ const P3: PlayerId = PlayerId(3);
 
 const PALACE_GUARD: &str = "This creature can block any number of creatures.";
 const TAUNTING_ELF: &str = "All creatures able to block this creature do so.";
+const BRAVE_THE_SANDS: &str = "Creatures you control have vigilance.\nEach creature you control can block an additional creature each combat.";
+const CAVERNS_OF_DESPAIR: &str = "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.";
+const WATCHDOG: &str = "This creature blocks each combat if able.\nAs long as this creature is untapped, all creatures attacking you get -1/-0.";
+const OPPRESSIVE_RAYS: &str = "Enchant creature\nEnchanted creature can't attack or block unless its controller pays {3}.\nActivated abilities of enchanted creature cost {3} more to activate.";
 const GOBLIN_WAR_DRUMS: &str = "Creatures you control have menace.";
 const TROMOKRATIS: &str = "Tromokratis has hexproof unless it's attacking or blocking.\nTromokratis can't be blocked unless all creatures defending player controls block it.";
 
@@ -56,7 +61,10 @@ fn taunting_elf(sc: &mut GameScenario) -> ObjectId {
 /// Attack `defender` with everything in `attackers` and stop at the first block
 /// declaration.
 fn attack(sc: GameScenario, attackers: &[(ObjectId, PlayerId)]) -> GameRunner {
-    let mut runner = sc.build();
+    attack_with(sc.build(), attackers)
+}
+
+fn attack_with(mut runner: GameRunner, attackers: &[(ObjectId, PlayerId)]) -> GameRunner {
     for _ in 0..64 {
         match runner.state().waiting_for {
             WaitingFor::DeclareBlockers { .. } => return runner,
@@ -370,5 +378,71 @@ fn shared_team_counts_the_one_floor_a_teammate_can_finish() {
     let combat = runner.state().combat.as_ref().expect("combat continues");
     for elf in &elves[..2] {
         assert_eq!(combat.blocker_assignments[elf].len(), 2);
+    }
+}
+
+/// CR 509.1b + CR 509.1c: with room for two blockers, the two creatures that must
+/// block are worth more than any Bear, however many Bears could take their place.
+#[test]
+fn a_cap_on_blockers_leaves_room_for_the_most_requirements() {
+    let mut sc = at_main(FormatConfig::standard(), 2);
+    let elves = [taunting_elf(&mut sc), taunting_elf(&mut sc)];
+    sc.add_enchantment_from_oracle(P0, "Caverns of Despair", CAVERNS_OF_DESPAIR);
+    sc.add_enchantment_from_oracle(P1, "Brave the Sands", BRAVE_THE_SANDS);
+    let bears: Vec<ObjectId> = (0..20).map(|_| bear(&mut sc, P1)).collect();
+    let dogs = [0, 1].map(|_| {
+        sc.add_creature_from_oracle(P1, "Watchdog", 1, 2, WATCHDOG)
+            .id()
+    });
+    let runner = attack(sc, &all_at(&elves, P1));
+
+    for (pair, legal) in [
+        (dogs, true),
+        ([bears[0], dogs[0]], false),
+        ([bears[0], bears[1]], false),
+    ] {
+        let blocked: Vec<_> = pair
+            .iter()
+            .flat_map(|&blocker| blocks(blocker, &elves))
+            .collect();
+        let verdict = assert_small_work("declaring", || declare(&runner, P1, &blocked));
+        assert_eq!(verdict.is_ok(), legal, "{blocked:?}");
+    }
+}
+
+/// CR 805.10d + CR 509.1f: a teammate's creatures that nobody can pay to block with
+/// don't help, so what P2's own creatures can do together is still required.
+#[test]
+fn a_teammate_who_cannot_pay_does_not_hide_the_requirements() {
+    let mut sc = at_main(FormatConfig::two_headed_giant(), 4);
+    sc.add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS);
+    let elves: Vec<ObjectId> = (0..6).map(|_| taunting_elf(&mut sc)).collect();
+    let guard = palace_guard(&mut sc, P2);
+    let bears = [bear(&mut sc, P2), bear(&mut sc, P2)];
+    let rays: Vec<(ObjectId, ObjectId)> = (0..3)
+        .map(|_| {
+            let host = bear(&mut sc, P3);
+            let mut aura = sc.add_enchantment_from_oracle(P0, "Oppressive Rays", OPPRESSIVE_RAYS);
+            aura.with_subtypes(vec!["Aura"]);
+            (aura.id(), host)
+        })
+        .collect();
+    let mut runner = sc.build();
+    for (aura, host) in rays {
+        attach_to(runner.state_mut(), aura, host);
+        assert!(runner.state().objects[&aura].attached_to.is_some());
+    }
+    let runner = attack_with(runner, &all_at(&elves, P2));
+
+    let pairs = [(guard, elves[0]), (bears[0], elves[0])];
+    let both = [pairs[0], pairs[1], (guard, elves[1]), (bears[1], elves[1])];
+    for (blocked, legal) in [(&both[..0], false), (&both[..2], false), (&both[..], true)] {
+        perf_counters::reset();
+        let verdict = declare(&runner, P2, blocked);
+        assert_eq!(
+            perf_counters::snapshot().block_completion_search_exhaustions,
+            0
+        );
+        assert_eq!(verdict.is_ok(), legal, "{blocked:?}: {verdict:?}");
     }
 }
