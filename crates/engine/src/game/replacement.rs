@@ -13933,6 +13933,9 @@ fn object_replacement_candidates_on_entry_board(
             spent_by_event,
         )
     } else {
+        // Count fallback discovery separately from debug index parity audits.
+        #[cfg(any(test, feature = "test-support"))]
+        count_replacement_work(|work| work.legacy_object_scans += 1);
         legacy_object_replacement_candidates_on_entry_board(
             state,
             event,
@@ -15396,6 +15399,8 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 pub struct ReplacementWork {
     /// Game-wide active-static iterations, including those outside the pipeline.
     pub static_walks: u64,
+    /// Whole-board replacement discovery outside an indexed pipeline.
+    pub legacy_object_scans: u64,
     pub pipeline_entries: u64,
     pub index_rebuilds: u64,
     pub blocking_refreshes: u64,

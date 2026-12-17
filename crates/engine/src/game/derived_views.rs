@@ -24,7 +24,7 @@ use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
 };
-use crate::game::effects::deal_damage::damage_would_result_in_counters;
+use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{AttachTarget, DisplaySource, GameObject};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
@@ -2856,6 +2856,7 @@ fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAt
     else {
         return HashMap::new();
     };
+    let mut forecast = CombatDamageForecast::new(state);
     valid_attacker_ids
         .iter()
         .filter_map(|&id| {
@@ -2872,12 +2873,11 @@ fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAt
                     let (key, life_loss) = match *target {
                         // CR 120.3a + CR 120.3b: damage to a player results in life loss or poison.
                         AttackTarget::Player(player) => {
-                            let loss = if damage_would_result_in_counters(
-                                state,
+                            let loss = if forecast.results_in_counters(
                                 id,
                                 &TargetRef::Player(player),
                                 None,
-                            ) {
+                            )? {
                                 0
                             } else {
                                 damage
@@ -2888,9 +2888,10 @@ fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAt
                         AttackTarget::Planeswalker(id) => (format!("Planeswalker-{}", id.0), 0),
                         AttackTarget::Battle(id) => (format!("Battle-{}", id.0), 0),
                     };
-                    (key, life_loss)
+                    Some((key, life_loss))
                 })
-                .collect();
+                // Omit an unknown projection instead of publishing partial life loss.
+                .collect::<Option<BTreeMap<_, _>>>()?;
             Some((
                 id,
                 UnblockedAttackPreview {

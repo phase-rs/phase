@@ -1429,8 +1429,18 @@ pub fn damage_would_result_in_counters(
     target: &TargetRef,
     projected_object: Option<&crate::game::game_object::GameObject>,
 ) -> bool {
+    damage_would_result_in_counters_with_statics(state, source, target, projected_object, None)
+}
+
+fn damage_would_result_in_counters_with_statics(
+    state: &GameState,
+    source: ObjectId,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
     let projected_source = projected_object.filter(|object| object.id == source);
-    classify_damage_result(state, target, projected_object, None, |keyword| {
+    classify_damage_result(state, target, projected_object, statics, |keyword| {
         let kind = match keyword {
             DamageResultKeyword::Infect => KeywordKind::Infect,
             DamageResultKeyword::Wither => KeywordKind::Wither,
@@ -1650,6 +1660,106 @@ pub fn damage_counter_placement_can_change(
     match actor {
         Some(actor) => has_candidate(actor),
         None => state.players.iter().any(|player| has_candidate(player.id)),
+    }
+}
+
+/// Bound expensive misses across all passes of one combat decision. Small
+/// static lists and empty placement buckets need neither a probe nor a memo.
+const MAX_COMBAT_PROBES: usize = 32;
+
+/// Independent combat hits on one immutable board. Only costly queries are
+/// cached, so storage stays bounded even for a full attacker × blocker matrix.
+pub struct CombatDamageForecast<'a> {
+    replacements: replacement::PreparedDamageReplacements<'a>,
+    probes_left: usize,
+    results: HashMap<(ObjectId, TargetRef), bool>,
+    placements: HashMap<(PlayerId, ObjectId, u32), bool>,
+}
+
+impl<'a> CombatDamageForecast<'a> {
+    pub fn new(state: &'a GameState) -> Self {
+        Self {
+            replacements: replacement::PreparedDamageReplacements::new(state),
+            probes_left: MAX_COMBAT_PROBES,
+            results: HashMap::new(),
+            placements: HashMap::new(),
+        }
+    }
+
+    /// Charge a hypothetical board before cloning it for an animated blocker.
+    pub fn reserve_projection(&mut self) -> Option<()> {
+        self.probes_left = self.probes_left.checked_sub(1)?;
+        Some(())
+    }
+
+    /// CR 609.4 + CR 120.3b + CR 120.3d: hypothetical characteristics are
+    /// specific to this exchange and must never alias a live-object memo.
+    pub fn results_in_counters(
+        &mut self,
+        source: ObjectId,
+        target: &TargetRef,
+        projected: Option<&crate::game::game_object::GameObject>,
+    ) -> Option<bool> {
+        let statics = self.replacements.damage_statics();
+        let costly = statics.len() > MAX_COMBAT_PROBES;
+        let key = (costly && projected.is_none()).then(|| (source, target.clone()));
+        if let Some(&result) = key.as_ref().and_then(|key| self.results.get(key)) {
+            return Some(result);
+        }
+        if costly {
+            self.probes_left = self.probes_left.checked_sub(1)?;
+        }
+        let result = damage_would_result_in_counters_with_statics(
+            self.replacements.board(),
+            source,
+            target,
+            projected,
+            Some(statics),
+        );
+        if let Some(key) = key {
+            self.results.insert(key, result);
+        }
+        Some(result)
+    }
+
+    /// CR 120.3d + CR 120.4c: the actor, recipient and amount fully specify
+    /// a combat -1/-1 placement. An exhausted miss is unknown, never a veto
+    /// or a guarantee that the counters land.
+    pub fn counter_placement_can_change(
+        &mut self,
+        actor: PlayerId,
+        recipient: ObjectId,
+        count: u32,
+    ) -> Option<bool> {
+        use crate::types::replacements::ReplacementEvent;
+
+        if count == 0 {
+            return Some(false);
+        }
+        let board = self.replacements.prepare();
+        // CR 702.150a: the only virtual AddCounter candidate modifies loyalty counters.
+        if !board
+            .replacement_index
+            .by_event
+            .contains_key(&ReplacementEvent::AddCounter)
+            && board.pending_damage_replacements.is_empty()
+        {
+            return Some(false);
+        }
+        let key = (actor, recipient, count);
+        if let Some(&result) = self.placements.get(&key) {
+            return Some(result);
+        }
+        self.probes_left = self.probes_left.checked_sub(1)?;
+        let result = damage_counter_placement_can_change(
+            board,
+            Some(actor),
+            recipient,
+            count,
+            CounterCause::Other,
+        );
+        self.placements.insert(key, result);
+        Some(result)
     }
 }
 
@@ -9713,6 +9823,87 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn combat_forecast_bounds_placement_misses_and_keeps_cached_answers() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let target = scenario.add_creature(P1, "Watchwolf", 3, 3).id();
+        scenario.add_creature_from_oracle(
+            P1, "Vizier of Remedies", 2, 1,
+            "If one or more -1/-1 counters would be put on a creature you control, that many -1/-1 counters minus one are put on it instead.",
+        );
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut forecast = CombatDamageForecast::new(state);
+        for count in 1..=MAX_COMBAT_PROBES as u32 {
+            assert_eq!(
+                forecast.counter_placement_can_change(P0, target, count),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 1),
+            Some(true)
+        );
+        assert_eq!(forecast.counter_placement_can_change(P1, target, 1), None);
+        assert_eq!(forecast.counter_placement_can_change(P0, source, 1), None);
+        assert_eq!(forecast.reserve_projection(), None);
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 0),
+            Some(false)
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &TargetRef::Object(target), None),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn combat_forecast_bounds_large_static_lists_without_aliasing_projections() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let target = scenario.add_creature(P1, "Watchwolf", 3, 3).id();
+        for _ in 0..=MAX_COMBAT_PROBES {
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        }
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut forecast = CombatDamageForecast::new(state);
+        let recipient = TargetRef::Object(target);
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, None),
+            Some(true)
+        );
+        for _ in 1..MAX_COMBAT_PROBES {
+            forecast.reserve_projection().unwrap();
+        }
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, None),
+            Some(true)
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, Some(&state.objects[&target])),
+            None
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &TargetRef::Player(P1), None),
+            None
+        );
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 2),
+            Some(false)
+        );
+    }
 
     #[test]
     fn division_reuses_a_verified_lethal_boundary() {

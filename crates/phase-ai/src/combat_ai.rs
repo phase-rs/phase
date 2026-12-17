@@ -9,9 +9,7 @@ use engine::game::combat::{
 };
 use engine::game::combat_damage::forecast_defender_damage;
 use engine::game::commander::commander_lethal_headroom;
-use engine::game::effects::deal_damage::{
-    damage_counter_placement_can_change, damage_would_result_in_counters,
-};
+use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::game_object::GameObject;
 use engine::game::players;
 use engine::types::ability::{
@@ -24,7 +22,6 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
-use engine::types::proposed_event::CounterCause;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -469,10 +466,12 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
     // admission, every proposal, and its one ordinary fallback selection.
     let blocker_groups =
         comparison_enabled.then(|| group_untapped_creature_blockers(state, player, &opponents));
+    let mut damage = CombatDamageForecast::new(state);
     let expanded_choice = targeting.comparison_deadline.and_then(|deadline| {
         blocker_groups.as_ref().and_then(|blockers_by_controller| {
             expanded_multiplayer_choice(
                 state,
+                &mut damage,
                 player,
                 ExpandedComparisonInput {
                     opponents: comparison_pool,
@@ -590,14 +589,23 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 selected.push(id);
                 continue;
             }
-            let Ok(real_block) =
-                defender_best_block(state, id, my_value, &opponent_blockers, &slices)
-            else {
+            let Ok(real_block) = defender_best_block(
+                state,
+                &mut damage,
+                id,
+                my_value,
+                &opponent_blockers,
+                &slices,
+            ) else {
                 continue;
             };
-            let Ok(latent_block) =
-                latent_defender_best_block(state, id, my_value, &latent_blocker_bodies)
-            else {
+            let Ok(latent_block) = latent_defender_best_block(
+                state,
+                &mut damage,
+                id,
+                my_value,
+                &latent_blocker_bodies,
+            ) else {
                 continue;
             };
 
@@ -1285,6 +1293,7 @@ fn untapped_creature_blockers(state: &GameState, defender: PlayerId) -> Vec<Obje
 /// a bounded estimate: block legality and combat damage remain engine-owned.
 fn expanded_multiplayer_choice(
     state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     player: PlayerId,
     input: ExpandedComparisonInput<'_>,
 ) -> Option<ExpandedMultiplayerChoice> {
@@ -1497,6 +1506,7 @@ fn expanded_multiplayer_choice(
             };
             let Ok(best_block) = defender_best_block_from_eligible(
                 state,
+                damage,
                 attacker_id,
                 values.get(&attacker_id).map_or(0.0, |value| value.raw),
                 damage_blockers,
@@ -2429,6 +2439,7 @@ pub fn choose_blockers_with_profile(
     // costs life on top of the exchange (handled per-attacker below).
     let incoming_power = sum_power(state, attacker_ids);
     let p_life = state.players[player.0 as usize].life;
+    let mut damage = CombatDamageForecast::new(state);
     let favorable_kill_targets: HashMap<ObjectId, Vec<ObjectId>> = if matches!(
         objective,
         CombatObjective::Race | CombatObjective::Stabilize
@@ -2456,7 +2467,8 @@ pub fn choose_blockers_with_profile(
                             return None;
                         }
                         let attacker = state.objects.get(&aid)?;
-                        let (kills, survives) = evaluate_block_outcome(state, blocker, attacker)?;
+                        let (kills, survives) =
+                            evaluate_block_outcome(&mut damage, blocker, attacker)?;
                         if !kills {
                             return None;
                         }
@@ -2524,7 +2536,7 @@ pub fn choose_blockers_with_profile(
             .filter_map(|&bid| {
                 let blocker = state.objects.get(&bid)?;
                 let (kills, survives) =
-                    evaluate_block_outcome(state, blocker, attacker).unwrap_or_default();
+                    evaluate_block_outcome(&mut damage, blocker, attacker).unwrap_or_default();
                 // Prefer: survives and kills > survives > kills > neither
                 let priority = (survives as u8) * 2 + (kills as u8);
                 // This blocker can only chump here, but it kills a still-unblocked
@@ -2661,7 +2673,7 @@ pub fn choose_blockers_with_profile(
                 state
                     .objects
                     .get(&bid)
-                    .and_then(|b| evaluate_block_outcome(state, b, attacker))
+                    .and_then(|b| evaluate_block_outcome(&mut damage, b, attacker))
                     .is_some_and(|(kills, _)| kills)
             })
         {
@@ -2921,12 +2933,21 @@ pub fn choose_blockers_with_profile(
             && !reflects_damage(&gang_set)
             && !effective_candidates.iter().any(|&(bid, power, _)| {
                 gang_set.contains(&bid)
-                    && combat_hit_counter_placement_can_change(
-                        state,
-                        &BlockStats::for_exchange(state, &state.objects[&bid], attacker_id, None),
+                    && BlockStats::for_exchange(
+                        &mut damage,
+                        &state.objects[&bid],
                         attacker_id,
-                        power,
+                        None,
                     )
+                    .and_then(|stats| {
+                        combat_hit_counter_placement_can_change(
+                            &mut damage,
+                            &stats,
+                            attacker_id,
+                            power,
+                        )
+                    })
+                    .unwrap_or(true)
             });
 
         // The survival route already proved its own set legal and lethal-averting;
@@ -3691,6 +3712,7 @@ struct DefenderBlock {
 /// nearby looking like an even trade.
 fn defender_best_block(
     state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     attacker_id: ObjectId,
     attacker_value: f64,
     blockers: &[ObjectId],
@@ -3701,9 +3723,14 @@ fn defender_best_block(
         .copied()
         .filter(|&bid| slices.can_block_pair(state, bid, attacker_id))
         .collect();
-    defender_best_block_from_eligible(state, attacker_id, attacker_value, &eligible, |id| {
-        evaluate_creature(state, id)
-    })
+    defender_best_block_from_eligible(
+        state,
+        damage,
+        attacker_id,
+        attacker_value,
+        &eligible,
+        |id| evaluate_creature(state, id),
+    )
 }
 
 /// Chooses the best single blocker from a legality-filtered list. The expanded
@@ -3711,6 +3738,7 @@ fn defender_best_block(
 /// operation ceiling, so it must reuse that exact result here.
 fn defender_best_block_from_eligible<F>(
     state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     attacker_id: ObjectId,
     attacker_value: f64,
     eligible_blockers: &[ObjectId],
@@ -3728,7 +3756,7 @@ where
             // CR 702.7b + CR 702.4b + CR 702.2c: keyword-aware outcome (first
             // strike, double strike, deathtouch), not a raw P/T comparison.
             let (blocker_kills_attacker, blocker_survives) =
-                evaluate_block_outcome(state, blocker, attacker).ok_or(())?;
+                evaluate_block_outcome(damage, blocker, attacker).ok_or(())?;
             // Defender utility: the attacker value it removes (only if the block
             // is lethal) minus the value of its own blocker (only if that blocker
             // dies). A free kill scores `attacker_value`; a trade nets the
@@ -3788,12 +3816,12 @@ struct BlockStats {
 
 impl BlockStats {
     fn for_exchange(
-        state: &GameState,
+        damage: &mut CombatDamageForecast<'_>,
         source: &GameObject,
         recipient: ObjectId,
         projected_object: Option<&GameObject>,
-    ) -> Self {
-        Self {
+    ) -> Option<Self> {
+        Some(Self {
             id: source.id,
             controller: source.controller,
             power: source.power.unwrap_or(0),
@@ -3802,14 +3830,13 @@ impl BlockStats {
             first_strike: source.has_keyword(&Keyword::FirstStrike),
             double_strike: source.has_keyword(&Keyword::DoubleStrike),
             deathtouch: source.has_keyword(&Keyword::Deathtouch),
-            damage_as_counters: damage_would_result_in_counters(
-                state,
+            damage_as_counters: damage.results_in_counters(
                 source.id,
                 &TargetRef::Object(recipient),
                 projected_object,
-            ),
+            )?,
             indestructible: source.has_keyword(&Keyword::Indestructible),
-        }
+        })
     }
 }
 
@@ -3876,35 +3903,31 @@ impl<'a> Combatant<'a> {
 }
 
 fn combat_hit_counter_placement_can_change(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     source: &BlockStats,
     recipient: ObjectId,
     amount: i32,
-) -> bool {
-    source.damage_as_counters
-        && damage_counter_placement_can_change(
-            state,
-            Some(source.controller),
-            recipient,
-            u32::try_from(amount).unwrap_or(0),
-            CounterCause::Other,
-        )
+) -> Option<bool> {
+    if !source.damage_as_counters || amount <= 0 {
+        return Some(false);
+    }
+    damage.counter_placement_can_change(source.controller, recipient, amount as u32)
 }
 
-/// Reports whether an uncertain counter result could affect the exchange.
+/// Stop the exchange when the hit's outcome is unknown.
 fn apply_combat_exchange_hit(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     source: &BlockStats,
     target: &mut Combatant<'_>,
     amount: i32,
-) -> bool {
-    if combat_hit_counter_placement_can_change(state, source, target.stats.id, amount) {
+) -> Option<()> {
+    if combat_hit_counter_placement_can_change(damage, source, target.stats.id, amount)? {
         // CR 702.2b: the actual hit can kill even with no guaranteed counters.
         target.deathtouched |= source.deathtouch && amount > 0;
-        return !target.dead();
+        return target.dead().then_some(());
     }
     target.take_hit(amount, source.deathtouch, source.damage_as_counters);
-    false
+    Some(())
 }
 
 /// `(blocker_kills_attacker, blocker_survives)` for one blocker vs. one
@@ -3916,7 +3939,7 @@ fn apply_combat_exchange_hit(
 /// -1/-1 counters, so it shrinks P/T for the second step and can push a
 /// blocker — indestructible included — to 0 toughness (CR 704.5f).
 fn block_exchange(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     blocker: &BlockStats,
     attacker: &BlockStats,
 ) -> Option<(bool, bool)> {
@@ -3929,11 +3952,8 @@ fn block_exchange(
     // Step 1 (CR 510.1a) — only first/double strikers assign, simultaneously.
     let a_p1 = if a_first { atk.power() } else { 0 };
     let b_p1 = if b_first { blk.power() } else { 0 };
-    if apply_combat_exchange_hit(state, attacker, &mut blk, a_p1)
-        || apply_combat_exchange_hit(state, blocker, &mut atk, b_p1)
-    {
-        return None;
-    }
+    apply_combat_exchange_hit(damage, attacker, &mut blk, a_p1)?;
+    apply_combat_exchange_hit(damage, blocker, &mut atk, b_p1)?;
     let atk_dead_1 = atk.dead();
     let blk_dead_1 = blk.dead();
 
@@ -3943,26 +3963,21 @@ fn block_exchange(
     let blk_deals_2 = !blk_dead_1 && (blocker.double_strike || !b_first);
     let a_p2 = if atk_deals_2 { atk.power() } else { 0 };
     let b_p2 = if blk_deals_2 { blk.power() } else { 0 };
-    if apply_combat_exchange_hit(state, attacker, &mut blk, a_p2)
-        || apply_combat_exchange_hit(state, blocker, &mut atk, b_p2)
-    {
-        return None;
-    }
+    apply_combat_exchange_hit(damage, attacker, &mut blk, a_p2)?;
+    apply_combat_exchange_hit(damage, blocker, &mut atk, b_p2)?;
 
     Some((atk.dead(), !blk.dead()))
 }
 
 /// Evaluate whether a single blocker kills the attacker and/or survives combat.
 fn evaluate_block_outcome(
-    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     blocker: &GameObject,
     attacker: &GameObject,
 ) -> Option<(bool, bool)> {
-    block_exchange(
-        state,
-        &BlockStats::for_exchange(state, blocker, attacker.id, None),
-        &BlockStats::for_exchange(state, attacker, blocker.id, None),
-    )
+    let blocker_stats = BlockStats::for_exchange(damage, blocker, attacker.id, None)?;
+    let attacker_stats = BlockStats::for_exchange(damage, attacker, blocker.id, None)?;
+    block_exchange(damage, &blocker_stats, &attacker_stats)
 }
 
 /// CR 509.1a: man-lands the defender could still animate this combat, as latent
@@ -4042,6 +4057,7 @@ fn latent_body_can_block(body: &GameObject, attacker: &GameObject) -> bool {
 /// man-land bodies — the analog of [`defender_best_block`] over synthetic bodies.
 fn latent_defender_best_block(
     state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     attacker_id: ObjectId,
     attacker_value: f64,
     latent: &[GameObject],
@@ -4057,19 +4073,24 @@ fn latent_defender_best_block(
                 |keyword| body.has_keyword(keyword),
                 &KeywordBonuses::default(),
             );
-            let blocker_stats = BlockStats::for_exchange(state, body, attacker.id, Some(body));
-            let attacker_stats = BlockStats::for_exchange(state, attacker, body.id, Some(body));
+            let blocker_stats =
+                BlockStats::for_exchange(damage, body, attacker.id, Some(body)).ok_or(())?;
+            let attacker_stats =
+                BlockStats::for_exchange(damage, attacker, body.id, Some(body)).ok_or(())?;
             // The placement filter needs the animated recipient's characteristics.
-            let projected_board = attacker_stats.damage_as_counters.then(|| {
+            // Charge the decision before cloning and keep projected results local.
+            let (blocker_kills_attacker, blocker_survives) = if attacker_stats.damage_as_counters {
+                damage.reserve_projection().ok_or(())?;
                 let mut projected = state.clone();
                 projected.objects.insert(body.id, body.clone());
-                projected
-            });
-            let (blocker_kills_attacker, blocker_survives) = block_exchange(
-                projected_board.as_ref().unwrap_or(state),
-                &blocker_stats,
-                &attacker_stats,
-            )
+                block_exchange(
+                    &mut CombatDamageForecast::new(&projected),
+                    &blocker_stats,
+                    &attacker_stats,
+                )
+            } else {
+                block_exchange(damage, &blocker_stats, &attacker_stats)
+            }
             .ok_or(())?;
             let defender_gain = (if blocker_kills_attacker {
                 attacker_value
@@ -5509,6 +5530,7 @@ mod tests {
         let eligible = vec![blocker];
         let single = defender_best_block_from_eligible(
             &state,
+            &mut CombatDamageForecast::new(&state),
             attacker,
             evaluate_creature(&state, attacker),
             &eligible,
@@ -5532,6 +5554,7 @@ mod tests {
         reset_expanded_comparison_counters();
         let _ = expanded_multiplayer_choice(
             &state,
+            &mut CombatDamageForecast::new(&state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &players::opponents(&state, PlayerId(0)),
@@ -5665,6 +5688,7 @@ mod tests {
         assert_eq!(eligible, vec![blocker]);
         let lone_block = defender_best_block_from_eligible(
             &state,
+            &mut CombatDamageForecast::new(&state),
             attacker,
             evaluate_creature(&state, attacker),
             &eligible,
@@ -5808,6 +5832,7 @@ mod tests {
         reset_expanded_comparison_counters();
         let choice = expanded_multiplayer_choice(
             &state,
+            &mut CombatDamageForecast::new(&state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &opponents,
@@ -5948,6 +5973,7 @@ mod tests {
 
         let choice = expanded_multiplayer_choice(
             &state,
+            &mut CombatDamageForecast::new(&state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &players::opponents(&state, PlayerId(0)),
@@ -6024,6 +6050,7 @@ mod tests {
 
         let _ = expanded_multiplayer_choice(
             &state,
+            &mut CombatDamageForecast::new(&state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &players::opponents(&state, PlayerId(0)),
@@ -6063,6 +6090,7 @@ mod tests {
 
         let _ = expanded_multiplayer_choice(
             &state,
+            &mut CombatDamageForecast::new(&state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &players::opponents(&state, PlayerId(0)),
@@ -6272,6 +6300,7 @@ mod tests {
 
         let _ = expanded_multiplayer_choice(
             &state,
+            &mut CombatDamageForecast::new(&state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &players::opponents(&state, PlayerId(0)),
@@ -6313,6 +6342,7 @@ mod tests {
         reset_expanded_comparison_counters();
         let _ = expanded_multiplayer_choice(
             &open_state,
+            &mut CombatDamageForecast::new(&open_state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &players::opponents(&open_state, PlayerId(0)),
@@ -6876,6 +6906,7 @@ mod tests {
         reset_expanded_comparison_counters();
         let exact = expanded_multiplayer_choice(
             &exact_state,
+            &mut CombatDamageForecast::new(&exact_state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &exact_opponents,
@@ -6907,6 +6938,7 @@ mod tests {
         reset_expanded_comparison_counters();
         let above = expanded_multiplayer_choice(
             &above_state,
+            &mut CombatDamageForecast::new(&above_state),
             PlayerId(0),
             ExpandedComparisonInput {
                 opponents: &above_opponents,
@@ -10353,7 +10385,8 @@ mod tests {
         let blocker = state.objects.get(&blk).unwrap();
 
         let (blocker_kills_attacker, blocker_survives) =
-            evaluate_block_outcome(&state, blocker, attacker).unwrap();
+            evaluate_block_outcome(&mut CombatDamageForecast::new(&state), blocker, attacker)
+                .unwrap();
         assert!(
             blocker_kills_attacker,
             "the 3/3 first striker kills the 2/2 double striker in the first step"
@@ -10373,7 +10406,7 @@ mod tests {
         state.objects.get_mut(&blk).unwrap().damage_marked = 2;
 
         let (_, blocker_survives) = evaluate_block_outcome(
-            &state,
+            &mut CombatDamageForecast::new(&state),
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         )
@@ -10411,7 +10444,11 @@ mod tests {
             assert!(state.objects[&knight].has_keyword(&Keyword::FirstStrike));
             // CR 702.7b + CR 120.3d: the Knight hits first, shrinking the Giant's return hit.
             assert_eq!(
-                evaluate_block_outcome(state, &state.objects[&knight], &state.objects[&giant]),
+                evaluate_block_outcome(
+                    &mut CombatDamageForecast::new(state),
+                    &state.objects[&knight],
+                    &state.objects[&giant]
+                ),
                 Some((false, torment)),
                 "White Knight survival with Torment = {torment}",
             );
@@ -10433,7 +10470,7 @@ mod tests {
         );
 
         let (blocker_kills_attacker, blocker_survives) = evaluate_block_outcome(
-            &state,
+            &mut CombatDamageForecast::new(&state),
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         )
@@ -10472,7 +10509,7 @@ mod tests {
         );
 
         let (_, blocker_survives) = evaluate_block_outcome(
-            &state,
+            &mut CombatDamageForecast::new(&state),
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         )
@@ -10500,7 +10537,7 @@ mod tests {
         let blk = add_creature(&mut state, PlayerId(1), "Bear", 3, 3, vec![]);
 
         let (blocker_kills_attacker, blocker_survives) = evaluate_block_outcome(
-            &state,
+            &mut CombatDamageForecast::new(&state),
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         )
@@ -11865,10 +11902,83 @@ Whenever this creature attacks while you have the most life or are tied for most
             let state = runner.state();
             assert!(state.objects[&blocker].has_keyword(&Keyword::FirstStrike));
             assert_eq!(
-                evaluate_block_outcome(state, &state.objects[&blocker], &state.objects[&attacker]),
+                evaluate_block_outcome(
+                    &mut CombatDamageForecast::new(state),
+                    &state.objects[&blocker],
+                    &state.objects[&attacker]
+                ),
                 Some((false, torment)),
             );
         }
+    }
+
+    fn combat_work_board(torment: bool) -> (engine::game::scenario::GameRunner, Vec<ObjectId>) {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let attackers = (0..24)
+            .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+            .collect();
+        for _ in 0..24 {
+            scenario.add_creature(P1, "Hill Giant", 3, 3);
+        }
+        if torment {
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        }
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        (runner, attackers)
+    }
+
+    #[test]
+    fn torment_combat_work_blocker_decision() {
+        use engine::game::replacement::measure_replacement_work;
+        use engine::game::scenario::P1;
+
+        let measure = |torment| {
+            let (runner, attackers) = combat_work_board(torment);
+            let (blocks, work) =
+                measure_replacement_work(|| choose_blockers(runner.state(), P1, &attackers));
+            eprintln!("blockers torment={torment}: {work:?}");
+            assert_eq!(blocks.len(), attackers.len());
+            work
+        };
+        let baseline = measure(false);
+        let work = measure(true);
+        assert_eq!(work.static_walks, baseline.static_walks + 1);
+        assert_eq!(work.index_rebuilds, 1);
+        assert_eq!(work.legacy_object_scans, 0);
+    }
+
+    #[test]
+    fn torment_combat_work_attack_preview() {
+        use engine::game::derived_views::derive_views;
+        use engine::game::replacement::measure_replacement_work;
+        use engine::game::scenario::P0;
+
+        let measure = |torment| {
+            let (mut runner, attackers) = combat_work_board(torment);
+            let state = runner.state_mut();
+            state.phase = engine::types::phase::Phase::DeclareAttackers;
+            state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
+            let (views, work) = measure_replacement_work(|| derive_views(state, Some(P0)));
+            eprintln!("previews torment={torment}: {work:?}");
+            assert_eq!(views.unblocked_attack_previews.len(), attackers.len());
+            for id in attackers {
+                let preview = &views.unblocked_attack_previews[&id];
+                assert_eq!(preview.damage, 2);
+                assert_eq!(preview.life_loss_by_target["Player-1"], 2);
+            }
+            work
+        };
+        let baseline = measure(false);
+        let work = measure(true);
+        assert_eq!(work.static_walks, baseline.static_walks + 1);
+        assert_eq!(work.index_rebuilds, 0);
+        assert_eq!(work.legacy_object_scans, 0);
     }
 
     #[test]
@@ -11950,7 +12060,11 @@ Whenever this creature attacks while you have the most life or are tied for most
         let state = runner.state();
         assert!(state.objects[&rats].has_keyword(&Keyword::Deathtouch));
         assert_eq!(
-            evaluate_block_outcome(state, &state.objects[&rats], &state.objects[&keepers]),
+            evaluate_block_outcome(
+                &mut CombatDamageForecast::new(state),
+                &state.objects[&rats],
+                &state.objects[&keepers]
+            ),
             Some((true, false)),
         );
     }
@@ -12008,7 +12122,11 @@ Whenever this creature attacks while you have the most life or are tied for most
         let state = runner.state();
         assert!(state.objects[&blocker].has_keyword(&Keyword::FirstStrike));
         assert_eq!(
-            evaluate_block_outcome(state, &state.objects[&blocker], &state.objects[&attacker]),
+            evaluate_block_outcome(
+                &mut CombatDamageForecast::new(state),
+                &state.objects[&blocker],
+                &state.objects[&attacker]
+            ),
             None,
             "counter placement can change for {}",
             state.objects[&attacker].name,
