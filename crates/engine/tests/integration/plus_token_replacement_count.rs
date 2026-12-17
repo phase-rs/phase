@@ -2,6 +2,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -347,7 +348,7 @@ fn resolve_bankbuster(sources: &[&str]) -> GameRunner {
         .objects
         .get_mut(&bankbuster)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(parse_counter_type("charge"), 1);
     runner.activate(bankbuster, 0).resolve();
     runner
@@ -414,7 +415,7 @@ fn bestial_menace_order_survives_serialization_and_publishes_all_created_ids() {
         for id in actual {
             assert_eq!(
                 runner.state().objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&parse_counter_type("+1/+1")),
                 Some(&2),
                 "the follow-up puts one counter on {id:?}, doubled by Doubling Season",

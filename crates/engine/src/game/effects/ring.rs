@@ -360,14 +360,14 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let attacker = make_creature(&mut state, 1, PlayerId(0));
         let blocker = make_creature(&mut state, 2, PlayerId(1));
-        state.objects.get_mut(&attacker).unwrap().power = Some(2);
-        state.objects.get_mut(&blocker).unwrap().power = Some(3);
+        state.objects.get_mut(&attacker).unwrap().set_power(Some(2));
+        state.objects.get_mut(&blocker).unwrap().set_power(Some(3));
         state.ring_level.insert(PlayerId(0), 1);
         state.ring_bearer.insert(PlayerId(0), Some(attacker));
 
         assert!(!combat::can_block_pair(&state, blocker, attacker));
 
-        state.objects.get_mut(&blocker).unwrap().power = Some(2);
+        state.objects.get_mut(&blocker).unwrap().set_power(Some(2));
         assert!(combat::can_block_pair(&state, blocker, attacker));
     }
 

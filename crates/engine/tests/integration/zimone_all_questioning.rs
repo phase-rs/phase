@@ -16,6 +16,7 @@
 
 use engine::game::coverage::card_face_gaps;
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::record_battlefield_entry;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
@@ -120,7 +121,7 @@ fn primos(runner: &GameRunner) -> Vec<&GameObject> {
 }
 
 fn plus_counters(obj: &GameObject) -> u32 {
-    obj.counters
+    obj.counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -383,10 +384,22 @@ fn primo_enters_as_a_0_0_then_receives_that_many_counters() {
         entry < first_counter,
         "Primo enters before it receives counters (entry {entry}, first counter {first_counter})"
     );
-    assert_eq!((record.power, record.base_power), (Some(0), Some(0)));
+    assert_eq!(
+        (
+            record.power.read(Reader::Outside),
+            record.base_power.read(Reader::Outside)
+        ),
+        (Some(0), Some(0))
+    );
 
     assert_eq!(plus_counters(found[0]), 3);
-    assert_eq!((found[0].power, found[0].toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            found[0].power(Reader::Outside),
+            found[0].toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 /// CR 616.1 + CR 704.4: two replacements that both modify the counter
@@ -450,7 +463,13 @@ fn replacement_order_pause_leaves_a_surviving_0_0_primo() {
     let found = primos(&runner);
     assert_eq!(found.len(), 1, "Primo survives");
     assert_eq!(plus_counters(found[0]), 8);
-    assert_eq!((found[0].power, found[0].toughness), (Some(8), Some(8)));
+    assert_eq!(
+        (
+            found[0].power(Reader::Outside),
+            found[0].toughness(Reader::Outside)
+        ),
+        (Some(8), Some(8))
+    );
 }
 
 /// "you"/"your": only P0's lands count, and only an entry under P0's control.
@@ -513,7 +532,13 @@ fn chatterfang_squirrel_gets_primos_counters() {
         2,
         "the Squirrel gets Primo's counters"
     );
-    assert_eq!((squirrel.power, squirrel.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            squirrel.power(Reader::Outside),
+            squirrel.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     // The instruction's own token comes first, then the appended one.
     assert_eq!(
         runner.state().last_created_token_ids,

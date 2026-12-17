@@ -7,6 +7,7 @@
 
 use engine::game::derived_views::{ClientGameStateRef, DerivedViews};
 use engine::game::filter_state_for_viewer;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
@@ -70,8 +71,10 @@ fn elspeth_resplendent_minus_seven_keeps_description_without_mode_labels() {
             .expect("Elspeth remains on the battlefield");
         // CR 306.5b: seed the planeswalker's displayed loyalty and its loyalty
         // counter count together for this pre-existing battlefield fixture.
-        elspeth.loyalty = Some(7);
-        elspeth.counters.insert(CounterType::Loyalty, 7);
+        elspeth.set_loyalty(Some(7));
+        elspeth
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 7);
     }
 
     // CR 606.6: the −7 cost is legal only with at least seven loyalty counters.

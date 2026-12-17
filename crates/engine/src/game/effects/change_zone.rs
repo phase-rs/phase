@@ -5554,6 +5554,7 @@ fn owner_scoped_nonbattlefield_mass_filter(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     fn afterlife_arrival_handoff(priest_present: bool) {
         use crate::game::ability_utils::build_resolved_from_def_with_targets;
         use crate::game::scenario::GameScenario;
@@ -6757,19 +6758,19 @@ mod tests {
         assert!(state.battlefield.contains(&entering));
         assert_eq!(
             state.objects[&entering]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
             "entering creature must have one +1/+1 counter from the active static, got {:?}",
-            state.objects[&entering].counters
+            state.objects[&entering].counters(Reader::Outside)
         );
 
         // CR 613.7: the static's own source ("Other") must not have received a
         // counter from its own static.
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             None,
@@ -6833,7 +6834,7 @@ mod tests {
             resolve(&mut state, &ability, &mut events).unwrap();
             assert!(state.battlefield.contains(&entering));
             state.objects[&entering]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -6907,12 +6908,12 @@ mod tests {
         assert!(state.battlefield.contains(&entering));
         assert_eq!(
             state.objects[&entering]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             None,
             "entering creature must not apply its own newly-functioning static, got {:?}",
-            state.objects[&entering].counters
+            state.objects[&entering].counters(Reader::Outside)
         );
     }
 
@@ -8480,7 +8481,7 @@ mod tests {
             assert_eq!(state.objects[&id].zone, Zone::Battlefield);
             assert_eq!(
                 state.objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -8504,10 +8505,10 @@ mod tests {
         obj.card_types.core_types = core_types.to_vec();
         obj.base_card_types = obj.card_types.clone();
         if !core_types.contains(&CoreType::Creature) {
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
         }
     }
 
@@ -8549,7 +8550,7 @@ mod tests {
 
     fn plus_one_counters(state: &GameState, id: ObjectId) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -8995,8 +8996,8 @@ mod tests {
                 let pt = 1 + i32::try_from(plus_one_counters(state, artifact)).unwrap();
                 assert_eq!(
                     (
-                        state.objects[&artifact].power,
-                        state.objects[&artifact].toughness
+                        state.objects[&artifact].power(Reader::Outside),
+                        state.objects[&artifact].toughness(Reader::Outside)
                     ),
                     (Some(pt), Some(pt)),
                     "{row}: reach — March makes the artifact a 1/1 creature after the event"
@@ -10415,7 +10416,7 @@ mod tests {
             .get(&obj_id)
             .expect("object should still exist post-exile");
         let egg = obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("egg".to_string()))
             .copied()
             .unwrap_or(0);
@@ -13576,7 +13577,7 @@ mod tests {
                 .objects
                 .get(&hero)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -13588,7 +13589,7 @@ mod tests {
                 .objects
                 .get(&soldier)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -13663,7 +13664,7 @@ mod tests {
         assert_eq!(state.objects[&soldier].zone, Zone::Battlefield);
         assert_eq!(
             state.objects[&hero]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -13672,7 +13673,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&soldier]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -15414,8 +15415,8 @@ mod tests {
             assert_eq!(obj.zone, Zone::Battlefield, "creature card must enter");
             assert!(obj.face_down, "must be face down (CR 708.3)");
             assert_eq!(obj.controller, PlayerId(0), "CR 110.2a: under controller");
-            assert_eq!(obj.power, Some(2));
-            assert_eq!(obj.toughness, Some(2));
+            assert_eq!(obj.power(Reader::Outside), Some(2));
+            assert_eq!(obj.toughness(Reader::Outside), Some(2));
             assert_eq!(
                 obj.card_types.core_types,
                 vec![CoreType::Creature, CoreType::Artifact]
@@ -15681,7 +15682,7 @@ mod tests {
                 .objects
                 .get(&hero)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -15737,8 +15738,8 @@ mod tests {
             obj.face_down,
             "singular ChangeZone must turn the card face down"
         );
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
     }
 
@@ -16140,7 +16141,7 @@ mod tests {
             assert_eq!(state.objects[&object_id].zone, Zone::Battlefield);
             assert!(
                 state.objects[&object_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or_default()
@@ -16332,10 +16333,10 @@ mod tests {
                 obj.card_types
             );
             assert!(
-                obj.power.is_none() && obj.toughness.is_none(),
+                obj.power(Reader::Outside).is_none() && obj.toughness(Reader::Outside).is_none(),
                 "a face-down Forest land has no power/toughness, got {:?}/{:?}",
-                obj.power,
-                obj.toughness
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside)
             );
         }
 
@@ -18687,7 +18688,7 @@ mod tests {
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Vampire".to_string()],
             };
-            obj.loyalty = None;
+            obj.set_loyalty(None);
             obj.base_characteristics_initialized = true;
             // Back face: Sorin, Ravenous Neonate — planeswalker with loyalty 3
             obj.back_face = Some(BackFaceData {
@@ -18756,7 +18757,7 @@ mod tests {
         );
         assert!(obj.transformed, "Sorin must show back face");
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied()
                 .unwrap_or(0),
@@ -18764,7 +18765,7 @@ mod tests {
             "back-face loyalty counters must be seeded (issue #2382)"
         );
         assert_eq!(
-            obj.loyalty,
+            obj.loyalty(Reader::Outside),
             Some(3),
             "layer-derived loyalty must equal the seeded loyalty counters"
         );

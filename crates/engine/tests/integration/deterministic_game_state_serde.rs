@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use engine::game::combat::{
@@ -567,17 +568,6 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::DeserializeOnlyOrRuntime,
         );
     }
-    for owner in ["LKISnapshot", "CounterAddedRecord"] {
-        add_spec(
-            &mut specs,
-            game_state,
-            owner,
-            None,
-            "counters",
-            "HashMap",
-            Classification::Canonical("with=\"counter_map_serde\""),
-        );
-    }
 
     for (owner, variant, field, shape, adapter) in [
         (
@@ -733,12 +723,12 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(HASH_MAP),
         ),
         (
-            "src/types/events.rs",
-            "EventObjectSnapshot",
+            "src/game/object_reads.rs",
+            "SnapshotCounters",
             None,
-            "counters",
+            "map",
             "HashMap",
-            Classification::Canonical("with=\"crate::types::counter::counter_map_serde\""),
+            Classification::Canonical("with=\"counter_map_serde\""),
         ),
         (
             "src/types/ability.rs",
@@ -1342,6 +1332,10 @@ fn discovered_manifest() -> BTreeMap<String, DiscoveredOwner> {
             include_str!("../../src/game/game_object.rs"),
         ),
         (
+            "src/game/object_reads.rs",
+            include_str!("../../src/game/object_reads.rs"),
+        ),
+        (
             "src/game/combat.rs",
             include_str!("../../src/game/combat.rs"),
         ),
@@ -1641,10 +1635,10 @@ fn build_populated_state(reverse: bool) -> GameState {
         );
         attacker.card_types.core_types.push(CoreType::Creature);
         attacker.base_card_types = attacker.card_types.clone();
-        attacker.power = Some(2);
-        attacker.toughness = Some(3);
-        attacker.base_power = Some(2);
-        attacker.base_toughness = Some(3);
+        attacker.set_power(Some(2));
+        attacker.set_toughness(Some(3));
+        attacker.set_copiable_base_power(Some(2));
+        attacker.set_copiable_base_toughness(Some(3));
         attacker.base_characteristics_initialized = true;
         objects.push(attacker);
     }
@@ -1658,9 +1652,11 @@ fn build_populated_state(reverse: bool) -> GameState {
         );
         walker.card_types.core_types.push(CoreType::Planeswalker);
         walker.base_card_types = walker.card_types.clone();
-        walker.loyalty = Some(5);
+        walker.set_loyalty(Some(5));
         walker.base_loyalty = Some(5);
-        walker.counters.insert(CounterType::Loyalty, 5);
+        walker
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 5);
         walker.base_characteristics_initialized = true;
         walker.incarnation = incarnation;
         objects.push(walker);
@@ -1835,9 +1831,18 @@ fn assert_representative_membership(state: &GameState) {
         );
         assert_eq!(source.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(source.base_card_types, source.card_types);
-        assert_eq!((source.power, source.toughness), (Some(2), Some(3)));
         assert_eq!(
-            (source.base_power, source.base_toughness),
+            (
+                source.power(Reader::Outside),
+                source.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(3))
+        );
+        assert_eq!(
+            (
+                source.copiable_base_power(Reader::Outside),
+                source.copiable_base_toughness(Reader::Outside)
+            ),
             (Some(2), Some(3))
         );
         let object = &state.objects[&destination];
@@ -1850,8 +1855,11 @@ fn assert_representative_membership(state: &GameState) {
         assert_eq!(object.card_types.core_types, vec![CoreType::Planeswalker]);
         assert_eq!(object.base_card_types, object.card_types);
         assert_eq!(object.incarnation, incarnation);
-        assert_eq!((object.base_loyalty, object.loyalty), (Some(5), Some(5)));
-        assert_eq!(object.counters[&CounterType::Loyalty], 5);
+        assert_eq!(
+            (object.base_loyalty, object.loyalty(Reader::Outside)),
+            (Some(5), Some(5))
+        );
+        assert_eq!(object.counters(Reader::Outside)[&CounterType::Loyalty], 5);
         let expected = ObjectIncarnationRef {
             object_id: destination,
             incarnation,

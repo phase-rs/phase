@@ -995,10 +995,10 @@ fn create_battlefield_creature(
         .expect("created object");
     creature.card_types.core_types = vec![CoreType::Creature];
     creature.base_card_types = creature.card_types.clone();
-    creature.power = Some(2);
-    creature.toughness = Some(2);
-    creature.base_power = Some(2);
-    creature.base_toughness = Some(2);
+    creature.set_power(Some(2));
+    creature.set_toughness(Some(2));
+    creature.set_copiable_base_power(Some(2));
+    creature.set_copiable_base_toughness(Some(2));
     creature.summoning_sick = false;
     object
 }
@@ -1745,10 +1745,10 @@ fn stilt_man_bar_follows_object_to_later_controller() {
             .expect("bauble exists");
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     {
         let obj = &runner.state().objects[&bauble];

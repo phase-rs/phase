@@ -10,6 +10,7 @@
 //! stands when each damage event happens.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::parser::oracle::parse_oracle_text;
@@ -627,12 +628,12 @@ fn assert_unsupported_source_installs_no_recipient_shield(
     let outcome = runner.combat_damage();
     // CR 615.2: the unsupported source clause cannot shield its selected source as a recipient.
     assert_eq!(
-        outcome.state().objects[&victim].damage_marked,
+        outcome.state().objects[&victim].damage_marked(Reader::Outside),
         2,
         "{name}: no wrong recipient shield"
     );
     assert_eq!(
-        outcome.state().objects[&blocker].damage_marked,
+        outcome.state().objects[&blocker].damage_marked(Reader::Outside),
         4,
         "reach guard: combat damage happened"
     );
@@ -1321,7 +1322,10 @@ fn passive_damage_trigger_pending_shield_does_not_install_after_ephemerate_blink
     // Activate Pinger targeting the creature and resolve only the ping ability,
     // leaving the triggered Damage Shield ability pending on the stack.
     ping_creature_leaving_triggers_pending(&mut runner, pinger, creature);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(
         runner.state().stack.len(),
         1,
@@ -1339,7 +1343,10 @@ fn passive_damage_trigger_pending_shield_does_not_install_after_ephemerate_blink
         incarnation_after_blink, incarnation_before,
         "reach guard: Ephemerate returned the creature as a new incarnation (CR 400.7)"
     );
-    assert_eq!(runner.state().objects[&creature].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         runner.state().stack.len(),
         1,
@@ -1426,7 +1433,10 @@ fn passive_damage_trigger_pending_shield_ignores_second_equal_damage_from_same_d
         "reach guard: dealer incarnation is unchanged"
     );
     ping_creature_leaving_triggers_pending(&mut runner, pinger, creature);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(
         runner.state().stack.len(),
         2,

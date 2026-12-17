@@ -298,10 +298,10 @@ fn threats_undetected_chosen_cards_stay_in_the_library_through_one_shuffle() {
     let mut runner = scenario.build();
     for (id, power) in creatures.iter().zip(1..) {
         let obj = runner.state_mut().objects.get_mut(id).unwrap();
-        obj.power = Some(power);
-        obj.base_power = Some(power);
-        obj.toughness = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(power));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
     }
     runner.cast(spell).resolve();
 

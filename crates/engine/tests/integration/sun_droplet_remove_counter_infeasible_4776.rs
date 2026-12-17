@@ -18,6 +18,7 @@
 //! - CR 118.12: "If you do" gates the rider on the optional action being chosen;
 //!   an impossible action is never offered, so the rider never fires.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{ControllerRef, StaticDefinition, TargetFilter, TypedFilter};
 use engine::types::actions::GameAction;
@@ -52,7 +53,7 @@ fn sun_droplet_zero_counters_no_optional_prompt_no_lifegain() {
     let mut runner = scenario.build();
     assert_eq!(
         runner.state().objects[&droplet]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge())
             .copied()
             .unwrap_or(0),
@@ -135,7 +136,7 @@ fn sun_droplet_with_counter_prompts_and_gains_life_on_accept() {
 
     assert_eq!(
         runner.state().objects[&droplet]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge())
             .copied()
             .unwrap_or(0),
@@ -208,7 +209,7 @@ fn sun_droplet_counter_present_but_removal_blocked_no_prompt_no_lifegain() {
     // The counter itself is untouched.
     assert_eq!(
         runner.state().objects[&droplet]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge())
             .copied()
             .unwrap_or(0),

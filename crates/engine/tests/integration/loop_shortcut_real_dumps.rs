@@ -10,6 +10,7 @@
 //! wrapped and gzipped as `jq -c '{gameState: .}' <export> | gzip -9 -n`; the mill fixture's
 //! state then had `pending_unbounded_materialization` and `pending_materialization_count` removed.
 
+use engine::game::object_reads::Reader;
 use std::path::{Path, PathBuf};
 
 use engine::analysis::decision_template::IterationCount;
@@ -2177,8 +2178,10 @@ fn graft_trigger_permanent(
     object.card_types.core_types = vec![core];
     object.base_card_types = object.card_types.clone();
     if let Some((power, toughness)) = pt {
-        (object.power, object.toughness) = (Some(power), Some(toughness));
-        (object.base_power, object.base_toughness) = (Some(power), Some(toughness));
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
+        object.set_copiable_base_power(Some(power));
+        object.set_copiable_base_toughness(Some(toughness));
     }
     object.push_printed_trigger(parsed.triggers[0].clone());
     id
@@ -2255,7 +2258,7 @@ fn stalker_counters_at_game_end(state: &mut GameState, stalker: ObjectId) -> u32
         match &state.waiting_for {
             WaitingFor::GameOver { .. } => {
                 return state.objects[&stalker]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0);

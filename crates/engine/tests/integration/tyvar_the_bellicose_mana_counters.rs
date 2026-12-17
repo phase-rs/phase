@@ -1,6 +1,7 @@
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, Effect};
@@ -80,7 +81,7 @@ fn activate(runner: &mut GameRunner, source_id: ObjectId) -> ActionResult {
 
 fn counters(runner: &GameRunner, source: ObjectId) -> u32 {
     runner.state().objects[&source]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

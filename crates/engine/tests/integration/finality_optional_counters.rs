@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -56,7 +57,10 @@ fn finality_without_a_recipient_still_reduces_all_creatures() {
     for (id, expected) in [(giant, 1), (beast, 2)] {
         let creature = &runner.state().objects[&id];
         assert_eq!(
-            (creature.power, creature.toughness),
+            (
+                creature.power(Reader::Outside),
+                creature.toughness(Reader::Outside)
+            ),
             (Some(expected), Some(expected))
         );
     }
@@ -106,12 +110,13 @@ fn lilianas_scrounger_triggers_with_or_without_an_eligible_planeswalker() {
                 WaitingFor::OptionalEffectChoice { player: P0, source_id, .. }
                     if source_id == scrounger
             ));
-            let before = runner.state().objects[&liliana].counters[&CounterType::Loyalty];
+            let before =
+                runner.state().objects[&liliana].counters(Reader::Outside)[&CounterType::Loyalty];
             runner
                 .act(GameAction::DecideOptionalEffect { accept: true })
                 .unwrap();
             assert_eq!(
-                runner.state().objects[&liliana].counters[&CounterType::Loyalty],
+                runner.state().objects[&liliana].counters(Reader::Outside)[&CounterType::Loyalty],
                 before + 1
             );
         }

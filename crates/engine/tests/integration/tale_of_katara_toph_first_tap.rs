@@ -17,6 +17,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::BackFaceData;
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::transform::transform_permanent;
@@ -46,7 +47,7 @@ const DAZZLING_ANGEL: &str =
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -570,7 +571,7 @@ fn cold_snap_board() -> ColdSnapBoard {
             .objects
             .get_mut(&jill)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 2);
         // Park in P0's upkeep so the walk to precombat main adds lore III.
         state.turn_number = 2;
@@ -603,7 +604,7 @@ fn cold_snap_after_act_of_aggression(board: &mut ColdSnapBoard) -> (u64, Vec<Str
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(
         runner.state().objects[&jill]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied(),
         Some(3),

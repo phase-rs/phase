@@ -13,6 +13,7 @@
 //! CR 608.2b: an ability whose only target is illegal does not resolve.
 
 use engine::ai_support::candidate_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::EngineError;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -60,7 +61,7 @@ fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
@@ -601,7 +602,10 @@ fn its_power_is_the_targets_even_when_a_lone_wolf_deals_no_damage() {
         )),
         "the target deals its own power (6) to the lone Wolf"
     );
-    assert_eq!(outcome.state().objects[&giant].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&giant].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.zone_of(pup), Zone::Graveyard);
 }
 

@@ -15,7 +15,7 @@ use crate::types::card_printing::{
     deck_face_identity, CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord,
     DeckSection, PositionedDeckFacePrintings, ReleasedCompanionPrinting, SharedPrinting,
 };
-use crate::types::card_type::{CoreType, Supertype};
+use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::display_only::DisplayOnly;
 use crate::types::format::CompanionSlot;
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
@@ -49,22 +49,75 @@ impl DeckEntry {
     /// resolver (`server_core::deck_resolve::resolve_entries`) construct entries
     /// through here, so the split-card override can never be silently skipped by
     /// a call site that clones a face directly.
+    ///
+    /// CR 712.8a + CR 710.2 + CR 715.4 + CR 709.4: the entry keeps the face its
+    /// name resolved to as its identity and physical card, and caches the WHOLE
+    /// card's off-stack characteristics (mana value, mana costs, type line) from
+    /// the database's one off-stack authority (`off_stack_headers`): a
+    /// double-faced, flip or adventurer card's front face, a split card's two
+    /// halves combined. A deck listing Bala Ged Sanctuary is a mana-value-3
+    /// sorcery to every deck-level check; a deck listing Desist has an instant
+    /// and a sorcery.
     pub fn from_resolved_face(db: &CardDatabase, face: &CardFace, count: u32) -> Self {
         let mut card = face.clone();
         let combined = db.off_stack_mana_value_for_face(face);
         if combined != face.mana_cost.mana_value() {
             card.metadata.off_stack_mana_value_override = Some(combined);
         }
-        // CR 709.4b: a split card keeps each half's cost for symbol-reading checks.
-        let halves = db.off_stack_mana_costs_for_face(face);
-        if halves.len() > 1 {
-            card.metadata.off_stack_mana_costs = halves;
+        // CR 709.4b: a split card keeps each half's cost for symbol-reading checks;
+        // CR 712.8a: a card named by a back face reads its front face's cost.
+        let costs = db.off_stack_mana_costs_for_face(face);
+        if costs.as_slice() != std::slice::from_ref(&face.mana_cost) {
+            card.metadata.off_stack_mana_costs = costs;
+        }
+        // CR 712.8a + CR 710.2 + CR 715.4: a card named by another face has its
+        // front face's characteristics -- types, abilities, keywords, statics.
+        if let Some(front) = db.off_stack_front_face_of(face) {
+            card.metadata.off_stack_face = Some(Box::new(front.clone()));
+        } else {
+            // CR 709.4c: a split card has the card types of both halves.
+            let card_type = db.off_stack_card_type_for_face(face);
+            if card_type != face.card_type {
+                card.metadata.off_stack_card_type = Some(card_type);
+            }
         }
         Self { card, count }
     }
 
-    /// CR 709.4b: the mana costs whose symbols this entry exposes — one per half
-    /// for a split card (cached by `from_resolved_face`), else the face's own.
+    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics this
+    /// entry's whole card has off the battlefield and stack — the recorded front
+    /// face of a double-faced, flip or adventurer card named by another face
+    /// (cached on `card.metadata.off_stack_face` by `from_resolved_face`), else
+    /// the named face. Deck-level checks read abilities, keywords and statics
+    /// here; `card` stays the entry's identity and physical face. A split card's
+    /// combined types, mana value and costs are `off_stack_card_type`,
+    /// `off_stack_mana_value` and `off_stack_mana_costs`.
+    pub fn off_stack_face(&self) -> &CardFace {
+        self.card
+            .metadata
+            .off_stack_face
+            .as_deref()
+            .unwrap_or(&self.card)
+    }
+
+    /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
+    /// card types, supertypes and subtypes for a split card (the combined override
+    /// cached on `card.metadata.off_stack_card_type` by `from_resolved_face`),
+    /// else `off_stack_face().card_type`: the front face's for a card named by
+    /// another face, or the face's own. The single accessor
+    /// deck-level checks (companion conditions, the draft workspace analysis)
+    /// read for a card's types, as `off_stack_mana_value` is for mana value.
+    pub fn off_stack_card_type(&self) -> &CardType {
+        self.card
+            .metadata
+            .off_stack_card_type
+            .as_ref()
+            .unwrap_or(&self.off_stack_face().card_type)
+    }
+
+    /// CR 709.4b + CR 712.8a: the mana costs whose symbols this entry exposes —
+    /// one per half for a split card, the front face's for a card named by
+    /// another face (cached by `from_resolved_face`), else the face's own.
     /// The single accessor for effects that refer specifically to the symbols in
     /// a mana cost (Jegantha), as `off_stack_mana_value` is for mana value.
     pub fn off_stack_mana_costs(&self) -> &[ManaCost] {
@@ -75,10 +128,11 @@ impl DeckEntry {
         }
     }
 
-    /// CR 202.3d + CR 709.4b: This entry's OFF-STACK mana value — the load-time
-    /// combined value of both halves for a split card (cached on
-    /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`), else
-    /// the face's own mana value. The single accessor deck-legality / companion
+    /// CR 202.3d + CR 709.4b + CR 712.8a: This entry's OFF-STACK mana value — the
+    /// load-time combined value of both halves for a split card, the front face's
+    /// for a card named by another face (cached on
+    /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`),
+    /// else the face's own mana value. The single accessor deck-legality / companion
     /// checks read so they never depend on which half `card` is.
     pub fn off_stack_mana_value(&self) -> u32 {
         self.card
@@ -2038,10 +2092,10 @@ pub fn create_horde_library_token(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),
@@ -3836,6 +3890,7 @@ pub(crate) fn hydrate_loaded_game_from_card_db(state: &mut GameState, db: &CardD
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ContinuousModification, Effect, PtValue, QuantityExpr,
         StaticDefinition, TargetFilter,
@@ -4239,10 +4294,10 @@ mod tests {
 
         let obj = &state.objects[&obj_id];
         assert_eq!(obj.name, "Grizzly Bears");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert_eq!(obj.keywords, vec![Keyword::Trample]);
         assert_eq!(obj.base_keywords, vec![Keyword::Trample]);
         assert_eq!(obj.color, vec![ManaColor::Green]);
@@ -4279,10 +4334,10 @@ mod tests {
 
         let obj_id = create_object_from_card_face(&mut state, &face, PlayerId(0));
         let obj = &state.objects[&obj_id];
-        assert_eq!(obj.power, Some(0));
-        assert_eq!(obj.toughness, Some(0));
-        assert_eq!(obj.base_power, Some(0));
-        assert_eq!(obj.base_toughness, Some(0));
+        assert_eq!(obj.power(Reader::Outside), Some(0));
+        assert_eq!(obj.toughness(Reader::Outside), Some(0));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(0));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(0));
     }
 
     #[test]
@@ -4292,8 +4347,8 @@ mod tests {
 
         let obj_id = create_object_from_card_face(&mut state, &face, PlayerId(0));
         let obj = &state.objects[&obj_id];
-        assert!(obj.power.is_none());
-        assert!(obj.toughness.is_none());
+        assert!(obj.power(Reader::Outside).is_none());
+        assert!(obj.toughness(Reader::Outside).is_none());
     }
 
     #[test]

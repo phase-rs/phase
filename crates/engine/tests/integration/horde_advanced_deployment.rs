@@ -17,6 +17,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::PhaseStatus;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DamageKindFilter, TargetRef};
@@ -766,7 +767,11 @@ fn combat_damage_to_mill_preserves_lifelink_and_recording() {
         .objects
         .get(&rhox)
         .expect("Rhox still on the battlefield");
-    assert_eq!(rhox_obj.power, Some(1), "Rhox must hit for exactly 1");
+    assert_eq!(
+        rhox_obj.power(Reader::Outside),
+        Some(1),
+        "Rhox must hit for exactly 1"
+    );
     assert!(
         rhox_obj.keywords.contains(&Keyword::Lifelink),
         "Rhox must have lifelink"
@@ -918,7 +923,11 @@ fn combat_damage_to_mill_two_attackers_pause_twice() {
         .objects
         .get(&rhox)
         .expect("Rhox still on the battlefield");
-    assert_eq!(rhox_obj.power, Some(1), "Rhox must hit for exactly 1");
+    assert_eq!(
+        rhox_obj.power(Reader::Outside),
+        Some(1),
+        "Rhox must hit for exactly 1"
+    );
     assert!(
         rhox_obj.keywords.contains(&Keyword::Lifelink),
         "Rhox must have lifelink"
@@ -928,7 +937,11 @@ fn combat_damage_to_mill_two_attackers_pause_twice() {
         .objects
         .get(&elves)
         .expect("Elves still on the battlefield");
-    assert_eq!(elves_obj.power, Some(1), "Elves must hit for exactly 1");
+    assert_eq!(
+        elves_obj.power(Reader::Outside),
+        Some(1),
+        "Elves must hit for exactly 1"
+    );
     assert!(
         !elves_obj.keywords.contains(&Keyword::Lifelink),
         "Elves must not have lifelink, or the gain math below is wrong"

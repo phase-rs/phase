@@ -11,6 +11,7 @@
 //! `legal_actions` for the offer, `act(CancelCast)` for acceptance.
 
 use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -36,7 +37,7 @@ fn pool_total(runner: &GameRunner) -> usize {
 
 fn charge_count(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0)

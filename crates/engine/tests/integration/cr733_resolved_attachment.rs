@@ -25,6 +25,7 @@
 
 use engine::game::game_object::AttachTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{Effect, TargetFilter, TypedFilter};
 use engine::types::actions::GameAction;
@@ -595,7 +596,7 @@ fn master_thief_aura_graft_compound_replays_before_growth_and_legacy_install() {
                     .collect::<Vec<_>>(),
                 vec![&graft, &growth.effect]
             );
-            assert_eq!(replay.objects[&board.thief].power, Some(5));
+            assert_eq!(replay.objects[&board.thief].power(Reader::Outside), Some(5));
         }
     }
 }
@@ -690,7 +691,7 @@ fn compound_attachment_retires_non_tce_tails_without_swap_back_revival() {
     engine::game::layers::mark_layers_full(board.runner.state_mut());
     engine::game::layers::flush_layers(board.runner.state_mut());
     assert_eq!(
-        board.runner.state().objects[&board.other_host].power,
+        board.runner.state().objects[&board.other_host].power(Reader::Outside),
         Some(5)
     );
     let presence = board
@@ -1126,7 +1127,10 @@ fn rootwater_attachment_owner_does_not_leak_into_later_aura_exit() {
     engine::game::layers::evaluate_layers(&mut replay);
     assert_eq!(replay.resolved_rules_journal, journal);
     assert_eq!(replay.objects[&recipients[1]].controller, P1);
-    assert_eq!(replay.objects[&recipients[1]].power, Some(5));
+    assert_eq!(
+        replay.objects[&recipients[1]].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(replay.transient_continuous_effects.len(), 2);
 }
 
@@ -1165,7 +1169,7 @@ fn an_equip_slice_reapplies_from_its_start() {
         .expect("Equip {1} is activatable with the Mountain untapped");
     runner.advance_until_stack_empty();
     let post = runner.state().clone();
-    assert_eq!(post.objects[&bears].power, Some(4));
+    assert_eq!(post.objects[&bears].power(Reader::Outside), Some(4));
 
     let slice = slice_between(&pre, &post).expect("one turn's journal extends the other");
     let attachments: Vec<_> = slice

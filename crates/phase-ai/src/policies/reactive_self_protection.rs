@@ -949,7 +949,7 @@ mod tests {
             &mut state,
             grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible),
         );
-        state.objects.get_mut(&id).unwrap().toughness = Some(3);
+        state.objects.get_mut(&id).unwrap().set_toughness(Some(3));
         let opp = PlayerId(1);
         let spell_id = create_object(
             &mut state,
@@ -996,7 +996,7 @@ mod tests {
             &mut state,
             grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible),
         );
-        state.objects.get_mut(&id).unwrap().toughness = Some(3);
+        state.objects.get_mut(&id).unwrap().set_toughness(Some(3));
         let opp = PlayerId(1);
         let spell_id = create_object(&mut state, CardId(99), opp, "Ping".to_string(), Zone::Stack);
         let ability = ResolvedAbility::new(
@@ -1040,8 +1040,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(14);
-        obj.toughness = Some(14);
+        obj.set_power(Some(14));
+        obj.set_toughness(Some(14));
         id
     }
 

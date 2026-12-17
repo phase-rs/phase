@@ -19,6 +19,7 @@
 //!
 //! CR 700.2b + CR 714.2b (modal chapter ability), CR 714.3c (lore counter in main phase).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::parse_oracle_text;
@@ -64,7 +65,7 @@ fn fire_chapter_one(runner: &mut GameRunner, saga: ObjectId, mode: usize) -> boo
     }
     runner.advance_to_phase(Phase::PreCombatMain);
     let lore = runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0);
@@ -526,7 +527,9 @@ fn minn_token_power(other_illusions: usize) -> i32 {
         1,
         "reach: the second draw must create exactly one Illusion token"
     );
-    tokens[0].power.expect("the token is a creature")
+    tokens[0]
+        .power(Reader::Outside)
+        .expect("the token is a creature")
 }
 
 /// CR 201.5c + CR 205.3a: inside the token named "Illusion", "each other Illusion you

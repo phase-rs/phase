@@ -4,6 +4,7 @@ use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -49,7 +50,10 @@ fn priority(r: &GameRunner, depth: usize) {
 fn pt(r: &GameRunner, id: ObjectId, p: i32, t: i32) {
     let object = &r.state().objects[&id];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(p), Some(t)),
         "{}",
         object.name
@@ -305,7 +309,8 @@ fn hurska_uses_gain_even_when_payment_rolls_a_die() {
     r.pass_both_players();
     priority(&r, 0);
     assert_eq!(
-        r.state().objects[&puzzlebox].counters[&CounterType::Generic("charge".into())],
+        r.state().objects[&puzzlebox].counters(Reader::Outside)
+            [&CounterType::Generic("charge".into())],
         u32::from(roll)
     );
     pt(&r, monk, 4, 4);

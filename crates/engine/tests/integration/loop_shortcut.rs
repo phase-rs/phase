@@ -18,6 +18,7 @@ use engine::analysis::resource::{
     ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis, SignatureScope,
 };
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
 };
@@ -832,7 +833,7 @@ fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_tally_limit(
         "the payment lands the tally exactly on its stored limit"
     );
     assert_eq!(
-        runner.state().objects[&ogre].damage_marked,
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "Harnessed Lightning deals the amount paid"
     );
@@ -1009,7 +1010,7 @@ fn check_predecessor_energy_save(mut predecessor: serde_json::Value, ogre: Objec
         u32::MAX
     );
     assert_eq!(
-        restored.state().objects[&ogre].damage_marked,
+        restored.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "the restored prompt continues to Harnessed Lightning's damage"
     );
@@ -13656,8 +13657,8 @@ fn object_growth_self_damage_recast_is_counted() {
             .find(|id| capture.start.objects[id].name == "Test Drain Engine")
             .expect("reach: the engine is on the battlefield");
         assert_eq!(
-            capture.end.objects[&drain_engine].damage_marked,
-            capture.start.objects[&drain_engine].damage_marked + 1,
+            capture.end.objects[&drain_engine].damage_marked(Reader::Outside),
+            capture.start.objects[&drain_engine].damage_marked(Reader::Outside) + 1,
             "reach: the engine marks its own damage each repetition"
         );
         let slice = engine::analysis::repetition_delta::slice_between(&capture.start, &capture.end)
