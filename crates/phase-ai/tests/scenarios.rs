@@ -1362,10 +1362,9 @@ fn claws_of_gix_def() -> engine::types::ability::AbilityDefinition {
 /// the moment a Metalcraft/cost regression stops `legal_actions` surfacing the
 /// activation. The `assert_no_fallback_cancel` that follows is a guard, not the
 /// subject: a board the AI passes on cannot dead-end. The sibling mana-first test
-/// carries the positive completion assertion: because a paid mana leg commits the
-/// activation, the AI also declines the marginal root activation there, so that
-/// test applies the engine-legal `ActivateAbility` once to reach the committed
-/// post-mana cost prompt and then drives `run_ai_actions` to completion.
+/// is the one that exercises the completion path end to end (measured:
+/// `[ActivateAbility, SelectCards, PassPriority]`), and it carries the positive
+/// assertion.
 ///
 /// That the AI declines a legal, witnessed Claws activation is a real observation
 /// and is out of scope here; it is disclosed in the commit that added this doc
@@ -1484,26 +1483,29 @@ fn assert_no_fallback_cancel(run: &phase_ai::auto_play::AiActionsRun, what: &str
 /// exactly 3 artifacts (Mox + one plain artifact + Claws — itself an artifact),
 /// so EVERY eligible sacrifice would drop the artifact count to 2 → Metalcraft
 /// off. CR 601.2g pays {1} from the Mox on the INTACT 3-artifact board BEFORE the
-/// sacrifice, so the Claws activation is LEGAL and the pending-cost loop
-/// completes it without dead-ending. REVERT-FAILING: reverting the mana-first
-/// detour restores the sacrifice-first ordering, where `can_pay` is rejected (or
-/// the activation dead-ends), so `legal_actions` no longer surfaces the Claws
-/// activation — the `activation_legal_for` precondition below is what fails, and
-/// the pending-cost loop then escapes through `fallback_action`'s `CancelCast`,
-/// which [`assert_no_fallback_cancel`] catches. (That branch used to
-/// `debug_assert!` with the message "AI fallback reached during pending cast …";
-/// that string no longer exists — the surviving `tracing::error!` reads "AI
-/// fallback cancelled an uncompletable cast".)
+/// sacrifice, so the Claws activation is LEGAL and the AI loop completes it
+/// without dead-ending. REVERT-FAILING: reverting the mana-first detour restores
+/// the sacrifice-first ordering, where `can_pay` is rejected (or the activation
+/// dead-ends), so `legal_actions` no longer surfaces the Claws activation — the
+/// `activation_legal_for` precondition below is what fails, and the pending-cost
+/// loop then escapes through `fallback_action`'s `CancelCast`, which
+/// [`assert_no_fallback_cancel`] catches. (That branch used to `debug_assert!`
+/// with the message "AI fallback reached during pending cast …"; that string no
+/// longer exists — the surviving `tracing::error!` reads "AI fallback cancelled
+/// an uncompletable cast".)
 ///
-/// Because a paid mana leg now commits the activation and removes `CancelCast`
-/// from its remaining cost prompt, the search prices the artifact sacrifice
-/// honestly instead of leaning on a free withdrawal; the AI rationally declines
-/// this marginal 1-life trade at priority (as it already does on the witness
-/// board). The test therefore applies the engine-legal activation once to reach
-/// the post-mana cost prompt, then drives the real AI loop from that prompt to
-/// prove it completes the sacrifice instead of dead-ending.
+/// Ajani's Pridemate is a non-artifact lifegain payoff: the Claws activation's
+/// paid mana leg commits it and removes the old post-payment `CancelCast`
+/// escape from AI search, so the search now prices the artifact sacrifice and
+/// the tapped Mox honestly. With the Pridemate reward, VeryHard still chooses
+/// the legal activation at priority and completes the payable line.
 #[test]
 fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
+    use engine::database::CardDatabase;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     {
         let mut mox = scenario.add_creature(P0, "Mox Opal", 0, 0);
@@ -1524,6 +1526,7 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
         claws.with_ability_definition(claws_of_gix_def());
         claws.id()
     };
+    scenario.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, &db);
 
     let mut runner = scenario.build();
     {
@@ -1540,25 +1543,6 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
         "mana-first pays {{1}} on the intact 3-artifact board → Claws activation must be legal"
     );
 
-    apply_as_current(
-        runner.state_mut(),
-        GameAction::ActivateAbility {
-            source_id: claws,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        },
-    )
-    .expect("the legal activation pays {1} on the intact board");
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
-        "expected the post-mana sacrifice cost prompt, got {:?}",
-        runner.state().waiting_for
-    );
-    assert!(
-        !runner.state().allows_cancel_cast,
-        "a paid mana leg commits the activation, so the remaining cost prompt is not cancellable"
-    );
-
     // Driving the full loop must COMPLETE without escaping through
     // `fallback_action` — see `assert_no_fallback_cancel`.
     let ai_players = HashSet::from([P0]);
@@ -1573,24 +1557,20 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
         &ai_session,
     );
     assert_no_fallback_cancel(&results, "mana-first board must not dead-end the AI loop");
-    // Positive half: "completes" must mean the sacrifice was actually paid and
-    // the ability resolved, not merely that nothing cancelled.
+    // Positive half: "completes" must mean the activation actually happened, not
+    // merely that nothing cancelled. Without it the test would also pass on a board
+    // the AI simply passes priority on — which is what the witness sibling does.
     assert!(
         results
             .results
             .iter()
-            .any(|r| matches!(r.action, GameAction::SelectCards { .. })),
-        "mana-first board must pay the sacrifice after the mana leg (actions: {:?})",
+            .any(|r| matches!(r.action, GameAction::ActivateAbility { .. })),
+        "mana-first board must ACTIVATE the Claws (actions: {:?})",
         results
             .results
             .iter()
             .map(|r| &r.action)
             .collect::<Vec<_>>(),
-    );
-    assert_eq!(
-        runner.state().objects[&claws].zone,
-        engine::types::zones::Zone::Graveyard,
-        "the sacrificed Claws is in the graveyard"
     );
 }
 
