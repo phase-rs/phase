@@ -155,7 +155,7 @@ type PrivateHost = {
   handleNewGuest: (session: SessionStub, displayName: string) => Promise<void>;
   handleReconnect: (session: SessionStub, token: string) => Promise<void>;
   seatTokens: Map<number, string>;
-  disconnectedSeats: Map<number, { disconnectedAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+  disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
   draftStarted: boolean;
   guestSessions: Map<number, SessionStub>;
 };
@@ -748,7 +748,7 @@ describe("P2P draft workspace persistence", () => {
     const lookups: number[] = [];
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     privateHost.perSeatWorkspaceSnapshots = new Map([
       [0, workspace({ host: { zone: "deck", row: 0, column: 0, order: 0 } })],
       [1, workspace({ own: { zone: "deck", row: 0, column: 0, order: 0 } })],
@@ -872,7 +872,7 @@ describe("P2P draft workspace persistence", () => {
     expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(2);
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     const acknowledgement = deferred<DraftP2PMessage>();
     const session: SessionStub = {
       send: vi.fn(async (message) => {
@@ -909,7 +909,7 @@ describe("P2P draft workspace persistence", () => {
     const acknowledgement = deferred<DraftP2PMessage>();
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     privateHost.perSeatWorkspaceSnapshots = new Map([
       [1, workspace({ bad: { zone: "deck", row: 2, column: 0, order: 0 } })],
       [2, workspace()],

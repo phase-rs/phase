@@ -2012,5 +2012,143 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         vi.resetModules();
       }
     });
+
+    it("holds an uncommitted P2P host pick behind durable persistence across export and storage failures and blocks on uncompensated rollback", async () => {
+      const card0 = {
+        instance_id: "card-0", name: "Opt", set_code: "TST", collector_number: "0",
+        rarity: "common", colors: ["U"], cmc: 1, type_line: "Instant",
+      };
+      const card1 = {
+        instance_id: "card-1", name: "Consider", set_code: "TST", collector_number: "1",
+        rarity: "common", colors: ["U"], cmc: 1, type_line: "Instant",
+      };
+      const card2 = {
+        instance_id: "card-2", name: "Ponder", set_code: "TST", collector_number: "2",
+        rarity: "common", colors: ["U"], cmc: 1, type_line: "Sorcery",
+      };
+
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      const opened = await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 2,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Casual",
+        persistenceId: "store-durability-pod",
+      });
+      expect(opened).toMatchObject({ status: "opened" });
+
+      wasmMock.create_multiplayer_draft.mockImplementationOnce(() => {
+        wasmState.sessionJson = JSON.stringify({
+          status: "Drafting",
+          pool: [],
+          current_pack: [card0, card1, card2],
+        });
+        return viewFromSessionJson(wasmState.sessionJson);
+      });
+      await useMultiplayerDraftStore.getState().startDraft(true);
+
+      const hostAdapter = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      const host = Reflect.get(hostAdapter, "host") as P2PDraftHost;
+
+      // Positive control: a healthy pick writes to owned storage and updates the store view.
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-0", "deck"))
+        .resolves.toEqual({ status: "acknowledged" });
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0"]);
+      expect(idbState.store.has("phase-draft-host:store-durability-pod")).toBe(true);
+
+      // Export failure: pick stays dirty, store view does NOT publish card-1, synchronous getter refuses.
+      wasmMock.submit_pick_for_seat.mockClear();
+      wasmState.submitPickHook = (_seat, _ids, fallback) => {
+        wasmState.submitPickHook = null;
+        const result = fallback();
+        wasmState.exportFailure = new Error("export offline");
+        return result;
+      };
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-1", "deck"))
+        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+      expect(wasmMock.submit_pick_for_seat).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0"]);
+      expect(() => host.isStarted).toThrow("awaiting durability");
+
+      // Clearing exportFailure and reading host view flushes card-1 without re-reducing.
+      wasmState.exportFailure = null;
+      const recoveredAfterExport = await host.getHostView();
+      expect(recoveredAfterExport.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
+      expect(wasmMock.submit_pick_for_seat).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
+      const savedAfterExport = idbState.store.get("phase-draft-host:store-durability-pod") as {
+        draftSessionJson?: string;
+      };
+      expect(savedAfterExport.draftSessionJson).toContain("card-1");
+
+      // Storage save failure: snapshot captured once, store view does NOT publish card-2 until retry.
+      let blockWrites = false;
+      let exportsAtRecoveredSave = -1;
+      wasmState.submitPickHook = (_seat, _ids, fallback) => {
+        wasmState.submitPickHook = null;
+        wasmMock.export_draft_session.mockClear();
+        blockWrites = true;
+        return fallback();
+      };
+      idbState.setHook = async (_key, _value, fallback) => {
+        if (blockWrites) {
+          throw new Error("storage offline");
+        }
+        if (exportsAtRecoveredSave === -1) {
+          exportsAtRecoveredSave = wasmMock.export_draft_session.mock.calls.length;
+        }
+        await fallback();
+      };
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-2", "deck"))
+        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+      await Reflect.get(host, "mutationQueue");
+      expect(wasmMock.export_draft_session).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
+
+      blockWrites = false;
+      const recoveredAfterSave = await host.getHostView();
+      idbState.setHook = null;
+      expect(recoveredAfterSave.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1", "card-2"]);
+      expect(exportsAtRecoveredSave).toBe(1);
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1", "card-2"]);
+
+      // Uncompensated leave engine rollback transitions host to blocked and refuses reads & picks.
+      const priv = host as unknown as {
+        guestSessions: Map<number, unknown>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        handleGuestMessage: (seat: number, msg: unknown, session: unknown) => Promise<void>;
+      };
+      const guestSession = {
+        onDisconnect: vi.fn(() => vi.fn()),
+        send: vi.fn(async () => {}),
+        close: vi.fn(),
+      };
+      priv.guestSessions.set(1, guestSession);
+      priv.seatTokens.set(1, "seat-1-leave-token");
+      priv.seatNames.set(1, "Guest");
+
+      idbState.setHook = async () => {
+        throw new Error("leave save failed");
+      };
+      wasmMock.set_seat_connected
+        .mockImplementationOnce(() => viewFromSessionJson(wasmState.sessionJson))
+        .mockImplementationOnce(() => {
+          throw new Error("engine reconnect rollback failed");
+        });
+
+      await expect(priv.handleGuestMessage(1, {
+        type: "draft_leave",
+        draftProtocolVersion: 30,
+        draftToken: "seat-1-leave-token",
+      }, guestSession)).rejects.toThrow("leave save failed");
+
+      idbState.setHook = null;
+      await expect(host.getHostView()).rejects.toThrow("Leave engine compensation failed");
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-0", "deck"))
+        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+    });
   });
 });

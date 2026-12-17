@@ -94,13 +94,14 @@ describe("P2PDraftHost server backup", () => {
     expect(body.draft_code).toMatch(/^[A-Z0-9]{6}$/);
   });
 
-  // Synthetic ordering (no printed card): `initialize()` queues a lobby save
-  // that is still writing when `startDraft()` queues the started snapshot. The
-  // forced upload must go out with the started snapshot, not be consumed by the
-  // earlier lobby save.
+  // Synthetic ordering (no printed card): `initialize()` holds a lobby save
+  // that is still writing when `startDraft()` is requested. `startDraft()`
+  // waits for the lobby save to settle before mutating the engine, and the
+  // forced upload goes out only with the started snapshot.
   it("uploads the started snapshot even when an earlier lobby save is still pending", async () => {
     const host = makeHost();
     wireAdapter(host);
+    const adapter = (host as unknown as { adapter: { createMultiplayerDraft: ReturnType<typeof vi.fn> } }).adapter;
     let markLobbySaving!: () => void;
     const lobbySaving = new Promise<void>((resolve) => { markLobbySaving = resolve; });
     let releaseLobbySave!: () => void;
@@ -113,19 +114,18 @@ describe("P2PDraftHost server backup", () => {
 
     const initializing = host.initialize();
     await lobbySaving;
-    const lobbyQueue = (host as unknown as { persistQueue: Promise<void> }).persistQueue;
 
     const started = host.startDraft();
-    for (let turn = 0; turn < 50; turn++) {
-      if ((host as unknown as { persistQueue: Promise<void> }).persistQueue !== lobbyQueue) break;
+    for (let turn = 0; turn < 10; turn++) {
       await Promise.resolve();
     }
-    expect((host as unknown as { persistQueue: Promise<void> }).persistQueue).not.toBe(lobbyQueue);
+    expect(adapter.createMultiplayerDraft).not.toHaveBeenCalled();
 
     releaseLobbySave();
     await Promise.all([initializing, started]);
     await flushPersistQueue(host);
 
+    expect(adapter.createMultiplayerDraft).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(JSON.parse(body.snapshot_json)).toMatchObject({

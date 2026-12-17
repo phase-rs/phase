@@ -905,10 +905,14 @@ it("keeps the next deck retryable after an older write finishes and the accepted
   runtime.adapter.exportSession.mockRejectedValue(new Error("export unavailable"));
   const accepted = host.submitHostDeck(["Forest"], []);
   const failure = expect(accepted).rejects.toThrow("export unavailable");
-  await vi.waitFor(() => expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce());
+  for (let turn = 0; turn < 10; turn++) {
+    await Promise.resolve();
+  }
+  expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
   releaseOlderWrite();
   await oldWrite;
   await failure;
+  expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
 
   await expect(runtime.handleGuestMessage(2, {
     type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
@@ -916,6 +920,148 @@ it("keeps the next deck retryable after an older write finishes and the accepted
   expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledWith(expect.objectContaining({
     type: "draft_error", submissionId: "next-deck", submissionDisposition: "Retryable",
+  }));
+});
+
+it("replies Retryable over DataChannel when a prior failed pick export or save is still pending", async () => {
+  const key = "deck-datachannel-retryable";
+  const host = newHost("Traditional", key);
+  const runtime = asPrivate(host) as PrivateHost & {
+    handleGuestSessionMessage: (seat: number, message: unknown, session: unknown) => void;
+    mutationQueue: Promise<void>;
+  };
+  runtime.draftStarted = true;
+  runtime.draftCode = "fence-test";
+  const exportSession = vi.fn()
+    .mockRejectedValueOnce(new Error("export unavailable"))
+    .mockRejectedValueOnce(new Error("export still unavailable"))
+    .mockResolvedValue("{}");
+  runtime.adapter = stubAdapter({
+    exportSession,
+    submitPickForSeat: vi.fn(async () => ({ status: "Drafting", seats: [] })),
+    allPicksSubmitted: vi.fn(async () => false),
+  });
+  const send = seatGuestSession(runtime, 2);
+  const session = runtime.guestSessions.get(2)!;
+  const save = persistence.saveDraftHostSession;
+  const writes = vi.spyOn(persistence, "saveDraftHostSession")
+    .mockImplementation(save);
+  onTestFinished(async () => {
+    writes.mockRestore();
+    await host.dispose();
+    await persistence.clearDraftHostSession(key);
+  });
+
+  await expect(host.submitHostPick(["c1"])).rejects.toThrow("export unavailable");
+
+  runtime.handleGuestSessionMessage(2, {
+    type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
+  }, session);
+  await runtime.mutationQueue;
+
+  expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId: "next-deck", submissionDisposition: "Retryable",
+  }));
+
+  // Also verify a failed save keeps DataChannel deck submissions Retryable.
+  send.mockClear();
+  writes.mockRejectedValueOnce(new Error("disk unavailable"));
+  runtime.handleGuestSessionMessage(2, {
+    type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
+  }, session);
+  await runtime.mutationQueue;
+  expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId: "next-deck", submissionDisposition: "Retryable",
+  }));
+
+  send.mockClear();
+  runtime.handleGuestSessionMessage(2, {
+    type: "draft_submit_deck", submissionId: "next-deck", mainDeck: ["Island"], commanders: [],
+  }, session);
+  await runtime.mutationQueue;
+
+  expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId: "next-deck",
+  }));
+});
+
+it("replies Rejected over DataChannel for fresh and retried deck submissions when the host is blocked", async () => {
+  const key = "deck-datachannel-blocked";
+  const host = newHost("Traditional", key);
+  const runtime = asPrivate(host) as PrivateHost & {
+    handleGuestSessionMessage: (seat: number, message: unknown, session: unknown) => void;
+    mutationQueue: Promise<void>;
+    seatNames: Map<number, string>;
+  };
+  runtime.draftStarted = true;
+  runtime.draftCode = "fence-test";
+  runtime.adapter = stubAdapter({
+    exportSession: vi.fn(async () => "{}"),
+    setSeatConnected: vi.fn()
+      .mockResolvedValueOnce({ status: "Deckbuilding", seats: [] })
+      .mockRejectedValueOnce(new Error("engine rollback failed")),
+  });
+  const seat1Session = {
+    onDisconnect: vi.fn(() => vi.fn()),
+    send: vi.fn(async () => {}),
+    close: vi.fn(),
+  };
+  runtime.guestSessions.set(1, seat1Session);
+  runtime.seatTokens.set(1, "seat-1-token");
+  runtime.seatNames.set(1, "Guest 1");
+  const send = seatGuestSession(runtime, 2);
+  const seat2Session = runtime.guestSessions.get(2)!;
+  const save = persistence.saveDraftHostSession;
+  const writes = vi.spyOn(persistence, "saveDraftHostSession").mockImplementation(save);
+  onTestFinished(async () => {
+    writes.mockRestore();
+    await host.dispose();
+    await persistence.clearDraftHostSession(key);
+  });
+
+  // Commit a prior receipt for seat 2 so we can exercise the previous-receipt
+  // retry branch after the host becomes blocked.
+  await runtime.handleGuestMessage(2, {
+    type: "draft_submit_deck", submissionId: "prior-deck", mainDeck: ["Island"], commanders: [],
+  }, seat2Session);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId: "prior-deck",
+  }));
+  send.mockClear();
+  runtime.adapter.getViewForSeat.mockClear();
+  runtime.adapter.submitDeckForSeat.mockClear();
+
+  // Fail leave persistence + engine compensation to transition to blocked.
+  writes.mockRejectedValueOnce(new Error("disk unavailable"));
+  await expect(runtime.handleGuestMessage(1, {
+    type: "draft_leave", draftProtocolVersion: 30, draftToken: "seat-1-token",
+  }, seat1Session)).rejects.toThrow("disk unavailable");
+
+  // Fresh submission over DataChannel must reply Rejected, never Retryable.
+  runtime.handleGuestSessionMessage(2, {
+    type: "draft_submit_deck", submissionId: "fresh-blocked", mainDeck: ["Forest"], commanders: [],
+  }, seat2Session);
+  await runtime.mutationQueue;
+  expect(runtime.adapter.getViewForSeat).not.toHaveBeenCalled();
+  expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId: "fresh-blocked", submissionDisposition: "Rejected",
+  }));
+
+  // Previous-receipt retry over DataChannel must also reject before
+  // getViewForSeat and reply Rejected, never Retryable.
+  send.mockClear();
+  runtime.handleGuestSessionMessage(2, {
+    type: "draft_submit_deck", submissionId: "prior-deck", mainDeck: ["Island"], commanders: [],
+  }, seat2Session);
+  await runtime.mutationQueue;
+  expect(runtime.adapter.getViewForSeat).not.toHaveBeenCalled();
+  expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId: "prior-deck", submissionDisposition: "Rejected",
   }));
 });
 
