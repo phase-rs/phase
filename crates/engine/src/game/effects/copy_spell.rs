@@ -3130,6 +3130,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(10),

@@ -4043,6 +4043,7 @@ mod tests {
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         let definition = AbilityDefinition::new(
@@ -4147,6 +4148,7 @@ mod tests {
                     filter: None,
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
+                    min_count: 0,
                 },
                 true,
             ),
@@ -4346,6 +4348,7 @@ mod tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
         );
         assert_fallback("unknown Draw", unknown_draw.clone(), false);
@@ -4375,6 +4378,7 @@ mod tests {
                         filter,
                         selection,
                         unless_filter,
+                        min_count: 0,
                     },
                 ),
                 true,
@@ -4472,6 +4476,7 @@ mod tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
         );
         let definition = AbilityDefinition::new(

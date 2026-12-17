@@ -2411,6 +2411,7 @@ mod tests {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         }
     }
 
@@ -2747,6 +2748,7 @@ mod tests {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         };
         let source = source_with(
             &mut state,

@@ -5,6 +5,7 @@ use crate::analysis::repetition_delta::position_eq;
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::PlayWindow;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
@@ -999,9 +1000,9 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
         // CR 119.3: life gained this turn is tracked per candidate player — the
         // gained-direction sibling of the arm above, read by the all-players
         // "for each player who gained life this turn" population.
-        QuantityRef::LifeGainedThisTurn { .. } => {
-            Some(u32_to_i32_saturating(p.life_gained_this_turn))
-        }
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        } => Some(u32_to_i32_saturating(p.life_gained_this_turn)),
         // CR 810.10a: poison needs the candidate's team membership.
         QuantityRef::PlayerCounter {
             kind: PlayerCounterKind::Poison,
@@ -9798,22 +9799,12 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
-    // CR 121.3a + CR 608.2d: feasibility is an ANSWER-time fact. The player
-    // announces the choice while applying the effect, and "if an effect says
-    // that [the drawer] can’t draw a card, the choice can’t be taken." The
-    // per-turn allowance the offer was judged against (CR 121.2b) is read from
-    // the live battlefield, so it can be gone by the time the offered seat
-    // answers. The `TargetOnly` discriminant keeps this to the causative-draw
-    // class `optional_instruction_is_infeasible` probes at offer time: the gate
-    // only establishes the "target opponent" of the controller's continuation
-    // draw, so the draw IS the option. An accepted causative draw the drawer can
-    // no longer complete is therefore answered as a decline: CR 118.12 reads
-    // "if they don’t" as the player not choosing the optional action, so the
-    // rider runs.
+    // CR 121.3 + CR 121.3a + CR 608.2d: the drawer's allowance can change
+    // while the choice is open. Recheck before recording acceptance so
+    // CR 118.12 riders see a decline when the draw is now prohibited.
     if choice == AutoMayChoice::Accept
         && ability.optional
-        && matches!(&ability.effect, Effect::TargetOnly { .. })
-        && causative_optional_draw_is_infeasible(state, &ability)
+        && optional_draw_is_infeasible(state, &ability)
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -23790,6 +23781,35 @@ fn optional_instruction_is_infeasible(
                 && counters::awaits_resolution_recipient_choice(ability)
                 && counters::resolution_recipient_candidates(state, ability).is_empty()
         }
+        Effect::Draw { .. } | Effect::TargetOnly { .. } => {
+            optional_draw_is_infeasible(state, ability)
+        }
+        _ => false,
+    }
+}
+
+fn optional_draw_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    match &ability.effect {
+        // CR 118.12a: an unless payment is a separate choice. Declining the
+        // entire instruction here would also skip the payer's decision.
+        // CR 121.2b + CR 121.3 + CR 121.3a: the drawer's allowance must cover
+        // the whole offer. For "up to", the resolver offers the count separately,
+        // so only a prohibition on drawing at all prevents that choice.
+        Effect::Draw { count, target }
+            if ability.unless_pay.is_none() && ability.optional_for.is_none() =>
+        {
+            let (count, up_to) = count.peel_up_to();
+            let requested =
+                crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+            requested > 0
+                && resolve_player_for_context_ref(state, ability, target).is_some_and(|drawer| {
+                    draw::draw_choice_is_infeasible(
+                        state,
+                        drawer,
+                        if up_to { 1 } else { requested as u32 },
+                    )
+                })
+        }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
@@ -25969,6 +25989,21 @@ fn previous_effect_excess_amount_from_events(
 /// CR 701.9a + CR 701.9c: membership comes from the discard report, while
 /// characteristics are defined only for a public or revealed departure.
 fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
+    let results = collect_settled_discards(state, source, events);
+    state.settled_discards_this_way = Some(Box::new(
+        crate::types::game_state::SettledDiscardReceipt(results),
+    ));
+}
+
+/// CR 701.9a + CR 701.9c: the discards `source` delivered in `events`, each
+/// with its departure record when its characteristics stay defined (it ended
+/// in a public zone or was revealed) and `None` when a replacement put it into
+/// a hidden zone unrevealed (Library of Leng).
+fn collect_settled_discards(
+    state: &GameState,
+    source: ObjectId,
+    events: &[GameEvent],
+) -> Vec<crate::types::game_state::SettledDiscard> {
     use crate::types::game_state::SettledDiscard;
 
     let mut continuous_reveals = None;
@@ -26170,9 +26205,62 @@ fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[Game
             | GameEvent::DebugPermissionRevoked { .. } => {}
         }
     }
-    state.settled_discards_this_way = Some(Box::new(
-        crate::types::game_state::SettledDiscardReceipt(results),
-    ));
+    results
+}
+
+/// CR 701.9a + CR 701.9c: how many of this instruction's delivered discards a
+/// reader relying on the instruction's own characteristic noun may count.
+///
+/// `restricted == None` (the noun names no characteristic, or no reader relies
+/// on it): every delivered card counts, CR 701.9a. `Some(_)`: only a delivered
+/// card whose characteristics stay defined counts — one put into a hidden zone
+/// unrevealed has undefined characteristics (CR 701.9c), so nothing establishes
+/// it as, say, a land card. The noun itself is never re-matched: the prompt
+/// already validated each pick against it. A discard a replacement prevented
+/// (CR 614.6) was never delivered, so it does not count.
+fn qualifying_discard_count(
+    state: &GameState,
+    source_id: ObjectId,
+    restricted: Option<&TargetFilter>,
+    delivered_len: usize,
+    window: &[GameEvent],
+) -> usize {
+    match restricted {
+        None => delivered_len,
+        Some(_) => collect_settled_discards(state, source_id, window)
+            .iter()
+            .filter(|discard| discard.public_departure.is_some())
+            .count(),
+    }
+}
+
+/// CR 701.9c + CR 603.12: does the continuation of a characteristic-qualified
+/// discard rely on the instruction's own noun, so that a delivered card whose
+/// characteristics are undefined must not satisfy it?
+///
+/// `sub` is the discard ability's OWN continuation, classified once when the
+/// discard is raised. No continuation: nothing reads the result. An
+/// unconditional continuation's "that many" reads the count (Nantuko
+/// Cultivator). A bare "When you do" names the instruction's own action,
+/// "discard one or more land cards" (Loamcrafter Faun, Hypothesizzle). A
+/// "this way" zone-change head names its own noun ("when you discard one or
+/// more cards this way", Borborygmos and Fblthp), and an "if you do" reader
+/// checks only whether the optional cost was paid (CR 118.12): both keep
+/// counting every delivered card. Restore applies the same test to the
+/// parked continuation of a save written before the noun was latched when
+/// that save no longer holds the instruction itself
+/// (`GameState::restore_discard_nouns`).
+pub(crate) fn reader_relies_on_discard_noun(sub: Option<&ResolvedAbility>) -> bool {
+    match sub {
+        None => false,
+        Some(sub) => match sub.condition.as_ref() {
+            None => true,
+            Some(condition) => {
+                condition.has_when_you_do_marker()
+                    && condition.zone_changed_this_way_head().is_none()
+            }
+        },
+    }
 }
 
 /// CR 608.2c + CR 701.9a: the staged cohort publishes its result after all
@@ -26362,6 +26450,17 @@ fn install_previous_effect_counts_by_player(
             false
         }
     }
+}
+
+/// CR 608.2c + CR 701.9c: install a characteristic-qualified discard's
+/// qualifying count as the completed instruction's result, over the delivered
+/// count `install_previous_effect_counts_by_player` wrote. Single-subject: a
+/// batch that latched a characteristic noun carries no fan-out.
+fn apply_qualifying_count(state: &mut GameState, player: PlayerId, qualifying: usize) {
+    let qualifying = i32::try_from(qualifying).unwrap_or(i32::MAX);
+    state.last_effect_count = Some(qualifying);
+    set_last_effect_amount(state, Some(qualifying));
+    state.last_effect_counts_by_player = HashMap::from([(player, qualifying)]);
 }
 
 /// CR 608.2c + CR 608.2i + CR 614.6: a paused `ChangeZoneAll` population
@@ -28928,7 +29027,7 @@ pub(crate) fn drain_pending_discard_batch(
     // settles.
     crate::game::triggers::collect_completed_paused_instruction_discards(state, events, &batch);
 
-    if matches!(
+    let qualifying_count = if matches!(
         &batch.completion,
         PendingDiscardBatchCompletion::DiscardChoice { .. }
     ) {
@@ -28937,11 +29036,14 @@ pub(crate) fn drain_pending_discard_batch(
         finalize_discard_choice_completion(
             state,
             &batch.completion,
+            batch.noun.as_ref(),
             batch.source_id,
             batch.discard_frame,
             &window,
-        );
-    }
+        )
+    } else {
+        None
+    };
 
     // CR 608.2c: the terminal marker the pre-pause action could not emit,
     // because it returned from inside the batch loop. Without it this seat's
@@ -29053,6 +29155,12 @@ pub(crate) fn drain_pending_discard_batch(
         previous_effect_counts_by_player_from_events(batch.effect_kind, batch.source_id, &window),
         false,
     );
+    // CR 701.9c: the install above counted every delivered discard; a
+    // completion whose reader relies on the characteristic noun counts only
+    // the qualifying ones.
+    if let Some(qualifying) = qualifying_count {
+        apply_qualifying_count(state, batch.player, qualifying);
+    }
     if !matches!(
         &batch.completion,
         PendingDiscardBatchCompletion::DiscardChoice { .. }
@@ -29071,16 +29179,23 @@ pub(crate) fn drain_pending_discard_batch(
 /// Finish the choice-specific bookkeeping that must precede a discard effect's
 /// terminal marker, whether the selected cards settled synchronously or after
 /// one or more replacement choices.
+///
+/// `noun` is the instruction's latched noun (the prompt's, or the parked
+/// batch's). Returns `Some(qualifying)` when it is a characteristic noun its
+/// continuation relies on (CR 701.9c), so a caller that later installs the
+/// window's delivered count can re-apply the qualifying one; `None` otherwise.
 pub(crate) fn finalize_discard_choice_completion(
     state: &mut GameState,
     completion: &PendingDiscardBatchCompletion,
+    noun: Option<&crate::types::game_state::DiscardNoun>,
     source_id: ObjectId,
     discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
     events: &[GameEvent],
-) {
+) -> Option<usize> {
     let PendingDiscardBatchCompletion::DiscardChoice { chosen } = completion else {
-        return;
+        return None;
     };
+    let restricted = crate::types::game_state::DiscardNoun::characteristic(noun);
     // CR 701.9a + CR 702.35a: a chosen card a replacement redirects on its way
     // out of the hand (Rest in Peace, Leyline of the Void, madness → exile) is
     // still discarded, so this completion — the single authority for what the
@@ -29127,7 +29242,356 @@ pub(crate) fn finalize_discard_choice_completion(
                 .set_effect_context_object_recursive(snapshot);
         }
     }
-    state.last_effect_count = Some(chosen.len() as i32);
+    // CR 701.9a + CR 701.9c: a reader relying on the instruction's own
+    // characteristic noun counts only the delivered cards whose
+    // characteristics stay defined; every other reader counts each chosen card.
+    let qualifying = qualifying_discard_count(state, source_id, restricted, chosen.len(), events);
+    state.last_effect_count = Some(i32::try_from(qualifying).unwrap_or(i32::MAX));
+    // CR 603.12 + CR 701.9c: no delivered card can be established as the
+    // noun's card, so "when you discard one or more land cards" did not occur
+    // and its reflexive does not trigger. Last, so the stamps above still see
+    // the original chain.
+    if restricted.is_some() && qualifying == 0 {
+        void_unoccurred_reflexive_head(state, source_id);
+    }
+    restricted.map(|_| qualifying)
+}
+
+/// CR 603.12 + CR 608.2c: a reflexive "when you do" head whose trigger event
+/// did not occur during this resolution does not trigger.
+///
+/// The parked continuation frame's head is the authority: a reflexive head
+/// still in the frame when `drain_pending_continuation` resumes WILL
+/// materialize. So the head (the bare `WhenYouDo`, or `And[WhenYouDo, ..]`) is
+/// replaced in place by the first independent instruction printed after it
+/// (`next_independent_instruction`: its own resolution steps die with it), or
+/// by an inert `NoOp` when none follows. The frame is kept, so its sidecars are
+/// consumed by the drain as for any other resume. A head without the marker, or
+/// from another source, is untouched.
+fn void_unoccurred_reflexive_head(state: &mut GameState, source_id: ObjectId) {
+    let Some(frame) = discard_choice_continuation(state, source_id) else {
+        return;
+    };
+    let head = &frame.pending.chain;
+    if head.source_id != source_id
+        || !head
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::has_when_you_do_marker)
+    {
+        return;
+    }
+    let replacement = next_independent_instruction(head.sub_ability.as_deref())
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut inert =
+                ResolvedAbility::new(Effect::NoOp, vec![], head.source_id, head.controller);
+            inert.context = head.context.clone();
+            inert
+        });
+    *frame.pending.chain = replacement;
+}
+
+#[cfg(test)]
+mod qualifying_discard_settlement_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{EffectOutcomeSignal, TypedFilter};
+    use crate::types::identifiers::CardId;
+
+    const SOURCE: ObjectId = ObjectId(900);
+
+    fn gain_one() -> Effect {
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        }
+    }
+
+    fn node(condition: Option<AbilityCondition>) -> ResolvedAbility {
+        let mut node = ResolvedAbility::new(gain_one(), vec![], SOURCE, PlayerId(0));
+        node.condition = condition;
+        node
+    }
+
+    fn zone_changed_this_way() -> AbilityCondition {
+        AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(TypedFilter::card()),
+            destination: None,
+            arrival_controller: None,
+        }
+    }
+
+    fn optional_performed() -> AbilityCondition {
+        AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        }
+    }
+
+    fn and(conditions: Vec<AbilityCondition>) -> AbilityCondition {
+        AbilityCondition::And { conditions }
+    }
+
+    /// CR 701.9c + CR 603.12 + CR 118.12: which continuation of a
+    /// characteristic-qualified discard relies on the instruction's own noun.
+    #[test]
+    fn reader_relies_on_discard_noun_truth_table() {
+        let rows: Vec<(&str, Option<ResolvedAbility>, bool)> = vec![
+            ("no continuation", None, false),
+            ("unconditional that-many reader", Some(node(None)), true),
+            (
+                "bare when you do",
+                Some(node(Some(AbilityCondition::WhenYouDo))),
+                true,
+            ),
+            (
+                "when you do with a non-head member",
+                Some(node(Some(and(vec![
+                    AbilityCondition::WhenYouDo,
+                    AbilityCondition::IsYourTurn,
+                ])))),
+                true,
+            ),
+            ("if you do", Some(node(Some(optional_performed()))), false),
+            (
+                "when you discard one or more cards this way",
+                Some(node(Some(and(vec![
+                    AbilityCondition::WhenYouDo,
+                    zone_changed_this_way(),
+                ])))),
+                false,
+            ),
+            (
+                "bare this-way head",
+                Some(node(Some(zone_changed_this_way()))),
+                false,
+            ),
+        ];
+        for (label, sub, expected) in rows {
+            assert_eq!(
+                reader_relies_on_discard_noun(sub.as_ref()),
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    /// A delivered discard of `object` by `SOURCE`, with the object left in
+    /// `landed`.
+    fn delivered(state: &mut GameState, landed: Zone) -> (ObjectId, Vec<GameEvent>) {
+        let object = create_object(state, CardId(1), PlayerId(0), "Card".to_string(), landed);
+        let events = vec![
+            GameEvent::ZoneChanged {
+                object_id: object,
+                from: Some(Zone::Hand),
+                to: landed,
+                record: Box::new(ZoneChangeRecord::test_minimal(
+                    object,
+                    Some(Zone::Hand),
+                    landed,
+                )),
+            },
+            GameEvent::Discarded {
+                player_id: PlayerId(0),
+                object_id: object,
+                source_id: Some(SOURCE),
+            },
+        ];
+        (object, events)
+    }
+
+    /// CR 701.9a + CR 701.9c: under a restricted noun a public delivery counts
+    /// and an unrevealed hidden-zone delivery does not, whatever the noun is (the
+    /// noun is never re-matched); an unrestricted noun counts every delivery.
+    #[test]
+    fn qualifying_discard_count_reads_visibility_not_the_noun() {
+        // The filters exactly as the parser emits them (card-data export).
+        let draconic_fealty_shape: TargetFilter = serde_json::from_str(
+            r#"{"type": "Typed", "type_filters": ["Card"], "controller": null, "properties": [{"type": "Cmc", "comparator": "EQ", "value": {"type": "Ref", "qty": {"type": "PropertyAggregate", "function": "Max", "property": "ManaValue", "source": {"type": "Objects", "filter": {"type": "Typed", "type_filters": ["Card"], "controller": null, "properties": [{"type": "Owned", "controller": "ScopedPlayer"}, {"type": "InZone", "zone": "Hand"}]}}}}}]}"#,
+        )
+        .expect("Draconic Fealty's discard filter");
+        let shatter_assumptions_shape: TargetFilter = serde_json::from_str(
+            r#"{"type": "Typed", "type_filters": ["Card", {"Non": "Land"}], "controller": null, "properties": [{"type": "ColorCount", "comparator": "EQ", "count": 0}]}"#,
+        )
+        .expect("Shatter Assumptions's discard filter");
+        let land = TargetFilter::Typed(TypedFilter::land());
+        for filter in [&draconic_fealty_shape, &shatter_assumptions_shape, &land] {
+            let mut state = GameState::new_two_player(42);
+            let (_, public) = delivered(&mut state, Zone::Graveyard);
+            let (_, hidden) = delivered(&mut state, Zone::Library);
+            assert_eq!(
+                qualifying_discard_count(&state, SOURCE, Some(filter), 1, &public),
+                1,
+                "a public delivery counts under {filter:?}"
+            );
+            assert_eq!(
+                qualifying_discard_count(&state, SOURCE, Some(filter), 1, &hidden),
+                0,
+                "an unrevealed library delivery does not count under {filter:?}"
+            );
+            let both: Vec<GameEvent> = public.iter().chain(&hidden).cloned().collect();
+            assert_eq!(
+                qualifying_discard_count(&state, SOURCE, Some(filter), 2, &both),
+                1
+            );
+            assert_eq!(
+                qualifying_discard_count(&state, SOURCE, None, 2, &both),
+                2,
+                "an unrestricted noun counts every delivery"
+            );
+        }
+    }
+
+    fn parked(state: &mut GameState, head: ResolvedAbility) {
+        let pending = PendingContinuation::new(Box::new(head), state);
+        state.park_ability_continuation(pending);
+    }
+
+    fn head_chain(state: &GameState) -> ResolvedAbility {
+        (*state
+            .active_ability_continuation()
+            .expect("the frame is kept")
+            .chain)
+            .clone()
+    }
+
+    fn with_sub(
+        mut head: ResolvedAbility,
+        mut sub: ResolvedAbility,
+        link: SubAbilityLink,
+    ) -> ResolvedAbility {
+        sub.sub_link = link;
+        head.sub_ability = Some(Box::new(sub));
+        head
+    }
+
+    fn marker_head() -> ResolvedAbility {
+        node(Some(AbilityCondition::WhenYouDo))
+    }
+
+    fn sibling() -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: None,
+            },
+            vec![],
+            SOURCE,
+            PlayerId(0),
+        )
+    }
+
+    /// CR 603.12 + CR 608.2c: the void removes a reflexive head and its own
+    /// resolution steps, keeps a later independent instruction, and leaves
+    /// every other head untouched.
+    #[test]
+    fn void_unoccurred_reflexive_head_replaces_only_a_when_you_do_head() {
+        let voided = |head: ResolvedAbility| {
+            let mut state = GameState::new_two_player(42);
+            parked(&mut state, head);
+            void_unoccurred_reflexive_head(&mut state, SOURCE);
+            head_chain(&state)
+        };
+        let inert = |chain: &ResolvedAbility| {
+            matches!(chain.effect, Effect::NoOp)
+                && chain.sub_ability.is_none()
+                && chain.condition.is_none()
+        };
+
+        // (a) bare WhenYouDo, no tail.
+        assert!(inert(&voided(marker_head())), "(a)");
+        // (b) a ContinuationStep tail dies with the head.
+        assert!(
+            inert(&voided(with_sub(
+                marker_head(),
+                sibling(),
+                SubAbilityLink::ContinuationStep
+            ))),
+            "(b)"
+        );
+        // (c) a SequentialSibling tail stands.
+        let survivor = voided(with_sub(
+            marker_head(),
+            sibling(),
+            SubAbilityLink::SequentialSibling,
+        ));
+        assert!(
+            matches!(survivor.effect, Effect::LoseLife { .. }),
+            "(c): {survivor:?}"
+        );
+        // (d) And[WhenYouDo, IsYourTurn].
+        assert!(
+            inert(&voided(node(Some(and(vec![
+                AbilityCondition::WhenYouDo,
+                AbilityCondition::IsYourTurn,
+            ]))))),
+            "(d)"
+        );
+        // (e) the helper keys on the marker only; classification is the latch.
+        assert!(
+            inert(&voided(node(Some(and(vec![
+                AbilityCondition::WhenYouDo,
+                zone_changed_this_way(),
+            ]))))),
+            "(e)"
+        );
+        // (f) an unconditional head (Nantuko Cultivator's "that many").
+        assert_eq!(voided(node(None)), node(None), "(f)");
+        // (g) an "if you do" head.
+        let if_you_do = node(Some(optional_performed()));
+        assert_eq!(voided(if_you_do.clone()), if_you_do, "(g)");
+        // (h) a head of another source.
+        let mut foreign = marker_head();
+        foreign.source_id = ObjectId(901);
+        assert_eq!(voided(foreign.clone()), foreign, "(h)");
+        // (i) no active frame: nothing to do, no panic.
+        let mut state = GameState::new_two_player(42);
+        void_unoccurred_reflexive_head(&mut state, SOURCE);
+        assert!(state.active_ability_continuation().is_none(), "(i)");
+    }
+
+    /// CR 603.12: a resumed reflexive head materializes its trigger; a voided
+    /// one resumes as an inert instruction that triggers nothing.
+    #[test]
+    fn a_voided_reflexive_head_resumes_without_triggering() {
+        let resumed = |void: bool| {
+            let mut state = GameState::new_two_player(42);
+            create_object(
+                &mut state,
+                CardId(9),
+                PlayerId(0),
+                "Source".to_string(),
+                Zone::Battlefield,
+            );
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            let mut head = marker_head();
+            head.source_id = ObjectId(1);
+            parked(&mut state, head);
+            if void {
+                void_unoccurred_reflexive_head(&mut state, ObjectId(1));
+            }
+            let mut events = Vec::new();
+            drain_pending_continuation(&mut state, &mut events);
+            state
+        };
+        let control = resumed(false);
+        assert!(
+            !control.deferred_triggers.is_empty()
+                || control.pending_trigger.is_some()
+                || !control.stack.is_empty(),
+            "positive control: an unvoided reflexive head triggers"
+        );
+        let voided = resumed(true);
+        assert!(voided.deferred_triggers.is_empty(), "no deferred reflexive");
+        assert!(voided.pending_trigger.is_none(), "no pending reflexive");
+        assert!(voided.stack.is_empty(), "nothing on the stack");
+        assert!(
+            voided.active_ability_continuation().is_none(),
+            "the continuation was consumed"
+        );
+    }
 }
 
 fn discard_choice_continuation(
@@ -30462,6 +30926,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // a prior one's, so a grant whose own resolution noted nothing captures
     // `None` and reads fall back to the live global.
     state.noted_numbers_this_resolution.clear();
+    state.arranged_libraries_this_resolution = Default::default();
     // CR 608.2c + CR 609.3 + issue #4950: Defense in depth —
     // `apply_parent_chain_context` already consumes this at the very next
     // parent->child hand-off after a Dig/ChooseFromZone/RevealHand sets
@@ -32831,7 +33296,8 @@ fn resolve_chain_body(
     ) || (ability.optional_for.is_none()
         && matches!(
             &ability.effect,
-            Effect::PutCounter { .. } | Effect::LoseLife { .. }
+            // CR 121.2b: a declined offer must not fall through to a partial draw.
+            Effect::Draw { .. } | Effect::PutCounter { .. } | Effect::LoseLife { .. }
         ));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
@@ -43763,8 +44229,8 @@ mod tests {
                     player: player.clone(),
                     filter: TargetFilter::Any,
                 },
-                QuantityRef::LifeGainedThisTurn {
-                    player: player.clone(),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(player.clone()),
                 },
                 QuantityRef::CardsDrawnThisTurn {
                     player: player.clone(),
@@ -53712,6 +54178,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -54587,6 +55054,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(discarded)],
             ObjectId(100),
@@ -57877,6 +58345,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -57932,6 +58401,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -57977,6 +58447,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             source_id,
@@ -58025,6 +58496,7 @@ mod tests {
                 occurrence_owner: Some(
                     crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
     }
 
@@ -59063,6 +59535,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -63603,6 +64076,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -63688,6 +64162,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -63757,6 +64232,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -64388,6 +64864,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -65111,6 +65588,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -65202,6 +65680,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(101),
@@ -69568,6 +70047,7 @@ mod tests {
                     selection: crate::types::ability::CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
                 vec![],
                 ObjectId(1),
@@ -69783,8 +70263,10 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::Mill {
                 count: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 },
                 target: TargetFilter::Controller,
@@ -70811,6 +71293,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -73881,6 +74364,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -73939,6 +74423,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -74675,6 +75160,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -75240,6 +75726,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -75360,6 +75847,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(500),
@@ -75446,6 +75934,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![
                 TargetRef::Player(PlayerId(1)),
@@ -79532,6 +80021,7 @@ mod tests {
             selection: crate::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         }
     }
 
@@ -82444,6 +82934,7 @@ mod resolution_progress_contract_tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -82884,6 +83375,7 @@ mod resolution_progress_contract_tests {
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
             )
             .sub_ability(AbilityDefinition::new(
@@ -83074,6 +83566,7 @@ mod resolution_progress_contract_tests {
                 filter: None,
                 selection: CardSelectionMode::Random,
                 unless_filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),

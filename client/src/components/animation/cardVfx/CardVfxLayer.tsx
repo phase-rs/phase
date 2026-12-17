@@ -28,6 +28,7 @@ import { getPlayerId } from "../../../hooks/usePlayerId.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { type AnimationImageSnapshot, ResolvedAnimationImage } from "../ResolvedAnimationImage.tsx";
+import { paintedSwing } from "../CardSlamAnimation.tsx";
 import {
   type Aim,
   type CardPose,
@@ -655,7 +656,8 @@ class CardVfxController {
     const occluder =
       attacker &&
       ((origin: DOMRectReadOnly) => {
-        const pose = measureCardPose(attacker, origin);
+        const surface = paintedSwing(attacker);
+        const pose = measureCardPose(surface, origin);
         return { pose, radius: (attackerRadius * pose.w) / (attacker.offsetWidth || pose.w) };
       });
     this.withBoardSurface(

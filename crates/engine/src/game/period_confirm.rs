@@ -37,6 +37,7 @@ use crate::game::play_trace::{
     self, AnswerOptionality, CostChoices, CostMove, EntryKind, NamedSpan, PeriodReach, PlayLocus,
     PromptClass, TraceEntry,
 };
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
 use crate::types::events::{GameEvent, LossReason};
@@ -5171,7 +5172,9 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         },
         // CR 701.54c + CR 701.54d: each tempt counts.
         Q::RingTemptCount
-        | Q::LifeGainedThisTurn { .. }
+        | Q::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        }
         | Q::EnteredThisTurn { .. }
         | Q::SacrificedThisTurn { .. }
         | Q::CrimesCommittedThisTurn
@@ -5215,6 +5218,9 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::InstructionResultAmount { .. }
         | Q::PreviousEffectCount
         | Q::EventContextAmount
+        | Q::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
         | Q::PreventionDamageAmount { .. }
         | Q::EventContextPlayerCount { .. }
         | Q::AttachmentsOnLeavingObject { .. }

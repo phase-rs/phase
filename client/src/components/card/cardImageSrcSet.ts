@@ -34,6 +34,20 @@ export interface CardImageSrcSetProps {
 const RUNG_INTRINSIC_SIZE = { width: IMAGE_SIZE_WIDTHS.normal, height: 680 } as const;
 
 /**
+ * The attributes of a card image the player summoned and is looking at: the hover and tap preview. It is requested at the
+ * `normal` rung and always shown wider than the `small` one, so it offers no ladder. It is fetched first and decoded with the frame
+ * that shows it: `loading="lazy"` holds even a cached image until layout and an intersection check, so a freshly mounted preview
+ * painted an empty frame on every hover. The intrinsic pair still gives a preview sized only by its maximums the card's ratio
+ * before its image arrives.
+ */
+export const SUMMONED_CARD_IMAGE_PROPS = {
+  ...RUNG_INTRINSIC_SIZE,
+  loading: "eager",
+  decoding: "sync",
+  fetchPriority: "high",
+} as const;
+
+/**
  * Build the two-rung `srcset` ladder for a card image URL, or `undefined` when
  * the URL has no size variants (face-down backs, test mocks, `art_crop`, the
  * `soon.jpg` placeholder). Consumers spread the result directly, so `undefined`

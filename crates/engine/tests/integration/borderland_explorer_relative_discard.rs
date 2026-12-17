@@ -1,3 +1,4 @@
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -6,7 +7,8 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
-    CastPaymentMode, PendingScopedLibrarySearch, ScopedLibrarySearchPhase, ShardChoice, WaitingFor,
+    CastPaymentMode, PendingScopedLibrarySearch, ScopedLibrarySearchPhase, ShardChoice,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -208,6 +210,72 @@ fn add_explorer(scenario: &mut GameScenario) -> ObjectId {
         ],
     );
     explorer
+}
+
+#[test]
+fn scoped_search_offer_does_not_link_the_graveyard_explorer() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let explorer = add_explorer(&mut scenario);
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let swamp = scenario.add_real_card(P0, "Swamp", Zone::Hand, db);
+    let mountain = scenario.add_real_card(P1, "Mountain", Zone::Hand, db);
+    scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P1, "Island", Zone::Library, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+    );
+    let mut runner = scenario.build();
+    runner.cast(explorer).commit();
+    runner.pass_both_players();
+    let trigger = runner.state().stack.back().unwrap();
+    assert_eq!(trigger.source_id, explorer);
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+
+    // CR 113.7a: destroying the Explorer leaves its trigger on the stack.
+    runner.cast(murder).target_object(explorer).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&explorer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    for (player, card) in [(P0, swamp), (P1, mountain)] {
+        assert_discard_prompt(&runner, player, card);
+        runner
+            .act(GameAction::SelectCards { cards: vec![card] })
+            .unwrap();
+    }
+    for card in [swamp, mountain] {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == explorer
+    ));
+    assert!(matches!(
+        &runner.state().pending_scoped_library_search,
+        Some(PendingScopedLibrarySearch {
+            phase: ScopedLibrarySearchPhase::CollectAcceptance {
+                current_player: Some(P0),
+                ..
+            },
+            ..
+        })
+    ));
+
+    // CR 400.7: the visible graveyard card is a new object, not the trigger source.
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0))).unwrap();
+    let card = &wire["state"]["objects"][explorer.0.to_string()];
+    assert_eq!(card["zone"], serde_json::json!(Zone::Graveyard));
+    assert_eq!(card["name"], "Borderland Explorer");
+    assert_eq!(
+        wire["derived"]["choice_presentation"]["source"],
+        serde_json::json!({"name": "Borderland Explorer", "object_id": null})
+    );
 }
 
 #[test]

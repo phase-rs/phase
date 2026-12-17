@@ -473,8 +473,8 @@ fn become_brutes_for_each_target_role_is_honestly_deferred() {
 // §22 — Bre of Clan Stoutarm (SHIPPED). The spell-MV-vs-dynamic-life-gained
 // gate "if the spell's mana value is less than or equal to the amount of life
 // you gained this turn" is now re-homed onto the cast clause as a
-// `QuantityCheck` condition (`ObjectManaValue { Target } <= LifeGainedThisTurn
-// { Controller }`), which in turn routes "Otherwise, put it into your hand" to
+// `QuantityCheck` condition (`ObjectManaValue { Target } <= LifeGained
+// { ThisTurn(Controller) }`), which in turn routes "Otherwise, put it into your hand" to
 // the cast's `else_ability` (`ChangeZone -> Hand`) instead of an Unimplemented
 // fallback. Runtime coverage: `bre_of_clan_stoutarm_endstep.rs`.
 #[test]
@@ -497,7 +497,7 @@ fn bre_otherwise_mv_vs_life_gate_parses_to_conditional_cast() {
         "exile-until + cast must parse:\n{dbg}"
     );
     assert!(
-        dbg.contains("ObjectManaValue") && dbg.contains("LifeGainedThisTurn"),
+        dbg.contains("ObjectManaValue") && dbg.contains("LifeGained") && dbg.contains("ThisTurn"),
         "cast clause must carry the MV<=life-gained gate:\n{dbg}"
     );
     assert!(

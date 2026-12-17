@@ -13,9 +13,9 @@
 //!   resolves to the caster's hand or the owner's hand. CR 400.3 sends a card to its OWNER's hand,
 //!   and the engine routes to the owner, which an existing test
 //!   (`gifts_given_opponent_partition.rs`) asserts; its census row stays pending an owner decision.
-//! - Gifts Ungiven is NOT released: "Target opponent chooses" parses as an untargeted Opponent
-//!   chooser, so the target is not announced at cast time (CR 115.1a, CR 601.2c). Its census row
-//!   stays.
+//! - Gifts Ungiven was NOT released here: "Target opponent chooses" then parsed as an untargeted
+//!   Opponent chooser (CR 115.1a, CR 601.2c). The targeted chooser is now announced at cast time
+//!   and bound to the choice; `gifts_given_opponent_partition.rs` holds its witnesses.
 //! - Peer Through Depths is NOT released: Peer Through Depths' ordinary DigChoice continuation
 //!   does not offer an order choice for the rest pile, so "in any order" is ignored. Its census
 //!   row stays.
