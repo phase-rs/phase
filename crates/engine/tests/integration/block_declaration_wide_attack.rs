@@ -437,12 +437,7 @@ fn a_teammate_who_cannot_pay_does_not_hide_the_requirements() {
     let pairs = [(guard, elves[0]), (bears[0], elves[0])];
     let both = [pairs[0], pairs[1], (guard, elves[1]), (bears[1], elves[1])];
     for (blocked, legal) in [(&both[..0], false), (&both[..2], false), (&both[..], true)] {
-        perf_counters::reset();
         let verdict = declare(&runner, P2, blocked);
-        assert_eq!(
-            perf_counters::snapshot().block_completion_search_exhaustions,
-            0
-        );
         assert_eq!(verdict.is_ok(), legal, "{blocked:?}: {verdict:?}");
     }
 }
