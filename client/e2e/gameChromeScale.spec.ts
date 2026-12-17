@@ -2,6 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
+import { GAME_Z } from "../src/constants/ui.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
@@ -3944,7 +3945,14 @@ test.describe("host header target hit ownership", () => {
       await expect(target).not.toBeVisible();
       expect(await kick.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
       await page.touchscreen.tap(point.x, point.y);
-      await expect(page.getByRole("alertdialog", { name: /Kick/i })).toBeVisible();
+      const alert = page.getByRole("alertdialog", { name: /Kick/i });
+      await expect(alert).toBeVisible();
+      // A host can open Kick while a dialog is moved aside. Its backdrop
+      // must own taps even at the right-edge Restore position.
+      const overlay = alert.locator("..");
+      expect(await overlay.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(GAME_Z.floatingOverlay);
+      await page.touchscreen.tap(820 - 30, 1180 / 2);
+      await expect(alert).toHaveCount(0);
       return;
     }
     await expect(target).toBeVisible();
