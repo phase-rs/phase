@@ -13,6 +13,7 @@
 //! (Cmc{EQ, Variable("X")} in the target filter, plus non-empty
 //! additional_modifications) that the runtime test relies on.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -158,12 +159,12 @@ fn lazav_multifarious_copies_by_mana_value_x() {
     // Belt-and-suspenders: Lazav copies the MV2 creature's copiable P/T (2/2),
     // overriding its printed 1/3.
     assert_eq!(
-        runner.state().objects[&lazav].power,
+        runner.state().objects[&lazav].power(Reader::Outside),
         Some(2),
         "Lazav must adopt the copied MV2 creature's power (2), not its printed 1"
     );
     assert_eq!(
-        runner.state().objects[&lazav].toughness,
+        runner.state().objects[&lazav].toughness(Reader::Outside),
         Some(2),
         "Lazav must adopt the copied MV2 creature's toughness (2), not its printed 3"
     );

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -2892,7 +2893,7 @@ pub fn fallback_action(
         // non-trivial fallback that minimises self-sacrifice.
         WaitingFor::KeepWithinTotalPowerChoice { eligible, cap, .. } => {
             let power = |id: &engine::types::identifiers::ObjectId| {
-                state.objects.get(id).and_then(|o| o.power).unwrap_or(0)
+                state.objects.get(id).and_then(|o| o.power(Reader::Outside)).unwrap_or(0)
             };
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
@@ -8271,7 +8272,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(engine::types::counter::CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();
@@ -8713,6 +8714,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema::default(),
             declaration: None,
@@ -9051,11 +9053,11 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = obj.power;
-        obj.base_toughness = obj.toughness;
+        obj.set_copiable_base_power(obj.power(Reader::Outside));
+        obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -10053,7 +10055,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(2);
+        obj.set_loyalty(Some(2));
         obj.entered_battlefield_turn = Some(1);
         state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
@@ -10080,7 +10082,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -10410,8 +10412,8 @@ mod tests {
         hidden_object.name = "Hidden Identity B".to_string();
         hidden_object.card_id = CardId(card_id.0 + 1);
         hidden_object.card_types.core_types.push(CoreType::Creature);
-        hidden_object.power = Some(7);
-        hidden_object.toughness = Some(7);
+        hidden_object.set_power(Some(7));
+        hidden_object.set_toughness(Some(7));
         assert_eq!(
             state.players[1].hand.len(),
             public_hand_count,
@@ -14188,8 +14190,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14225,8 +14227,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14280,8 +14282,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14332,8 +14334,8 @@ mod tests {
         {
             let titan_obj = state.objects.get_mut(&titan).unwrap();
             titan_obj.card_types.core_types.push(CoreType::Creature);
-            titan_obj.power = Some(6);
-            titan_obj.toughness = Some(6);
+            titan_obj.set_power(Some(6));
+            titan_obj.set_toughness(Some(6));
         }
         state
             .objects
@@ -16028,8 +16030,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -16394,7 +16396,10 @@ mod tests {
             assert!(outcome.state().objects[&attacker]
                 .attachments
                 .contains(&aura));
-            assert_eq!(runner.state().objects[&attacker].power, Some(6));
+            assert_eq!(
+                runner.state().objects[&attacker].power(Reader::Outside),
+                Some(6)
+            );
             assert!(runner.state().objects[&attacker].has_keyword(&Keyword::Trample));
             runner.advance_to_combat();
             runner
@@ -16429,7 +16434,7 @@ mod tests {
                 engine::types::events::GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: 3, .. }
                     if *source_id == attacker && *id == walker)));
             assert_eq!(
-                runner.state().objects[&walker].counters[&CounterType::Loyalty],
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 7
             );
 
@@ -16550,7 +16555,8 @@ mod tests {
                 )
             });
             assert!(fallback_action(runner.state(), &config, &no_normal).is_none());
-            let before_loyalty = runner.state().objects[&walker].counters[&CounterType::Loyalty];
+            let before_loyalty =
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty];
             let result = runner
                 .act(action)
                 .expect("issued fallback applies through the reducer");
@@ -16579,7 +16585,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                runner.state().objects[&walker].counters[&CounterType::Loyalty],
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 before_loyalty - if retirement == 0 { 2 } else { 0 }
             );
             assert_eq!(
@@ -16622,8 +16628,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -16902,8 +16908,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = engine::types::mana::ManaCost::Cost {
                 shards: Vec::new(),
                 generic: 1,
@@ -17517,8 +17523,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
         }
         set_cost(state, id, vec![ManaCostShard::Black], 5);
         id
@@ -18052,8 +18058,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&dork).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         set_cost(&mut state, dork, vec![ManaCostShard::Green], 0);
         push_mana_ability(&mut state, dork);
@@ -18062,8 +18068,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&vanilla).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         set_cost(&mut state, vanilla, vec![ManaCostShard::Green], 0);
 
@@ -18710,7 +18716,13 @@ mod tests {
         let mut runner = scenario.build();
         engine::game::layers::evaluate_layers(runner.state_mut());
         let creature = &runner.state().objects[&goyf];
-        assert_eq!((creature.power, creature.toughness), (Some(1), Some(2)));
+        assert_eq!(
+            (
+                creature.power(Reader::Outside),
+                creature.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(2))
+        );
         let chosen = choose_arc_lightning_split(
             &mut runner,
             spell,
@@ -18728,8 +18740,14 @@ mod tests {
         assert_eq!(state.players[1].life, 18);
         let creature = &state.objects[&goyf];
         assert_eq!(creature.zone, Zone::Battlefield);
-        assert_eq!((creature.power, creature.toughness), (Some(2), Some(3)));
-        assert_eq!(creature.damage_marked, 1);
+        assert_eq!(
+            (
+                creature.power(Reader::Outside),
+                creature.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(3))
+        );
+        assert_eq!(creature.damage_marked(Reader::Outside), 1);
     }
 
     /// CR 613.5 + CR 704.3: the player's life loss increases Shadow's
@@ -18755,7 +18773,13 @@ mod tests {
             let mut runner = scenario.build();
             engine::game::layers::evaluate_layers(runner.state_mut());
             let creature = &runner.state().objects[&shadow];
-            assert_eq!((creature.power, creature.toughness), (Some(1), Some(1)));
+            assert_eq!(
+                (
+                    creature.power(Reader::Outside),
+                    creature.toughness(Reader::Outside)
+                ),
+                (Some(1), Some(1))
+            );
             let mut targets = vec![TargetRef::Object(shadow), TargetRef::Player(P1)];
             if player_first {
                 targets.reverse();
@@ -18804,7 +18828,7 @@ mod tests {
                 assert_eq!(state.players[1].life, 18);
             } else {
                 assert_eq!(state.objects[&giant].zone, Zone::Battlefield);
-                assert_eq!(state.objects[&giant].damage_marked, 2);
+                assert_eq!(state.objects[&giant].damage_marked(Reader::Outside), 2);
                 assert_eq!(state.players[1].life, 16);
             }
         }
@@ -18837,7 +18861,7 @@ mod tests {
         runner.resolve_top();
         let state = runner.state();
         assert!(state.stack.is_empty());
-        assert_eq!(state.objects[&jace].loyalty, Some(2));
+        assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(2));
         assert_eq!(state.players[1].life, 0);
         assert!(matches!(
             state.waiting_for,
@@ -18900,7 +18924,7 @@ mod tests {
                     assert_eq!(state.objects[&tajic].zone, Zone::Battlefield);
                     assert_eq!(
                         state.objects[&tajic]
-                            .counters
+                            .counters(Reader::Outside)
                             .get(&CounterType::Minus1Minus1),
                         Some(&1)
                     );
@@ -18940,7 +18964,10 @@ mod tests {
             ).id());
             let mut runner = scenario.build();
             engine::game::layers::evaluate_layers(runner.state_mut());
-            assert_eq!(runner.state().objects[&jace].loyalty, Some(loyalty));
+            assert_eq!(
+                runner.state().objects[&jace].loyalty(Reader::Outside),
+                Some(loyalty)
+            );
             let mut targets = vec![TargetRef::Player(P1), TargetRef::Object(jace)];
             if !redirected {
                 targets.reverse();
@@ -18978,17 +19005,17 @@ mod tests {
                     ));
                 }
                 assert_eq!(state.objects[&jace].zone, Zone::Battlefield);
-                assert_eq!(state.objects[&jace].loyalty, Some(1));
+                assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(1));
                 continue;
             };
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             assert_eq!(state.players[1].life, 2);
-            assert!(state.objects[&angel].counters.is_empty());
+            assert!(state.objects[&angel].counters(Reader::Outside).is_empty());
             if loyalty == 2 {
                 assert_eq!(state.objects[&jace].zone, Zone::Graveyard);
             } else {
                 assert_eq!(state.objects[&jace].zone, Zone::Battlefield);
-                assert_eq!(state.objects[&jace].loyalty, Some(1));
+                assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(1));
             }
         }
     }
@@ -19018,7 +19045,7 @@ mod tests {
         engine::game::effects::attach::attach_to(runner.state_mut(), plate, hydra);
         engine::game::layers::evaluate_layers(runner.state_mut());
         let object = &runner.state().objects[&hydra];
-        assert_eq!(object.toughness, Some(2));
+        assert_eq!(object.toughness(Reader::Outside), Some(2));
         assert!(object.has_keyword(&Keyword::Indestructible));
         choose_and_resolve_arc_lightning(
             &mut runner,
@@ -19029,7 +19056,7 @@ mod tests {
         );
         assert_eq!(
             runner.state().objects[&hydra]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1)
         );
@@ -19060,7 +19087,9 @@ mod tests {
                 }
                 choose_and_resolve_arc_lightning(&mut runner, spell, bears, targets, !solemnity);
                 if solemnity {
-                    assert!(runner.state().objects[&bears].counters.is_empty());
+                    assert!(runner.state().objects[&bears]
+                        .counters(Reader::Outside)
+                        .is_empty());
                 }
             }
         }
@@ -19367,7 +19396,7 @@ mod tests {
         assert_eq!(runner.battlefield_count(P1), 34);
         // CR 120.3e: every surviving Wolf has one damage marked.
         for id in state.battlefield.iter().filter(|id| **id != master) {
-            assert_eq!(state.objects[id].damage_marked, 1);
+            assert_eq!(state.objects[id].damage_marked(Reader::Outside), 1);
         }
     }
 
@@ -19422,7 +19451,10 @@ mod tests {
         let mut runner = scenario.build();
         engine::game::effects::attach::attach_to(runner.state_mut(), aura, master);
         let mut targets = wolf_targets(&mut runner, 64);
-        assert_eq!(runner.state().objects[&master].toughness, Some(4));
+        assert_eq!(
+            runner.state().objects[&master].toughness(Reader::Outside),
+            Some(4)
+        );
         let mut damage = DivisionDamage::from_source(runner.state(), spell);
         assert!(damage.kills(&targets[0], 2));
         let credits_master = damage.kills(&TargetRef::Object(master), 4);
@@ -19535,7 +19567,7 @@ mod tests {
         assert_eq!(runner.battlefield_count(P0), 10);
         assert!(state.battlefield.contains(&master));
         assert!(state.battlefield.contains(&zetalpa));
-        assert_eq!(state.objects[&zetalpa].damage_marked, 22);
+        assert_eq!(state.objects[&zetalpa].damage_marked(Reader::Outside), 22);
     }
 
     /// CR 614.9: a shared shield leaves the division unresolved until its
@@ -19642,7 +19674,10 @@ mod tests {
             ));
             assert_eq!((runner.life(P0), runner.life(P1)), (18, 20));
             assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&bears].damage_marked, 1);
+            assert_eq!(
+                runner.state().objects[&bears].damage_marked(Reader::Outside),
+                1
+            );
         }
     }
 
@@ -20128,8 +20163,8 @@ mod tests {
         match power {
             Some(power) => {
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(power);
-                obj.toughness = Some(power);
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(power));
             }
             None => obj.card_types.core_types.push(CoreType::Artifact),
         }
@@ -20424,8 +20459,8 @@ mod tests {
             let prize = cards[30];
             let object = state.objects.get_mut(&prize).expect("prize is in pool");
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(6);
-            object.toughness = Some(6);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
             WaitingFor::SearchChoice {
                 player: PlayerId(0),
                 library_owner: None,
@@ -20466,6 +20501,8 @@ mod tests {
                 occurrence_owner: Some(
                     engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                min_count: 0,
+                noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
             }
         });
         push("EffectZoneChoice", &|state| {
@@ -23023,8 +23060,8 @@ mod tests {
         for (index, &id) in pile.iter().enumerate() {
             let obj = runner.state_mut().objects.get_mut(&id).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.power = Some(index as i32 + 1);
-            obj.toughness = Some(index as i32 + 1);
+            obj.set_power(Some(index as i32 + 1));
+            obj.set_toughness(Some(index as i32 + 1));
         }
         // Reach-guard: the grading really is strictly increasing under the very
         // scorer `by_value_desc` uses, so `value_desc != parked` is guaranteed.
@@ -26715,7 +26752,7 @@ one on the bottom of your library.";
         let x_drew_bears = p0_hand_holds(line_x.state(), "Grizzly Bears");
         let x_matches = p0_strand_matches(line_x.state());
         let x_counters = line_x.state().objects[&kudzu_x]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied();
         eprintln!(

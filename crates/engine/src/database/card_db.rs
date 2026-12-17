@@ -74,6 +74,9 @@ pub(crate) struct RawFace {
     text: Arc<String>,
     record: std::ops::Range<usize>,
     header: FaceHeader,
+    // Validation sees the full grammar before discarding it. Deferred test
+    // loaders conservatively leave every record eligible for indexing.
+    may_read_damage: bool,
     face: OnceLock<Box<CardFace>>,
 }
 
@@ -248,6 +251,7 @@ pub struct CardDatabase {
     /// and deduplicated. Built on first use and shared by every game seeded from this
     /// database; the database is immutable once loaded.
     pub(crate) card_names: OnceLock<Arc<[String]>>,
+    pub(crate) damage_readers: crate::game::player_damage_history::ReaderIndex,
 }
 
 impl CardDatabase {
@@ -344,6 +348,10 @@ impl CardDatabase {
                         face: FaceSlot::Raw(Box::new(RawFace {
                             text: Arc::clone(&text),
                             record: range,
+                            may_read_damage:
+                                crate::game::player_damage_history::has_reader_or_producer(
+                                    &entry.face,
+                                ),
                             header: FaceHeader::from_face(entry.face),
                             face: OnceLock::new(),
                         })),
@@ -369,6 +377,7 @@ impl CardDatabase {
                             text: Arc::clone(&text),
                             record: range,
                             header,
+                            may_read_damage: true,
                             face: OnceLock::new(),
                         })),
                         legalities: aux.legalities,
@@ -471,6 +480,7 @@ impl CardDatabase {
             creature_type_vocabulary,
             valid_subtypes: OnceLock::new(),
             card_names: OnceLock::new(),
+            damage_readers: Default::default(),
         }
     }
 
@@ -806,6 +816,27 @@ impl CardDatabase {
                 .0
                 .get(key)
                 .map(|slot| (key.as_str(), slot.header()))
+        })
+    }
+
+    /// Preserve draw order. A prepare sibling can contribute even when the
+    /// front's own validated grammar contains no readers or producers.
+    pub(crate) fn potential_damage_readers(&self) -> impl Iterator<Item = (&str, &CardFace)> {
+        self.search_face_keys.iter().filter_map(|key| {
+            let slot = self.face_index.0.get(key)?;
+            if let FaceSlot::Raw(raw) = slot {
+                if !raw.may_read_damage
+                    && raw
+                        .header
+                        .scryfall_oracle_id
+                        .as_deref()
+                        .and_then(|id| self.get_layout_kind(id))
+                        != Some(LayoutKind::Prepare)
+                {
+                    return None;
+                }
+            }
+            Some((key.as_str(), slot.face()))
         })
     }
 

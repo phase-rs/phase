@@ -8,6 +8,7 @@
 //! unconditional `Effect::Destroy { target: ParentTarget }` — killing every
 //! damaged creature.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::{effects, zones::create_object};
 use engine::parser::oracle::parse_oracle_text;
@@ -252,7 +253,7 @@ fn cast_the_black_arrow(target: ArrowTarget, prevent_damage: bool) -> (Zone, u32
         .objects
         .get(&victim)
         .map_or((Zone::Graveyard, 0), |object| {
-            (object.zone, object.damage_marked)
+            (object.zone, object.damage_marked(Reader::Outside))
         });
     (zone, damage, state.players[P1.0 as usize].life)
 }

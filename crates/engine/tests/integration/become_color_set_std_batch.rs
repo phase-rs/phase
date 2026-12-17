@@ -21,6 +21,7 @@ use engine::game::ability_utils::{build_resolved_from_def, build_resolved_from_d
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -233,7 +234,7 @@ fn possessed_goat_adds_black_in_addition_to_existing_colors() {
     // The +1/+1 counters from the sibling conjunct must still land (proves the
     // split kept the counter clause intact rather than swallowing it).
     assert_eq!(
-        *obj.counters
+        *obj.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .unwrap_or(&0),
         3,
@@ -648,7 +649,7 @@ fn cast_spell(runner: &mut GameRunner, spell: ObjectId) {
 
 fn counters_on(runner: &GameRunner, id: ObjectId) -> u32 {
     *runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .unwrap_or(&0)
 }

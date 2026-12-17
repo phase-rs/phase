@@ -7,6 +7,7 @@
 //! Sylvan Safekeeper — issue #771).
 
 use engine::game::effects::deal_damage::damage_would_result_in_counters;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, ContinuousModification, ControllerRef, Effect,
     StaticDefinition, TargetFilter,
@@ -1052,7 +1053,7 @@ fn counter_damage_may_destroy(
         || state
             .objects
             .get(&recipient_id)
-            .is_some_and(|object| object.damage_marked > 0)
+            .is_some_and(|object| object.damage_marked(Reader::Outside) > 0)
 }
 
 /// Whether damage from this source uses ordinary marked-damage semantics.
@@ -1869,7 +1870,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(&mut state, recipient, &[Keyword::Infect], false, 3);
         let effect = grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible);
 
@@ -1884,7 +1889,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(&mut state, recipient, &[Keyword::Wither], true, 3);
         let effect = grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible);
 
@@ -1899,7 +1908,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(
             &mut state,
             recipient,
@@ -1921,7 +1934,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(
             &mut state,
             recipient,
@@ -2099,10 +2116,14 @@ mod tests {
         let ai = PlayerId(0);
         let opp = PlayerId(1);
         let attacker = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&attacker).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&attacker)
+            .unwrap()
+            .set_toughness(Some(3));
         let blocker = create_test_creature(&mut state, opp);
         let blocker_object = state.objects.get_mut(&blocker).unwrap();
-        blocker_object.power = Some(1);
+        blocker_object.set_power(Some(1));
         blocker_object.keywords.push(Keyword::Infect);
         state.phase = Phase::DeclareBlockers;
         let mut combat = CombatState {
@@ -2220,7 +2241,7 @@ mod tests {
         let attacker = create_test_creature(&mut state, ai);
         let blocker = create_test_creature(&mut state, opp);
         let blocker_object = state.objects.get_mut(&blocker).unwrap();
-        blocker_object.power = Some(3);
+        blocker_object.set_power(Some(3));
         blocker_object.keywords.push(Keyword::FirstStrike);
         state.phase = Phase::CombatDamage;
         let mut combat = CombatState {
@@ -3012,7 +3033,7 @@ mod tests {
         runner.state_mut().layers_dirty.mark_full();
         runner.advance_until_stack_empty();
         assert_eq!(
-            runner.state().objects[&attacker].power,
+            runner.state().objects[&attacker].power(Reader::Outside),
             Some(1),
             "engine: shroud does not stop the -1/-0"
         );
@@ -3169,7 +3190,10 @@ mod tests {
         let mut runner = scenario.build();
         let state = runner.state_mut();
         engine::game::layers::evaluate_layers(state);
-        assert_eq!(state.objects[&recipient].toughness, Some(2));
+        assert_eq!(
+            state.objects[&recipient].toughness(Reader::Outside),
+            Some(2)
+        );
         let effect = grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible);
         let spell_payoffs = [false, true].map(|mass| {
             push_opponent_damage(state, recipient, &[], mass, 1);

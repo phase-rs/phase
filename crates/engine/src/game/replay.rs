@@ -664,6 +664,7 @@ fn validate_resolve_all_boundaries(log: &ReplayLog) -> Result<(), ReplayError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
@@ -3185,8 +3186,8 @@ mod tests {
         assert_eq!(
             (
                 after.objects[&bear].incarnation,
-                after.objects[&bear].power,
-                after.objects[&bear].toughness
+                after.objects[&bear].power(Reader::Outside),
+                after.objects[&bear].toughness(Reader::Outside)
             ),
             (epoch, Some(5), Some(5))
         );

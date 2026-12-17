@@ -22,6 +22,7 @@ use super::rules::AttackTarget;
 use super::support::shared_card_db;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -37,7 +38,9 @@ fn recompute(runner: &mut GameRunner) {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.expect("creature power")
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .expect("creature power")
 }
 
 /// CR 611.3a: Intrepid Ace's "+2/+0 as long as it isn't attacking or blocking"
@@ -105,7 +108,7 @@ fn captain_america_hexproof_gates_on_shield_counter() {
     // Captain America entered with a shield counter (CR 614.1c: "enters with"
     // replacement; CR 122.6a: controller places the counter).
     let shields = runner.state().objects[&cap]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Shield)
         .copied()
         .unwrap_or(0);
@@ -127,7 +130,7 @@ fn captain_america_hexproof_gates_on_shield_counter() {
         .objects
         .get_mut(&cap)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&CounterType::Shield);
     recompute(&mut runner);
     assert!(

@@ -4,6 +4,7 @@ use engine::game::effects::deal_damage::{
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::replacement::protection_prevents_stack_damage;
 use engine::types::ability::{Effect, QuantityExpr, TargetRef};
 use engine::types::actions::GameAction;
@@ -579,9 +580,11 @@ pub(crate) fn damage_kills(
         return outcome_is_lethal(object, &total);
     }
     let mut pumped = object.clone();
-    pumped.toughness = object
-        .toughness
-        .map(|toughness| toughness.saturating_add(toughness_bonus));
+    pumped.set_toughness(
+        object
+            .toughness(Reader::Outside)
+            .map(|toughness| toughness.saturating_add(toughness_bonus)),
+    );
     outcome_is_lethal(&pumped, &total)
 }
 
@@ -626,8 +629,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -2034,7 +2037,7 @@ mod tests {
                         && record.count == 2));
             } else {
                 assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
-                assert_eq!(state.objects[&myr].damage_marked, 2);
+                assert_eq!(state.objects[&myr].damage_marked(Reader::Outside), 2);
             }
         }
     }
@@ -2137,7 +2140,7 @@ mod tests {
                 infect
             );
             if !infect {
-                assert_eq!(target.damage_marked, 1);
+                assert_eq!(target.damage_marked(Reader::Outside), 1);
             }
         }
     }

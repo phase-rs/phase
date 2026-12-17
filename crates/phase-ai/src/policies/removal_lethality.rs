@@ -47,6 +47,7 @@
 use engine::game::effects::deal_damage::{CreatureDamageForecast, DivisionDamage};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::players::is_opponent;
 use engine::game::quantity::{resolve_quantity, resolve_quantity_with_targets_slice};
 use engine::game::targeting::find_legal_targets;
@@ -354,7 +355,7 @@ fn pending_damage_to_object_in_sweep(
 /// A creature already at 0 or less toughness is dying to its own CR 704.5f
 /// state-based action, not to this spell, so it does not count as killed here.
 pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) -> bool {
-    if target.toughness.unwrap_or(0) <= 0 {
+    if target.toughness(Reader::Outside).unwrap_or(0) <= 0 {
         return false;
     }
     let reduced = reduced_toughness(target, outcome);
@@ -366,7 +367,9 @@ pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) ->
     if target.has_keyword(&Keyword::Indestructible) {
         return false;
     }
-    let marked = target.damage_marked.saturating_add(outcome.marked);
+    let marked = target
+        .damage_marked(Reader::Outside)
+        .saturating_add(outcome.marked);
     // CR 704.5h + CR 702.2b: deathtouch damage is lethal regardless of amount.
     if outcome.deathtouch {
         return true;
@@ -381,7 +384,10 @@ pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) ->
 /// body a non-lethal spell failed to kill.
 fn reduced_toughness(target: &GameObject, outcome: &DamageOutcome) -> i32 {
     let counters = i32::try_from(outcome.minus_counters).unwrap_or(i32::MAX);
-    target.toughness.unwrap_or(0).saturating_sub(counters)
+    target
+        .toughness(Reader::Outside)
+        .unwrap_or(0)
+        .saturating_sub(counters)
 }
 
 /// Lethality contribution for pointing a damage removal spell at `target`.
@@ -501,7 +507,7 @@ fn divided_lethal_requirement(
     target: &GameObject,
     budget: u32,
 ) -> Result<Option<u32>, ()> {
-    if budget == 0 || target.toughness.unwrap_or(0) <= 0 {
+    if budget == 0 || target.toughness(Reader::Outside).unwrap_or(0) <= 0 {
         return Ok(None);
     }
     let recipient = TargetRef::Object(target.id);
@@ -1039,8 +1045,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -2432,7 +2438,7 @@ mod tests {
             .expect("announce damage spell");
         [hydra, myr].map(|id| {
             let object = &runner.state().objects[&id];
-            assert_eq!(object.toughness, Some(2));
+            assert_eq!(object.toughness(Reader::Outside), Some(2));
             assert!(object.has_keyword(&Keyword::Indestructible));
             with_cast_target(runner.state(), TargetRef::Object(id), |ctx| {
                 score(ctx, id, object)
@@ -2691,7 +2697,7 @@ mod tests {
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             if zilortha {
                 assert_eq!(state.objects[&target].zone, Zone::Battlefield);
-                assert_eq!(state.objects[&target].damage_marked, 4);
+                assert_eq!(state.objects[&target].damage_marked(Reader::Outside), 4);
             } else {
                 assert_eq!(state.objects[&target].zone, Zone::Graveyard);
             }

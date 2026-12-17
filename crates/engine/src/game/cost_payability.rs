@@ -20,6 +20,7 @@
 //! existing eligibility helpers in sibling modules rather than reimplementing
 //! the enumerations.
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode, Comparator,
     CostObjectCount, CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant,
@@ -200,11 +201,13 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
                 .collect(),
         },
         PlayerFilter::OpponentDealtDamage {
+            window,
             source,
             kind,
             min_sources,
             relation,
         } => PlayerFilter::OpponentDealtDamage {
+            window: *window,
             source: source
                 .as_deref()
                 .map(|s| Box::new(relax_x_mana_value_constraint(s))),
@@ -1676,7 +1679,7 @@ impl AbilityCostLegPayability for AbilityCost {
                     let current = state
                         .objects
                         .get(&source)
-                        .and_then(|o| o.loyalty)
+                        .and_then(|o| o.loyalty(Reader::Rule))
                         .unwrap_or(0);
                     current as i32 >= -*amount
                 }
@@ -1742,12 +1745,15 @@ impl AbilityCostLegPayability for AbilityCost {
                         &cost.target,
                     );
                     let total_positive_power: i32 = match stat {
-                        crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
-                            .iter()
-                            .filter_map(|id| state.objects.get(id))
-                            .map(|obj| obj.power.unwrap_or(0))
-                            .filter(|&p| p > 0)
-                            .sum(),
+                        crate::types::ability::SacrificeAggregateStat::TotalPower => {
+                            crate::game::arithmetic::sum_saturating_i32(
+                                eligible
+                                    .iter()
+                                    .filter_map(|id| state.objects.get(id))
+                                    .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
+                                    .filter(|&p| p > 0),
+                            )
+                        }
                     };
                     comparator.evaluate(total_positive_power, *value)
                 }
@@ -2357,11 +2363,12 @@ fn has_enough_tap_creatures(
             // flag the parser never stamps on activatable costs.
             ..
         } => {
-            let total_positive_power: i32 = eligible
-                .filter_map(|id| state.objects.get(&id))
-                .map(|obj| obj.power.unwrap_or(0))
-                .filter(|&p| p > 0)
-                .sum();
+            let total_positive_power = crate::game::arithmetic::sum_saturating_i32(
+                eligible
+                    .filter_map(|id| state.objects.get(&id))
+                    .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
+                    .filter(|&p| p > 0),
+            );
             comparator.evaluate(total_positive_power, *value)
         }
     }
@@ -2733,9 +2740,11 @@ fn counter_on_object(
         // CR 122.1: exact total clamped to u32. The count feeds only "can remove
         // at least N" availability checks, so clamping preserves every such answer.
         crate::types::counter::CounterMatch::Any => {
-            u32::try_from(kind.count_in(&obj.counters)).unwrap_or(u32::MAX)
+            u32::try_from(kind.count_in(obj.counters(Reader::Ability))).unwrap_or(u32::MAX)
         }
-        crate::types::counter::CounterMatch::OfType(t) => obj.counters.get(t).copied().unwrap_or(0),
+        crate::types::counter::CounterMatch::OfType(t) => {
+            obj.counters(Reader::Ability).get(t).copied().unwrap_or(0)
+        }
     }
 }
 
@@ -2750,7 +2759,7 @@ fn counter_on_object_for_selection(
         (crate::types::counter::CounterMatch::Any, CounterCostSelection::SingleObject) => state
             .objects
             .get(&id)
-            .and_then(|obj| obj.counters.values().copied().max())
+            .and_then(|obj| obj.counters(Reader::Ability).values().copied().max())
             .unwrap_or(0),
         _ => counter_on_object(state, id, kind),
     }
@@ -3018,6 +3027,7 @@ mod tests {
             comparator: Comparator::GE,
         });
         let dealt_damage = wrap(PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisTurn,
             source: Some(Box::new(cmc_x())),
             kind: DamageKindFilter::Any,
             min_sources: 1,
@@ -3784,7 +3794,12 @@ mod tests {
     fn loyalty_negative_requires_counters() {
         let mut scenario = GameScenario::new();
         let src = scenario.add_creature(P0, "PW", 0, 0).id();
-        scenario.state.objects.get_mut(&src).unwrap().loyalty = Some(3);
+        scenario
+            .state
+            .objects
+            .get_mut(&src)
+            .unwrap()
+            .set_loyalty(Some(3));
         assert!(AbilityCost::Loyalty { amount: -3 }.is_payable_for_spell(&scenario.state, P0, src));
         assert!(!AbilityCost::Loyalty { amount: -4 }.is_payable_for_spell(
             &scenario.state,
@@ -4033,7 +4048,7 @@ mod tests {
             .objects
             .get_mut(&src)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 3);
         let cost = AbilityCost::RemoveCounter {
             count: 1,
@@ -4052,7 +4067,7 @@ mod tests {
             .objects
             .get_mut(&src)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .clear();
         assert!(
             !cost.is_payable_for_spell(&scenario.state, P0, src),
@@ -4068,9 +4083,9 @@ mod tests {
         let src = scenario.add_creature(P0, "Mixed Counters", 0, 0).id();
         {
             let obj = scenario.state.objects.get_mut(&src).unwrap();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), 1);
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("quest".to_string()), 1);
         }
 
@@ -4115,7 +4130,7 @@ mod tests {
             .objects
             .get_mut(&src)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("storage".to_string()), 3);
         assert!(
             cost.is_payable_for_spell(&scenario.state, P0, src),

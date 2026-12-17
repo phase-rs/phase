@@ -121,10 +121,10 @@ fn add_crew_vehicle(runner: &mut engine::game::scenario::GameRunner, power: u32)
     };
     obj.base_keywords.push(crew.clone());
     obj.keywords.push(crew);
-    obj.base_power = Some(5);
-    obj.base_toughness = Some(5);
-    obj.power = Some(5);
-    obj.toughness = Some(5);
+    obj.set_copiable_base_power(Some(5));
+    obj.set_copiable_base_toughness(Some(5));
+    obj.set_power(Some(5));
+    obj.set_toughness(Some(5));
     vehicle
 }
 

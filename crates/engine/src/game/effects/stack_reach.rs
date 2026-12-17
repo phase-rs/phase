@@ -1,6 +1,7 @@
 //! CR 608.2c + CR 405.5: which objects and players each node of a pending stack
 //! entry will act on when that entry resolves.
 
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 
 use crate::game::ability_utils::{
@@ -1101,7 +1102,7 @@ fn proposed_events(
             .flat_map(|object| {
                 let kinds: Vec<_> = match counter_type {
                     Some(kind) => vec![kind.clone()],
-                    None => object.counters.keys().cloned().collect(),
+                    None => object.counters(Reader::Ability).keys().cloned().collect(),
                 };
                 kinds
                     .into_iter()

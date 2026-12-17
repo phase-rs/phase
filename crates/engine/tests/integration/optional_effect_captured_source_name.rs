@@ -10,6 +10,7 @@
 //! empty (CR 708.2), but the stack still belongs to Solemn Simulacrum.
 
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::engine::apply;
 use engine::game::mulligan::start_mulligan;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -171,6 +172,13 @@ fn a_copied_dies_trigger_names_the_copied_card_after_clone_reverts() {
         source_display_name.get().as_deref(),
         Some("Solemn Simulacrum"),
         "the prompt keeps the trigger's captured source name"
+    );
+    let envelope =
+        serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0))).unwrap();
+    assert_eq!(
+        envelope["derived"]["choice_presentation"]["source"],
+        serde_json::json!({"name": "Solemn Simulacrum", "object_id": null}),
+        "the graveyard Clone is a new object"
     );
     assert!(
         description

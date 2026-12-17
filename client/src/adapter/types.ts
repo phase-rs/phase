@@ -2557,6 +2557,11 @@ export interface Player {
 /** Engine-side target filter (opaque — frontend only checks presence, never inspects). */
 export type TargetFilter = Record<string, unknown>;
 
+/** The noun an engine discard counts by (engine-latched; display never inspects it). */
+export type DiscardNoun =
+  | { type: "Unrestricted" }
+  | { type: "Characteristic"; filter: TargetFilter };
+
 // ── Target Ref ───────────────────────────────────────────────────────────
 
 export type TargetRef =
@@ -2716,6 +2721,38 @@ export type StackPaidFactView =
   | { type: "AdditionalCostPaid" }
   | { type: "CastVariant"; data: { variant: string } }
   | { type: "Convoked"; data: { count: number } };
+
+export type PlayerRef = { type: "You" } | { type: "Player"; id: PlayerId };
+export type ChoiceQuestion =
+  | { type: "ShuffleLibrary"; library: PlayerRef }
+  | { type: "DrawCards"; player: PlayerRef; count: number }
+  | { type: "Generic"; description: string | null };
+
+export type ChoiceOutcomeLabel =
+  | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }
+  | { type: "DrawCards" | "AlwaysDraw"; player: PlayerRef; count: number }
+  | { type: "KeepLibraryOrder" | "NeverShuffle" | "DontDraw" | "NeverDraw"
+      | "Accept" | "Decline" | "AlwaysAccept" | "AlwaysDecline" };
+
+export type ChoiceOutcomeTone = "safe" | "neutral" | "discards";
+export interface ChoiceOutcomeView {
+  answer: AutoMayChoice;
+  label: ChoiceOutcomeLabel;
+  remembered_label: ChoiceOutcomeLabel | null;
+  tone: ChoiceOutcomeTone;
+}
+export interface ChoiceSourceView {
+  object_id: ObjectId | null;
+  name: string;
+}
+export interface ChoicePresentation {
+  interaction_id?: InteractionId;
+  source: ChoiceSourceView | null;
+  trigger_events: TriggerContextDisplay[];
+  question: ChoiceQuestion;
+  outcomes: ChoiceOutcomeView[];
+  default_answer: AutoMayChoice | null;
+}
 
 export interface TriggerContextDisplay {
   label: string;
@@ -3555,7 +3592,7 @@ export type WaitingFor =
   | { type: "AssistPayment"; data: { caster: PlayerId; chosen: PlayerId; max_generic: number; convoke_mode?: ConvokeMode } }
   | { type: "ChooseObjectsSelection"; data: { player: PlayerId; eligible: TargetRef[]; min: number; max?: number; trigger_event?: GameEvent } }
   | { type: "ConniveDiscard"; data: { player: PlayerId; conniver_id: ObjectId; source_id: ObjectId; cards: ObjectId[]; count: number } }
-  | { type: "DiscardChoice"; data: { player: PlayerId; count: number; cards: ObjectId[]; source_id: ObjectId; effect_kind: string; up_to?: boolean; unless_filter?: TargetFilter } }
+  | { type: "DiscardChoice"; data: { player: PlayerId; count: number; cards: ObjectId[]; source_id: ObjectId; effect_kind: string; up_to?: boolean; min_count?: number; unless_filter?: TargetFilter; noun?: DiscardNoun } }
   | { type: "HeroEventChoice"; data: { player: PlayerId; event: HeroEventKind; event_id: ObjectId; cards: ObjectId[]; count: number; up_to?: boolean; min?: number; remaining_heroes?: PlayerId[]; answers?: HeroEventAnswer[]; copies_pending: number; fired_baxters?: ObjectId[] } }
   | { type: "ManifestDreadChoice"; data: { player: PlayerId; cards: ObjectId[]; source_id: ObjectId } }
   | { type: "LearnChoice"; data: { player: PlayerId; hand_cards: ObjectId[] } }
@@ -4976,6 +5013,7 @@ export interface TurnView {
 export type StackRunPause = "FullControl";
 
 export interface DerivedViews {
+  choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;

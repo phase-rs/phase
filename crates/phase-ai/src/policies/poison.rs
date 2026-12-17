@@ -54,6 +54,7 @@ use engine::game::effects::player_counter::{
     preview_player_counter_addition, PlayerCounterAdditionPreview,
 };
 use engine::game::engine::{apply_as_current_for_simulation, apply_for_simulation};
+use engine::game::object_reads::Reader;
 use engine::game::players::{self, PoisonLossMeasure, PoisonLossScope};
 use engine::game::sba::check_state_based_actions;
 use engine::types::ability::{AbilityDefinition, Effect, QuantityExpr, ResolvedAbility, TargetRef};
@@ -391,7 +392,7 @@ fn combat_contribution<'a>(
             &TargetRef::Player(*defender),
             None,
         ) {
-            u32::try_from(attacker.power.unwrap_or(0)).unwrap_or(0)
+            u32::try_from(attacker.power(Reader::Outside).unwrap_or(0)).unwrap_or(0)
         } else {
             0
         };

@@ -4415,6 +4415,56 @@ mod tests {
         }
     }
 
+    /// The native draft view carries every input the deck workspace's engine
+    /// operations read (`draft_core::workspace`): the exact drafted copy with
+    /// its printing, a cube's custom addable names and every CR 903.13e grant.
+    #[test]
+    fn server_message_draft_state_update_carries_the_workspace_authority() {
+        use engine::game::deck_validation::GrantableCommanderFiller;
+
+        let mut view = deckbuilding_draft_view();
+        view.addable_cards = vec!["Island".to_string(), "Academy Ruins".to_string()];
+        view.grantable_commander_fillers = vec![
+            GrantableCommanderFiller {
+                card_name: "The Prismatic Piper".to_string(),
+                max_copies: 2,
+            },
+            GrantableCommanderFiller {
+                card_name: "Faceless One".to_string(),
+                max_copies: 2,
+            },
+        ];
+        let json = serde_json::to_string(&ServerMessage::DraftStateUpdate {
+            view: view.clone(),
+            readings: None,
+            server_now_ms: None,
+        })
+        .unwrap();
+        let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            shape["data"]["view"]["addable_cards"],
+            serde_json::json!(["Island", "Academy Ruins"])
+        );
+        assert_eq!(
+            shape["data"]["view"]["grantable_commander_fillers"],
+            serde_json::json!([
+                { "card_name": "The Prismatic Piper", "max_copies": 2 },
+                { "card_name": "Faceless One", "max_copies": 2 }
+            ])
+        );
+        match serde_json::from_str::<ServerMessage>(&json).unwrap() {
+            ServerMessage::DraftStateUpdate { view: parsed, .. } => {
+                assert_eq!(parsed.addable_cards, view.addable_cards);
+                assert_eq!(
+                    parsed.grantable_commander_fillers,
+                    view.grantable_commander_fillers
+                );
+                assert_eq!(parsed.pool, view.pool);
+            }
+            other => panic!("expected DraftStateUpdate, got {other:?}"),
+        }
+    }
+
     #[test]
     fn server_message_draft_state_update_roundtrips() {
         use draft_core::types::*;

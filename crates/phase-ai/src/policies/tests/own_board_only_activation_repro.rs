@@ -38,6 +38,7 @@
 //! pass this file while quietly deleting the card's entire purpose. A blanket
 //! "never activate Expendable Troops" would satisfy the negative arm alone.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
@@ -120,8 +121,8 @@ fn printed_creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
     obj.summoning_sick = false;
     if keywords.contains(&"Flying") {
         obj.keywords.push(Keyword::Flying);
@@ -147,8 +148,8 @@ fn vanilla_creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
     obj.summoning_sick = false;
     id
 }
@@ -304,7 +305,7 @@ fn own_lone_attacker_is_never_shot_with_or_without_search() {
                 .objects
                 .get(&board.advocate)
                 .unwrap()
-                .damage_marked,
+                .damage_marked(Reader::Outside),
             0
         );
     }
@@ -573,8 +574,8 @@ mod cast_arm {
         {
             let obj = state.objects.get_mut(&assassin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             *Arc::make_mut(&mut obj.abilities) = parsed.abilities;
         }
 

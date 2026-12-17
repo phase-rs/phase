@@ -1,0 +1,100 @@
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import type { GameAction } from "../src/adapter/types";
+import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
+
+// The browser joins through its real adapter. Playwright supplies the server frames.
+const WS_ENDPOINT = "wss://attack-target-e2e.example/ws";
+
+export async function openOnlineFixture(page: Page, initialState: Record<string, unknown>, {
+  database,
+  playerCount,
+  yourPlayer = 0,
+  resume = false,
+  afterSelectCards,
+}: {
+  database: Record<string, unknown>;
+  playerCount: number;
+  yourPlayer?: number;
+  resume?: boolean | Promise<void>;
+  afterSelectCards?: Record<string, unknown>;
+}) {
+  let state = initialState;
+  const fullKey = { game_code: "GAME01", generation: 1 };
+  const playerToken = "e2e-player-token";
+  let stateRevision = 1;
+  const sockets: WebSocketRoute[] = [];
+  const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
+  const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
+    type: "GameStarted",
+    data: {
+      state_revision: stateRevision,
+      state,
+      your_player: yourPlayer,
+      player_token: playerToken,
+      full_key: fullKey,
+    },
+  }));
+  await page.routeWebSocket(WS_ENDPOINT, (socket) => {
+    sockets.push(socket);
+    // ServerHello: openPhaseSocket.ts:430-443 parses these four fields.
+    socket.send(JSON.stringify({
+      type: "ServerHello",
+      data: {
+        server_version: "0.0.0-test",
+        build_commit: "test",
+        protocol_version: PROTOCOL_VERSION,
+        mode: "Full",
+      },
+    }));
+    socket.onMessage(async (raw) => {
+      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction } };
+      if (message.type === "JoinGameWithPassword") {
+        // The join setup frame: ws-adapter.ts:2274-2283.
+        expect(message.data?.game_code).toBe("GAME01");
+        sendStarted(socket);
+      } else if (message.type === "Action") {
+        const action = message.data?.action;
+        if (action) actions.push({ socket, action });
+        if (action?.type === "SelectCards" && afterSelectCards) state = afterSelectCards;
+        // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
+        // submitAction; an uncorrelated StateUpdate settles the pending command
+        // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard
+        // requires (ws-adapter.ts:4464-4466, 5002-5004).
+        stateRevision += 1;
+        socket.send(JSON.stringify({
+          type: "StateUpdate",
+          data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
+        }));
+      } else if (message.type === "Reconnect") {
+        expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
+        if (resume) {
+          await resume;
+          sendStarted(socket);
+        } else {
+          socket.send(JSON.stringify({
+            type: "Error",
+            data: { message: "The game session ended", code: "game_not_found" },
+          }));
+        }
+      }
+    });
+  });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none",
+        nativeEngineEnabled: false, logPanelLastChoice: "closed", multiplayerSplitLayoutNudgeDismissed: true,
+        priorityPassingMode: "FullControl",
+      },
+    }));
+  });
+  await page.goto(
+    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
+  );
+  return { sockets, actions };
+}

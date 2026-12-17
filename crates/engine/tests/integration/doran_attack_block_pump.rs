@@ -26,6 +26,7 @@
 //! between A and B" being unsigned is an Oracle templating convention with no
 //! dedicated CR number — the resolver takes `.abs()` of the gap.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ContinuousModification;
@@ -79,12 +80,12 @@ fn doran_pumps_attacking_creature_by_pt_difference() {
 
     let obj = &runner.state().objects[&attacker];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(4),
         "0/4 attacker should be pumped to power 4 (base 0 + X where X = |0-4|)"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(8),
         "0/4 attacker should be pumped to toughness 8 (base 4 + X where X = |0-4|)"
     );
@@ -116,13 +117,19 @@ fn doran_pumps_each_attacking_creature_by_its_own_pt_difference() {
 
     let first = &runner.state().objects[&first_attacker];
     assert_eq!(
-        (first.power, first.toughness),
+        (
+            first.power(Reader::Outside),
+            first.toughness(Reader::Outside)
+        ),
         (Some(4), Some(8)),
         "0/4 attacker should use its own X = |0-4|"
     );
     let second = &runner.state().objects[&second_attacker];
     assert_eq!(
-        (second.power, second.toughness),
+        (
+            second.power(Reader::Outside),
+            second.toughness(Reader::Outside)
+        ),
         (Some(5), Some(3)),
         "3/1 attacker should use its own X = |3-1|"
     );
@@ -198,9 +205,21 @@ fn doran_commander_pumps_each_attacker_against_different_opponents() {
     // CR 608.2h + CR 611.2d + CR 613.4c: each trigger reads its attacker's P/T
     // as it resolves and applies that creature's own +X/+X.
     let courser = &runner.state().objects[&courser];
-    assert_eq!((courser.power, courser.toughness), (Some(4), Some(6)));
+    assert_eq!(
+        (
+            courser.power(Reader::Outside),
+            courser.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(6))
+    );
     let lions = &runner.state().objects[&lions];
-    assert_eq!((lions.power, lions.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (
+            lions.power(Reader::Outside),
+            lions.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(2))
+    );
 }
 
 /// CR 509.1: a creature you control that *blocks* triggers the same +X/+X.
@@ -252,12 +271,12 @@ fn doran_pumps_blocking_creature() {
 
     let obj = &runner.state().objects[&doran];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(5),
         "0/5 blocker should be pumped to power 5 (X = |0-5|)"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(10),
         "0/5 blocker should be pumped to toughness 10 (X = |0-5|)"
     );
@@ -314,13 +333,19 @@ fn doran_pumps_each_blocking_creature_by_its_own_pt_difference() {
 
     let first = &runner.state().objects[&first_blocker];
     assert_eq!(
-        (first.power, first.toughness),
+        (
+            first.power(Reader::Outside),
+            first.toughness(Reader::Outside)
+        ),
         (Some(4), Some(8)),
         "0/4 blocker should use its own X = |0-4|"
     );
     let second = &runner.state().objects[&second_blocker];
     assert_eq!(
-        (second.power, second.toughness),
+        (
+            second.power(Reader::Outside),
+            second.toughness(Reader::Outside)
+        ),
         (Some(5), Some(3)),
         "3/1 blocker should use its own X = |3-1|"
     );
@@ -344,12 +369,12 @@ fn doran_pump_zero_for_square_creature() {
 
     let obj = &runner.state().objects[&attacker];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "square 3/3 attacker stays power 3 (X = |3-3| = 0)"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(3),
         "square 3/3 attacker stays toughness 3 (X = |3-3| = 0)"
     );
@@ -378,7 +403,7 @@ fn doran_pump_uses_current_pt_at_resolution() {
     runner.act(GameAction::PassPriority).ok();
     let pre = &runner.state().objects[&attacker];
     assert_eq!(
-        (pre.power, pre.toughness),
+        (pre.power(Reader::Outside), pre.toughness(Reader::Outside)),
         (Some(1), Some(3)),
         "anthem self-static must make the attacker an effective 1/3 pre-combat"
     );
@@ -389,12 +414,12 @@ fn doran_pump_uses_current_pt_at_resolution() {
     // X = |post-layer power − post-layer toughness| = |1 − 3| = 2.
     // Effective P/T = base 1/1 + anthem 0/2 + pump 2/2 = 3/5.
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "X must be computed from post-layer P/T (1/3) → X = 2 → power 1+0+2 = 3"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(5),
         "X must be computed from post-layer P/T (1/3) → X = 2 → toughness 1+2+2 = 5"
     );
@@ -418,7 +443,7 @@ fn doran_pump_lasts_until_end_of_turn() {
 
     // Pump is live this turn.
     assert_eq!(
-        runner.state().objects[&attacker].power,
+        runner.state().objects[&attacker].power(Reader::Outside),
         Some(4),
         "pump should be active during the turn it triggered"
     );
@@ -440,12 +465,12 @@ fn doran_pump_lasts_until_end_of_turn() {
 
     let obj = &runner.state().objects[&attacker];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(0),
         "+X/+X must expire at end of turn — power back to base 0"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(4),
         "+X/+X must expire at end of turn — toughness back to base 4"
     );

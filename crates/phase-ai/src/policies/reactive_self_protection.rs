@@ -125,6 +125,7 @@ mod tests {
     use super::super::self_protection_classify::THREAT_FLOOR;
     use super::*;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::object_reads::Reader;
     use engine::game::scenario::GameScenario;
     use engine::game::zones::create_object;
     use engine::types::ability::{
@@ -296,8 +297,14 @@ mod tests {
             if anthem {
                 announce_ping(&mut runner);
                 runner.resolve_top();
-                assert_eq!(runner.state().objects[&vanguard].damage_marked, 1);
-                assert_eq!(runner.state().objects[&vanguard].toughness, Some(2));
+                assert_eq!(
+                    runner.state().objects[&vanguard].damage_marked(Reader::Outside),
+                    1
+                );
+                assert_eq!(
+                    runner.state().objects[&vanguard].toughness(Reader::Outside),
+                    Some(2)
+                );
             }
             runner
                 .cast(torment)
@@ -370,12 +377,18 @@ mod tests {
             if anthem {
                 assert_eq!(
                     runner.state().objects[&vanguard]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Minus1Minus1),
                     Some(&1)
                 );
-                assert_eq!(runner.state().objects[&vanguard].damage_marked, 1);
-                assert_eq!(runner.state().objects[&vanguard].toughness, Some(1));
+                assert_eq!(
+                    runner.state().objects[&vanguard].damage_marked(Reader::Outside),
+                    1
+                );
+                assert_eq!(
+                    runner.state().objects[&vanguard].toughness(Reader::Outside),
+                    Some(1)
+                );
             }
         }
     }
@@ -1099,7 +1112,7 @@ mod tests {
             &mut state,
             grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible),
         );
-        state.objects.get_mut(&id).unwrap().toughness = Some(3);
+        state.objects.get_mut(&id).unwrap().set_toughness(Some(3));
         let opp = PlayerId(1);
         let spell_id = create_object(
             &mut state,
@@ -1146,7 +1159,7 @@ mod tests {
             &mut state,
             grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible),
         );
-        state.objects.get_mut(&id).unwrap().toughness = Some(3);
+        state.objects.get_mut(&id).unwrap().set_toughness(Some(3));
         let opp = PlayerId(1);
         let spell_id = create_object(&mut state, CardId(99), opp, "Ping".to_string(), Zone::Stack);
         let ability = ResolvedAbility::new(
@@ -1190,8 +1203,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(14);
-        obj.toughness = Some(14);
+        obj.set_power(Some(14));
+        obj.set_toughness(Some(14));
         id
     }
 

@@ -17,6 +17,7 @@
 //! power) persist.
 
 use super::*;
+use crate::game::object_reads::Reader;
 use crate::game::zones::{create_object, move_to_zone};
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -51,10 +52,10 @@ fn make_vehicle(state: &mut GameState, crew_n: u32) -> ObjectId {
         power: crew_n,
         once_per_turn: None,
     });
-    obj.base_power = Some(6);
-    obj.base_toughness = Some(5);
-    obj.power = Some(6);
-    obj.toughness = Some(5);
+    obj.set_copiable_base_power(Some(6));
+    obj.set_copiable_base_toughness(Some(5));
+    obj.set_power(Some(6));
+    obj.set_toughness(Some(5));
     id
 }
 
@@ -71,10 +72,10 @@ fn make_mount(state: &mut GameState, saddle_n: u32) -> ObjectId {
     obj.card_types.subtypes.push("Mount".to_string());
     obj.keywords
         .push(crate::types::keywords::Keyword::Saddle(saddle_n));
-    obj.power = Some(3);
-    obj.toughness = Some(3);
-    obj.base_power = Some(3);
-    obj.base_toughness = Some(3);
+    obj.set_power(Some(3));
+    obj.set_toughness(Some(3));
+    obj.set_copiable_base_power(Some(3));
+    obj.set_copiable_base_toughness(Some(3));
     id
 }
 
@@ -120,10 +121,10 @@ fn make_creature(state: &mut GameState, name: &str, power: i32) -> ObjectId {
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(power);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(power);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(power));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(power));
     id
 }
 
@@ -569,7 +570,7 @@ fn station_can_be_countered_by_stack_targeting_effect() {
         .objects
         .get(&spacecraft_id)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0);
@@ -1218,12 +1219,12 @@ fn granted_equip_anthem_self_mana_value_reads_equipment_mana_value() {
     // Power boosted by the EQUIPMENT's mana value (3): 2 + 3 = 5; +X/+0 leaves T.
     let creature = state.objects.get(&bear).unwrap();
     assert_eq!(
-        creature.power,
+        creature.power(Reader::Outside),
         Some(5),
         "granted anthem X must read the Equipment's mana value (2 + 3)"
     );
     assert_eq!(
-        creature.toughness,
+        creature.toughness(Reader::Outside),
         Some(2),
         "+X/+0 must leave toughness unchanged"
     );

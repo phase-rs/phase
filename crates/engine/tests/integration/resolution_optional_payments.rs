@@ -2178,7 +2178,7 @@ fn the_resolution_nets_final_part_batch_collects_a_delayed_death_trigger() {
         .objects
         .get_mut(&victim)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let others: Vec<PlayerId> = [P1, PlayerId(2)]
         .into_iter()
         .filter(|player| !runner.state().players[player.0 as usize].is_eliminated)

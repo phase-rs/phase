@@ -13,6 +13,7 @@
 
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     DamageContextSnapshot, DamageSource, EachDamageRecipient, Effect, EffectKind, ObjectScope,
@@ -83,9 +84,9 @@ fn shape_body(state: &mut GameState, object_id: ObjectId, body: Body) {
         core_types: vec![CoreType::Creature],
         subtypes: Vec::new(),
     };
-    obj.power = Some(body.power);
-    obj.toughness = Some(body.toughness);
-    obj.damage_marked = body.damage_marked;
+    obj.set_power(Some(body.power));
+    obj.set_toughness(Some(body.toughness));
+    obj.set_damage_marked(body.damage_marked);
     if body.indestructible {
         obj.keywords.push(Keyword::Indestructible);
     }
@@ -469,7 +470,7 @@ fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
             if !lethal {
                 assert_eq!(
                     runner.state().objects[&target]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Minus1Minus1)
                         .copied()
                         .unwrap_or(0),

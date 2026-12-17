@@ -14,7 +14,7 @@
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
-use engine::analysis::resource::{PeriodSignature, PeriodicDelta};
+use engine::analysis::resource::PeriodicDelta;
 use engine::database::card_db::CardDatabase;
 use engine::game::engine::apply;
 use engine::game::perf_counters;
@@ -36,13 +36,11 @@ fn offered_period(state: &GameState) -> &PeriodicDelta {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
         panic!("REACH-GUARD: an offer stands, got {:?}", state.waiting_for);
     };
-    match certificate
+    &certificate
         .per_cycle
         .as_ref()
         .expect("a drain offer publishes its per-period signature")
-    {
-        PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period) => period,
-    }
+        .period
 }
 
 /// The name of the object a decision slot's `source` names on `state`.

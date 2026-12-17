@@ -178,6 +178,7 @@ pub(crate) fn load_from_atomic_cards(atomic: AtomicCardsFile) -> CardDatabase {
         creature_type_vocabulary,
         valid_subtypes: Default::default(),
         card_names: Default::default(),
+        damage_readers: Default::default(),
     }
 }
 

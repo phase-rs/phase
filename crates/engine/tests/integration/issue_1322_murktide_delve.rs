@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/1322
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -112,7 +113,7 @@ fn issue_1322_murktide_enters_with_counters_for_instants_delved() {
     assert_eq!(regent.zone, Zone::Battlefield);
     assert_eq!(
         regent
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
