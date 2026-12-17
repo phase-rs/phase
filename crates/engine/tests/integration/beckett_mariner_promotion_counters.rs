@@ -10,6 +10,7 @@
 //! counters only (CR 608.2c + CR 122.1).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::game_state::WaitingFor;
@@ -57,7 +58,7 @@ fn attack_with_beckett(players: u8, promotion_counters: u32) -> (GameRunner, Obj
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)

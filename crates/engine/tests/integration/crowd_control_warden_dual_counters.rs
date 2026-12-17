@@ -18,6 +18,7 @@
 //! `Unimplemented("replacement_structure")` — no replacement is emitted, so the
 //! Warden gains ZERO counters and the positive-count assertions below fail.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -40,7 +41,7 @@ const WARDEN_FULL_ORACLE: &str = "As this creature enters or is turned face up, 
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

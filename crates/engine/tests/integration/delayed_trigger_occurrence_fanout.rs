@@ -7,6 +7,7 @@
 //! Oracle text is verbatim from Scryfall, except fixtures labelled synthetic.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -101,7 +102,10 @@ fn pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     runner.state_mut().layers_dirty.mark_full();
     engine::game::layers::evaluate_layers(runner.state_mut());
     let o = &runner.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 /// Resolve the stack, answering ordering, optional "you may" (accept), target
@@ -258,7 +262,7 @@ fn leviathan_chapter_two_fires_for_an_opponents_listed_attacker() {
     runner.cast(progress).commit();
     settle(&mut runner, &[saga]);
     assert_eq!(
-        runner.state().objects[&saga].counters[&CounterType::Lore],
+        runner.state().objects[&saga].counters(Reader::Outside)[&CounterType::Lore],
         2,
         "reach guard: proliferate added a lore counter"
     );
@@ -781,7 +785,7 @@ fn tasha_puts_a_counter_on_each_attacker() {
     for (id, name) in [(a1, "A"), (a2, "B")] {
         assert_eq!(
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1),
             Some(&1),
             "Attacker {name} has one -1/-1 counter"
@@ -1092,7 +1096,7 @@ fn batched_damage_trigger_that_much_reads_the_damage_not_the_headcount() {
         runner.cast(bolt).target_object(wall).resolve();
         settle(&mut runner, &[]);
         assert_eq!(
-            runner.state().objects[&wall].damage_marked,
+            runner.state().objects[&wall].damage_marked(Reader::Outside),
             3,
             "[{label}] reach guard: the Bolt dealt 3"
         );
@@ -1390,7 +1394,7 @@ fn library(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1816,7 +1820,7 @@ fn equal_looking_damage_events_are_separate_occurrences() {
     let life = runner.life(P0);
     runner.cast(twin).target_object(target).resolve();
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         2,
         "reach guard: two damage events"
     );
@@ -2912,7 +2916,7 @@ fn jace_cunning_castaway_loots_in_both_damage_steps_then_expires() {
     assert_eq!(library(&runner, P0), before_install);
     assert_eq!(
         runner.state().objects[&jace]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&4)
     );
@@ -3168,7 +3172,7 @@ fn forth_eorlingas_ignores_combat_damage_dealt_to_a_planeswalker() {
         );
         assert_eq!(
             runner.state().objects[&walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&6)
         );

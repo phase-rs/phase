@@ -3094,6 +3094,7 @@ fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Chooser, TypeFilter, TypedFilter};
     use crate::types::counter::CounterType;
@@ -3254,7 +3255,8 @@ mod tests {
             // (the printed face), so the suspended card must carry Suspend there.
             obj.keywords.push(suspend_kw.clone());
             obj.base_keywords.push(suspend_kw);
-            obj.counters.insert(CounterType::Time, time_counters);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Time, time_counters);
             obj.card_types.core_types.push(CoreType::Sorcery);
             obj.base_card_types.core_types.push(CoreType::Sorcery);
 
@@ -3329,7 +3331,7 @@ mod tests {
         // and proves the §D rebinding put the counters on the chosen card, not Amy.
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3338,7 +3340,7 @@ mod tests {
         );
         assert_eq!(
             runner.state().objects[&amy]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3378,7 +3380,7 @@ mod tests {
         // (CR 702.62a free-cast on last-counter removal is existing behavior).
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),

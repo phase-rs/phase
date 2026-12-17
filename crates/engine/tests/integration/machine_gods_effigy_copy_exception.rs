@@ -8,6 +8,7 @@ use engine::game::effects::become_copy;
 use engine::game::game_object::GameObject;
 use engine::game::layers::evaluate_layers;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::intrinsic_copiable_values;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -172,8 +173,8 @@ fn effigy_copies_selected_donor_as_a_noncreature_artifact_with_blue_mana() {
         copied.name, "Second Donor",
         "the selected donor must be copied"
     );
-    assert_eq!(copied.power, Some(5));
-    assert_eq!(copied.toughness, Some(4));
+    assert_eq!(copied.power(Reader::Outside), Some(5));
+    assert_eq!(copied.toughness(Reader::Outside), Some(4));
     assert!(copied.card_types.core_types.contains(&CoreType::Artifact));
     assert!(
         !copied.card_types.core_types.contains(&CoreType::Creature),
@@ -300,7 +301,10 @@ fn effigy_copy_keeps_changeling_for_later_animation() {
     assert_eq!(copy.card_types.core_types.len(), 2);
     assert!(copy.card_types.core_types.contains(&CoreType::Artifact));
     assert!(copy.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
     assert!(copy.has_keyword(&Keyword::Changeling));
     for subtype in ["Bear", "Dragon"] {
         assert!(copy.card_types.subtypes.iter().any(|name| name == subtype));
@@ -354,10 +358,21 @@ fn animate_drowned_jungle(runner: &mut GameRunner, land: ObjectId, nissa: Object
     assert!(animated.card_types.core_types.contains(&CoreType::Land));
     assert!(animated.card_types.core_types.contains(&CoreType::Creature));
     assert_eq!(animated.card_types.subtypes, ["Elemental"]);
-    assert_eq!(animated.counters.get(&CounterType::Plus1Plus1), Some(&3));
+    assert_eq!(
+        animated
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
     assert!(animated.has_keyword(&Keyword::Vigilance));
     assert!(animated.has_keyword(&Keyword::Haste));
-    assert_eq!((animated.power, animated.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            animated.power(Reader::Outside),
+            animated.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 fn created_copy(outcome: &Outcome, source: ObjectId) -> ObjectId {
@@ -441,7 +456,7 @@ fn croaking_counterpart_drops_devoid_from_hidden_mdfc_face() {
     assert!(!token.transformed);
     assert_eq!(token.card_types.core_types, [CoreType::Land]);
     assert!(token.card_types.subtypes.is_empty());
-    assert!(token.counters.is_empty());
+    assert!(token.counters(Reader::Outside).is_empty());
     assert!(!token.has_keyword(&Keyword::Vigilance));
     assert!(!token.has_keyword(&Keyword::Haste));
     let hidden = token
@@ -558,7 +573,10 @@ fn additive_copy_colors_respect_prior_copiable_color() {
         assert_ne!(id, donor);
         let copy = &runner.state().objects[&id];
         assert_eq!(copy.name, "Snapping Voidcraw");
-        assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
         assert_eq!(copy.mana_cost, cost);
         assert!(copy.has_keyword(&Keyword::Flying));
         assert!(copy.has_keyword(&Keyword::Haste));
@@ -619,8 +637,14 @@ fn jolly_balloon_man_adds_red_to_hidden_mdfc_mana_cost_colors() {
     assert_eq!(token.card_types.core_types.len(), 2);
     assert!(token.card_types.core_types.contains(&CoreType::Land));
     assert_creature_subtypes(token, &["Balloon"]);
-    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
-    assert!(token.counters.is_empty());
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
+    assert!(token.counters(Reader::Outside).is_empty());
     assert_copy_colors(token, &[ManaColor::Red]);
 
     let hidden = token
@@ -750,7 +774,13 @@ fn lazotep_convert_color_exception_does_not_copy_devoid_cda() {
 
     let copied = &state.objects[&recipient];
     assert_eq!(copied.name, "Devoid Donor");
-    assert_eq!((copied.power, copied.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            copied.power(Reader::Outside),
+            copied.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert!(copied.card_types.subtypes.iter().any(|i| i == "Zombie"));
     assert_eq!(copied.color, vec![ManaColor::Black]);
 }
@@ -857,7 +887,13 @@ fn croaking_counterpart_copy_token_prunes_devoid_beside_unknown_cda() {
         "the parsed spell must create one copy token"
     );
     let token = tokens[0];
-    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert_eq!(token.color, vec![ManaColor::Green]);
     assert_eq!(token.card_types.subtypes, vec!["Frog", "Dog"]);
     assert!(
@@ -927,7 +963,13 @@ fn scarab_god_copy_token_prunes_changeling_type_cda() {
         "the parsed activation must create one copy token"
     );
     let token = tokens[0];
-    assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert_eq!(token.color, vec![ManaColor::Black]);
     assert_eq!(token.card_types.subtypes, vec!["Zombie"]);
 }
@@ -977,7 +1019,7 @@ fn saw_in_half_copy_tokens_prune_dynamic_pt_cda() {
     assert!(
         tokens
             .iter()
-            .all(|token| (token.power, token.toughness) == (Some(0), Some(1))),
+            .all(|token| (token.power(Reader::Outside), token.toughness(Reader::Outside)) == (Some(0), Some(1))),
         "Saw in Half must retain its dynamic 0/1 exception rather than Tarmogoyf's copied 1/2 CDA: {tokens:?}"
     );
 }
@@ -1038,8 +1080,8 @@ fn mixed_copy_exception_prunes_cda_through_stack_resolution() {
     evaluate_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&donor].power,
-            runner.state().objects[&donor].toughness,
+            runner.state().objects[&donor].power(Reader::Outside),
+            runner.state().objects[&donor].toughness(Reader::Outside),
         ),
         (Some(1), Some(2)),
         "the parsed Tarmogoyf donor's live CDA must establish this regression's distinction"
@@ -1049,8 +1091,8 @@ fn mixed_copy_exception_prunes_cda_through_stack_resolution() {
     assert_eq!(runner.state().objects[&first].name, "Mixed Copy");
     assert_eq!(
         (
-            runner.state().objects[&first].power,
-            runner.state().objects[&first].toughness,
+            runner.state().objects[&first].power(Reader::Outside),
+            runner.state().objects[&first].toughness(Reader::Outside),
         ),
         (Some(1), Some(1)),
         "the first copy must retain its layered dynamic P/T exception"
@@ -1059,8 +1101,8 @@ fn mixed_copy_exception_prunes_cda_through_stack_resolution() {
     runner.activate(second, 0).target_object(first).resolve();
     assert_eq!(
         (
-            runner.state().objects[&second].power,
-            runner.state().objects[&second].toughness,
+            runner.state().objects[&second].power(Reader::Outside),
+            runner.state().objects[&second].toughness(Reader::Outside),
         ),
         (Some(0), Some(1)),
         "the later vanilla copy must not reacquire the donor's 1/2 Tarmogoyf CDA"
@@ -1093,7 +1135,7 @@ fn unsupported_copy_exception_rider_keeps_preceding_subtype_out_of_later_copy() 
         .subtypes
         .iter()
         .any(|i| i == "Dog"));
-    assert_eq!(state.objects[&first].power, Some(5));
+    assert_eq!(state.objects[&first].power(Reader::Outside), Some(5));
 
     resolve_self_copy(&mut state, second, first, Vec::new());
     assert!(
@@ -1104,7 +1146,7 @@ fn unsupported_copy_exception_rider_keeps_preceding_subtype_out_of_later_copy() 
             .any(|i| i == "Dog"),
         "the unsupported rider must prevent an earlier subtype fold from leaking"
     );
-    assert_eq!(state.objects[&second].power, Some(2));
+    assert_eq!(state.objects[&second].power(Reader::Outside), Some(2));
 }
 
 /// CR 707.9d: an unclassifiable CDA stays copiable, but it must not prevent a
@@ -1149,7 +1191,7 @@ fn unclassifiable_cda_does_not_preserve_an_independent_overridden_cda() {
         .subtypes
         .iter()
         .any(|i| i == "Dog"));
-    assert_eq!(state.objects[&first].power, Some(7));
+    assert_eq!(state.objects[&first].power(Reader::Outside), Some(7));
 
     resolve_self_copy(&mut state, second, first, Vec::new());
     assert!(state.objects[&second]
@@ -1158,7 +1200,7 @@ fn unclassifiable_cda_does_not_preserve_an_independent_overridden_cda() {
         .iter()
         .any(|i| i == "Dog"));
     assert_eq!(
-        state.objects[&second].power,
+        state.objects[&second].power(Reader::Outside),
         Some(2),
         "the unknown subtype CDA must not preserve the separate overridden 9-power CDA"
     );
@@ -1199,15 +1241,23 @@ fn resolution_time_copy_exceptions_survive_layered_fallback_without_leaking_ride
         ],
     );
     assert_eq!(state.objects[&first].mana_cost, ManaCost::NoCost);
-    assert_eq!(state.objects[&first].loyalty, Some(7));
-    assert_eq!(state.objects[&first].power, Some(5));
-    assert_eq!(state.objects[&first].counters.get(&charge), Some(&1));
+    assert_eq!(state.objects[&first].loyalty(Reader::Outside), Some(7));
+    assert_eq!(state.objects[&first].power(Reader::Outside), Some(5));
+    assert_eq!(
+        state.objects[&first].counters(Reader::Outside).get(&charge),
+        Some(&1)
+    );
 
     resolve_self_copy(&mut state, second, first, Vec::new());
     assert_eq!(state.objects[&second].mana_cost, ManaCost::NoCost);
-    assert_eq!(state.objects[&second].loyalty, Some(7));
-    assert_eq!(state.objects[&second].power, Some(2));
-    assert_eq!(state.objects[&second].counters.get(&charge), None);
+    assert_eq!(state.objects[&second].loyalty(Reader::Outside), Some(7));
+    assert_eq!(state.objects[&second].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&second]
+            .counters(Reader::Outside)
+            .get(&charge),
+        None
+    );
 }
 
 /// CR 707.9b + CR 608.2h: Saw in Half halves the DONOR's live power and
@@ -1244,8 +1294,8 @@ fn saw_in_half_halves_donor_live_power_toughness() {
     evaluate_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&tarmogoyf].power,
-            runner.state().objects[&tarmogoyf].toughness,
+            runner.state().objects[&tarmogoyf].power(Reader::Outside),
+            runner.state().objects[&tarmogoyf].toughness(Reader::Outside),
         ),
         (Some(1), Some(2)),
         "reach-guard: the donor's live CDA must read 1/2 before Saw"
@@ -1267,9 +1317,10 @@ fn saw_in_half_halves_donor_live_power_toughness() {
         .collect();
     assert_eq!(tokens.len(), 2, "Saw must mint two copy tokens");
     assert!(
-        tokens
-            .iter()
-            .all(|token| (token.power, token.toughness) == (Some(1), Some(1))),
+        tokens.iter().all(|token| (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ) == (Some(1), Some(1))),
         "tokens halve the donor's live 1/2 to 1/1 (a copied CDA would read 2/3): {tokens:?}"
     );
 }
@@ -1305,8 +1356,8 @@ fn saw_in_half_halving_includes_continuous_modifiers() {
     evaluate_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&donor].power,
-            runner.state().objects[&donor].toughness,
+            runner.state().objects[&donor].power(Reader::Outside),
+            runner.state().objects[&donor].toughness(Reader::Outside),
         ),
         (Some(3), Some(3)),
         "reach-guard: the anthem-boosted donor must read live 3/3 before Saw"
@@ -1328,15 +1379,17 @@ fn saw_in_half_halving_includes_continuous_modifiers() {
         .collect();
     assert_eq!(tokens.len(), 2, "Saw must mint two copy tokens");
     assert!(
-        tokens
-            .iter()
-            .all(|token| (token.base_power, token.base_toughness) == (Some(2), Some(2))),
+        tokens.iter().all(|token| (
+            token.copiable_base_power(Reader::Outside),
+            token.copiable_base_toughness(Reader::Outside)
+        ) == (Some(2), Some(2))),
         "tokens stamp half of the donor's live 3/3 as their base: {tokens:?}"
     );
     assert!(
-        tokens
-            .iter()
-            .all(|token| (token.power, token.toughness) == (Some(3), Some(3))),
+        tokens.iter().all(|token| (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ) == (Some(3), Some(3))),
         "stamped 2/2 base reads 3/3 live under the anthem: {tokens:?}"
     );
 }

@@ -30,6 +30,7 @@
 //! fully prevented removal never reaches these triggers.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::game_state::SubjectIncarnationScope;
@@ -78,7 +79,7 @@ fn main_phase() -> GameScenario {
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -448,7 +449,7 @@ fn singular_typed_removal_trigger_fires_only_for_its_kind() {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -529,7 +530,7 @@ fn singular_removal_trigger_fires_once_per_removal_event_by_damage_prevention() 
     );
     assert_eq!(plus_one_counters(&runner, hydra), 2, "reach guard: 5 - 3");
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "reach guard: the damage was prevented"
     );
@@ -563,7 +564,7 @@ fn singular_removal_trigger_fires_once_per_removal_event_by_damage_prevention() 
         "all the +1/+1 counters are removed"
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "the damage is still fully prevented"
     );
@@ -600,7 +601,7 @@ fn annihilation_removing_plus_one_counters_triggers_the_hydra_once() {
     assert_eq!(plus_one_counters(&runner, hydra), 1, "reach guard: 3 - 2");
     assert!(
         !runner.state().objects[&hydra]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1),
         "reach guard: every -1/-1 counter was annihilated"
     );
@@ -633,9 +634,11 @@ fn annihilation_on_a_permanent_you_control_triggers_cloudsculpt_armorer_once() {
 
     // Reach guard: both counters were annihilated.
     assert!(
-        runner.state().objects[&bear].counters.is_empty(),
+        runner.state().objects[&bear]
+            .counters(Reader::Outside)
+            .is_empty(),
         "reach guard: CR 704.5q removed both counters: {:?}",
-        runner.state().objects[&bear].counters
+        runner.state().objects[&bear].counters(Reader::Outside)
     );
     assert_eq!(
         triggers_from(&runner, armorer),
@@ -919,7 +922,7 @@ fn snap_board(extra_p0: &[&str]) -> Option<(SnapBoard, Vec<ObjectId>)> {
             .objects
             .get_mut(&chandra)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 4);
     }
     assert_eq!(loyalty(&runner, chandra), 4, "reach: printed loyalty 4");
@@ -1108,7 +1111,7 @@ fn armorer_triggers_after_austere_command(
 
 fn shield_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Shield)
         .copied()
         .unwrap_or(0)

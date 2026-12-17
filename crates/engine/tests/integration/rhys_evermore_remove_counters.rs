@@ -5,6 +5,7 @@
 //! CR 107.1c (any number, incl. zero), CR 608.2d (resolution-time choice),
 //! CR 608.2h (the removed count feeds a downstream "create that many" rider).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{Effect, QuantityExpr, TargetRef};
 use engine::types::actions::GameAction;
@@ -42,7 +43,7 @@ fn counters(state: &GameState, id: ObjectId, ct: &CounterType) -> u32 {
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(ct).copied())
+        .and_then(|obj| obj.counters(Reader::Outside).get(ct).copied())
         .unwrap_or(0)
 }
 
@@ -596,7 +597,10 @@ fn settle(runner: &mut engine::game::scenario::GameRunner) {
 }
 
 fn power(state: &GameState, id: ObjectId) -> Option<i32> {
-    state.objects.get(&id).and_then(|obj| obj.power)
+    state
+        .objects
+        .get(&id)
+        .and_then(|obj| obj.power(Reader::Outside))
 }
 
 /// CR 608.2d + CR 107.3a + CR 608.2c: X = 2 caps the removal at two counters in

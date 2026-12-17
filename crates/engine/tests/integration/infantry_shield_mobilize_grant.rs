@@ -39,10 +39,10 @@ fn infantry_shield_grants_dynamic_mobilize_equal_to_power() {
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.card_types.subtypes = vec!["Equipment".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
         obj.attached_to = Some(AttachTarget::Object(bear));
     }
     evaluate_layers(runner.state_mut());

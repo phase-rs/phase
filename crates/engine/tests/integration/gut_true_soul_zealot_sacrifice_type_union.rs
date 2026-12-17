@@ -1,6 +1,7 @@
 //! Gut's attack trigger must offer each independently determined sacrifice type.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
@@ -126,7 +127,13 @@ fn assert_printed_skeleton(runner: &GameRunner) {
     let tokens = skeletons(runner);
     assert_eq!(tokens.len(), 1, "the payment creates exactly one Skeleton");
     let token = &runner.state().objects[&tokens[0]];
-    assert_eq!((token.power, token.toughness), (Some(4), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(1))
+    );
     assert!(token.color.contains(&ManaColor::Black));
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Skeleton"));

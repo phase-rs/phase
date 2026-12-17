@@ -8,6 +8,7 @@
 //! re-interprets game state. Anything the engine does not supply is recorded in
 //! [`unsupported_protocol_capabilities`] rather than inferred here.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap};
 
 use engine::ai_support::legal_actions_for_viewer;
@@ -3525,14 +3526,20 @@ fn build_card_dto<L: CardTextLookup>(
             Vec::new()
         },
         power: board_state_visible
-            .then(|| object.power.map(|value| value.to_string()))
+            .then(|| object.power(Reader::Outside).map(|value| value.to_string()))
             .flatten(),
         toughness: board_state_visible
-            .then(|| object.toughness.map(|value| value.to_string()))
+            .then(|| {
+                object
+                    .toughness(Reader::Outside)
+                    .map(|value| value.to_string())
+            })
             .flatten(),
-        base_power: board_state_visible.then_some(object.base_power).flatten(),
+        base_power: board_state_visible
+            .then_some(object.copiable_base_power(Reader::Outside))
+            .flatten(),
         base_toughness: board_state_visible
-            .then_some(object.base_toughness)
+            .then_some(object.copiable_base_toughness(Reader::Outside))
             .flatten(),
         // The engine derives this from the Saga's own trigger definitions.
         final_chapter: identity_visible
@@ -3562,7 +3569,7 @@ fn build_card_dto<L: CardTextLookup>(
         },
         counters: if board_state_visible {
             object
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(kind, count)| (kind.as_str().into_owned(), *count))
                 .collect()
@@ -3570,7 +3577,7 @@ fn build_card_dto<L: CardTextLookup>(
             BTreeMap::new()
         },
         damage: if board_state_visible {
-            object.damage_marked as i32
+            object.damage_marked(Reader::Outside) as i32
         } else {
             0
         },
@@ -5576,8 +5583,10 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.face_down = true;
             object.tapped = true;
-            object.damage_marked = 2;
-            object.counters.insert(CounterType::Plus1Plus1, 3);
+            object.set_damage_marked(2);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let view = zones_of(&state, PlayerId(0));
@@ -5655,7 +5664,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let view = zones_of(&state, PlayerId(0));
@@ -6640,7 +6649,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();

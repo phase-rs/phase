@@ -922,6 +922,7 @@ mod tests {
     use super::*;
     use crate::analysis::resource::{CounterClass, ObjectClass, ResourceVector};
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::mana::{ManaType, ManaUnit};
@@ -1193,7 +1194,7 @@ mod tests {
         end.objects
             .get_mut(&grown)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1); // ...non-inert
 
         let mut delta = ResourceVector::default();

@@ -51,8 +51,8 @@ fn runner(library: usize, replacements: Vec<ReplacementDefinition>) -> GameRunne
             .get_mut(&source)
             .expect("replacement source must exist");
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(1);
+        object.set_power(Some(1));
+        object.set_toughness(Some(1));
         object.replacement_definitions.push(replacement);
     }
 
@@ -236,8 +236,8 @@ fn add_draw_limit(state: &mut GameState) {
         .get_mut(&source)
         .expect("draw-limit source must exist");
     object.card_types.core_types.push(CoreType::Creature);
-    object.power = Some(1);
-    object.toughness = Some(1);
+    object.set_power(Some(1));
+    object.set_toughness(Some(1));
     object
         .static_definitions
         .push(engine::types::ability::StaticDefinition::new(

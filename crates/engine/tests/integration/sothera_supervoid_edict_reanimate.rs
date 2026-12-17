@@ -23,6 +23,7 @@
 //! PARSED trigger bodies wired onto the source object (mirrors
 //! `plaguecrafter_etb_class.rs`), not hand-built ASTs.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -125,10 +126,10 @@ fn wire_sothera(state: &mut GameState, sothera: ObjectId, parsed: &ParsedAbiliti
     let obj = state.objects.get_mut(&sothera).expect("sothera");
     obj.card_types.core_types = vec![CoreType::Enchantment];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     for trig in &parsed.triggers {
         obj.trigger_definitions.push(trig.clone());
     }
@@ -288,7 +289,7 @@ fn sothera_reanimates_only_linked_creature_with_two_counters() {
     );
     assert_eq!(
         reanimated[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2),

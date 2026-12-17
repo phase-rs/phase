@@ -4,6 +4,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::merge::MergeSide;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -157,7 +158,7 @@ fn craterous_stomp_grants_coward_to_the_target_controllers_other_creatures() {
 
     let outcome = runner.cast(stomp).target_objects(&[target]).resolve();
     let state = outcome.state();
-    assert_eq!(state.objects[&target].damage_marked, 3);
+    assert_eq!(state.objects[&target].damage_marked(Reader::Outside), 3);
     let is_coward = |id: ObjectId| {
         state.objects[&id]
             .card_types
@@ -204,7 +205,13 @@ fn broken_visage_copies_the_destroyed_attackers_power_and_toughness() {
         .find(|id| outcome.state().objects[id].name == "Spirit")
         .expect("a Spirit token is created");
     let token = &outcome.state().objects[&spirit];
-    assert_eq!((token.power, token.toughness), (Some(5), Some(7)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(7))
+    );
     assert_eq!(token.color, vec![ManaColor::Black]);
     assert_eq!(token.controller, P0);
 
@@ -485,7 +492,7 @@ fn immard_removing_a_charge_counter_triggers_the_reflexive_mode() {
     let charge = CounterType::Generic("charge".to_string());
     assert_eq!(
         runner.state().objects[&immard]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied()
             .unwrap_or(0),
@@ -505,7 +512,7 @@ fn immard_adding_a_charge_counter_creates_no_reflexive_trigger() {
     let charge = CounterType::Generic("charge".to_string());
     assert_eq!(
         runner.state().objects[&immard]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied(),
         Some(2)
@@ -548,7 +555,7 @@ fn immard_without_a_charge_counter_offers_only_adding_one() {
     }
     assert_eq!(
         runner.state().objects[&immard]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied(),
         Some(1)
