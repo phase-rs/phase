@@ -84,7 +84,7 @@ interface PermanentCardProps {
 // subtype badge lives, so a rightward peek surfaces the type indicator
 // without eating any of the host's frame.
 //
-/** The furthest a permanent's mounted attachment tree peeks past its right edge. */
+/** The furthest a permanent's mounted attachment tree peeks past its right edge, before the decoration scale it is painted at. */
 function attachmentReachPx(card: Element): number {
   return Math.max(0, ...Array.from(card.querySelectorAll<HTMLElement>(":scope > [data-attach-peek]"), (wrapper) =>
     Number(wrapper.dataset.attachPeek) + (wrapper.firstElementChild ? attachmentReachPx(wrapper.firstElementChild) : 0)));
@@ -543,7 +543,8 @@ export const PermanentCard = memo(function PermanentCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
   // How far a fanned-out attachment tree reaches past this permanent's right edge. Read from what is mounted after every render, so
-  // a fan nested under an attachment counts too; only the outermost permanent takes the room.
+  // a fan nested under an attachment counts too; only the outermost permanent takes the room. The peeks paint at the decoration
+  // scale, which changes without a render here, so this stays unscaled and the room it takes is scaled in CSS, as the peeks are.
   const [fanReserve, setFanReserve] = useState(0);
   const isAttachment = attachmentRenderPath.length > 0;
   useLayoutEffect(() => {
@@ -1290,8 +1291,8 @@ export const PermanentCard = memo(function PermanentCard({
         ...(fanReserve > 0
           ? {
             marginRight: holdsTapRoom
-              ? `calc(${fanReserve}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
-              : `${fanReserve}px`,
+              ? `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
+              : `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)))`,
           }
           : {}),
         // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
@@ -1299,7 +1300,7 @@ export const PermanentCard = memo(function PermanentCard({
           visibleExileLinks.length > 0
             ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--deco-scale, var(--screen-scale)))`
             : reservesTilt && fanReserve > 0 && tapAngle > 45
-              ? `${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px`
+              ? `calc(${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px * var(--deco-scale, var(--screen-scale)))`
               : undefined,
       }}
       animate={{
