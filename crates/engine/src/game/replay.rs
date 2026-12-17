@@ -15,13 +15,14 @@ use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::EffectKind;
+use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
 use crate::types::events::{EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
-use crate::types::identifiers::ObjectIncarnationRef;
+use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
+use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
@@ -631,6 +632,10 @@ enum ExploreCompletionDivergence {
     /// M8: an open explore replacement choice whose explorer left, checked
     /// whether or not an explore observer is present.
     DepartedExplorerReplacementChoice,
+    /// M9: an `Explored`, an open explore prompt, or a parked explore
+    /// replacement's explore whose explorer left, while an explore replacement
+    /// effect exists, checked whether or not an explore observer is present.
+    DepartedExplorerUnderExploreReplacement,
 }
 
 impl ExploreCompletionDivergence {
@@ -670,6 +675,13 @@ impl ExploreCompletionDivergence {
                  now apply to its last known information, ordered by its last controller \
                  (CR 701.44c, CR 616.1)"
             }
+            Self::DepartedExplorerUnderExploreReplacement => {
+                "an explorer that left explored while an explore replacement effect existed; \
+                 when it was recorded, that replacement was matched against the object then at \
+                 its id and explored from its own controller's library, and now it is matched \
+                 against the explorer's last known information, whose controller explores \
+                 (CR 701.44c, CR 614.1a)"
+            }
         }
     }
 }
@@ -678,6 +690,8 @@ impl ExploreCompletionDivergence {
 /// a recording older than `EXPLORE_COMPLETION_FORMAT_VERSION`.
 struct ExploreStepContext {
     observers: ExploreObservers,
+    /// Whether an explore replacement effect existed before the step.
+    explore_replacement: bool,
     /// The chooser of an open explore prompt (`DigChoice` with an explore
     /// completion), if one is open.
     prompt_chooser: Option<PlayerId>,
@@ -699,6 +713,7 @@ impl ExploreStepContext {
         };
         Some(Self {
             observers: explore_observers(state),
+            explore_replacement: explore_replacement_exists(state),
             prompt_chooser,
             staged_deferred_before: state
                 .resolution_stack
@@ -731,6 +746,57 @@ fn explorer_returned(state: &GameState, explorer: ObjectIncarnationRef) -> bool 
             .objects
             .get(&explorer.object_id)
             .is_some_and(|live| live.zone == Zone::Battlefield)
+}
+
+/// CR 614.1a: whether an explore replacement effect ("If a creature you
+/// control would explore, instead …": Topography Tracker, Twists and Turns)
+/// exists — a definition functioning from its object's zone, read through the
+/// `active_replacements` authority, or a floating one.
+fn explore_replacement_exists(state: &GameState) -> bool {
+    super::functioning_abilities::active_replacements(state).any(|(_, object, definition)| {
+        definition.event == ReplacementEvent::Explore
+            && super::functioning_abilities::replacement_functions_in_zone(object, definition)
+    }) || state
+        .pending_damage_replacements
+        .iter()
+        .any(|definition| definition.event == ReplacementEvent::Explore)
+}
+
+/// CR 701.44c + CR 614.1a: whether `ability`, or a link of its chain, is an
+/// explore a replacement produced (it carries that replacement in its applied
+/// set) whose keyed explorer pin names an explorer that left. Only
+/// `replacement::stamp_explore_chain` writes both onto an explore link.
+fn has_departed_replacement_explore(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let departed_replacement_explore = matches!(ability.effect, Effect::Explore)
+        && !ability.replacement_applied.is_empty()
+        && ability.target_incarnations.iter().any(|pin| {
+            pin.incarnation != LEGACY_INCARNATION
+                && crate::game::effects::explore::explorer_departed(state, *pin)
+        });
+    departed_replacement_explore
+        || ability
+            .child_links()
+            .any(|(_, child)| has_departed_replacement_explore(state, child))
+}
+
+/// CR 701.44c: the step leaves an explore by an explorer that left: one it
+/// published (`Explored`), one whose nonland prompt is open, or one a
+/// replacement's chain parked behind another choice (Twists and Turns' scry).
+fn departed_explorer_explores(state: &GameState, events: &[GameEvent]) -> bool {
+    let departed = |explorer| crate::game::effects::explore::explorer_departed(state, explorer);
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::Explored { explorer: Some(snapshot), .. } if departed(snapshot.identity)
+        )
+    }) || matches!(
+        &state.waiting_for,
+        WaitingFor::DigChoice { explore_completion: Some(completion), .. }
+            if departed(completion.explorer)
+    ) || state
+        .resolution_stack
+        .ability_continuations()
+        .any(|pending| has_departed_replacement_explore(state, &pending.chain))
 }
 
 /// The first explore-completion divergence class a recorded step (or Resolve
@@ -803,6 +869,18 @@ fn explore_completion_divergence(
     {
         return Some(ExploreCompletionDivergence::DepartedExplorerReplacementChoice);
     }
+    // M9 — CR 701.44c + CR 614.1a: an explore replacement now reads a departed
+    // explorer's last known information ("a creature you control" against its
+    // last controller) and its chain explores from that controller's library.
+    // The recording's writer matched the object then at the id (the card in
+    // its owner's hand, or nothing for a token) and explored the chain from the
+    // replacement controller's library, so whether and how often it explored
+    // can differ, with or without an observer.
+    if (before.explore_replacement || explore_replacement_exists(state))
+        && departed_explorer_explores(state, events)
+    {
+        return Some(ExploreCompletionDivergence::DepartedExplorerUnderExploreReplacement);
+    }
     let observers = before.observers.max(explore_observers(state));
     if observers == ExploreObservers::Absent {
         return None;
@@ -867,8 +945,11 @@ fn explore_completion_divergence(
 /// revealed-card-qualified observer (Nicanzil, Current Conductor); with or
 /// without an observer, an explore, or the step that opens its nonland prompt,
 /// by a departed explorer whose id now holds a new battlefield object
-/// (CR 701.44c + CR 400.7), or the step that opens an explore replacement
-/// choice for a departed explorer (CR 701.44c + CR 616.1); a replacement answer
+/// (CR 701.44c + CR 400.7), the step that opens an explore replacement
+/// choice for a departed explorer (CR 701.44c + CR 616.1), or, while an explore
+/// replacement effect exists, an explore, the step that opens its nonland
+/// prompt, or the step that parks a replacement's explore, by a departed
+/// explorer (CR 701.44c + CR 614.1a); a replacement answer
 /// that settles a batch, pauses again and queues triggers
 /// (CR 603.2 + CR 603.3b); or a departure that removes an open explore
 /// prompt's chooser while the game continues (CR 608.2m + CR 800.4a). A `None`
@@ -3601,6 +3682,8 @@ mod tests {
          control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its \
          flashback cost. Then exile it.)";
     const UNSUMMON: &str = "Return target creature to its owner's hand.";
+    const BRIBERY: &str = "Search target opponent's library for a creature card and put that \
+         card onto the battlefield under your control. Then that player shuffles.";
     const CLOUDSHIFT: &str =
         "Exile target creature you control, then return that card to the battlefield under your \
          control.";
@@ -3688,7 +3771,8 @@ mod tests {
         }
 
         /// Answers each decision the plain way (pass, identity trigger order,
-        /// `dig`, the first replacement, decline an optional instruction) until
+        /// `dig`, the first replacement, keep scried cards on top, decline an
+        /// optional instruction) until
         /// `stop` holds or the stack is empty under priority.
         fn drive(&mut self, dig: DigAnswer, stop: impl Fn(&GameState) -> bool) {
             for _ in 0..64 {
@@ -3722,6 +3806,9 @@ mod tests {
                     ),
                     WaitingFor::ReplacementChoice { player, .. } => {
                         (player, GameAction::ChooseReplacement { index: 0 })
+                    }
+                    WaitingFor::ScryChoice { player, cards } => {
+                        (player, GameAction::SelectCards { cards })
                     }
                     WaitingFor::OptionalEffectChoice { player, .. } => {
                         (player, GameAction::DecideOptionalEffect { accept: false })
@@ -4626,6 +4713,322 @@ mod tests {
         assert_eq!(explore_choice_explorer(&stays.live), Some(explorer));
         assert_eq!(stays.live.objects[&branchwalker].zone, Zone::Battlefield);
         assert!(explorer.is_current(&stays.live));
+        stays.assert_replays(11);
+    }
+
+    /// The explore replacement effect on the stolen-explorer board, and the
+    /// player who controls it.
+    #[derive(Clone, Copy)]
+    enum StolenBoardReplacement {
+        Absent,
+        TopographyTracker(PlayerId),
+        TwistsAndTurns(PlayerId),
+    }
+
+    /// V5d: Bribery ("Search target opponent's library for a creature card and
+    /// put that card onto the battlefield under your control. Then that player
+    /// shuffles.") and Unsummon in P0's hand (costs zeroed), Merfolk
+    /// Branchwalker on top of P1's library, two Forests on top of P0's library,
+    /// `replacement`, and no explore observer. P0 casts Bribery on P1 and puts
+    /// Branchwalker onto the battlefield under P0's control; with `departs`
+    /// Unsummon returns it to P1's hand while its ETB trigger waits. Settled.
+    /// Returns the recording, Branchwalker's id, and the incarnation Bribery
+    /// put onto the battlefield.
+    fn stolen_explorer_recording(
+        replacement: StolenBoardReplacement,
+        departs: ExplorerDeparts,
+    ) -> (ExploreRecording, ObjectId, ObjectIncarnationRef) {
+        use crate::game::scenario::{P0, P1};
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        match replacement {
+            StolenBoardReplacement::Absent => {}
+            StolenBoardReplacement::TopographyTracker(controller) => {
+                let (name, power, toughness, oracle) = TOPOGRAPHY_TRACKER;
+                scenario.add_creature_from_oracle(controller, name, power, toughness, oracle);
+            }
+            StolenBoardReplacement::TwistsAndTurns(controller) => {
+                scenario.add_enchantment_from_oracle(
+                    controller,
+                    "Twists and Turns",
+                    TWISTS_AND_TURNS,
+                );
+            }
+        }
+        let bribery = scenario
+            .add_spell_to_hand_from_oracle(P0, "Bribery", false, BRIBERY)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let (name, power, toughness, oracle) = MERFOLK_BRANCHWALKER;
+        let branchwalker = scenario
+            .add_creature_to_library_top(P1, name, power, toughness)
+            .from_oracle_text(oracle)
+            .id();
+        scenario.add_land_to_library_top(P0, "Forest");
+        scenario.add_land_to_library_top(P0, "Forest");
+        let mut recording = ExploreRecording::new(scenario.build().state().clone());
+
+        let cast = |recording: &mut ExploreRecording, spell: ObjectId, target: TargetRef| {
+            let card_id = recording.live.objects[&spell].card_id;
+            recording.record(
+                PlayerId(0),
+                GameAction::CastSpell {
+                    object_id: spell,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+                recording.record(
+                    player,
+                    GameAction::ChooseTarget {
+                        target: Some(target),
+                    },
+                );
+            }
+        };
+
+        cast(&mut recording, bribery, TargetRef::Player(P1));
+        recording.drive(DigAnswer::PutBack, |state| {
+            matches!(state.waiting_for, WaitingFor::SearchChoice { .. })
+        });
+        let WaitingFor::SearchChoice {
+            player, ref cards, ..
+        } = recording.live.waiting_for
+        else {
+            panic!(
+                "reach: Bribery searches, got {:?}",
+                recording.live.waiting_for
+            );
+        };
+        assert_eq!(player, P0, "Bribery's caster searches");
+        assert!(cards.contains(&branchwalker), "{cards:?}");
+        recording.record(
+            player,
+            GameAction::SelectCards {
+                cards: vec![branchwalker],
+            },
+        );
+        let trigger_waits = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+        };
+        recording.drive(DigAnswer::PutBack, trigger_waits);
+        assert!(
+            trigger_waits(&recording.live),
+            "reach: Branchwalker's ETB trigger is the stack top"
+        );
+        let taken = &recording.live.objects[&branchwalker];
+        assert_eq!(taken.zone, Zone::Battlefield);
+        assert_eq!(taken.controller, P0, "Bribery puts it under P0's control");
+        assert_eq!(taken.owner, P1);
+        let original = ObjectIncarnationRef::from_object(taken);
+        match departs {
+            ExplorerDeparts::Stays => {}
+            ExplorerDeparts::Unsummoned => {
+                cast(&mut recording, unsummon, TargetRef::Object(branchwalker));
+            }
+        }
+        recording.settle(DigAnswer::PutBack);
+        (recording, branchwalker, original)
+    }
+
+    /// How many explores `explorer` published across `steps`.
+    fn explores_by(steps: &[ExploreStep], explorer: ObjectIncarnationRef) -> usize {
+        steps
+            .iter()
+            .flat_map(|step| &step.events)
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if snapshot.identity == explorer
+                )
+            })
+            .count()
+    }
+
+    /// The Forests in `player`'s hand.
+    fn forests_in_hand(state: &GameState, player: PlayerId) -> usize {
+        state
+            .objects
+            .values()
+            .filter(|object| {
+                object.zone == Zone::Hand && object.owner == player && object.name == "Forest"
+            })
+            .count()
+    }
+
+    /// The first step whose events publish an explore by `explorer`.
+    fn first_explore_by(
+        recording: &ExploreRecording,
+        explorer: ObjectIncarnationRef,
+    ) -> &ExploreStep {
+        recording.first_step("the original trigger's explore", |step| {
+            explores_by(std::slice::from_ref(step), explorer) > 0
+        })
+    }
+
+    /// Reach-guards shared by the stolen-explorer rows: Unsummon returned
+    /// Branchwalker to P1's hand (its controller there is P1), no new object
+    /// holds its id, and nothing observes an explore at any step.
+    fn assert_stolen_explorer_departed(
+        recording: &ExploreRecording,
+        branchwalker: ObjectId,
+        original: ObjectIncarnationRef,
+    ) {
+        let card = &recording.live.objects[&branchwalker];
+        assert_eq!(card.zone, Zone::Hand);
+        assert_eq!(card.controller, PlayerId(1));
+        assert!(crate::game::effects::explore::explorer_departed(
+            &recording.live,
+            original
+        ));
+        assert!(!explorer_returned(&recording.live, original));
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+    }
+
+    /// The M9 rejection names its class's reason as well as version 12.
+    fn assert_rejected_under_explore_replacement(recording: &ExploreRecording, seq: u32) {
+        recording.assert_rejected_at(seq);
+        let error = recording
+            .player(11)
+            .seek(recording.len())
+            .expect_err("the marker step is rejected");
+        assert!(
+            matches!(
+                error,
+                ReplayError::Desync { ref message, .. } if message.contains(
+                    ExploreCompletionDivergence::DepartedExplorerUnderExploreReplacement.reason()
+                )
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// V5d (CR 701.44c + CR 614.1a): P0 controls Topography Tracker ("If a
+    /// creature you control would explore, instead it explores, then it
+    /// explores again."), steals P1's Merfolk Branchwalker ("When this creature
+    /// enters, it explores.") with Bribery, and Unsummon ("Return target
+    /// creature to its owner's hand.") returns it to P1's hand while its ETB
+    /// trigger waits. The explorer's last controller is P0, so the Tracker
+    /// applies and it explores twice, two Forests to P0's hand. The older
+    /// writer matched the card in P1's hand, which P0 does not control, and
+    /// explored once. Nothing observes the explore and Branchwalker did not
+    /// return, so only M9 rejects the format 11 recording, at the step that
+    /// resolves the trigger.
+    #[test]
+    fn a_format_11_stolen_departed_explorer_under_its_last_controllers_tracker_is_rejected() {
+        let (recording, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TopographyTracker(PlayerId(0)),
+            ExplorerDeparts::Unsummoned,
+        );
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = first_explore_by(&recording, original);
+        assert_eq!(explores_by(std::slice::from_ref(marker), original), 2);
+        assert_eq!(explores_by(&recording.steps, original), 2);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 2);
+        assert!(explore_replacement_exists(&marker.before));
+
+        assert_rejected_under_explore_replacement(&recording, marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5d mirror (CR 701.44c + CR 614.1a): P1 controls the Topography Tracker.
+    /// The explorer's last controller is P0, so P1's Tracker does not apply
+    /// and it explores once, a Forest to P0's hand. The older writer matched
+    /// the card in P1's hand, which P1 controls, and explored twice.
+    #[test]
+    fn a_format_11_stolen_departed_explorer_beside_its_owners_tracker_is_rejected() {
+        let (recording, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TopographyTracker(PlayerId(1)),
+            ExplorerDeparts::Unsummoned,
+        );
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = first_explore_by(&recording, original);
+        assert_eq!(explores_by(&recording.steps, original), 1);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
+        assert!(explore_replacement_exists(&marker.before));
+
+        assert_rejected_under_explore_replacement(&recording, marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5d scry (CR 701.44c + CR 614.1a): P0 controls Twists and Turns ("If a
+    /// creature you control would explore, instead you scry 1, then that
+    /// creature explores."). It applies to the departed explorer, so the step
+    /// that resolves the trigger opens P0's scry and parks the explore behind
+    /// it, publishing no explore yet. The older writer did not apply Twists
+    /// and Turns and explored at that step, so that step is rejected.
+    #[test]
+    fn a_format_11_stolen_departed_explorer_parked_behind_a_scry_is_rejected() {
+        let (recording, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TwistsAndTurns(PlayerId(0)),
+            ExplorerDeparts::Unsummoned,
+        );
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = recording.first_step("the replacement's scry", |step| {
+            matches!(step.after.waiting_for, WaitingFor::ScryChoice { .. })
+        });
+        // The replaced explore's own record, and no published explore yet.
+        assert_eq!(explore_counts(&marker.events), (1, 0));
+        assert!(marker
+            .after
+            .resolution_stack
+            .ability_continuations()
+            .any(|pending| has_departed_replacement_explore(&marker.after, &pending.chain)));
+        let answer = first_explore_by(&recording, original);
+        assert_eq!(answer.seq, marker.seq + 1, "the scry's answer explores");
+        assert_eq!(explores_by(&recording.steps, original), 1);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
+
+        assert_rejected_under_explore_replacement(&recording, marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5d negatives: the same game with no explore replacement (the departed
+    /// explorer explores once, matched by nothing), and with P0's Tracker but
+    /// Branchwalker left on the battlefield (a current explorer, explored
+    /// twice) replay under format 11.
+    #[test]
+    fn a_format_11_stolen_explorer_without_a_replacement_or_departure_replays() {
+        let (recording, branchwalker, original) =
+            stolen_explorer_recording(StolenBoardReplacement::Absent, ExplorerDeparts::Unsummoned);
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = first_explore_by(&recording, original);
+        assert!(departed_explorer_explores(&marker.after, &marker.events));
+        assert!(recording
+            .steps
+            .iter()
+            .all(|step| !explore_replacement_exists(&step.before)
+                && !explore_replacement_exists(&step.after)));
+        assert_eq!(explores_by(&recording.steps, original), 1);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
+        recording.assert_replays(11);
+
+        let (stays, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TopographyTracker(PlayerId(0)),
+            ExplorerDeparts::Stays,
+        );
+        assert_eq!(stays.live.objects[&branchwalker].zone, Zone::Battlefield);
+        assert!(original.is_current(&stays.live));
+        let marker = first_explore_by(&stays, original);
+        assert!(explore_replacement_exists(&marker.before));
+        assert!(!departed_explorer_explores(&marker.after, &marker.events));
+        assert_eq!(explores_by(&stays.steps, original), 2);
         stays.assert_replays(11);
     }
 
