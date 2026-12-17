@@ -1,6 +1,6 @@
 use crate::game::object_reads::Reader;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -7410,6 +7410,268 @@ pub(crate) fn retractable_tap_key(
             .get(key)
             .is_some_and(|&count| count >= 1)
     })
+}
+
+/// Whether the game contains an ability that reads the tap history
+/// (`TriggerCondition::FirstTimeObjectTappedThisTurn`), in any zone or pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TapTallyObservability {
+    Read,
+    Unread,
+}
+
+impl TapTallyObservability {
+    /// CR 611.3a + CR 707.2a: a reader that can matter after the restore
+    /// comes from a definition already in the game, so one scan of every
+    /// object, pool entry and active continuous effect decides.
+    fn of(state: &GameState) -> Self {
+        let probe = crate::game::effects::deal_damage::HistoryReaderProbe {
+            static_condition: None,
+            trigger_condition: Some(|leaf| {
+                matches!(leaf, TriggerCondition::FirstTimeObjectTappedThisTurn)
+            }),
+        };
+        if crate::game::effects::deal_damage::game_has_history_reader(state, probe) {
+            Self::Read
+        } else {
+            Self::Unread
+        }
+    }
+}
+
+/// What a restore can prove about one id-keyed tap count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyTapEvidence {
+    /// Every counted tap provably belongs to this incarnation.
+    Proven(ObjectIncarnationRef),
+    /// The object is off the battlefield or gone, and nothing retained names
+    /// a tap of it.
+    Unreferenced,
+    /// The count may span more than one incarnation of the id.
+    Ambiguous,
+}
+
+/// What the restore does with one id-keyed tap count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyTapAttribution {
+    /// Move the whole count to this incarnation's key.
+    Rekey(ObjectIncarnationRef),
+    /// Drop the count: nothing can read it.
+    Discard,
+    /// Refuse the save: a reader exists and the count cannot be attributed.
+    Refuse,
+}
+
+/// The saved facts one id-keyed tap count is attributed from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LegacyTapEntryFacts {
+    /// The number of taps counted under the bare id.
+    count: u32,
+    /// The live incarnation, when the object is on the battlefield.
+    on_battlefield: Option<ObjectIncarnationRef>,
+    /// The live incarnation, when it is on the battlefield and no earlier
+    /// incarnation of the id can have been on the battlefield this turn.
+    continuous_on_battlefield: Option<ObjectIncarnationRef>,
+    /// The incarnations retained tap evidence names for the id.
+    evidence: BTreeSet<u64>,
+    /// The live incarnation, when the engine holds the id as an undoable
+    /// manual mana tap (`lands_tapped_for_mana`).
+    tracked: Option<ObjectIncarnationRef>,
+}
+
+impl LegacyTapEntryFacts {
+    /// CR 400.7 + CR 701.26a: P1 (continuity) then P2 (sole tap), else the
+    /// unreferenced or ambiguous remainder.
+    fn evidence(&self, object_id: ObjectId) -> LegacyTapEvidence {
+        // P1: only the live incarnation can have been tapped this turn, and
+        // no retained event names another one.
+        if let Some(live) = self.continuous_on_battlefield {
+            if self
+                .evidence
+                .iter()
+                .all(|&incarnation| incarnation == live.incarnation)
+            {
+                return LegacyTapEvidence::Proven(live);
+            }
+        }
+        // P2: one counted tap, and the one incarnation the evidence names
+        // made it (a carried event exists only after its tap was counted).
+        if self.count == 1 && self.evidence.len() == 1 {
+            if let Some(&incarnation) = self.evidence.first() {
+                return LegacyTapEvidence::Proven(ObjectIncarnationRef::of(object_id, incarnation));
+            }
+        }
+        match (self.on_battlefield, self.evidence.is_empty()) {
+            (None, true) => LegacyTapEvidence::Unreferenced,
+            (None, false) | (Some(_), _) => LegacyTapEvidence::Ambiguous,
+        }
+    }
+}
+
+/// The decision table of [`restore_legacy_object_tap_tally`]. `observability`
+/// is asked only for an ambiguous count.
+fn attribute_legacy_tap_entry(
+    evidence: LegacyTapEvidence,
+    tracked: Option<ObjectIncarnationRef>,
+    observability: &mut impl FnMut() -> TapTallyObservability,
+) -> LegacyTapAttribution {
+    match evidence {
+        LegacyTapEvidence::Proven(key) => LegacyTapAttribution::Rekey(key),
+        // CR 400.7: a departed incarnation's count is read only through an
+        // event that names it; none is retained, and every later tap event
+        // names the incarnation it tapped.
+        LegacyTapEvidence::Unreferenced => LegacyTapAttribution::Discard,
+        LegacyTapEvidence::Ambiguous => match (observability(), tracked) {
+            (TapTallyObservability::Read, _) => LegacyTapAttribution::Refuse,
+            // Nothing reads the count, but undoing the manual mana tap
+            // withdraws one tap from the live key and is refused without one
+            // (`retractable_tap_key`), so the entry is kept there.
+            (TapTallyObservability::Unread, Some(live)) => LegacyTapAttribution::Rekey(live),
+            (TapTallyObservability::Unread, None) => LegacyTapAttribution::Discard,
+        },
+    }
+}
+
+/// CR 400.7 + CR 603.4 + CR 701.26a: restore-time attribution of tap counts a
+/// save keyed by object id alone, written before the tap history was keyed by
+/// incarnation. Such a count sums the taps of every incarnation of the id this
+/// turn, and decodes under `LEGACY_INCARNATION`, which no tap event names. A
+/// pending "if it's the first time that creature has become tapped this turn"
+/// recheck (CR 603.4) or a later first-tap trigger would then read no history.
+///
+/// Each count is moved to the incarnation that provably made every counted tap:
+/// - P1, continuity: the object is on the battlefield, no earlier incarnation
+///   of the id can have been on the battlefield this turn (it entered before
+///   this turn, or no zone change this turn moved the id off the battlefield),
+///   and no retained tap evidence names another incarnation.
+/// - P2, sole tap: one counted tap, and retained tap evidence names exactly one
+///   incarnation (it may be a departed one).
+///
+/// Tap evidence is every `PermanentTapped` event a retained trigger-event
+/// carrier holds (its stamped incarnation, else the live one), plus the live
+/// incarnation of an undoable manual mana tap (`lands_tapped_for_mana`).
+///
+/// Otherwise: a count of an object that is off the battlefield or gone with no
+/// evidence is dropped; an ambiguous count refuses the save
+/// ([`PersistedRestoreError::LegacyObjectTapTallyNotRestorable`]) only when
+/// the game contains a first-tap reader. With no reader it is kept on the live
+/// key when an undoable mana tap needs it, and dropped otherwise.
+///
+/// Every decision is made before anything changes, so a refusal leaves the
+/// state as it was. A no-op on a state with no id-keyed count.
+pub(crate) fn restore_legacy_object_tap_tally(
+    state: &mut GameState,
+) -> Result<(), PersistedRestoreError> {
+    let mut legacy: Vec<(ObjectId, u32)> = state
+        .object_tap_count_this_turn
+        .iter()
+        .filter(|(key, _)| key.incarnation == crate::types::identifiers::LEGACY_INCARNATION)
+        .map(|(key, &count)| (key.object_id, count))
+        .collect();
+    if legacy.is_empty() {
+        return Ok(());
+    }
+    legacy.sort_unstable();
+
+    let mut carried_taps = Vec::new();
+    state.for_each_trigger_event_carrier(&mut |event| {
+        if matches!(event, GameEvent::PermanentTapped { .. }) {
+            carried_taps.push(event.clone());
+        }
+    });
+    let moves = decide_legacy_tap_moves(state, legacy, &carried_taps)?;
+
+    let taps = &mut state.object_tap_count_this_turn;
+    for (object_id, count, key) in moves {
+        taps.remove(&ObjectIncarnationRef::of(
+            object_id,
+            crate::types::identifiers::LEGACY_INCARNATION,
+        ));
+        if let Some(key) = key {
+            let entry = taps.entry(key).or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+    }
+    Ok(())
+}
+
+/// The read-only half of [`restore_legacy_object_tap_tally`]: where each
+/// id-keyed count moves (`None` drops it), or the refusal.
+fn decide_legacy_tap_moves(
+    state: &GameState,
+    legacy: Vec<(ObjectId, u32)>,
+    carried_taps: &[GameEvent],
+) -> Result<Vec<(ObjectId, u32, Option<ObjectIncarnationRef>)>, PersistedRestoreError> {
+    let mut evidence: HashMap<ObjectId, BTreeSet<u64>> = HashMap::new();
+    for tapped in carried_taps
+        .iter()
+        .filter_map(|event| tapped_object_ref(state, event))
+    {
+        evidence
+            .entry(tapped.object_id)
+            .or_default()
+            .insert(tapped.incarnation);
+    }
+    let mut tracked: HashMap<ObjectId, ObjectIncarnationRef> = HashMap::new();
+    for &object_id in state.lands_tapped_for_mana.values().flatten() {
+        if let Some(object) = state.objects.get(&object_id) {
+            let live = ObjectIncarnationRef::of(object_id, object.incarnation);
+            tracked.insert(object_id, live);
+            evidence
+                .entry(object_id)
+                .or_default()
+                .insert(live.incarnation);
+        }
+    }
+
+    let mut observability_cache = None;
+    let mut observability =
+        || *observability_cache.get_or_insert_with(|| TapTallyObservability::of(state));
+    let mut moves: Vec<(ObjectId, u32, Option<ObjectIncarnationRef>)> =
+        Vec::with_capacity(legacy.len());
+    for (object_id, count) in legacy {
+        let on_battlefield = state
+            .objects
+            .get(&object_id)
+            .filter(|object| object.zone == Zone::Battlefield)
+            .map(|object| {
+                (
+                    ObjectIncarnationRef::of(object_id, object.incarnation),
+                    object,
+                )
+            });
+        // CR 400.7: an earlier incarnation was on the battlefield this turn
+        // only if this one entered this turn after the id left the battlefield.
+        let continuous_on_battlefield = on_battlefield
+            .filter(|(_, object)| {
+                object
+                    .entered_battlefield_turn
+                    .is_some_and(|turn| turn < state.turn_number)
+                    || !state.zone_changes_this_turn.iter().any(|record| {
+                        record.object_id == object_id && record.from_zone == Some(Zone::Battlefield)
+                    })
+            })
+            .map(|(live, _)| live);
+        let facts = LegacyTapEntryFacts {
+            count,
+            on_battlefield: on_battlefield.map(|(live, _)| live),
+            continuous_on_battlefield,
+            evidence: evidence.remove(&object_id).unwrap_or_default(),
+            tracked: tracked.get(&object_id).copied(),
+        };
+        match attribute_legacy_tap_entry(
+            facts.evidence(object_id),
+            facts.tracked,
+            &mut observability,
+        ) {
+            LegacyTapAttribution::Rekey(key) => moves.push((object_id, count, Some(key))),
+            LegacyTapAttribution::Discard => moves.push((object_id, count, None)),
+            LegacyTapAttribution::Refuse => {
+                return Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id });
+            }
+        }
+    }
+    Ok(moves)
 }
 
 /// CR 122.1 + CR 603.4: Increment the per-object "counters placed this turn"
@@ -71811,5 +72073,474 @@ mod zone_change_latch_cut_tests {
         });
         assert!(saprolings(&state).is_empty(), "reach: every Saproling died");
         assert!(!visits.iter().any(|(id, _)| saps.contains(id)));
+    }
+}
+
+#[cfg(test)]
+mod legacy_object_tap_tally_restore_tests {
+    use super::*;
+    use crate::game::deck_loading::DeckEntry;
+    use crate::game::effects::deal_damage::{
+        game_has_damage_history_reader, game_has_history_reader, HistoryReaderProbe,
+    };
+    use crate::game::zones::create_object;
+    use crate::types::ability::{
+        ContinuousModification, DamageKindFilter, Duration, StaticCondition, StaticDefinition,
+    };
+    use crate::types::card::CardFace;
+    use crate::types::game_state::{PlayerDeckPool, ZoneChangeRecord};
+    use crate::types::identifiers::{CardId, LEGACY_INCARNATION};
+    use std::sync::Arc;
+
+    const TURN: u32 = 3;
+
+    fn board() -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.turn_number = TURN;
+        state
+    }
+
+    /// An object in `zone`; on the battlefield, there since an earlier turn.
+    fn object_in(state: &mut GameState, zone: Zone) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            PlayerId(0),
+            "Permanent".to_string(),
+            zone,
+        );
+        if zone == Zone::Battlefield {
+            state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(TURN - 1);
+        }
+        id
+    }
+
+    fn live(state: &GameState, id: ObjectId) -> ObjectIncarnationRef {
+        ObjectIncarnationRef::of(id, state.objects[&id].incarnation)
+    }
+
+    fn legacy(id: ObjectId) -> ObjectIncarnationRef {
+        ObjectIncarnationRef::of(id, LEGACY_INCARNATION)
+    }
+
+    fn save_count(state: &mut GameState, id: ObjectId, count: u32) {
+        state.object_tap_count_this_turn.insert(legacy(id), count);
+    }
+
+    /// CR 400.7: `id` left the battlefield and returned this turn as a new
+    /// object. Returns the departed incarnation.
+    fn blink(state: &mut GameState, id: ObjectId) -> u64 {
+        let object = state.objects.get_mut(&id).unwrap();
+        let departed = object.incarnation;
+        object.incarnation = departed + 1;
+        object.entered_battlefield_turn = Some(TURN);
+        state
+            .zone_changes_this_turn
+            .push_back(ZoneChangeRecord::test_minimal(
+                id,
+                Some(Zone::Battlefield),
+                Zone::Exile,
+            ));
+        departed
+    }
+
+    /// A retained trigger event naming a tap of `id`.
+    fn carry_tap(state: &mut GameState, id: ObjectId, incarnation: Option<u64>) {
+        state
+            .current_trigger_events
+            .push(GameEvent::PermanentTapped {
+                object_id: id,
+                caused_by: None,
+                incarnation,
+            });
+    }
+
+    /// Captain America, Living Legend's condition shape.
+    fn first_tap_trigger() -> TriggerDefinition {
+        TriggerDefinition::new(TriggerMode::Taps)
+            .condition(TriggerCondition::FirstTimeObjectTappedThisTurn)
+    }
+
+    /// A permanent with a first-tap reader as a live trigger.
+    fn add_reader(state: &mut GameState) {
+        let id = object_in(state, Zone::Battlefield);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .trigger_definitions
+            .push(first_tap_trigger());
+    }
+
+    fn reads(state: &GameState) -> TapTallyObservability {
+        TapTallyObservability::of(state)
+    }
+
+    fn tally(state: &GameState) -> Vec<(ObjectIncarnationRef, u32)> {
+        let mut entries: Vec<_> = state
+            .object_tap_count_this_turn
+            .iter()
+            .map(|(key, &count)| (*key, count))
+            .collect();
+        entries.sort_unstable();
+        entries
+    }
+
+    /// Row 1, P1 (a): on the battlefield since an earlier turn, so every
+    /// counted tap is the live object's, whatever the count.
+    #[test]
+    fn continuity_since_an_earlier_turn_rekeys_the_whole_count_to_live() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        save_count(&mut state, id, 2);
+        restore_legacy_object_tap_tally(&mut state).expect("P1 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 2)]);
+    }
+
+    /// Row 1, P1 (b): entered this turn, but the id never left the
+    /// battlefield this turn, so no earlier incarnation was tapped.
+    #[test]
+    fn continuity_without_a_departure_rekeys_to_live() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(TURN);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, None);
+        restore_legacy_object_tap_tally(&mut state).expect("P1 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 1)]);
+    }
+
+    /// Row 2, P2: after a blink one counted tap, named by a retained event
+    /// for the departed incarnation, belongs to that departed incarnation.
+    #[test]
+    fn sole_tap_rekeys_to_the_incarnation_the_event_names() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, Some(departed));
+        restore_legacy_object_tap_tally(&mut state).expect("P2 restores");
+        assert_eq!(
+            tally(&state),
+            vec![(ObjectIncarnationRef::of(id, departed), 1)]
+        );
+    }
+
+    /// B3: continuity holds, but a retained event names an earlier
+    /// incarnation, so the count is not given to the live one. One tap goes to
+    /// the named incarnation (row 2); two are ambiguous and, with a reader,
+    /// refuse (row 4).
+    #[test]
+    fn an_event_naming_another_incarnation_defeats_continuity() {
+        for (count, expected) in [(1, Ok(())), (2, Err(()))] {
+            let mut state = board();
+            add_reader(&mut state);
+            let id = object_in(&mut state, Zone::Battlefield);
+            let earlier = state.objects[&id].incarnation;
+            state.objects.get_mut(&id).unwrap().incarnation = earlier + 1;
+            save_count(&mut state, id, count);
+            carry_tap(&mut state, id, Some(earlier));
+            let result = restore_legacy_object_tap_tally(&mut state);
+            assert_eq!(result.is_ok(), expected.is_ok(), "count {count}");
+            if result.is_ok() {
+                assert_eq!(
+                    tally(&state),
+                    vec![(ObjectIncarnationRef::of(id, earlier), 1)]
+                );
+            }
+        }
+    }
+
+    /// An event with no stamped incarnation names the live object
+    /// (`tapped_object_ref`'s fallback), so it is evidence for P2.
+    #[test]
+    fn an_unstamped_event_is_evidence_for_the_live_incarnation() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, None);
+        restore_legacy_object_tap_tally(&mut state).expect("P2 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 1)]);
+    }
+
+    /// Events naming two incarnations prove no sole tap, even for a count of
+    /// one: with a reader the save is refused.
+    #[test]
+    fn conflicting_evidence_is_not_a_sole_tap() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, Some(departed));
+        carry_tap(&mut state, id, None);
+        assert_eq!(
+            restore_legacy_object_tap_tally(&mut state),
+            Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+        );
+    }
+
+    /// Row 3: an object off the battlefield with no retained evidence is
+    /// dropped, even with a reader in the game.
+    #[test]
+    fn a_departed_object_without_evidence_is_dropped_with_a_reader() {
+        let mut state = board();
+        add_reader(&mut state);
+        assert_eq!(reads(&state), TapTallyObservability::Read, "reach: reader");
+        let id = object_in(&mut state, Zone::Graveyard);
+        save_count(&mut state, id, 2);
+        restore_legacy_object_tap_tally(&mut state).expect("row 3 restores");
+        assert!(state.object_tap_count_this_turn.is_empty());
+    }
+
+    /// Row 4: a blinked permanent with no evidence and a reader in the game
+    /// refuses, and nothing changes.
+    #[test]
+    fn an_ambiguous_count_with_a_reader_refuses_and_changes_nothing() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        let before = tally(&state);
+        assert_eq!(
+            restore_legacy_object_tap_tally(&mut state),
+            Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+        );
+        assert_eq!(tally(&state), before);
+    }
+
+    /// Row 5: the same ambiguity with no reader, for an undoable manual mana
+    /// tap, keeps the whole count on the live key so the undo can withdraw it.
+    #[test]
+    fn an_unread_ambiguous_count_of_a_tracked_tap_is_kept_on_live() {
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        state.lands_tapped_for_mana.insert(PlayerId(0), vec![id]);
+        carry_tap(&mut state, id, Some(departed));
+        save_count(&mut state, id, 2);
+        assert_eq!(reads(&state), TapTallyObservability::Unread);
+        restore_legacy_object_tap_tally(&mut state).expect("row 5 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 2)]);
+        assert_eq!(retractable_tap_key(&state, id), Some(live(&state, id)));
+    }
+
+    /// Row 6: the same ambiguity with no reader and no undoable tap is dropped.
+    #[test]
+    fn an_unread_ambiguous_count_is_dropped() {
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        carry_tap(&mut state, id, Some(departed));
+        save_count(&mut state, id, 2);
+        restore_legacy_object_tap_tally(&mut state).expect("row 6 restores");
+        assert!(state.object_tap_count_this_turn.is_empty());
+    }
+
+    /// A tracked id whose object is gone neither panics nor counts as tracked.
+    #[test]
+    fn a_tracked_id_with_no_object_is_ignored() {
+        let mut state = board();
+        let id = ObjectId(9_999);
+        state.lands_tapped_for_mana.insert(PlayerId(0), vec![id]);
+        save_count(&mut state, id, 1);
+        restore_legacy_object_tap_tally(&mut state).expect("row 3 restores");
+        assert!(state.object_tap_count_this_turn.is_empty());
+    }
+
+    /// A current-format tally is left alone, and a second pass is a no-op.
+    #[test]
+    fn current_format_is_untouched_and_recovery_is_idempotent() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        let other = object_in(&mut state, Zone::Battlefield);
+        state
+            .object_tap_count_this_turn
+            .insert(live(&state, other), 1);
+        let current = tally(&state);
+        restore_legacy_object_tap_tally(&mut state).expect("no-op");
+        assert_eq!(tally(&state), current);
+
+        save_count(&mut state, id, 1);
+        restore_legacy_object_tap_tally(&mut state).expect("P1 restores");
+        let once = tally(&state);
+        assert_eq!(once.len(), 2, "reach: the legacy entry was rekeyed");
+        restore_legacy_object_tap_tally(&mut state).expect("second pass");
+        assert_eq!(tally(&state), once);
+    }
+
+    /// The decision table, row by row, independent of how the facts are read.
+    #[test]
+    fn decision_table_rows() {
+        let id = ObjectId(7);
+        let key = |incarnation| ObjectIncarnationRef::of(id, incarnation);
+        let read = || TapTallyObservability::Read;
+        let unread = || TapTallyObservability::Unread;
+        let never =
+            || -> TapTallyObservability { panic!("observability is read only when ambiguous") };
+        let proven = LegacyTapEvidence::Proven(key(1));
+        assert_eq!(
+            attribute_legacy_tap_entry(proven, None, &mut { never }),
+            LegacyTapAttribution::Rekey(key(1))
+        );
+        assert_eq!(
+            attribute_legacy_tap_entry(LegacyTapEvidence::Unreferenced, None, &mut { never }),
+            LegacyTapAttribution::Discard
+        );
+        assert_eq!(
+            attribute_legacy_tap_entry(LegacyTapEvidence::Ambiguous, Some(key(2)), &mut { read }),
+            LegacyTapAttribution::Refuse
+        );
+        assert_eq!(
+            attribute_legacy_tap_entry(LegacyTapEvidence::Ambiguous, Some(key(2)), &mut { unread }),
+            LegacyTapAttribution::Rekey(key(2))
+        );
+        assert_eq!(
+            attribute_legacy_tap_entry(LegacyTapEvidence::Ambiguous, None, &mut { unread }),
+            LegacyTapAttribution::Discard
+        );
+    }
+
+    /// The reader scan finds the first-tap condition on every definition
+    /// surface, nested or granted, and not a conditionless tap trigger.
+    #[test]
+    fn reader_scan_finds_every_first_tap_surface() {
+        let nested = TriggerDefinition::new(TriggerMode::Taps).condition(TriggerCondition::And {
+            conditions: vec![TriggerCondition::EventTime {
+                condition: Box::new(TriggerCondition::FirstTimeObjectTappedThisTurn),
+            }],
+        });
+        type Plant = fn(&mut GameState, ObjectId, TriggerDefinition);
+        let surfaces: [(&str, Plant); 7] = [
+            ("live trigger", |state, id, def| {
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .trigger_definitions
+                    .push(def);
+            }),
+            ("base trigger", |state, id, def| {
+                Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().base_trigger_definitions)
+                    .push(def);
+            }),
+            ("static grant", |state, id, def| {
+                state.objects.get_mut(&id).unwrap().static_definitions.push(
+                    StaticDefinition::continuous().modifications(vec![
+                        ContinuousModification::GrantTrigger {
+                            trigger: Box::new(def),
+                        },
+                    ]),
+                );
+            }),
+            ("back face", |state, id, def| {
+                let mut face = crate::game::game_object::BackFaceData::default();
+                face.trigger_definitions.push(def);
+                state.objects.get_mut(&id).unwrap().back_face = Some(face);
+            }),
+            ("transient grant", |state, id, def| {
+                state
+                    .add_transient_continuous_effect(
+                        id,
+                        PlayerId(0),
+                        Duration::UntilEndOfTurn,
+                        TargetFilter::SpecificObject { id },
+                        vec![ContinuousModification::GrantTrigger {
+                            trigger: Box::new(def),
+                        }],
+                        None,
+                    )
+                    .expect("the grant is installed");
+            }),
+            ("sideboard", |state, _, def| {
+                state.deck_pools.push(PlayerDeckPool {
+                    player: PlayerId(0),
+                    current_sideboard: Arc::new(vec![DeckEntry {
+                        card: CardFace {
+                            triggers: vec![def],
+                            ..CardFace::default()
+                        },
+                        count: 1,
+                    }]),
+                    ..Default::default()
+                });
+            }),
+            ("companion", |state, _, def| {
+                state.deck_pools.push(PlayerDeckPool {
+                    player: PlayerId(0),
+                    current_companion: Arc::new(vec![DeckEntry {
+                        card: CardFace {
+                            triggers: vec![def],
+                            ..CardFace::default()
+                        },
+                        count: 1,
+                    }]),
+                    ..Default::default()
+                });
+            }),
+        ];
+        for (surface, plant) in surfaces {
+            for (shape, def) in [("leaf", first_tap_trigger()), ("nested", nested.clone())] {
+                let mut state = board();
+                let id = object_in(&mut state, Zone::Graveyard);
+                assert_eq!(reads(&state), TapTallyObservability::Unread, "reach: empty");
+                plant(&mut state, id, def);
+                assert_eq!(
+                    reads(&state),
+                    TapTallyObservability::Read,
+                    "{shape} first-tap condition on the {surface}"
+                );
+            }
+            let mut state = board();
+            let id = object_in(&mut state, Zone::Graveyard);
+            plant(&mut state, id, TriggerDefinition::new(TriggerMode::Taps));
+            assert_eq!(
+                reads(&state),
+                TapTallyObservability::Unread,
+                "a conditionless tap trigger on the {surface} reads no tap history"
+            );
+        }
+    }
+
+    /// The damage reader keeps its static-only scan: a first-tap trigger is
+    /// not a damage reader, and a damage-kind static is found as before.
+    #[test]
+    fn damage_history_probe_is_unchanged() {
+        let mut state = board();
+        add_reader(&mut state);
+        assert!(!game_has_damage_history_reader(
+            &state,
+            StaticCondition::reads_damage_kind
+        ));
+        let id = object_in(&mut state, Zone::Graveyard);
+        state.objects.get_mut(&id).unwrap().static_definitions.push(
+            StaticDefinition::continuous().condition(StaticCondition::SourceHasDealtDamage {
+                kind: DamageKindFilter::CombatOnly,
+            }),
+        );
+        assert!(game_has_damage_history_reader(
+            &state,
+            StaticCondition::reads_damage_kind
+        ));
+        assert!(
+            !game_has_history_reader(
+                &state,
+                HistoryReaderProbe {
+                    static_condition: None,
+                    trigger_condition: Some(|leaf| matches!(
+                        leaf,
+                        TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+                    )),
+                },
+            ),
+            "an unset static probe and an unmatched trigger probe find nothing"
+        );
     }
 }

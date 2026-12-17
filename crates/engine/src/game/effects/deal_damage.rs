@@ -1809,6 +1809,52 @@ pub(crate) fn game_has_damage_history_reader(
     state: &GameState,
     reads: fn(&crate::types::ability::StaticCondition) -> bool,
 ) -> bool {
+    game_has_history_reader(
+        state,
+        HistoryReaderProbe {
+            static_condition: Some(reads),
+            trigger_condition: None,
+        },
+    )
+}
+
+/// The conditions that read one recorded history, one optional predicate per
+/// condition kind. [`game_has_history_reader`] looks for a condition the set
+/// predicate holds for; an unset kind is not looked for.
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryReaderProbe {
+    /// Holds for a static condition that reads the history.
+    pub(crate) static_condition: Option<fn(&crate::types::ability::StaticCondition) -> bool>,
+    /// Holds for a trigger condition LEAF that reads the history; it is tested
+    /// against every leaf of a trigger's condition tree.
+    pub(crate) trigger_condition: Option<fn(&crate::types::ability::TriggerCondition) -> bool>,
+}
+
+/// CR 611.3a + CR 707.2a + CR 400.11b: whether anything the game can bring
+/// into play has a condition that reads the history `probe` names. Every
+/// object in any zone counts, and so does every card outside the game that an
+/// effect can fetch (a Wish from the sideboard, a companion): those live as
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`.
+///
+/// Static conditions are read from each object's static definitions and the
+/// pool entries' static abilities. Trigger conditions are read from every
+/// definition an object, a pool entry or an active continuous effect carries
+/// (both faces, granted definitions included), through the one definition
+/// walk (`ability_visit::granter_symbols::each_node`), so a trigger granted by
+/// a static ability ("Creatures you control have ...") is found.
+pub(crate) fn game_has_history_reader(state: &GameState, probe: HistoryReaderProbe) -> bool {
+    probe
+        .static_condition
+        .is_some_and(|reads| game_has_static_history_reader(state, reads))
+        || probe
+            .trigger_condition
+            .is_some_and(|reads| game_has_trigger_history_reader(state, reads))
+}
+
+fn game_has_static_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+) -> bool {
     let def_reads =
         |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
     state.objects.values().any(|obj| {
@@ -1820,6 +1866,103 @@ pub(crate) fn game_has_damage_history_reader(
             .chain(pool.current_companion.iter())
             .any(|entry| entry.card.static_abilities.iter().any(def_reads))
     })
+}
+
+fn game_has_trigger_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::TriggerCondition) -> bool,
+) -> bool {
+    use crate::types::ability_visit::{granter_symbols, DefinitionNode};
+
+    let mut found = false;
+    let mut visit = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Trigger(def) = node {
+            found |= def
+                .condition
+                .as_ref()
+                .is_some_and(|condition| condition.any_leaf(reads));
+        }
+    };
+    for obj in state.objects.values() {
+        let roots = obj
+            .abilities
+            .iter()
+            .chain(obj.base_abilities.iter())
+            .map(DefinitionNode::Ability)
+            .chain(
+                obj.trigger_definitions
+                    .iter_all()
+                    .map(|entry| DefinitionNode::Trigger(&entry.definition)),
+            )
+            .chain(
+                obj.base_trigger_definitions
+                    .iter()
+                    .map(DefinitionNode::Trigger),
+            )
+            .chain(
+                obj.static_definitions
+                    .iter_all()
+                    .chain(obj.base_static_definitions.iter())
+                    .map(DefinitionNode::Static),
+            )
+            .chain(
+                obj.replacement_definitions
+                    .iter_all()
+                    .chain(obj.base_replacement_definitions.iter())
+                    .map(DefinitionNode::Replacement),
+            );
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+        // CR 712.1: a double-faced card's other face is part of the same card.
+        if let Some(face) = &obj.back_face {
+            let roots = face
+                .abilities
+                .iter()
+                .map(DefinitionNode::Ability)
+                .chain(
+                    face.trigger_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Trigger),
+                )
+                .chain(
+                    face.static_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Static),
+                )
+                .chain(
+                    face.replacement_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Replacement),
+                );
+            for root in roots {
+                granter_symbols::each_node(root, &mut visit);
+            }
+        }
+    }
+    for effect in state.transient_continuous_effects.iter() {
+        for modification in &effect.modifications {
+            granter_symbols::each_node_in(modification, &mut visit);
+        }
+    }
+    for entry in state.deck_pools.iter().flat_map(|pool| {
+        pool.current_sideboard
+            .iter()
+            .chain(pool.current_companion.iter())
+    }) {
+        let card = &entry.card;
+        let roots = card
+            .abilities
+            .iter()
+            .map(DefinitionNode::Ability)
+            .chain(card.triggers.iter().map(DefinitionNode::Trigger))
+            .chain(card.static_abilities.iter().map(DefinitionNode::Static))
+            .chain(card.replacements.iter().map(DefinitionNode::Replacement));
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+    }
+    found
 }
 
 /// Restore-time reconstruction of `GameObject::dealt_damage_kinds` for a save

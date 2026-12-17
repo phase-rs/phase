@@ -26453,6 +26453,14 @@ pub enum PersistedRestoreError {
     /// statics.
     #[error("persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
     AmbiguousLegacyDamageHistory { object_id: ObjectId },
+    /// CR 400.7 + CR 603.4: a save written while the tap history was keyed
+    /// by object id alone holds one count for every object that id has been
+    /// this turn. The save cannot prove which of them made those taps, and
+    /// the game contains a "first time ... tapped this turn" ability that
+    /// reads the count, so it is refused rather than loaded with a guessed
+    /// history (`triggers::restore_legacy_object_tap_tally`).
+    #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record which object a permanent's taps this turn belong to after {object_id:?} changed zones. An ability needs that history, so the game cannot be continued. Load a save from before that permanent changed zones or start a new game.")]
+    LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -27017,6 +27025,19 @@ impl PersistedGameState {
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
         crate::game::triggers::refuse_legacy_unmarked_placement(&mut state)?;
+        // CR 400.7 + CR 603.4: re-attribute an older save's id-keyed tap
+        // history to the incarnation that made the taps, before anything can
+        // recheck a pending "first time ... tapped this turn" condition. The
+        // recovery checkpoint becomes the game when its payment settles, so it
+        // passes the same repair or refusal.
+        crate::game::triggers::restore_legacy_object_tap_tally(&mut state)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            crate::game::triggers::restore_legacy_object_tap_tally(&mut checkpoint.state)?;
+        }
         crate::game::engine_casting::restore_legacy_pitch_cost_resume(&mut state);
         crate::game::effects::choose_from_zone::migrate_legacy_per_player_frame_on_restore(
             &mut state,
@@ -36612,8 +36633,10 @@ declare_game_state! {
     /// `FirstTimeObjectTappedThisTurn` correct. CR 400.7: a permanent that leaves
     /// and returns is a new object, so its taps start a fresh entry while the
     /// departed incarnation keeps its own, even when the tap is collected after
-    /// the move. Legacy saves keyed by bare `ObjectId` load as
-    /// `LEGACY_INCARNATION`, which matches no live object.
+    /// the move. Legacy saves keyed by bare `ObjectId` decode as
+    /// `LEGACY_INCARNATION`, which matches no live object; the restore path
+    /// re-attributes or refuses those entries
+    /// (`triggers::restore_legacy_object_tap_tally`).
     #[serde(
         default,
         skip_serializing_if = "std::collections::HashMap::is_empty",
@@ -46365,33 +46388,37 @@ impl GameState {
             return;
         }
         let mut referenced = BTreeSet::new();
-        // The live queue is read through a copy of each event, never written.
-        self.for_each_trigger_event_carrier_mut_with(
-            &mut |event| {
-                if let GameEvent::ControllerChanged {
-                    evidence: crate::types::events::ControlChangeEvidence::Observed(id),
-                    ..
-                } = event
-                {
-                    referenced.insert(*id);
-                }
-            },
-            |queue, f| {
-                for context in queue.iter() {
-                    for event in context
-                        .pending
-                        .trigger_event
-                        .iter()
-                        .chain(&context.trigger_events)
-                        .chain(&context.causes)
-                    {
-                        f(&mut event.clone());
-                    }
-                }
-            },
-        );
+        self.for_each_trigger_event_carrier(&mut |event| {
+            if let GameEvent::ControllerChanged {
+                evidence: crate::types::events::ControlChangeEvidence::Observed(id),
+                ..
+            } = event
+            {
+                referenced.insert(*id);
+            }
+        });
         self.control_change_observations
             .retain(|id, _| referenced.contains(id));
+    }
+
+    /// Reads every event a retained trigger-event carrier holds
+    /// ([`Self::for_each_trigger_event_carrier_mut`]'s traversal). The live
+    /// queue is read through a copy of each event, never written, and `f`
+    /// receives every other carrier's event read-only.
+    pub(crate) fn for_each_trigger_event_carrier(&mut self, f: &mut impl FnMut(&GameEvent)) {
+        self.for_each_trigger_event_carrier_mut_with(&mut |event| f(event), |queue, f| {
+            for context in queue.iter() {
+                for event in context
+                    .pending
+                    .trigger_event
+                    .iter()
+                    .chain(&context.trigger_events)
+                    .chain(&context.causes)
+                {
+                    f(&mut event.clone());
+                }
+            }
+        });
     }
 
     /// Records one published control change's observation and returns the

@@ -28,11 +28,12 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::game_state::CastPaymentMode;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError, WaitingFor};
 use engine::types::identifiers::LEGACY_INCARNATION;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::ManaColor;
 use engine::types::mana::ManaType;
+use engine::types::mana::ManaUnit;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -767,23 +768,29 @@ fn live_tap_count(runner: &GameRunner, object: ObjectId) -> Option<u32> {
 /// Tap Dryad Arbor for {G} with its own mana ability and check the engine
 /// offers the undo.
 fn tap_arbor_for_mana(runner: &mut GameRunner, arbor: ObjectId) {
+    tap_land_for_mana(runner, arbor);
+}
+
+/// Tap `land` for mana with its own {T} mana ability and check the engine
+/// offers the undo.
+fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
     let selection = activatable_mana_source_selections(runner.state(), P0)
         .into_iter()
-        .find(|selection| selection.source.object_id == arbor)
-        .expect("Dryad Arbor's {T}: Add {G} is offered");
+        .find(|selection| selection.source.object_id == land)
+        .expect("the land's {T} mana ability is offered");
     runner
         .act(GameAction::TapLandForMana {
             selection,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("Dryad Arbor taps for mana");
-    assert!(runner.state().objects[&arbor].tapped, "reach guard: tapped");
+        .expect("the land taps for mana");
+    assert!(runner.state().objects[&land].tapped, "reach guard: tapped");
     assert!(
         runner
             .state()
             .lands_tapped_for_mana
             .get(&P0)
-            .is_some_and(|tapped| tapped.contains(&arbor)),
+            .is_some_and(|tapped| tapped.contains(&land)),
         "reach guard: the engine recorded the undoable mana tap"
     );
 }
@@ -880,7 +887,9 @@ fn undone_mana_tap_keeps_a_real_earlier_tap() {
 /// A save written before the tap history was keyed by incarnation loads its
 /// entries under `LEGACY_INCARNATION`. Undoing a mana tap recorded there
 /// withdraws the legacy entry; a live entry is preferred when both exist; with
-/// neither, the undo is refused and nothing changes.
+/// neither, the undo is refused and nothing changes. A save in the released
+/// writer's shape is restored with the tap on the live key, where the undo
+/// withdraws it.
 #[test]
 fn mana_tap_undo_withdraws_a_legacy_save_entry() {
     let legacy = |arbor| ObjectIncarnationRef::of(arbor, LEGACY_INCARNATION);
@@ -927,6 +936,28 @@ fn mana_tap_undo_withdraws_a_legacy_save_entry() {
         .is_err());
     assert!(runner.state().objects[&arbor].tapped, "still tapped");
     assert_eq!(runner.state().players[0].mana_pool.total(), pool_before);
+
+    // Restored from the released writer's shape: the restore moves the
+    // id-keyed tap to Dryad Arbor's live key (it never left the battlefield),
+    // and the undo withdraws it there.
+    let (mut runner, _, arbor, _) = arbor_board(0);
+    tap_arbor_for_mana(&mut runner, arbor);
+    let pool_tapped = runner.state().players[0].mana_pool.total();
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, arbor), Some(1), "reach guard");
+    let mut runner = restored_runner(&runner, save);
+    assert_eq!(live_tap_count(&runner, arbor), Some(1));
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    runner
+        .act(GameAction::UntapLandForMana { object_id: arbor })
+        .expect("the restored mana tap is undone");
+    assert!(runner.state().object_tap_count_this_turn.is_empty());
+    assert!(!runner.state().objects[&arbor].tapped);
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        pool_tapped - 1,
+        "the undo takes the land's mana back out of the pool"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1085,4 +1116,626 @@ fn cancelled_waterbend_activation_reverses_the_tap() {
         1,
         "the creature's next tap is its first of the turn"
     );
+}
+
+// ---------------------------------------------------------------------------
+// CR 400.7 + CR 603.4: restoring a save from the released (v0.145.0) writer,
+// which keyed the tap history by object id alone.
+// ---------------------------------------------------------------------------
+
+const CAPTAIN_AMERICA: &str = "Captain America, Living Legend";
+
+/// Rewrites every tap-history map in `value` into the released writer's shape:
+/// each `"<id>#<incarnation>"` key becomes a bare `"<id>"`, summing the counts
+/// of one id (the released writer counted every incarnation of an id under
+/// one key). Returns how many maps it rewrote.
+fn as_released_v0_145_0_save(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut rewritten = 0;
+            if let Some(serde_json::Value::Object(tally)) =
+                map.get_mut("object_tap_count_this_turn")
+            {
+                let mut bare = serde_json::Map::new();
+                for (key, count) in std::mem::take(tally) {
+                    let (id, _incarnation) = key
+                        .split_once('#')
+                        .expect("reach guard: a current key names its incarnation");
+                    let total = bare
+                        .get(id)
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                        + count.as_u64().expect("a tap count");
+                    bare.insert(id.to_string(), total.into());
+                }
+                assert!(
+                    bare.keys().all(|key| !key.contains('#')),
+                    "no incarnation-keyed entry remains"
+                );
+                *tally = bare;
+                rewritten += 1;
+            }
+            rewritten
+                + map
+                    .values_mut()
+                    .map(as_released_v0_145_0_save)
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items.iter_mut().map(as_released_v0_145_0_save).sum(),
+        _ => 0,
+    }
+}
+
+/// The game as the released writer would have saved it.
+fn released_save(runner: &GameRunner) -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert!(
+        as_released_v0_145_0_save(&mut value) >= 1,
+        "reach guard: the save carries a tap history"
+    );
+    value
+}
+
+/// The id-keyed count a released-shape save holds for `id`.
+fn bare_tap_count(save: &serde_json::Value, id: ObjectId) -> Option<u64> {
+    save["state"]["object_tap_count_this_turn"][id.0.to_string()].as_u64()
+}
+
+/// Restore `save` through the production persistence path.
+fn restore(save: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the released shape decodes")
+        .into_game_state()
+}
+
+fn restored_runner(original: &GameRunner, save: serde_json::Value) -> GameRunner {
+    let mut state = restore(save).expect("the save restores");
+    state.state_revision = original.state().state_revision;
+    GameRunner::from_state(state)
+}
+
+/// Tap-history keys that name no incarnation.
+fn legacy_tap_keys(runner: &GameRunner) -> Vec<ObjectIncarnationRef> {
+    runner
+        .state()
+        .object_tap_count_this_turn
+        .keys()
+        .filter(|key| key.incarnation == LEGACY_INCARNATION)
+        .copied()
+        .collect()
+}
+
+fn tap_count(runner: &GameRunner, object: ObjectIncarnationRef) -> Option<u32> {
+    runner
+        .state()
+        .object_tap_count_this_turn
+        .get(&object)
+        .copied()
+}
+
+/// P0's precombat main with Captain America, Living Legend on the
+/// battlefield, `twiddle_count` Twiddles and a Cloudshift in hand.
+fn captain_america_board(twiddle_count: usize) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let captain = scenario.add_real_card(P0, CAPTAIN_AMERICA, Zone::Battlefield, card_db());
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let spells = twiddles(&mut scenario, P0, twiddle_count);
+    (scenario.build(), captain, spells, cloudshift)
+}
+
+/// Asserts Captain America's own trigger for `captain`'s tap is the only
+/// thing on the stack.
+fn assert_captain_trigger_pending(runner: &GameRunner, captain: ObjectId) {
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: one trigger is pending"
+    );
+    assert_eq!(runner.state().stack[0].source_id, captain);
+    assert!(
+        runner.state().objects[&captain].tapped,
+        "reach guard: the trigger has not untapped him yet"
+    );
+}
+
+/// Cloudshift `target`, resolving the spell alone: anything already on the
+/// stack stays there. Returns `target`'s departed incarnation.
+fn cloudshift(runner: &mut GameRunner, cloudshift: ObjectId, target: ObjectId) -> u64 {
+    let before = runner.state().objects[&target].incarnation;
+    let below = runner.state().stack.len();
+    runner.cast(cloudshift).target_object(target).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().stack.len(),
+        below,
+        "reach guard: only Cloudshift resolved"
+    );
+    let object = &runner.state().objects[&target];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert_ne!(
+        object.incarnation, before,
+        "reach guard: Cloudshift returned a new object"
+    );
+    assert!(
+        runner.state().zone_changes_this_turn.iter().any(|record| {
+            record.object_id == target && record.from_zone == Some(Zone::Battlefield)
+        }),
+        "reach guard: the departure is recorded"
+    );
+    before
+}
+
+/// CR 603.4: the maintainer's witness. Twiddle taps Captain America, Living
+/// Legend for the first time this turn and the game is saved with his trigger
+/// on the stack. On restore the trigger rechecks "if it's the first time that
+/// creature has become tapped this turn" against the saved count of 1 and
+/// untaps him, as the same game does without the save. Without the restore
+/// repair the count is unreadable and he stays tapped.
+#[test]
+fn released_save_with_a_pending_first_tap_trigger_untaps_captain_america() {
+    // Control arm: no save.
+    let (mut control, captain, spells, _) = captain_america_board(1);
+    twiddle_without_draining(&mut control, spells[0], captain, "tap");
+    assert_captain_trigger_pending(&control, captain);
+    control.advance_until_stack_empty();
+    assert_settled(&control);
+    assert!(
+        !control.state().objects[&captain].tapped,
+        "reach guard: without a save he untaps"
+    );
+
+    let (mut runner, captain, spells, _) = captain_america_board(1);
+    twiddle_without_draining(&mut runner, spells[0], captain, "tap");
+    assert_captain_trigger_pending(&runner, captain);
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, captain), Some(1), "reach guard");
+
+    let mut runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(live_tap_count(&runner, captain), Some(1));
+    assert_captain_trigger_pending(&runner, captain);
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        !runner.state().objects[&captain].tapped,
+        "the restored first-tap trigger untaps Captain America"
+    );
+}
+
+/// CR 603.4: with his first trigger pending, Captain America is untapped and
+/// tapped again (no second trigger). The restored count is 2, so the pending
+/// trigger's recheck fails and he stays tapped, as without the save. A repair
+/// that always restored a count of 1 would untap him.
+#[test]
+fn released_save_after_a_second_tap_keeps_the_whole_count() {
+    let (mut control, captain, spells, _) = captain_america_board(3);
+    twiddle_without_draining(&mut control, spells[0], captain, "tap");
+    twiddle_without_draining(&mut control, spells[1], captain, "untap");
+    twiddle_without_draining(&mut control, spells[2], captain, "tap");
+    assert_captain_trigger_pending(&control, captain);
+    control.advance_until_stack_empty();
+    assert!(
+        control.state().objects[&captain].tapped,
+        "reach guard: without a save the recheck fails"
+    );
+
+    let (mut runner, captain, spells, _) = captain_america_board(3);
+    twiddle_without_draining(&mut runner, spells[0], captain, "tap");
+    twiddle_without_draining(&mut runner, spells[1], captain, "untap");
+    twiddle_without_draining(&mut runner, spells[2], captain, "tap");
+    assert_captain_trigger_pending(&runner, captain);
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, captain), Some(2), "reach guard");
+
+    let mut runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(live_tap_count(&runner, captain), Some(2));
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        runner.state().objects[&captain].tapped,
+        "the second tap makes the recheck fail"
+    );
+}
+
+/// CR 400.7: Captain America is blinked, then tapped once with his trigger
+/// pending. The id left the battlefield this turn, so continuity proves
+/// nothing, but the one counted tap is the one the pending event names: the
+/// count goes to the new object and the trigger untaps him.
+#[test]
+fn released_save_after_a_blink_attributes_the_sole_tap() {
+    let (mut runner, captain, spells, shift) = captain_america_board(1);
+    cloudshift(&mut runner, shift, captain);
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&captain].entered_battlefield_turn,
+        Some(runner.state().turn_number),
+        "reach guard: the new object entered this turn"
+    );
+    twiddle_without_draining(&mut runner, spells[0], captain, "tap");
+    assert_captain_trigger_pending(&runner, captain);
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, captain), Some(1), "reach guard");
+
+    let mut runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(live_tap_count(&runner, captain), Some(1));
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        !runner.state().objects[&captain].tapped,
+        "the restored first-tap trigger untaps Captain America"
+    );
+}
+
+/// CR 400.7 + CR 603.4: Captain America is tapped, blinked, and tapped again
+/// with the second trigger pending. The released writer counted both objects'
+/// taps as one count of 2; the save cannot tell which tap was the new
+/// object's, and a first-tap reader is in the game, so the restore is refused.
+/// The same game saved in the current format restores.
+#[test]
+fn released_save_with_taps_of_two_objects_is_refused() {
+    let (mut runner, captain, spells, shift) = captain_america_board(2);
+    twiddle_without_draining(&mut runner, spells[0], captain, "tap");
+    runner.advance_until_stack_empty();
+    assert!(
+        !runner.state().objects[&captain].tapped,
+        "reach guard: his first tap untapped him"
+    );
+    let first = cloudshift(&mut runner, shift, captain);
+    runner.advance_until_stack_empty();
+    twiddle_without_draining(&mut runner, spells[1], captain, "tap");
+    assert_captain_trigger_pending(&runner, captain);
+    assert_eq!(
+        tap_count(&runner, ObjectIncarnationRef::of(captain, first)),
+        Some(1),
+        "reach guard: the departed object's tap"
+    );
+    assert_eq!(
+        live_tap_count(&runner, captain),
+        Some(1),
+        "reach guard: the new object's tap"
+    );
+
+    let current =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert!(
+        restore(current).is_ok(),
+        "reach guard: the current-format save restores"
+    );
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, captain), Some(2), "reach guard");
+    assert_eq!(
+        restore(save).err(),
+        Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: captain })
+    );
+}
+
+/// The same two-object ambiguity with no first-tap reader in the game:
+/// Fallowsage's tap trigger has no first-time condition, so nothing can read
+/// the count and the save restores with the count dropped.
+#[test]
+fn released_save_with_taps_of_two_objects_restores_without_a_reader() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let sage = scenario.add_real_card(P0, "Fallowsage", Zone::Battlefield, card_db());
+    let shift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let spells = twiddles(&mut scenario, P0, 2);
+    let mut runner = scenario.build();
+
+    twiddle_without_draining(&mut runner, spells[0], sage, "tap");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: Fallowsage triggered"
+    );
+    cloudshift(&mut runner, shift, sage);
+    twiddle_without_draining(&mut runner, spells[1], sage, "tap");
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "reach guard: both objects' tap triggers are pending"
+    );
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .all(|entry| entry.source_id == sage));
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, sage), Some(2), "reach guard");
+
+    let runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(
+        live_tap_count(&runner, sage),
+        None,
+        "the unreadable count is dropped"
+    );
+}
+
+/// P0's precombat main with Grizzly Bears, `twiddle_count` Twiddles, a
+/// Cloudshift, and Tale of Katara and Toph on the battlefield when `tale`.
+fn bears_board(
+    tale: bool,
+    twiddle_count: usize,
+) -> (GameScenario, ObjectId, Vec<ObjectId>, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if tale {
+        scenario.add_enchantment_from_oracle(P0, "Tale of Katara and Toph", TALE);
+    }
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let shift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let spells = twiddles(&mut scenario, P0, twiddle_count);
+    (scenario, bears, spells, shift)
+}
+
+/// CR 400.7: Bears are tapped, then blinked; nothing is pending. The new
+/// object's own count is unknowable from the id-keyed count. With Tale of
+/// Katara and Toph granting a first-tap trigger, the restore is refused rather
+/// than guessing whether the new object was tapped; without a reader the count
+/// is dropped.
+#[test]
+fn released_save_of_a_blinked_permanent_is_refused_only_with_a_reader() {
+    for tale in [true, false] {
+        let (scenario, bears, spells, shift) = bears_board(tale, 1);
+        let mut runner = scenario.build();
+        twiddle(&mut runner, spells[0], bears, "tap");
+        cloudshift(&mut runner, shift, bears);
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        assert!(
+            !runner
+                .state()
+                .lands_tapped_for_mana
+                .values()
+                .any(|tapped| tapped.contains(&bears)),
+            "reach guard: no undoable mana tap"
+        );
+        let save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+        if tale {
+            assert_eq!(
+                restore(save).err(),
+                Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: bears }),
+                "Tale's granted first-tap trigger reads the count"
+            );
+        } else {
+            let runner = restored_runner(&runner, save);
+            assert_eq!(legacy_tap_keys(&runner), Vec::new());
+            assert!(runner.state().object_tap_count_this_turn.is_empty());
+        }
+    }
+}
+
+/// CR 400.7: a count of an object that has left the battlefield, with nothing
+/// retained naming its tap, is dropped even with a first-tap reader in the
+/// game: every later tap names a later object.
+#[test]
+fn released_save_drops_the_count_of_a_dead_creature() {
+    let (mut scenario, bears, spells, _) = bears_board(true, 1);
+    let stoke = scenario.add_real_card(P0, "Stoke the Flames", Zone::Hand, card_db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 4],
+    );
+    let mut runner = scenario.build();
+    twiddle(&mut runner, spells[0], bears, "tap");
+    assert_eq!(
+        plus_counters(&runner, bears),
+        1,
+        "reach guard: Tale's counter"
+    );
+    runner.cast(stoke).target_object(bears).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach guard: Stoke the Flames killed the Bears"
+    );
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+
+    let runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert!(runner.state().object_tap_count_this_turn.is_empty());
+}
+
+/// CR 603.2 + CR 701.26a: after a restore, a later tap of a creature already
+/// tapped this turn is not its first: Tale of Katara and Toph puts no second
+/// counter, and the tap adds to the restored count.
+#[test]
+fn released_save_keeps_the_first_tap_for_a_later_tap() {
+    let (scenario, bears, spells, _) = bears_board(true, 3);
+    let mut runner = scenario.build();
+    twiddle(&mut runner, spells[0], bears, "tap");
+    assert_eq!(plus_counters(&runner, bears), 1, "reach guard: first tap");
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+
+    let mut runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(live_tap_count(&runner, bears), Some(1));
+    twiddle(&mut runner, spells[1], bears, "untap");
+    twiddle(&mut runner, spells[2], bears, "tap");
+    assert_eq!(
+        plus_counters(&runner, bears),
+        1,
+        "the restored first tap makes this tap the second"
+    );
+    assert_eq!(live_tap_count(&runner, bears), Some(2));
+}
+
+/// CR 400.7: Twiddle taps Captain America and, with his trigger pending,
+/// Cloudshift blinks him. The one counted tap is the departed object's (the
+/// pending event names it), so the count stays with that object, never the
+/// new one, and the game ends as it does without the save.
+#[test]
+fn released_save_keeps_a_departed_object_s_sole_tap_with_it() {
+    let play = |save_and_restore: bool| {
+        let (mut runner, captain, spells, shift) = captain_america_board(1);
+        twiddle_without_draining(&mut runner, spells[0], captain, "tap");
+        assert_captain_trigger_pending(&runner, captain);
+        let first = cloudshift(&mut runner, shift, captain);
+        assert_eq!(runner.state().stack.len(), 1, "reach guard: still pending");
+        if save_and_restore {
+            let save = released_save(&runner);
+            assert_eq!(bare_tap_count(&save, captain), Some(1), "reach guard");
+            runner = restored_runner(&runner, save);
+            assert_eq!(legacy_tap_keys(&runner), Vec::new());
+            assert_eq!(
+                tap_count(&runner, ObjectIncarnationRef::of(captain, first)),
+                Some(1),
+                "the departed object keeps its tap"
+            );
+            assert_eq!(live_tap_count(&runner, captain), None);
+        }
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        (
+            runner.state().objects[&captain].tapped,
+            runner.state().object_tap_count_this_turn.clone(),
+        )
+    };
+    assert_eq!(play(true), play(false));
+}
+
+/// P0's precombat main with two Forests (Forest A, Forest B) on the
+/// battlefield, Ghostly Flicker and one Twiddle in hand, {U}{U}{U} in the
+/// pool, and Captain America, Living Legend when `captain`.
+fn forest_flicker_board(captain: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if captain {
+        scenario.add_real_card(P0, CAPTAIN_AMERICA, Zone::Battlefield, card_db());
+    }
+    let forest_a = scenario.add_real_card(P0, "Forest", Zone::Battlefield, card_db());
+    let forest_b = scenario.add_real_card(P0, "Forest", Zone::Battlefield, card_db());
+    let flicker = scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, card_db());
+    let spells = twiddles(&mut scenario, P0, 1);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+    );
+    (scenario.build(), forest_a, forest_b, flicker, spells[0])
+}
+
+/// Ghostly Flicker both Forests, then tap the new Forest A for mana. Returns
+/// Forest A's departed incarnation.
+fn flicker_then_tap_forest(
+    runner: &mut GameRunner,
+    forest_a: ObjectId,
+    forest_b: ObjectId,
+    flicker: ObjectId,
+) -> u64 {
+    let before = runner.state().objects[&forest_a].incarnation;
+    runner
+        .cast(flicker)
+        .target_objects(&[forest_a, forest_b])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(runner);
+    let object = &runner.state().objects[&forest_a];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(!object.tapped, "reach guard: the new Forest A is untapped");
+    assert_ne!(object.incarnation, before, "reach guard: a new object");
+    assert!(
+        runner.state().zone_changes_this_turn.iter().any(|record| {
+            record.object_id == forest_a && record.from_zone == Some(Zone::Battlefield)
+        }),
+        "reach guard: the departure is recorded"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "reach guard: the pool paid for Ghostly Flicker"
+    );
+    assert_eq!(
+        live_tap_count(runner, forest_a),
+        None,
+        "reach guard: no payment tapped the new Forest A"
+    );
+    tap_land_for_mana(runner, forest_a);
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        1,
+        "reach guard: Forest A's mana is in the pool"
+    );
+    before
+}
+
+/// CR 400.7: Forest A is flickered and then tapped for mana. The one counted
+/// tap is the new object's (the undoable mana tap names it): the count is
+/// attributed to it and the undo withdraws it.
+#[test]
+fn released_save_attributes_a_mana_tap_after_a_flicker() {
+    let (mut runner, forest_a, forest_b, flicker, _) = forest_flicker_board(false);
+    flicker_then_tap_forest(&mut runner, forest_a, forest_b, flicker);
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, forest_a), Some(1), "reach guard");
+
+    let mut runner = restored_runner(&runner, save);
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(live_tap_count(&runner, forest_a), Some(1));
+    runner
+        .act(GameAction::UntapLandForMana {
+            object_id: forest_a,
+        })
+        .expect("the restored mana tap is undone");
+    assert!(runner.state().object_tap_count_this_turn.is_empty());
+    assert!(!runner.state().objects[&forest_a].tapped);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}
+
+/// CR 400.7 + CR 603.4: Twiddle taps Forest A, Ghostly Flicker returns it as
+/// a new object, and the new object is tapped for mana. The id-keyed count of
+/// 2 spans both objects. With Captain America, Living Legend in the game a
+/// first-tap reader exists and the restore is refused; without one the count
+/// is kept on the new object so the mana tap can still be undone.
+#[test]
+fn released_save_of_a_flickered_forest_s_two_taps() {
+    for captain in [true, false] {
+        let (mut runner, forest_a, forest_b, flicker, spell) = forest_flicker_board(captain);
+        twiddle(&mut runner, spell, forest_a, "tap");
+        let first = flicker_then_tap_forest(&mut runner, forest_a, forest_b, flicker);
+        assert_eq!(
+            tap_count(&runner, ObjectIncarnationRef::of(forest_a, first)),
+            Some(1),
+            "reach guard: the departed Forest A's Twiddle tap"
+        );
+        assert_eq!(live_tap_count(&runner, forest_a), Some(1));
+        let save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, forest_a), Some(2), "reach guard");
+
+        if captain {
+            assert_eq!(
+                restore(save).err(),
+                Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable {
+                    object_id: forest_a
+                }),
+                "Captain America reads the count"
+            );
+            continue;
+        }
+        let mut runner = restored_runner(&runner, save);
+        assert_eq!(legacy_tap_keys(&runner), Vec::new());
+        assert_eq!(live_tap_count(&runner, forest_a), Some(2));
+        runner
+            .act(GameAction::UntapLandForMana {
+                object_id: forest_a,
+            })
+            .expect("the restored mana tap is undone");
+        assert_eq!(live_tap_count(&runner, forest_a), Some(1));
+        assert!(!runner.state().objects[&forest_a].tapped);
+        assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    }
 }
