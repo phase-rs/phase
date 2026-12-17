@@ -4084,27 +4084,40 @@ pub(crate) fn reanchor_filter_to_holder(filter: &mut TargetFilter, holder: Playe
     complete
 }
 
+/// A player reference in a filter that names a declared player target of the
+/// enclosing ability chain: either a named declared group (`DeclaredPlayer`),
+/// or the unnamed first declared player target (`TargetPlayer` / `TargetOpponent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredPlayerRef {
+    Group(crate::types::ability::ChosenGroupId),
+    TargetPlayer,
+}
+
 /// Rewrites declared-player references to the concrete player a resolver names. The one
-/// traversal of the reference sites, shared by detection and binding.
+/// traversal of the reference sites, shared by detection and binding across both
+/// named declared groups and `TargetPlayer` / `TargetOpponent` controller scopes.
 struct DeclaredGroupBinder<'a> {
-    resolve: std::cell::RefCell<
-        &'a mut dyn FnMut(crate::types::ability::ChosenGroupId) -> Option<PlayerId>,
-    >,
+    resolve: std::cell::RefCell<&'a mut dyn FnMut(DeclaredPlayerRef) -> Option<PlayerId>>,
 }
 
 impl DeclaredGroupBinder<'_> {
     fn controller(&self, controller: &mut ControllerRef) {
-        if let ControllerRef::DeclaredPlayer { group } = *controller {
-            if let Some(id) = (self.resolve.borrow_mut())(group) {
-                *controller = ControllerRef::SpecificPlayer { id };
+        let player_ref = match *controller {
+            ControllerRef::DeclaredPlayer { group } => DeclaredPlayerRef::Group(group),
+            ControllerRef::TargetPlayer | ControllerRef::TargetOpponent => {
+                DeclaredPlayerRef::TargetPlayer
             }
+            _ => return,
+        };
+        if let Some(id) = (self.resolve.borrow_mut())(player_ref) {
+            *controller = ControllerRef::SpecificPlayer { id };
         }
     }
 
     fn node(&self, node: &mut TargetFilter) {
         match node {
             TargetFilter::DeclaredPlayer { group } => {
-                if let Some(id) = (self.resolve.borrow_mut())(*group) {
+                if let Some(id) = (self.resolve.borrow_mut())(DeclaredPlayerRef::Group(*group)) {
                     *node = TargetFilter::SpecificPlayer { id };
                 }
             }
@@ -4263,11 +4276,12 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
 
 type DeclaredGroupResolver<'r> =
     &'r mut dyn FnMut(crate::types::ability::ChosenGroupId) -> Option<PlayerId>;
+type DeclaredPlayerResolver<'r> = &'r mut dyn FnMut(DeclaredPlayerRef) -> Option<PlayerId>;
 
 /// Runs `walk` over a clone and commits it only when the bounded population walk completed.
-fn rebind_declared_groups_with<T: Clone>(
+fn rebind_declared_player_refs_with<T: Clone>(
     value: &mut T,
-    resolve: DeclaredGroupResolver<'_>,
+    resolve: DeclaredPlayerResolver<'_>,
     walk: impl FnOnce(&mut T, &DeclaredGroupBinder<'_>, &mut bool),
 ) -> bool {
     let binder = DeclaredGroupBinder {
@@ -4280,6 +4294,19 @@ fn rebind_declared_groups_with<T: Clone>(
         *value = rewritten;
     }
     complete
+}
+
+/// [`rebind_declared_player_refs_with`] restricted to named declared groups.
+fn rebind_declared_groups_with<T: Clone>(
+    value: &mut T,
+    resolve: DeclaredGroupResolver<'_>,
+    walk: impl FnOnce(&mut T, &DeclaredGroupBinder<'_>, &mut bool),
+) -> bool {
+    let mut group_only = |player_ref: DeclaredPlayerRef| match player_ref {
+        DeclaredPlayerRef::Group(group) => resolve(group),
+        DeclaredPlayerRef::TargetPlayer => None,
+    };
+    rebind_declared_player_refs_with(value, &mut group_only, walk)
 }
 
 /// CR 608.2c + CR 115.1a: rewrite every declared-player reference in `filter` whose group
@@ -4344,8 +4371,12 @@ pub(crate) fn rebind_declared_groups_in_controller(
     controller: &mut ControllerRef,
     resolve: DeclaredGroupResolver<'_>,
 ) {
+    let mut group_only = |player_ref: DeclaredPlayerRef| match player_ref {
+        DeclaredPlayerRef::Group(group) => resolve(group),
+        DeclaredPlayerRef::TargetPlayer => None,
+    };
     DeclaredGroupBinder {
-        resolve: std::cell::RefCell::new(resolve),
+        resolve: std::cell::RefCell::new(&mut group_only),
     }
     .controller(controller);
 }
@@ -4503,6 +4534,53 @@ pub(crate) fn bind_declared_groups(
         players
             .iter()
             .find_map(|(g, player)| (*g == group).then_some(*player))
+    })
+}
+
+/// CR 115.7d + CR 608.2c: rewrite every declared-player reference (`DeclaredPlayer { group }`,
+/// `TargetPlayer`, `TargetOpponent`) in `filter` whose key `resolve` names to the concrete
+/// player. Shares the exact `rewrite_filter_props` + `declared_group_controller` traversal
+/// with [`rebind_declared_groups`].
+fn rebind_declared_player_refs(
+    filter: &mut TargetFilter,
+    resolve: DeclaredPlayerResolver<'_>,
+) -> bool {
+    rebind_declared_player_refs_with(filter, resolve, |filter, binder, complete| {
+        rewrite_filter_props::<ResolvedAbility>(
+            filter,
+            &mut |node, _, _| binder.node(node),
+            &mut |prop| binder.prop(prop),
+            &mut |_| {},
+            complete,
+            false,
+            None,
+        )
+    })
+}
+
+/// The distinct declared-player references (`DeclaredPlayer { group }`, `TargetPlayer`,
+/// `TargetOpponent`) that `filter` names, in first-seen order. Uses the same traversal
+/// authority as [`bind_declared_player_refs`], so detection and binding cannot disagree.
+pub(crate) fn declared_player_refs(filter: &TargetFilter) -> Vec<DeclaredPlayerRef> {
+    let mut refs = Vec::new();
+    rebind_declared_player_refs(&mut filter.clone(), &mut |player_ref| {
+        if !refs.contains(&player_ref) {
+            refs.push(player_ref);
+        }
+        None
+    });
+    refs
+}
+
+/// [`rebind_declared_player_refs`] against an explicit ref→player table.
+pub(crate) fn bind_declared_player_refs(
+    filter: &mut TargetFilter,
+    players: &[(DeclaredPlayerRef, PlayerId)],
+) -> bool {
+    rebind_declared_player_refs(filter, &mut |player_ref| {
+        players
+            .iter()
+            .find_map(|(r, player)| (*r == player_ref).then_some(*player))
     })
 }
 
@@ -32051,6 +32129,69 @@ mod declared_group_binder_tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn declared_player_refs_detection_and_binding_agree_across_nested_forms() {
+        use crate::types::ability::{Comparator, PlayerFilter, PlayerRelation};
+
+        let host_nested =
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::AttachedTo {
+                    to: AttachmentReferent::Host {
+                        filter: Box::new(TargetFilter::Typed(
+                            TypedFilter::creature().controller(declared(G)),
+                        )),
+                    },
+                }]),
+            );
+        let player_nested = TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::AnyOf {
+                filters: vec![PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::ControlsCount {
+                        relation: PlayerRelation::All,
+                        filter: TargetFilter::Typed(
+                            TypedFilter::land().controller(ControllerRef::TargetOpponent),
+                        ),
+                        comparator: Comparator::GE,
+                        count: Box::new(QuantityExpr::Fixed { value: 1 }),
+                    }),
+                    relation: PlayerRelation::All,
+                }],
+            }),
+        };
+        let combined = TargetFilter::And {
+            filters: vec![
+                host_nested,
+                player_nested,
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::TargetPlayer,
+                }])),
+                TargetFilter::DeclaredPlayer { group: G2 },
+            ],
+        };
+
+        assert_eq!(
+            declared_player_refs(&combined),
+            vec![
+                DeclaredPlayerRef::Group(G),
+                DeclaredPlayerRef::TargetPlayer,
+                DeclaredPlayerRef::Group(G2),
+            ]
+        );
+        // `declared_groups` still sees only named groups and leaves TargetPlayer/TargetOpponent alone.
+        assert_eq!(declared_groups(&combined), vec![G, G2]);
+
+        let mut bound = combined.clone();
+        assert!(bind_declared_player_refs(
+            &mut bound,
+            &[
+                (DeclaredPlayerRef::Group(G), P1),
+                (DeclaredPlayerRef::TargetPlayer, P2),
+                (DeclaredPlayerRef::Group(G2), P1),
+            ]
+        ));
+        assert!(declared_player_refs(&bound).is_empty());
     }
 }
 

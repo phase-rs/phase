@@ -21273,42 +21273,56 @@ pub(crate) fn validate_retarget_submission(
         .map(crate::game::ability_utils::chain_retarget_slots)
         .unwrap_or_default();
 
-    // CR 115.7d + CR 109.4 + CR 115.7d: Always re-derive per-slot pools for
-    // validation to ensure they reflect the current game state, including
-    // filters that read declared player targets (TargetPlayer/TargetOpponent).
-    // The prompt's `slot_pools` may be stale or computed without considering
-    // that a filter's controller (e.g., Opponent) should be evaluated against
-    // the proposed new player target, not the original one.
-    let derived_pools = match entry.ability() {
-        Some(stack_ability) => crate::game::effects::change_targets::derive_slot_pools(
-            state,
-            entry,
-            stack_ability,
-            &derived,
-            trigger_context,
-        ),
-        None => Vec::new(),
-    };
-    // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review finding
-    // H1/H3): use re-derived pools for validation, but fall back to the
-    // prompt's `slot_pools` (or `legal_new_targets` union) if the re-derived
-    // pools fail the dischargeability check (e.g., B10-shaped Hallow board
-    // where derived pools are `[[]]`). This preserves compatibility with
-    // outer-empty payloads while still using fresh pools when they're valid.
+    // CR 115.7d, INVARIANT SC + N16 (phase-rs/phase#8355 round-8 review
+    // finding H3): an OUTER-empty `slot_pools` means a `#[serde(default)]`
+    // payload predating the field (or version-skewed). Falling back to the
+    // flat `legal_new_targets` UNION for every position — as `retarget_slot_
+    // violation` alone would — restores BASE's write but not BASE's per-slot
+    // validation: it degrades every position to the same set and can no
+    // longer tell a candidate legal for slot 1 from one legal only for slot 0,
+    // reopening round-5 defect B2. Re-derive REAL per-position pools from the
+    // freshly-derived `derived` bindings instead, using the SAME one
+    // computation (`change_targets::slot_pool`, via `derive_slot_pools`) a
+    // live prompt would have used. An empty INNER pool at a given position is
+    // NOT re-derived here — `slot_pools.get(idx)` already returns `Some(&[])`
+    // for it, which correctly admits nothing (N16's sibling: an all-empty
+    // INNER `slot_pools` of the right length must admit nothing, not fall
+    // back to the union).
+    let derived_pools;
     let effective_pools: &[Vec<TargetRef>] = if !slot_pools.is_empty() {
-        // Prefer the prompt's pools for backward compatibility, but they may
-        // be stale for filters reading TargetPlayer/TargetOpponent.
         slot_pools
-    } else if !derived_pools.is_empty()
-        && crate::game::effects::change_targets::retarget_prompt_is_dischargeable(
+    } else {
+        derived_pools = match entry.ability() {
+            Some(stack_ability) => crate::game::effects::change_targets::derive_slot_pools(
+                state,
+                entry,
+                stack_ability,
+                &derived,
+                trigger_context,
+            ),
+            None => Vec::new(),
+        };
+        // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review finding
+        // H1, second pass): a re-derived per-position pool can disagree with
+        // the compat payload's OWN `legal_new_targets` — measured on a B10-
+        // shaped Hallow board, where the declared source spell had left the
+        // stack: `derive_slot_pools` returns `[[]]` (outer non-empty, inner
+        // empty), `pool_for(0)` then admits nothing including the unchanged
+        // current target, and `Single` has no unchanged-position exemption —
+        // an unconditional hang. `retarget_prompt_is_dischargeable` asks
+        // EXACTLY the question `resolve` asks before parking a fresh prompt;
+        // when the re-derived pools fail it here too, trust them no further
+        // and fall back to `legal_new_targets`, which is what the field's own
+        // doc already promises ("behaves as at BASE").
+        if crate::game::effects::change_targets::retarget_prompt_is_dischargeable(
             scope,
             &derived_pools,
             legal_new_targets,
-        )
-    {
-        &derived_pools
-    } else {
-        &[]
+        ) {
+            &derived_pools
+        } else {
+            &[]
+        }
     };
 
     // EMPTY OUTER `effective_pools` (bindings could not be derived, e.g. the
