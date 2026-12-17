@@ -1908,3 +1908,423 @@ fn released_save_of_a_flickered_forest_is_refused_when_rehydration_adds_the_read
         "the rehydrated Tale reads the count"
     );
 }
+
+// ---------------------------------------------------------------------------
+// CR 603.4 + CR 400.7: a released save taken after a manual mana undo. The
+// released undo refunded the mana and untapped the permanent but left the tap
+// in the id-keyed count, so the save cannot tell an undone tap from a real tap
+// that something later untapped.
+// ---------------------------------------------------------------------------
+
+/// P0's precombat main with the real `permanent` on the battlefield
+/// (controlled since the turn began), `twiddle_count` Twiddles, {G}{G}{G} in
+/// the pool, and, when `tale`, the real Tale of Katara and Toph in hand (a
+/// printed identity, so card-database rehydration installs the current parse).
+fn printed_tale_board(
+    permanent: &str,
+    tale: bool,
+    twiddle_count: usize,
+) -> (GameRunner, Option<ObjectId>, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let tale =
+        tale.then(|| scenario.add_real_card(P0, "Tale of Katara and Toph", Zone::Hand, tale_db()));
+    let permanent = scenario.add_real_card(P0, permanent, Zone::Battlefield, card_db());
+    let spells = twiddles(&mut scenario, P0, twiddle_count);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 3],
+    );
+    (scenario.build(), tale, permanent, spells)
+}
+
+/// Tap the nonland `creature` for mana with its own {T} mana ability and
+/// check the engine offers the undo.
+fn tap_creature_for_mana(runner: &mut GameRunner, creature: ObjectId) {
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == creature)
+        .expect("the creature's {T} mana ability is offered");
+    runner
+        .act(GameAction::ActivateManaSource { selection })
+        .expect("the creature taps for mana");
+    assert!(
+        runner.state().objects[&creature].tapped,
+        "reach guard: tapped"
+    );
+}
+
+fn has_undoable_mana_tap(runner: &GameRunner, id: ObjectId) -> bool {
+    runner
+        .state()
+        .lands_tapped_for_mana
+        .values()
+        .any(|tapped| tapped.contains(&id))
+}
+
+/// Whether the per-turn activation ledger counts an activation of `id`.
+fn has_counted_activation(runner: &GameRunner, id: ObjectId) -> bool {
+    runner
+        .state()
+        .activated_abilities_this_turn
+        .keys()
+        .any(|key| key.source == id)
+}
+
+/// Undo `id`'s manual mana tap and check the mana left the pool.
+fn undo_mana_tap(runner: &mut GameRunner, id: ObjectId, pool_before_tap: usize) {
+    runner
+        .act(GameAction::UntapLandForMana { object_id: id })
+        .expect("the mana tap is undone");
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        pool_before_tap,
+        "reach guard: the undo took the mana back out of the pool"
+    );
+}
+
+/// After the current engine's undo of `id`'s mana tap (which withdrew the
+/// tap), puts the tap back on the live key: the tap history the released
+/// undo left (it untapped the permanent and dropped the undo marker, but kept
+/// the count), which `released_save` then writes as the bare count of 1.
+fn leave_released_undo_residue(runner: &mut GameRunner, id: ObjectId) {
+    assert_eq!(
+        live_tap_count(runner, id),
+        None,
+        "reach guard: the undo withdrew the tap"
+    );
+    assert!(!runner.state().objects[&id].tapped, "reach guard: untapped");
+    assert!(
+        !has_undoable_mana_tap(runner, id),
+        "reach guard: the undo marker is gone"
+    );
+    let live = ObjectIncarnationRef::of(id, runner.state().objects[&id].incarnation);
+    runner
+        .state_mut()
+        .object_tap_count_this_turn
+        .insert(live, 1);
+}
+
+/// Restore `save` through card-database rehydration from `db` and continue
+/// the game from it.
+fn rehydrated_runner(
+    original: &GameRunner,
+    save: serde_json::Value,
+    db: &CardDatabase,
+) -> GameRunner {
+    let mut state = restore_after_rehydration(save, db).expect("the save restores");
+    state.state_revision = original.state().state_revision;
+    GameRunner::from_state(state)
+}
+
+/// Asserts the only thing on the stack is a trigger of `source`.
+fn assert_pending_trigger_of(runner: &GameRunner, source: ObjectId) {
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: one trigger is pending"
+    );
+    assert_eq!(runner.state().stack[0].source_id, source);
+}
+
+/// CR 603.4 + CR 400.7: the maintainer's witness. Dryad Arbor is tapped for
+/// mana and the tap is undone with the mana unspent; the released save keeps
+/// the undone tap in Arbor's count of 1. A real tap that something later
+/// untapped leaves the same saved board, so the save cannot establish how many
+/// taps survived. The rehydrated Tale of Katara and Toph reads the count, so
+/// the restore is refused. The saved (released) definitions hold no reader,
+/// and with them alone the count is dropped.
+#[test]
+fn released_save_after_a_mana_undo_is_refused_when_a_reader_is_in_the_game() {
+    let (mut runner, tale, arbor, _) = printed_tale_board("Dryad Arbor", true, 0);
+    let tale = tale.expect("Tale is in hand");
+    let pool = runner.state().players[0].mana_pool.total();
+    tap_arbor_for_mana(&mut runner, arbor);
+    assert!(
+        has_counted_activation(&runner, arbor),
+        "probe U-e: the land's mana ability is counted in the activation ledger"
+    );
+    undo_mana_tap(&mut runner, arbor, pool);
+    assert!(
+        has_counted_activation(&runner, arbor),
+        "probe U-e: the undo leaves the ledger entry"
+    );
+    leave_released_undo_residue(&mut runner, arbor);
+    assert_eq!(runner.state().objects[&tale].zone, Zone::Hand);
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, arbor), Some(1), "reach guard");
+    assert!(
+        without_first_tap_readers(&mut save) >= 1,
+        "reach guard: the saved definitions held the reader"
+    );
+
+    assert_eq!(
+        restore_after_rehydration(save.clone(), tale_db()).err(),
+        Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: arbor }),
+        "the rehydrated Tale reads a count the save cannot establish"
+    );
+    let saved_definitions_only = restore(save).expect("reach guard: no saved reader");
+    assert!(
+        saved_definitions_only.object_tap_count_this_turn.is_empty(),
+        "with the saved definitions the count is unread and dropped"
+    );
+}
+
+/// The same save with no first-tap reader in the game restores, and the
+/// count nothing can read is dropped rather than kept as a tap.
+#[test]
+fn released_save_after_a_mana_undo_restores_without_a_reader() {
+    let (mut runner, _, arbor, _) = printed_tale_board("Dryad Arbor", false, 0);
+    let pool = runner.state().players[0].mana_pool.total();
+    tap_arbor_for_mana(&mut runner, arbor);
+    undo_mana_tap(&mut runner, arbor, pool);
+    leave_released_undo_residue(&mut runner, arbor);
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, arbor), Some(1), "reach guard");
+
+    let runner = rehydrated_runner(&runner, save, card_db());
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert!(!runner.state().objects[&arbor].tapped);
+    assert!(
+        runner.state().object_tap_count_this_turn.is_empty(),
+        "the unreadable count is dropped"
+    );
+}
+
+/// CR 603.2 + CR 701.26a: Twiddle taps Dryad Arbor and the game is saved
+/// while Arbor is still tapped, so its last counted tap survived. The count
+/// is kept: after Twiddle untaps Arbor, Tale of Katara and Toph is cast and
+/// Arbor attacks, the attack is its second tap and puts no counter, as in the
+/// same game without the save.
+#[test]
+fn released_save_of_a_genuine_tap_keeps_the_first_tap_consumed() {
+    // Control arm: no save.
+    let (mut control, tale, arbor, spells) = printed_tale_board("Dryad Arbor", true, 2);
+    twiddle(&mut control, spells[0], arbor, "tap");
+    twiddle(&mut control, spells[1], arbor, "untap");
+    cast_tale_and_attack_with(&mut control, tale.expect("Tale"), arbor);
+    assert_eq!(
+        plus_counters(&control, arbor),
+        0,
+        "reach guard: without a save the Twiddle tap was the first"
+    );
+
+    let (mut runner, tale, arbor, spells) = printed_tale_board("Dryad Arbor", true, 2);
+    twiddle(&mut runner, spells[0], arbor, "tap");
+    assert!(
+        !has_undoable_mana_tap(&runner, arbor),
+        "reach guard: no undoable mana tap"
+    );
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, arbor), Some(1), "reach guard");
+    assert!(without_first_tap_readers(&mut save) >= 1, "reach guard");
+
+    let mut runner = rehydrated_runner(&runner, save, tale_db());
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert!(runner.state().objects[&arbor].tapped, "reach guard: tapped");
+    assert_eq!(live_tap_count(&runner, arbor), Some(1));
+    twiddle(&mut runner, spells[1], arbor, "untap");
+    cast_tale_and_attack_with(&mut runner, tale.expect("Tale"), arbor);
+    assert_eq!(
+        plus_counters(&runner, arbor),
+        0,
+        "the restored Twiddle tap was the first tap of the turn"
+    );
+}
+
+/// The documented limit: Twiddle taps Dryad Arbor and untaps it, and the game
+/// is saved. The saved board is the same as after an undone mana tap, so with
+/// a reader the restore is refused; with none it restores and the count is
+/// dropped.
+#[test]
+fn released_save_of_a_tapped_then_untapped_mana_creature_is_refused_with_a_reader() {
+    for tale in [true, false] {
+        let (mut runner, _, arbor, spells) = printed_tale_board("Dryad Arbor", tale, 2);
+        twiddle(&mut runner, spells[0], arbor, "tap");
+        twiddle(&mut runner, spells[1], arbor, "untap");
+        assert!(!has_undoable_mana_tap(&runner, arbor), "reach guard");
+        let mut save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, arbor), Some(1), "reach guard");
+        if tale {
+            assert!(without_first_tap_readers(&mut save) >= 1, "reach guard");
+            assert_eq!(
+                restore_after_rehydration(save, tale_db()).err(),
+                Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: arbor })
+            );
+        } else {
+            let runner = rehydrated_runner(&runner, save, card_db());
+            assert_eq!(legacy_tap_keys(&runner), Vec::new());
+            assert!(runner.state().object_tap_count_this_turn.is_empty());
+        }
+    }
+}
+
+/// Grizzly Bears have no mana ability, so no manual mana tap of them can
+/// have been undone: after a Twiddle tap and untap the count is kept, and the
+/// attack after Tale of Katara and Toph resolves is their second tap (no
+/// counter), as without the save.
+#[test]
+fn released_save_of_a_tapped_then_untapped_bears_keeps_the_count() {
+    let (mut control, tale, bears, spells) = printed_tale_board("Grizzly Bears", true, 2);
+    twiddle(&mut control, spells[0], bears, "tap");
+    twiddle(&mut control, spells[1], bears, "untap");
+    cast_tale_and_attack_with(&mut control, tale.expect("Tale"), bears);
+    assert_eq!(plus_counters(&control, bears), 0, "reach guard");
+
+    let (mut runner, tale, bears, spells) = printed_tale_board("Grizzly Bears", true, 2);
+    twiddle(&mut runner, spells[0], bears, "tap");
+    twiddle(&mut runner, spells[1], bears, "untap");
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+    assert!(without_first_tap_readers(&mut save) >= 1, "reach guard");
+
+    let mut runner = rehydrated_runner(&runner, save, tale_db());
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert_eq!(live_tap_count(&runner, bears), Some(1));
+    cast_tale_and_attack_with(&mut runner, tale.expect("Tale"), bears);
+    assert_eq!(
+        plus_counters(&runner, bears),
+        0,
+        "the restored Twiddle tap was the first tap of the turn"
+    );
+}
+
+/// Dryad Arbor is tapped for mana, the tap is undone, and Arbor is tapped for
+/// mana again. The released count of 2 holds the undone tap and the surviving
+/// one, which the save cannot tell from two surviving taps: with a reader the
+/// restore is refused. Without one the count is kept on the live key for the
+/// undoable mana tap, and the undo withdraws one tap.
+#[test]
+fn released_save_after_a_mana_undo_and_a_second_tap_is_refused_with_a_reader() {
+    for tale in [true, false] {
+        let (mut runner, _, arbor, _) = printed_tale_board("Dryad Arbor", tale, 0);
+        let pool = runner.state().players[0].mana_pool.total();
+        tap_arbor_for_mana(&mut runner, arbor);
+        undo_mana_tap(&mut runner, arbor, pool);
+        leave_released_undo_residue(&mut runner, arbor);
+        tap_arbor_for_mana(&mut runner, arbor);
+        assert_eq!(live_tap_count(&runner, arbor), Some(2), "reach guard");
+        let mut save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, arbor), Some(2), "reach guard");
+        if tale {
+            assert!(without_first_tap_readers(&mut save) >= 1, "reach guard");
+            assert_eq!(
+                restore_after_rehydration(save, tale_db()).err(),
+                Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: arbor })
+            );
+            continue;
+        }
+        let mut runner = restored_runner(&runner, save);
+        assert_eq!(legacy_tap_keys(&runner), Vec::new());
+        assert_eq!(live_tap_count(&runner, arbor), Some(2));
+        runner
+            .act(GameAction::UntapLandForMana { object_id: arbor })
+            .expect("the restored mana tap is undone");
+        assert_eq!(live_tap_count(&runner, arbor), Some(1));
+        assert!(!runner.state().objects[&arbor].tapped);
+    }
+}
+
+/// P0's precombat main with Captain America, Living Legend and the real
+/// `permanent` on the battlefield, `twiddle_count` Twiddles in hand.
+fn captain_and(
+    permanent: &str,
+    twiddle_count: usize,
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let captain = scenario.add_real_card(P0, CAPTAIN_AMERICA, Zone::Battlefield, card_db());
+    let permanent = scenario.add_real_card(P0, permanent, Zone::Battlefield, card_db());
+    let spells = twiddles(&mut scenario, P0, twiddle_count);
+    (scenario.build(), captain, permanent, spells)
+}
+
+/// CR 603.4: Dryad Arbor is tapped for mana and Captain America, Living
+/// Legend's trigger for it is pending when the game is saved. Arbor is still
+/// tapped and the count of 1 is the tap the pending event names, so it is
+/// attributed: the restored trigger's recheck untaps Arbor, as without the
+/// save.
+#[test]
+fn released_save_with_a_pending_first_tap_trigger_untaps_a_tapped_mana_creature() {
+    let play = |save_and_restore: bool| {
+        let (mut runner, captain, arbor, _) = captain_and("Dryad Arbor", 0);
+        tap_arbor_for_mana(&mut runner, arbor);
+        assert_pending_trigger_of(&runner, captain);
+        if save_and_restore {
+            let save = released_save(&runner);
+            assert_eq!(bare_tap_count(&save, arbor), Some(1), "reach guard");
+            runner = restored_runner(&runner, save);
+            assert_eq!(legacy_tap_keys(&runner), Vec::new());
+            assert_eq!(live_tap_count(&runner, arbor), Some(1));
+            assert_pending_trigger_of(&runner, captain);
+        }
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        runner.state().objects[&arbor].tapped
+    };
+    assert!(!play(false), "reach guard: without a save Arbor untaps");
+    assert!(!play(true), "the restored trigger untaps Dryad Arbor");
+}
+
+/// Llanowar Elves (a nonland creature with a {T} mana ability) is tapped for
+/// mana and the tap is undone: the same unprovable count as Dryad Arbor's, so
+/// with a reader the restore is refused.
+#[test]
+fn released_save_after_a_mana_creature_undo_is_refused_with_a_reader() {
+    let (mut runner, _, elves, _) = printed_tale_board("Llanowar Elves", true, 0);
+    let pool = runner.state().players[0].mana_pool.total();
+    tap_creature_for_mana(&mut runner, elves);
+    assert!(
+        has_undoable_mana_tap(&runner, elves),
+        "probe U-c: the engine offers the undo for a creature's mana tap"
+    );
+    assert!(
+        has_counted_activation(&runner, elves),
+        "probe U-e: the creature's mana ability is counted in the activation ledger"
+    );
+    undo_mana_tap(&mut runner, elves, pool);
+    leave_released_undo_residue(&mut runner, elves);
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, elves), Some(1), "reach guard");
+    assert!(without_first_tap_readers(&mut save) >= 1, "reach guard");
+    assert_eq!(
+        restore_after_rehydration(save, tale_db()).err(),
+        Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: elves })
+    );
+}
+
+/// CR 603.4: Llanowar Elves is tapped for mana and Captain America, Living
+/// Legend's trigger untaps it. The saved board (untapped, count 1, no undo
+/// marker) is the same as after an undone mana tap, and Captain America reads
+/// the count, so the restore is refused. Untapping the Elves with Twiddle
+/// instead, with no reader in the game, restores and drops the count.
+#[test]
+fn released_save_after_captain_america_untaps_a_mana_creature_is_refused_with_a_reader() {
+    let (mut runner, captain, elves, _) = captain_and("Llanowar Elves", 0);
+    tap_creature_for_mana(&mut runner, elves);
+    assert_pending_trigger_of(&runner, captain);
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        !runner.state().objects[&elves].tapped,
+        "reach guard: Captain America untapped the Elves"
+    );
+    assert!(!has_undoable_mana_tap(&runner, elves), "reach guard");
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, elves), Some(1), "reach guard");
+    assert!(without_first_tap_readers(&mut save) >= 1, "reach guard");
+    assert_eq!(
+        restore_after_rehydration(save, card_db()).err(),
+        Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: elves }),
+        "Captain America reads the count"
+    );
+
+    let (mut runner, _, elves, spells) = printed_tale_board("Llanowar Elves", false, 1);
+    tap_creature_for_mana(&mut runner, elves);
+    twiddle(&mut runner, spells[0], elves, "untap");
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, elves), Some(1), "reach guard");
+    let runner = rehydrated_runner(&runner, save, card_db());
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert!(runner.state().object_tap_count_this_turn.is_empty());
+}

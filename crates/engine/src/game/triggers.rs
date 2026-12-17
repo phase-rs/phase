@@ -7442,7 +7442,8 @@ impl TapTallyObservability {
 /// What a restore can prove about one id-keyed tap count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LegacyTapEvidence {
-    /// Every counted tap provably belongs to this incarnation.
+    /// Every counted tap provably belongs to this incarnation, and the saved
+    /// board proves the count holds no undone manual mana tap.
     Proven(ObjectIncarnationRef),
     /// The object is off the battlefield or gone, and nothing retained names
     /// a tap of it.
@@ -7485,13 +7486,81 @@ pub(crate) struct UnattributedLegacyTapCounts {
     counts: Vec<UnattributedLegacyTapCount>,
 }
 
+/// Whether a manual mana tap of an object can have been undone this turn by a
+/// writer whose undo left the tap in the id-keyed count (the released engine's
+/// undo refunded the mana and untapped the object but kept the count).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManaTapUndoExposure {
+    /// No manual mana tap of the object can have happened this turn, so every
+    /// counted tap is a tap that happened.
+    Impossible,
+    /// The object has, or had this turn, a `{T}` mana ability, so the count
+    /// may hold a tap that was undone.
+    Possible,
+}
+
+/// Reads [`ManaTapUndoExposure`] from the saved board, before rehydration.
+/// `Possible` when any of these holds:
+/// - CR 305.6: the object is a land now, or its printed card types hold Land
+///   (a land with a basic land type has the intrinsic `{T}` mana ability, and
+///   a type-setting effect (CR 205.1a) can have removed the type since);
+/// - CR 605.1a: a current or printed definition is a mana ability with a `{T}`
+///   cost;
+/// - the per-turn activation ledger counts more activations of the id's
+///   abilities than the per-turn activation journal records. Only a mana
+///   ability's completion counts an activation without journaling it, so a
+///   surplus means a mana ability of the id was activated this turn, including
+///   one granted by an effect that has since ended.
+fn mana_tap_undo_exposure(state: &GameState, object_id: ObjectId) -> ManaTapUndoExposure {
+    let land_or_tap_mana_ability = state.objects.get(&object_id).is_some_and(|object| {
+        object.card_types.core_types.contains(&CoreType::Land)
+            || object.base_card_types.core_types.contains(&CoreType::Land)
+            || object
+                .abilities
+                .iter()
+                .chain(object.base_abilities.iter())
+                .any(|def| {
+                    crate::game::mana_abilities::is_mana_ability(def)
+                        && crate::game::mana_sources::has_tap_component(&def.cost)
+                })
+    });
+    let ledger_activations: u64 = state
+        .activated_abilities_this_turn
+        .iter()
+        .filter(|(key, _)| key.source == object_id)
+        .map(|(_, &count)| u64::from(count))
+        .chain(
+            state
+                .departed_activated_abilities_this_turn
+                .iter()
+                .filter(|((key, _), _)| key.source == object_id)
+                .map(|(_, &count)| u64::from(count)),
+        )
+        .sum();
+    let journaled_activations = state
+        .abilities_activated_this_turn_by_player
+        .values()
+        .flatten()
+        .filter(|record| record.source == object_id)
+        .count() as u64;
+    if land_or_tap_mana_ability || ledger_activations > journaled_activations {
+        ManaTapUndoExposure::Possible
+    } else {
+        ManaTapUndoExposure::Impossible
+    }
+}
+
 /// The saved facts one id-keyed tap count is attributed from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LegacyTapEntryFacts {
     /// The number of taps counted under the bare id.
     count: u32,
+    /// Whether an undone manual mana tap can be in the count.
+    exposure: ManaTapUndoExposure,
     /// The live incarnation, when the object is on the battlefield.
     on_battlefield: Option<ObjectIncarnationRef>,
+    /// The live incarnation, when the object is on the battlefield and tapped.
+    tapped_on_battlefield: Option<ObjectIncarnationRef>,
     /// The live incarnation, when it is on the battlefield and no earlier
     /// incarnation of the id can have been on the battlefield this turn.
     continuous_on_battlefield: Option<ObjectIncarnationRef>,
@@ -7503,8 +7572,27 @@ struct LegacyTapEntryFacts {
 }
 
 impl LegacyTapEntryFacts {
+    /// CR 603.4 + CR 400.7: whether the saved board proves how many of the
+    /// counted taps happened, once `key` is known to have made them. An undone
+    /// manual mana tap untapped the object and left no trace but the count, so
+    /// it is indistinguishable from a tap a later effect untapped. For an
+    /// exposed object the count is exact only while `key` is still tapped
+    /// (its last counted tap survived), and, when a retained tap event or an
+    /// undoable mana tap can read or withdraw it, only for a count of one.
+    fn count_is_exact_for(&self, key: ObjectIncarnationRef) -> bool {
+        match self.exposure {
+            ManaTapUndoExposure::Impossible => true,
+            ManaTapUndoExposure::Possible => {
+                self.tapped_on_battlefield == Some(key)
+                    && (self.evidence.is_empty() || self.count == 1)
+            }
+        }
+    }
+
     /// CR 400.7 + CR 701.26a: P1 (continuity) then P2 (sole tap), else the
-    /// unreferenced or ambiguous remainder.
+    /// unreferenced or ambiguous remainder. Either proof names the incarnation
+    /// only; the count is attributed only when [`Self::count_is_exact_for`]
+    /// holds for it.
     fn evidence(&self, object_id: ObjectId) -> LegacyTapEvidence {
         // P1: only the live incarnation can have been tapped this turn, and
         // no retained event names another one.
@@ -7513,6 +7601,7 @@ impl LegacyTapEntryFacts {
                 .evidence
                 .iter()
                 .all(|&incarnation| incarnation == live.incarnation)
+                && self.count_is_exact_for(live)
             {
                 return LegacyTapEvidence::Proven(live);
             }
@@ -7521,7 +7610,10 @@ impl LegacyTapEntryFacts {
         // made it (a carried event exists only after its tap was counted).
         if self.count == 1 && self.evidence.len() == 1 {
             if let Some(&incarnation) = self.evidence.first() {
-                return LegacyTapEvidence::Proven(ObjectIncarnationRef::of(object_id, incarnation));
+                let key = ObjectIncarnationRef::of(object_id, incarnation);
+                if self.count_is_exact_for(key) {
+                    return LegacyTapEvidence::Proven(key);
+                }
             }
         }
         match (self.on_battlefield, self.evidence.is_empty()) {
@@ -7584,6 +7676,12 @@ fn move_legacy_tap_count(
 /// Tap evidence is every `PermanentTapped` event a retained trigger-event
 /// carrier holds (its stamped incarnation, else the live one), plus the live
 /// incarnation of an undoable manual mana tap (`lands_tapped_for_mana`).
+///
+/// Either proof establishes the incarnation only. The writer's manual mana
+/// undo untapped the object and kept the tap in the count, so for an object
+/// that can have had such an undo ([`ManaTapUndoExposure::Possible`]) the
+/// count is attributed only when the saved board proves it
+/// (`LegacyTapEntryFacts::count_is_exact_for`); otherwise it is ambiguous.
 ///
 /// A count of an object that is off the battlefield or gone with no evidence
 /// is dropped. Every other count is ambiguous: it stays under
@@ -7710,7 +7808,11 @@ fn decide_legacy_tap_moves(
             .map(|(live, _)| live);
         let facts = LegacyTapEntryFacts {
             count,
+            exposure: mana_tap_undo_exposure(state, object_id),
             on_battlefield: on_battlefield.map(|(live, _)| live),
+            tapped_on_battlefield: on_battlefield
+                .filter(|(_, object)| object.tapped)
+                .map(|(live, _)| live),
             continuous_on_battlefield,
             evidence: evidence.remove(&object_id).unwrap_or_default(),
             tracked: tracked.get(&object_id).copied(),
@@ -72440,6 +72542,286 @@ mod legacy_object_tap_tally_restore_tests {
         assert_eq!(once.len(), 2, "reach: the legacy entry was rekeyed");
         restore_now(&mut state).expect("second pass");
         assert_eq!(tally(&state), once);
+    }
+
+    /// "{T}: Add {C}."
+    fn tap_mana_ability() -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: crate::types::ManaProduction::Colorless {
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+    }
+
+    fn set_core_types(state: &mut GameState, id: ObjectId, types: Vec<CoreType>) {
+        let object = state.objects.get_mut(&id).unwrap();
+        object.card_types.core_types = types.clone();
+        object.base_card_types.core_types = types;
+    }
+
+    fn exposure(state: &GameState, id: ObjectId) -> ManaTapUndoExposure {
+        mana_tap_undo_exposure(state, id)
+    }
+
+    /// Counts one activation of `def` of `id` in the per-turn ledger, as a
+    /// mana ability's completion does (no journal record).
+    fn count_unjournaled_activation(state: &mut GameState, id: ObjectId, def: &AbilityDefinition) {
+        let key = crate::game::restrictions::ability_usage_key_for_definition(id, def);
+        *state.activated_abilities_this_turn.entry(key).or_insert(0) += 1;
+    }
+
+    /// Journals one non-mana activation of `id` with its ledger count, as the
+    /// stack placement does.
+    fn count_journaled_activation(state: &mut GameState, id: ObjectId, def: &AbilityDefinition) {
+        count_unjournaled_activation(state, id, def);
+        let record =
+            crate::game::casting::capture_activation_record_from(state, PlayerId(0), id, None, &[])
+                .expect("the source exists");
+        state
+            .abilities_activated_this_turn_by_player
+            .entry(PlayerId(0))
+            .or_default()
+            .push_back(record);
+    }
+
+    /// U1 + U2 + U3: a plain creature cannot have had a manual mana tap; a land
+    /// (intrinsic ability, CR 305.6), a `{T}` mana ability (CR 605.1a), and a
+    /// printed land that is no longer a land (CR 205.1a) can. A mana ability
+    /// without a `{T}` cost does not tap the object.
+    #[test]
+    fn mana_tap_undo_exposure_reads_lands_and_tap_mana_abilities() {
+        let mut state = board();
+        let creature = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, creature, vec![CoreType::Creature]);
+        assert_eq!(exposure(&state, creature), ManaTapUndoExposure::Impossible);
+
+        let land = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, land, vec![CoreType::Land]);
+        assert_eq!(exposure(&state, land), ManaTapUndoExposure::Possible);
+
+        let dork = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, dork, vec![CoreType::Creature]);
+        Arc::make_mut(&mut state.objects.get_mut(&dork).unwrap().abilities)
+            .push(tap_mana_ability());
+        assert_eq!(exposure(&state, dork), ManaTapUndoExposure::Possible);
+
+        let printed_dork = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, printed_dork, vec![CoreType::Creature]);
+        Arc::make_mut(&mut state.objects.get_mut(&printed_dork).unwrap().base_abilities)
+            .push(tap_mana_ability());
+        assert_eq!(
+            exposure(&state, printed_dork),
+            ManaTapUndoExposure::Possible,
+            "a printed {{T}} mana ability the object has lost"
+        );
+
+        let life_mana_source = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, life_mana_source, vec![CoreType::Creature]);
+        let mut life_mana = tap_mana_ability();
+        life_mana.cost = Some(AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+        });
+        assert!(crate::game::mana_abilities::is_mana_ability(&life_mana));
+        Arc::make_mut(&mut state.objects.get_mut(&life_mana_source).unwrap().abilities)
+            .push(life_mana);
+        assert_eq!(
+            exposure(&state, life_mana_source),
+            ManaTapUndoExposure::Impossible
+        );
+
+        let former_land = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, former_land, vec![CoreType::Land]);
+        state
+            .objects
+            .get_mut(&former_land)
+            .unwrap()
+            .card_types
+            .core_types = vec![CoreType::Enchantment];
+        assert_eq!(exposure(&state, former_land), ManaTapUndoExposure::Possible);
+    }
+
+    /// U4: a ledger activation with no journal record is a mana activation,
+    /// whatever its description, live or departed, and with or without the
+    /// object; a journaled activation, or a surplus on another id, is not.
+    #[test]
+    fn mana_tap_undo_exposure_reads_unjournaled_activations() {
+        let undescribed = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Tap);
+        assert_eq!(undescribed.description, None, "reach: undescribed");
+
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        let other = object_in(&mut state, Zone::Battlefield);
+        Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(undescribed.clone());
+        count_journaled_activation(&mut state, id, &undescribed);
+        assert_eq!(
+            exposure(&state, id),
+            ManaTapUndoExposure::Impossible,
+            "a journaled non-mana activation"
+        );
+
+        count_unjournaled_activation(&mut state, id, &tap_mana_ability());
+        assert_eq!(exposure(&state, id), ManaTapUndoExposure::Possible);
+        assert_eq!(
+            exposure(&state, other),
+            ManaTapUndoExposure::Impossible,
+            "a surplus on another id"
+        );
+
+        // The undescribed key of an ended grant, beside a present undescribed
+        // non-mana ability that was never activated.
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(undescribed);
+        count_unjournaled_activation(&mut state, id, &tap_mana_ability());
+        assert_eq!(exposure(&state, id), ManaTapUndoExposure::Possible);
+
+        // Departed: the count migrated at the zone exit.
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Graveyard);
+        let key =
+            crate::game::restrictions::ability_usage_key_for_definition(id, &tap_mana_ability());
+        state
+            .departed_activated_abilities_this_turn
+            .insert((key, 1), 1);
+        assert_eq!(exposure(&state, id), ManaTapUndoExposure::Possible);
+
+        // No object left with the id.
+        let mut state = board();
+        let gone = ObjectId(9_999);
+        count_unjournaled_activation(&mut state, gone, &tap_mana_ability());
+        assert_eq!(exposure(&state, gone), ManaTapUndoExposure::Possible);
+    }
+
+    /// U5: the count-exactness gate on both proofs. An exposed object's count
+    /// is attributed only while the incarnation is tapped, and with tap
+    /// evidence only for a count of one; an unexposed object keeps the
+    /// round-2 attribution.
+    #[test]
+    fn exposed_counts_are_attributed_only_when_the_board_proves_them() {
+        let id = ObjectId(7);
+        let live = ObjectIncarnationRef::of(id, 2);
+        let departed = 1;
+        let facts = |exposure, count, tapped: Option<ObjectIncarnationRef>, evidence: &[u64]| {
+            LegacyTapEntryFacts {
+                count,
+                exposure,
+                on_battlefield: Some(live),
+                tapped_on_battlefield: tapped,
+                continuous_on_battlefield: Some(live),
+                evidence: evidence.iter().copied().collect(),
+                tracked: None,
+            }
+        };
+        use ManaTapUndoExposure::{Impossible, Possible};
+        let rows = [
+            (
+                "unexposed, untapped",
+                facts(Impossible, 1, None, &[]),
+                LegacyTapEvidence::Proven(live),
+            ),
+            (
+                "exposed, untapped",
+                facts(Possible, 1, None, &[]),
+                LegacyTapEvidence::Ambiguous,
+            ),
+            (
+                "exposed, tapped, no evidence",
+                facts(Possible, 3, Some(live), &[]),
+                LegacyTapEvidence::Proven(live),
+            ),
+            (
+                "exposed, tapped, marker, one tap",
+                facts(Possible, 1, Some(live), &[live.incarnation]),
+                LegacyTapEvidence::Proven(live),
+            ),
+            (
+                "exposed, tapped, marker, two taps",
+                facts(Possible, 2, Some(live), &[live.incarnation]),
+                LegacyTapEvidence::Ambiguous,
+            ),
+            (
+                "exposed, untapped, carried event",
+                facts(Possible, 1, None, &[live.incarnation]),
+                LegacyTapEvidence::Ambiguous,
+            ),
+        ];
+        for (row, facts, expected) in rows {
+            assert_eq!(facts.evidence(id), expected, "{row}");
+        }
+
+        // P2 to a departed incarnation.
+        let sole_tap = |exposure| LegacyTapEntryFacts {
+            count: 1,
+            exposure,
+            on_battlefield: Some(live),
+            tapped_on_battlefield: Some(live),
+            continuous_on_battlefield: None,
+            evidence: [departed].into_iter().collect(),
+            tracked: None,
+        };
+        assert_eq!(
+            sole_tap(Impossible).evidence(id),
+            LegacyTapEvidence::Proven(ObjectIncarnationRef::of(id, departed))
+        );
+        assert_eq!(
+            sole_tap(Possible).evidence(id),
+            LegacyTapEvidence::Ambiguous
+        );
+    }
+
+    /// U6: an exposed, untapped land's count goes to the reader-gated
+    /// settle: refused with a reader, kept on live for an undoable mana tap,
+    /// and dropped otherwise. An unexposed object on the same board is
+    /// attributed as before.
+    #[test]
+    fn an_exposed_untapped_count_is_settled_by_the_reader() {
+        for (reader, tracked) in [(true, false), (false, true), (false, false)] {
+            let mut state = board();
+            if reader {
+                add_reader(&mut state);
+            }
+            let land = object_in(&mut state, Zone::Battlefield);
+            set_core_types(&mut state, land, vec![CoreType::Land]);
+            let creature = object_in(&mut state, Zone::Battlefield);
+            set_core_types(&mut state, creature, vec![CoreType::Creature]);
+            if tracked {
+                state.lands_tapped_for_mana.insert(PlayerId(0), vec![land]);
+            }
+            save_count(&mut state, land, 1);
+            save_count(&mut state, creature, 1);
+            let result = restore_now(&mut state);
+            if reader {
+                assert_eq!(
+                    result,
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable {
+                        object_id: land
+                    })
+                );
+                continue;
+            }
+            assert_eq!(result, Ok(()));
+            let mut expected = vec![(live(&state, creature), 1)];
+            if tracked {
+                expected.push((live(&state, land), 1));
+                expected.sort_unstable();
+            }
+            assert_eq!(tally(&state), expected, "tracked {tracked}");
+        }
     }
 
     /// The ambiguous rows of the decision table, independent of how the facts

@@ -26732,7 +26732,9 @@ pub enum PersistedRestoreError {
     /// this turn. The save cannot prove which of them made those taps, and
     /// the game contains a "first time ... tapped this turn" ability that
     /// reads the count, so it is refused rather than loaded with a guessed
-    /// history (`triggers::settle_unattributed_legacy_tap_counts`).
+    /// history (`triggers::settle_unattributed_legacy_tap_counts`). The same
+    /// holds when the save cannot prove how many of the counted taps survived
+    /// a manual mana undo.
     #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record which object a permanent's taps this turn belong to after {object_id:?} changed zones. An ability needs that history, so the game cannot be continued. Load a save from before that permanent changed zones or start a new game.")]
     LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
@@ -37016,6 +37018,8 @@ declare_game_state! {
     /// re-attributes or refuses those entries
     /// (`triggers::restore_legacy_object_tap_tally`, then
     /// `triggers::settle_unattributed_legacy_tap_counts` after rehydration).
+    /// A legacy count of an object that can have had a manual mana tap undone
+    /// is re-attributed only when the saved board proves no undone tap is in it.
     #[serde(
         default,
         skip_serializing_if = "std::collections::HashMap::is_empty",
@@ -75321,6 +75325,73 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let refused =
                 Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id });
             if reader_on_checkpoint {
+                assert_eq!(result.map(|_| ()), refused);
+            } else {
+                assert_ne!(result.map(|_| ()), refused);
+            }
+        }
+    }
+
+    /// CR 603.4 + CR 400.7: the checkpoint passes the same count-exactness
+    /// gate. Its untapped land never left the battlefield, but a manual mana
+    /// tap of it can have been undone, so its count is not attributed: a
+    /// first-tap reader on the checkpoint refuses the restore, and without one
+    /// it does not.
+    #[test]
+    fn recovered_checkpoint_untapped_land_count_is_decided_after_rehydration() {
+        use crate::types::ability::{TriggerCondition, TriggerDefinition};
+        for reader in [true, false] {
+            let (mut state, id) = recovered_board_with_legacy_tap_count(false);
+            let checkpoint = &mut state
+                .payment_transaction
+                .as_deref_mut()
+                .unwrap()
+                .recovered
+                .as_deref_mut()
+                .unwrap()
+                .state;
+            let land = checkpoint.objects.get_mut(&id).unwrap();
+            land.card_types.core_types = vec![CoreType::Land];
+            land.base_card_types.core_types = vec![CoreType::Land];
+            assert!(!land.tapped, "reach: untapped");
+            let mut seen = None;
+            let result = PersistedGameState::capture(state)
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .expect("no reader before rehydration")
+                .finalize_after_rehydration(|state| {
+                    let board = &mut state
+                        .payment_transaction
+                        .as_deref_mut()
+                        .unwrap()
+                        .recovered
+                        .as_deref_mut()
+                        .unwrap()
+                        .state;
+                    if reader {
+                        let carrier = create_object(
+                            board,
+                            CardId(board.next_object_id),
+                            PlayerId(0),
+                            "Reader".to_string(),
+                            Zone::Battlefield,
+                        );
+                        board
+                            .objects
+                            .get_mut(&carrier)
+                            .unwrap()
+                            .trigger_definitions
+                            .push(
+                                TriggerDefinition::new(TriggerMode::Taps)
+                                    .condition(TriggerCondition::FirstTimeObjectTappedThisTurn),
+                            );
+                    }
+                    seen = Some(board.object_tap_count_this_turn.len());
+                    Ok(())
+                });
+            assert_eq!(seen, Some(1), "reach: the count is still unattributed");
+            let refused =
+                Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id });
+            if reader {
                 assert_eq!(result.map(|_| ()), refused);
             } else {
                 assert_ne!(result.map(|_| ()), refused);
