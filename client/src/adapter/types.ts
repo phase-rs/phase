@@ -2745,11 +2745,16 @@ export interface ChoiceSourceView {
   object_id: ObjectId | null;
   name: string;
 }
+export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
+export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
+
 export interface ChoicePresentation {
   interaction_id?: InteractionId;
   source: ChoiceSourceView | null;
   trigger_events: TriggerContextDisplay[];
+  done_steps?: DoneStep[];
   question: ChoiceQuestion;
+  later_steps?: LaterStep[];
   outcomes: ChoiceOutcomeView[];
   default_answer: AutoMayChoice | null;
 }

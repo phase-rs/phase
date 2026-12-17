@@ -12,6 +12,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
+use crate::types::resolution::LookEvidence;
 use crate::types::zones::{EtbTapState, Zone};
 
 /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
@@ -21,6 +22,14 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    resolve_with_look(state, ability, events).map(drop)
+}
+
+pub(super) fn resolve_with_look(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<LookEvidence>, EffectError> {
     let (
         library_owner_filter,
         dig_num,
@@ -115,7 +124,7 @@ pub fn resolve(
     else {
         super::publish_reveal_result(state, Vec::new());
         state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::Dig);
-        return Ok(());
+        return Ok(None);
     };
 
     // CR 608.2c: This Dig's own outcome — not a stale value from an
@@ -149,7 +158,8 @@ pub fn resolve(
             keep_counters,
             second_keep,
             constraint,
-        );
+        )
+        .map(|()| None);
     }
 
     let player = state
@@ -171,9 +181,17 @@ pub fn resolve(
             source_id: ability.source_id,
             subject: None,
         });
-        return Ok(());
+        return Ok(None);
     }
 
+    // CR 701.20e + CR 609.3: record only a fresh private look, clamped to
+    // what was actually shown. Public reveals and prior piles are not looks.
+    let record_look = || {
+        u32::try_from(cards.len()).ok().map(|count| LookEvidence {
+            library: library_owner,
+            count,
+        })
+    };
     let raw_keep_count = raw_keep_num.min(cards.len());
 
     // CR 701.20e / CR 701.20a: Pure-peek pattern (keep_count = 0): "look at" /
@@ -183,7 +201,7 @@ pub fn resolve(
     // reveals) then return without creating a DigChoice interaction.
     if raw_keep_count == 0 {
         super::publish_reveal_result(state, cards.clone());
-        if is_reveal {
+        let look = if is_reveal {
             // CR 701.20a: public reveal — show to all players.
             for &card_id in &cards {
                 state.revealed_cards.insert(card_id);
@@ -198,6 +216,7 @@ pub fn resolve(
                 card_ids: cards.clone(),
                 card_names,
             });
+            None
         } else {
             // CR 701.20e: "look at" privately reveals the cards to the looking
             // player. The looker is the ability controller (e.g. Delver of Secrets'
@@ -212,13 +231,14 @@ pub fn resolve(
             );
             state.private_look_ids = cards.clone();
             state.private_look_player = Some(ability.controller);
-        }
+            record_look()
+        };
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
             subject: None,
         });
-        return Ok(());
+        return Ok(look);
     }
 
     // CR 701.20a: If this is a reveal-dig, mark all cards as publicly revealed
@@ -287,7 +307,7 @@ pub fn resolve(
                 keep_counters,
                 events,
             );
-            return Ok(());
+            return Ok(None);
         }
     }
 
@@ -306,6 +326,17 @@ pub fn resolve(
         Some(raw_keep_count)
     };
 
+    // A split keep or a move cannot settle as a simple reorder. Never
+    // leave provenance available to a second keep or a replacement prompt.
+    let pending_look = if !is_reveal
+        && kept_dest == Some(Zone::Library)
+        && second_keep.is_none()
+        && keep_count == cards.len()
+    {
+        record_look()
+    } else {
+        None
+    };
     state.set_waiting_for(WaitingFor::DigChoice {
         mode: dig_choice_mode(
             &filter,
@@ -351,7 +382,7 @@ pub fn resolve(
         subject: None,
     });
 
-    Ok(())
+    Ok(pending_look)
 }
 
 /// How many cards a Dig looks at and how many it keeps on this step.
