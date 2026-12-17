@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -127,7 +128,7 @@ fn evasion_score(
     target: &engine::game::game_object::GameObject,
     target_id: engine::types::identifiers::ObjectId,
 ) -> f64 {
-    let power = target.power.unwrap_or(0) as f64;
+    let power = target.power(Reader::Outside).unwrap_or(0) as f64;
     let mult = ctx.penalties().evasion_removal_bonus_mult;
 
     let has_flying = target.has_keyword(&Keyword::Flying);
@@ -320,8 +321,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
         id
     }
 
@@ -1220,8 +1221,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&flyer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.keywords.push(Keyword::Flying);
 
         // AI has a ground creature (can't block flyer)
@@ -1234,8 +1235,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ground).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let config = AiConfig::default();
         let ability = ResolvedAbility::new(
@@ -1302,8 +1303,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ground_opp).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
 
         let config = AiConfig::default();
         let ability = ResolvedAbility::new(

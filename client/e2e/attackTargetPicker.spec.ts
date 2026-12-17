@@ -2,9 +2,8 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import * as fs from "node:fs";
-import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
-import type { GameAction } from "../src/adapter/types";
-import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openOnlineFixture } from "./onlineGameFixture";
 
 // The Choose Attack Target dialog is opened from the action rail, which a player can drag or resize (Flex Layout). Wherever the
 // rail is, the dialog stays inside the window, scrolls inside itself, and every button can be reached.
@@ -348,102 +347,8 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   });
 }
 
-// The browser joins through its real adapter. Playwright supplies the server frames.
-const WS_ENDPOINT = "wss://attack-target-e2e.example/ws";
-
-async function openOnlineFixture(page: Page, initialState: Record<string, unknown>, {
-  playerCount,
-  yourPlayer = 0,
-  resume = false,
-  afterSelectCards,
-}: {
-  playerCount: number;
-  yourPlayer?: number;
-  resume?: boolean;
-  afterSelectCards?: Record<string, unknown>;
-}) {
-  let state = initialState;
-  const fullKey = { game_code: "GAME01", generation: 1 };
-  const playerToken = "e2e-player-token";
-  let stateRevision = 1;
-  const sockets: WebSocketRoute[] = [];
-  const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
-  const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
-    type: "GameStarted",
-    data: {
-      state_revision: stateRevision,
-      state,
-      your_player: yourPlayer,
-      player_token: playerToken,
-      full_key: fullKey,
-    },
-  }));
-  await page.routeWebSocket(WS_ENDPOINT, (socket) => {
-    sockets.push(socket);
-    // ServerHello: openPhaseSocket.ts:430-443 parses these four fields.
-    socket.send(JSON.stringify({
-      type: "ServerHello",
-      data: {
-        server_version: "0.0.0-test",
-        build_commit: "test",
-        protocol_version: PROTOCOL_VERSION,
-        mode: "Full",
-      },
-    }));
-    socket.onMessage((raw) => {
-      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction } };
-      if (message.type === "JoinGameWithPassword") {
-        // The join setup frame: ws-adapter.ts:2274-2283.
-        expect(message.data?.game_code).toBe("GAME01");
-        sendStarted(socket);
-      } else if (message.type === "Action") {
-        const action = message.data?.action;
-        if (action) actions.push({ socket, action });
-        if (action?.type === "SelectCards" && afterSelectCards) state = afterSelectCards;
-        // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
-        // submitAction; an uncorrelated StateUpdate settles the pending command
-        // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard
-        // requires (ws-adapter.ts:4464-4466, 5002-5004).
-        stateRevision += 1;
-        socket.send(JSON.stringify({
-          type: "StateUpdate",
-          data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
-        }));
-      } else if (message.type === "Reconnect") {
-        expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
-        if (resume) {
-          sendStarted(socket);
-        } else {
-          socket.send(JSON.stringify({
-            type: "Error",
-            data: { message: "The game session ended", code: "game_not_found" },
-          }));
-        }
-      }
-    });
-  });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
-  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(() => {
-    localStorage.setItem("phase-preferences", JSON.stringify({
-      version: 42,
-      state: {
-        language: "en", animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none",
-        nativeEngineEnabled: false, logPanelLastChoice: "closed", multiplayerSplitLayoutNudgeDismissed: true,
-        priorityPassingMode: "FullControl",
-      },
-    }));
-  });
-  await page.goto(
-    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
-  );
-  return { sockets, actions };
-}
-
 async function joinAttackPicker(page: Page) {
-  const { sockets } = await openOnlineFixture(page, attackState(4, 3), { playerCount: 4 });
+  const { sockets } = await openOnlineFixture(page, attackState(4, 3), { database, playerCount: 4 });
   await page.getByRole("button", { name: "Attack with All", exact: true }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
@@ -519,7 +424,7 @@ test.describe("short log behind a connection banner", () => {
       objects: { ...game.objects, ...Object.fromEntries(hand.map((card) => [card.id, card])) },
       waiting_for: { type: "DiscardToHandSize", data: { player: 0, count: 1, cards: ids } },
       un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] },
-    }, { playerCount: 2 });
+    }, { database, playerCount: 2 });
     await page.getByLabel("Move dialog out of the way").tap();
     await page.getByRole("button", { name: "Game menu", exact: true }).tap();
     await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
@@ -595,7 +500,7 @@ function sacrificeState(extraPriorChoices = 0) {
 test("long sacrifice history scrolls by wheel and keyboard without blocking choices on a short screen", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 480 });
   const { state, p1Picks } = sacrificeState(24);
-  await openOnlineFixture(page, state, { playerCount: 2, yourPlayer: 1 });
+  await openOnlineFixture(page, state, { database, playerCount: 2, yourPlayer: 1 });
   const prompt = page.getByRole("dialog", { name: "Sacrifice 4 permanents" });
   const history = prompt.getByRole("region", { name: "Previous choices" });
   const rows = history.getByRole("listitem");
@@ -618,7 +523,7 @@ test("the battlefield sacrifice prompt preserves four prior choices across a Web
   await page.setViewportSize({ width: 1440, height: 900 });
   const { state, p0Picks, p1Picks } = sacrificeState();
   const { sockets, actions } = await openOnlineFixture(page, state, {
-    playerCount: 2,
+    database, playerCount: 2,
     yourPlayer: 1,
     resume: true,
     afterSelectCards: { ...state, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } } },
@@ -667,9 +572,14 @@ for (const rail of ["docked", "dragged"] as const) {
       const railButton = Array.from(document.querySelectorAll("button"))
         .find((candidate) => candidate.textContent?.trim() === "Clear Attackers") ?? null;
       // The overlay is appended after the rail, so paint order alone would
-      // cover it; its layer has to be the higher one too.
+      // cover it; its layer has to be the higher one too. DraggableWidget's
+      // own node sits `relative` with no z-index directly inside the rail's
+      // `absolute z-[34]` dock - climb past any positioned ancestor whose
+      // z-index does not resolve to a number (no stacking context of its
+      // own to compare), not just past `static` ones, or this stops one
+      // level too early with "auto"/NaN and the comparison is always false.
       let rail = railButton?.parentElement ?? null;
-      while (rail && getComputedStyle(rail).position !== "fixed") rail = rail.parentElement;
+      while (rail && Number.isNaN(Number(getComputedStyle(rail).zIndex))) rail = rail.parentElement;
       return {
         overPicker: top !== null && overlay !== null && overlay.contains(top),
         overRailButton: top !== null && railButton !== null && railButton.contains(top),
@@ -693,18 +603,14 @@ test("one corner scale drives the overlay, the restore tab and the corner contro
   const screenScale = await page.evaluate(() =>
     Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1);
   expect(screenScale).toBeGreaterThan(1);
-  // No hand fan in this fixture: pin the cap high so the no-pressure branch is
-  // deterministic rather than dependent on rail/fan geometry.
-  await setColumnProperty(page, "--corner-grow-cap", "99");
-  await expectSameZoom(overlay, restore, corner);
-  expect(await zoomOf(overlay)).toBeGreaterThan(1);
+  await expectSameZoom(overlay, restore, corner, 1 + (screenScale - 1) * 0.6);
 
   // All three consumers must read the shared --corner-zoom, not a private copy.
   await setColumnProperty(page, "--corner-zoom", "1.07");
   await expectSameZoom(overlay, restore, corner, 1.07);
 });
 
-test("the corner cap binds the one scale and an overflowing dialog keeps the 85% height cap", async ({ page }) => {
+test("the corner scale follows resize and an overflowing dialog keeps the 85% height cap", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const height = await page.evaluate(() => innerHeight);
   const dialog = await openPicker(page, 6, 3, "docked");
@@ -714,9 +620,6 @@ test("the corner cap binds the one scale and an overflowing dialog keeps the 85%
   const screenScale = await page.evaluate(() =>
     Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1);
   expect(screenScale).toBeGreaterThan(1);
-  // No hand fan in this fixture: lift the layout cap so the six-player dialog
-  // overflows for a deterministic reason and the 85% bound is the scaled one.
-  await setColumnProperty(page, "--corner-grow-cap", "99");
   await expect.poll(() => body.evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
   // Without a scale above 1 the height check would pass with no division at all.
   expect(await zoomOf(dialog.locator("xpath=.."))).toBeGreaterThan(1);
@@ -727,24 +630,31 @@ test("the corner cap binds the one scale and an overflowing dialog keeps the 85%
   await dialog.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore dialog", exact: true })).toBeVisible();
 
-  // Sample the binding branch in one task: setting a cap below --corner-scale
-  // resizes the rail, and GamePage's ResizeObserver then republishes its own
-  // cap, so the stable state cannot hold this one. The computed values are read
-  // synchronously, before that republish, and must still agree.
-  const zooms = await page.locator("[data-game-board-column]").evaluate((column, cap: string) => {
-    (column as HTMLElement).style.setProperty("--corner-grow-cap", cap);
-    const overlay = document.querySelector('[role="dialog"]')?.parentElement ?? null;
-    const restore = document.querySelector('[aria-label="Restore dialog"]');
-    const corner = document.querySelector("[data-corner-controls]");
-    return [overlay, restore, corner].map((node) => {
-      if (node === null) return null;
-      const zoom = Number.parseFloat(getComputedStyle(node).getPropertyValue("zoom"));
-      return Number.isFinite(zoom) ? zoom : 1;
-    });
-  }, "1.05");
-  const numeric = zooms.filter((zoom): zoom is number => zoom !== null);
-  expect(numeric).toHaveLength(3);
-  for (const zoom of numeric) expect(zoom).toBeCloseTo(1.05, 3);
+  // Read in the same task as the write, before an observer can intervene.
+  // The input to --corner-zoom is --corner-scale, not a rail fit limit.
+  const immediate = await page.locator("[data-game-board-column]").evaluate((column: HTMLElement) => {
+    const consumers = [
+      document.querySelector('[role="dialog"]')!.parentElement!,
+      document.querySelector('[aria-label="Restore dialog"]')!,
+      document.querySelector("[data-corner-controls]")!,
+    ];
+    column.style.setProperty("--corner-scale", "1.05");
+    const zooms = consumers.map((node) => Number(getComputedStyle(node).zoom));
+    column.style.removeProperty("--corner-scale");
+    return zooms;
+  });
+  expect(immediate).toEqual([1.05, 1.05, 1.05]);
+
+  // Widget fit limits the rail's transform, not the shared chrome zoom.
+  // Resize the real viewport to 13/12 of reference size: 1 + 0.6/12 = 1.05.
+  await page.setViewportSize({ width: 2080, height: 1170 });
+  await expectSameZoom(
+    dialog.locator("xpath=.."),
+    page.getByRole("button", { name: "Restore dialog", exact: true }),
+    page.locator("[data-corner-controls]"),
+    1.05,
+  );
+  expect((await card.boundingBox())!.height).toBeCloseTo(0.85 * 1170, 0);
 });
 
 test("with the game log docked, the dialog is centred in the play area beside it", async ({ page }) => {

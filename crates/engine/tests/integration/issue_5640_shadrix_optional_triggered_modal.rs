@@ -9,6 +9,7 @@
 //! CR 508.1 (begin-combat step) + CR 603.2 (triggered abilities on the stack) +
 //! CR 608.2c (optional triggered effects) + CR 700.2b (modal choice).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -54,8 +55,8 @@ fn inkling_tokens_for(runner: &GameRunner, controller: PlayerId) -> Vec<ObjectId
             o.controller == controller
                 && o.zone == Zone::Battlefield
                 && o.is_token
-                && o.power == Some(2)
-                && o.toughness == Some(1)
+                && o.power(Reader::Outside) == Some(2)
+                && o.toughness(Reader::Outside) == Some(1)
         })
         .map(|o| o.id)
         .collect()

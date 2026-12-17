@@ -3,6 +3,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::functioning_abilities::active_trigger_definitions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -46,7 +47,12 @@ fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -363,8 +369,8 @@ fn quartzwood_tokens(runner: &GameRunner) -> Vec<ObjectId> {
 fn assert_quartzwood_token(runner: &GameRunner, token: ObjectId, damage: i32) {
     let token = &runner.state().objects[&token];
     assert_eq!(token.controller, P0);
-    assert_eq!(token.power, Some(damage));
-    assert_eq!(token.toughness, Some(damage));
+    assert_eq!(token.power(Reader::Outside), Some(damage));
+    assert_eq!(token.toughness(Reader::Outside), Some(damage));
     assert_eq!(token.color, [ManaColor::Green]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(token.keywords.contains(&Keyword::Trample));

@@ -34,6 +34,7 @@ use super::rules::{
     AttackTarget, GameAction, GameEvent, GameRunner, GameScenario, Keyword, ObjectId, Phase,
     PlayerId, WaitingFor, Zone, P0, P1,
 };
+use engine::game::object_reads::Reader;
 use engine::types::ability::EffectKind;
 use engine::types::keywords::WardCost;
 use engine::types::mana::ManaCost;
@@ -130,8 +131,8 @@ fn etrata_cloak_enters_under_cloaking_player() {
     let obj = cloaked[0];
 
     // CR 701.58a: face-down 2/2 with ward {2}.
-    assert_eq!(obj.power, Some(2));
-    assert_eq!(obj.toughness, Some(2));
+    assert_eq!(obj.power(Reader::Outside), Some(2));
+    assert_eq!(obj.toughness(Reader::Outside), Some(2));
     assert!(
         obj.keywords.iter().any(|k| matches!(
             k,
@@ -236,8 +237,8 @@ fn self_library_cloak_controller_equals_owner() {
         .collect();
     assert_eq!(cloaked.len(), 1, "the top card of P0's library was cloaked");
     let obj = cloaked[0];
-    assert_eq!(obj.power, Some(2));
-    assert_eq!(obj.toughness, Some(2));
+    assert_eq!(obj.power(Reader::Outside), Some(2));
+    assert_eq!(obj.toughness(Reader::Outside), Some(2));
     assert!(
         obj.keywords.iter().any(|k| matches!(
             k,

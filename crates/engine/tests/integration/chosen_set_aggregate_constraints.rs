@@ -5,6 +5,7 @@ use engine::ai_support::{
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::WalkOp;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{completion_walk_work_snapshot, signed_pool_visits_snapshot};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -300,14 +301,25 @@ fn oversimplify_adds_no_counters_for_tarmogoyf_after_black_suns_zenith() {
     assert_zone(&runner, zenith, Zone::Library);
     assert_zone(&runner, forest, Zone::Graveyard);
     let creature = &runner.state().objects[&goyf];
-    assert_eq!(creature.counters.get(&CounterType::Minus1Minus1), Some(&1));
-    assert_eq!((creature.power, creature.toughness), (Some(0), Some(1)));
+    assert_eq!(
+        creature
+            .counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1),
+        Some(&1)
+    );
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(0), Some(1))
+    );
 
     let outcome = runner.cast(oversimplify).resolve();
     assert!(outcome.events().iter().any(|event| matches!(
         event,
         GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, record }
-            if *object_id == goyf && (record.power, record.toughness) == (Some(0), Some(1))
+            if *object_id == goyf && (record.power.read(Reader::Outside), record.toughness.read(Reader::Outside)) == (Some(0), Some(1))
     )));
     let fractals: Vec<_> = outcome
         .events()
@@ -336,7 +348,10 @@ fn oversimplify_adds_no_counters_for_tarmogoyf_after_black_suns_zenith() {
     }
     assert_zone(&runner, goyf, Zone::Exile);
     let creature = &runner.state().objects[&goyf];
-    assert_eq!(creature.power, creature.base_power);
+    assert_eq!(
+        creature.power(Reader::Outside),
+        creature.copiable_base_power(Reader::Outside)
+    );
     assert_complete(&runner);
 }
 
@@ -359,7 +374,10 @@ fn reunion_rechecks_live_graveyard_cda_before_return_or_self_exile() {
     runner.cast(first_ritual).commit();
     runner.resolve_top();
     assert_zone(&runner, first_ritual, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&lord].power, Some(7));
+    assert_eq!(
+        runner.state().objects[&lord].power(Reader::Outside),
+        Some(7)
+    );
     runner.cast(reunion).target_objects(&[lord, giant]).commit();
     assert_eq!(runner.state().stack.len(), 1);
     runner.act(GameAction::PassPriority).unwrap();
@@ -367,7 +385,10 @@ fn reunion_rechecks_live_graveyard_cda_before_return_or_self_exile() {
     assert_eq!(runner.state().stack.len(), 2);
     runner.resolve_top();
     assert_zone(&runner, response, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&lord].power, Some(8));
+    assert_eq!(
+        runner.state().objects[&lord].power(Reader::Outside),
+        Some(8)
+    );
     assert_eq!(runner.state().stack.len(), 1);
 
     // CR 608.2b: the new total is 11. Both targets are illegal together.
@@ -412,7 +433,10 @@ fn hidden_grist_redacts_layer_base_pt_and_attribution() {
     let state = runner.state();
     let object = &state.objects[&grist];
     assert_eq!(
-        (object.layer_base_power, object.layer_base_toughness),
+        (
+            object.layer_base_power(Reader::Outside),
+            object.layer_base_toughness(Reader::Outside)
+        ),
         (Some(1), Some(1))
     );
     assert!(state.attribution.contains_key(&grist));
@@ -434,13 +458,25 @@ fn hidden_zones_do_not_materialize_or_publish_pt_cdas() {
 
     // The same layer refresh sees land, creature and instant in the graveyard.
     let public = &runner.state().objects[&in_graveyard];
-    assert_eq!((public.power, public.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (
+            public.power(Reader::Outside),
+            public.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(4))
+    );
     for (card, zone) in [(in_hand, Zone::Hand), (in_library, Zone::Library)] {
         assert_zone(&runner, card, zone);
         let object = &runner.state().objects[&card];
         assert_eq!(
-            (object.power, object.toughness),
-            (object.base_power, object.base_toughness)
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (
+                object.copiable_base_power(Reader::Outside),
+                object.copiable_base_toughness(Reader::Outside)
+            )
         );
         assert!(!runner.state().attribution.contains_key(&card));
         assert_concealed_pt(&runner, card);
@@ -471,8 +507,14 @@ fn courier_exile_does_not_materialize_face_down_pt_cda() {
 
     let object = &runner.state().objects[&goyf];
     assert_eq!(
-        (object.power, object.toughness),
-        (object.base_power, object.base_toughness)
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (
+            object.copiable_base_power(Reader::Outside),
+            object.copiable_base_toughness(Reader::Outside)
+        )
     );
     assert!(!runner.state().attribution.contains_key(&goyf));
     assert_concealed_pt(&runner, goyf);
@@ -492,8 +534,14 @@ fn face_up_exile_does_not_materialize_pt_cda() {
     assert!(!runner.state().objects[&goyf].face_down);
     let object = &runner.state().objects[&goyf];
     assert_eq!(
-        (object.power, object.toughness),
-        (object.base_power, object.base_toughness)
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (
+            object.copiable_base_power(Reader::Outside),
+            object.copiable_base_toughness(Reader::Outside)
+        )
     );
     assert!(!runner.state().attribution.contains_key(&goyf));
     // Patch Up can return zero cards and adds sorcery to the graveyard.
@@ -501,8 +549,14 @@ fn face_up_exile_does_not_materialize_pt_cda() {
     assert_zone(&runner, patch_up, Zone::Graveyard);
     let object = &runner.state().objects[&goyf];
     assert_eq!(
-        (object.power, object.toughness),
-        (object.base_power, object.base_toughness)
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (
+            object.copiable_base_power(Reader::Outside),
+            object.copiable_base_toughness(Reader::Outside)
+        )
     );
     assert!(!runner.state().attribution.contains_key(&goyf));
     assert_complete(&runner);
@@ -1176,7 +1230,7 @@ fn eerie_ai_offers_the_countered_skullbriar_with_impact_tremors() {
     assert_eq!(runner.state().players[1].life, 3);
     assert_eq!(
         runner.state().objects[&countered]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -1188,11 +1242,13 @@ fn eerie_ai_offers_the_countered_skullbriar_with_impact_tremors() {
     assert_zone(&runner, countered, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&countered]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
-    assert!(runner.state().objects[&plain].counters.is_empty());
+    assert!(runner.state().objects[&plain]
+        .counters(Reader::Outside)
+        .is_empty());
 
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(runner.state().active_player, P1);

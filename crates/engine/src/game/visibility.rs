@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -396,9 +397,9 @@ pub(crate) fn capture_library_search_card_view(
         colors: object.effective_colors(),
         card_type: object.card_types.clone(),
         keywords: object.keywords.clone(),
-        power: object.power,
-        toughness: object.toughness,
-        loyalty: object.loyalty,
+        power: object.power(Reader::Outside),
+        toughness: object.toughness(Reader::Outside),
+        loyalty: object.loyalty(Reader::Outside),
         printed_ref: object.printed_ref.clone(),
     };
     let front_face = LibrarySearchCardFaceView {
@@ -408,8 +409,8 @@ pub(crate) fn capture_library_search_card_view(
         colors: object.base_color.clone(),
         card_type: object.base_card_types.clone(),
         keywords: object.base_keywords.clone(),
-        power: object.base_power,
-        toughness: object.base_toughness,
+        power: object.copiable_base_power(Reader::Outside),
+        toughness: object.copiable_base_toughness(Reader::Outside),
         loyalty: object.base_loyalty,
         printed_ref: object.base_printed_ref.clone(),
     };
@@ -2084,6 +2085,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // payloads; the separately projected `WaitingFor` prompt is the complete
     // viewer-facing interaction surface.
     *filtered.resolution_stack = Default::default();
+    filtered.arranged_libraries_this_resolution = Default::default();
     filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
@@ -2456,9 +2458,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
-    // CR 708.5: an entry held across answers records the card under a face-down entrant, which
-    // no player but its controller may look at, so it is hidden from this viewer as the object is.
-    let held_entry_hidden_ids: HashSet<ObjectId> = hidden_zone_change_ids
+    // CR 400.2 + CR 708.5: historical records can identify a face-down card by
+    // its stable id even after a trip through hand. Use the object's disclosure
+    // decision for both held entries and damage-time characteristics.
+    let hidden_identity_ids: HashSet<ObjectId> = hidden_zone_change_ids
         .union(&face_down_observed_ids)
         .copied()
         .collect();
@@ -2468,7 +2471,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .iter_mut()
         .chain(filtered.resolving_stack_entry.iter_mut())
     {
-        if held_entry_hidden_ids.contains(&entry.id) {
+        if hidden_identity_ids.contains(&entry.id) {
             if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
                 *card_id = CardId(0);
             }
@@ -2480,7 +2483,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .map(|parked| &mut parked.event)
         .chain(filtered.unsettled_entry_batch_events.iter_mut())
     {
-        redact_hidden_zone_change_event(event, &held_entry_hidden_ids);
+        redact_hidden_zone_change_event(event, &hidden_identity_ids);
     }
     for context in filtered
         .deferred_triggers
@@ -2505,14 +2508,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // CR 400.2 + CR 708.5: a context's cause record names each causing entrant; a
         // face-down entrant is hidden from this viewer as the object is.
         for cause in context.causes.iter_mut() {
-            redact_hidden_zone_change_event(cause, &held_entry_hidden_ids);
+            redact_hidden_zone_change_event(cause, &hidden_identity_ids);
         }
     }
     // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the observed
     // firing's cause records, wherever that event is carried. A face-down entrant among
     // them (a manifested card) is hidden from this viewer as the object is.
     filtered.for_each_trigger_event_carrier_mut(&mut |event| {
-        redact_ability_triggered_causes(event, &held_entry_hidden_ids)
+        redact_ability_triggered_causes(event, &hidden_identity_ids)
     });
     match &mut filtered.waiting_for {
         WaitingFor::TriggerTargetSelection {
@@ -2663,7 +2666,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             // CR 708.5 + CR 400.2 + CR 406.3: When an object is currently face down on the stack
             // or battlefield (and hidden from this viewer), redact both its face-down transitions
             // (other than public Graveyard returns such as Yedora) and any earlier same-turn
-            // hidden-origin transitions into Hand, Library, or Exile (such as a draw or Gonti's
+            // returns to hand or hidden-origin transitions (such as a draw or Gonti's
             // Library -> face-down Exile before the card is cast face down) so
             // `zone_changes_this_turn` cannot retroactively reveal the face-down card's identity.
             let face_down_hidden_transition = face_down_observed_ids.contains(&record.object_id)
@@ -2672,8 +2675,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     .trigger_source_context
                     .as_ref()
                     .is_some_and(|ctx| ctx.face_down)
+                    || record.to_zone == Zone::Hand
                     || (matches!(record.from_zone, Some(Zone::Library | Zone::Hand))
-                        && matches!(record.to_zone, Zone::Hand | Zone::Library | Zone::Exile)));
+                        && matches!(record.to_zone, Zone::Library | Zone::Exile)));
             if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
@@ -2695,7 +2699,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     for parked in filtered.deferred_entry_events.iter_mut() {
         parked.held_triggers.clear();
     }
-    redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids);
+    redact_hidden_identity_side_tables(
+        &mut filtered,
+        &hidden_zone_change_ids,
+        &hidden_identity_ids,
+    );
     // CR 708.5: a face-down spell that departed the stack (e.g., resolved onto the battlefield
     // face down) still carries its printed card_id and back_face in `departed_stack_spells`.
     // Prune only face-down incarnations of observed face-down objects without touching the map
@@ -3113,7 +3121,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.waiting_for = WaitingFor::LoopShortcut {
             proposer,
             predicted_winner,
-            certificate: certificate.clone(),
+            // CR 732.2a: the repetition's statement reaches a viewer only through its bounded
+            // interaction field.
+            certificate: crate::analysis::loop_check::LoopCertificate {
+                period_objects: Default::default(),
+                ..certificate.clone()
+            },
             declaration,
             counted_take,
             period: Default::default(),
@@ -4467,7 +4480,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
-            redact_ability_triggered_causes(event, &held_entry_hidden_ids);
+            redact_ability_triggered_causes(event, &hidden_identity_ids);
             redact_retained_event(event);
         });
 
@@ -4481,15 +4494,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     redact_waiting_for_payment(
         &mut filtered.waiting_for,
         &hidden_zone_change_ids,
-        &held_entry_hidden_ids,
+        &hidden_identity_ids,
         &face_down_observed_ids,
     );
     redact_mana_recipient_prompt_authority(&mut filtered);
-    redact_paused_ability_payment(
-        &mut filtered,
-        &hidden_zone_change_ids,
-        &held_entry_hidden_ids,
-    );
+    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids, &hidden_identity_ids);
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -6245,13 +6254,19 @@ fn lineage_node_names_hidden(node: DefinitionNode<'_>, hidden_ids: &HashSet<Obje
 
 /// Projection only: authoritative state keeps the full records the engine reads for
 /// look-back (CR 608.2h, CR 603.10a).
-fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
-    for id in hidden_ids {
+fn redact_hidden_identity_side_tables(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
+    for id in hidden_identity_ids {
         state.lki_cache.remove(id);
         state.lki_by_incarnation.remove(id);
         // CR 707.2: copiable values are the hidden card's printed identity.
         state.lki_copiable_values.remove(id);
         state.lki_copiable_values_by_incarnation.remove(id);
+    }
+    for id in hidden_ids {
         state.departed_stack_spells.remove(id);
         state.linked_exile_lki.remove(id);
     }
@@ -6407,7 +6422,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             record.linked_exile.clear();
             if record
                 .spell_object_id
-                .is_some_and(|id| hidden_ids.contains(&id))
+                .is_some_and(|id| hidden_identity_ids.contains(&id))
             {
                 redact_spell_cast_record(record);
             }
@@ -6415,29 +6430,45 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
     }
 
     for record in state.battlefield_entries_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_battlefield_entry_record(record);
         }
     }
     for record in state.sacrificed_permanents_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_zone_change_record(record);
         } else {
-            redact_public_zone_change_record(record, hidden_ids);
+            redact_public_zone_change_record(record, hidden_identity_ids);
+        }
+    }
+    if state
+        .player_damage_history
+        .iter()
+        .any(|entry| hidden_identity_ids.contains(&entry.source_id))
+    {
+        for entry in Arc::make_mut(&mut state.player_damage_history).iter_mut() {
+            if hidden_identity_ids.contains(&entry.source_id) {
+                redact_damage_source(
+                    &mut entry.source_id,
+                    &mut entry.source_incarnation,
+                    &mut entry.source_name,
+                    &mut entry.source_core_types,
+                );
+            }
         }
     }
     for record in state.damage_dealt_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.source_id) {
+        if hidden_identity_ids.contains(&record.source_id) {
             redact_damage_record_source(record);
         }
     }
     for record in state.attacker_declarations_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_lki_snapshot(&mut record.lki);
         }
     }
     for record in state.counter_added_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_counter_added_record(record);
         }
     }
@@ -6473,11 +6504,11 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
     subtypes.clear();
     supertypes.clear();
     keywords.clear();
-    *power = None;
-    *toughness = None;
+    *power = None.into();
+    *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.clear();
+    counters.read_mut(Reader::Outside).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -6551,16 +6582,29 @@ fn redact_battlefield_entry_record(record: &mut crate::types::game_state::Battle
     keywords.clear();
 }
 
-/// The damage ledger keeps who dealt how much to what; the hidden source's characteristics
-/// snapshot is blanked.
+/// CR 400.2 + CR 708.5: keep the hit anonymous in both histories. A stable
+/// source id alone could identify a card now in hand or manifested face down.
+/// Use the viewer's placeholder for a required id and drop the incarnation.
+fn redact_damage_source(
+    id: &mut ObjectId,
+    incarnation: &mut Option<u64>,
+    name: &mut String,
+    core_types: &mut Vec<crate::types::card_type::CoreType>,
+) {
+    *id = ObjectId(0);
+    *incarnation = None;
+    *name = HIDDEN_CARD_NAME.to_owned();
+    core_types.clear();
+}
+
 fn redact_damage_record_source(record: &mut crate::types::game_state::DamageRecord) {
     let crate::types::game_state::DamageRecord {
-        source_id: _,
+        source_id,
         source_controller: _,
         target: _,
         target_controller: _,
         target_incarnation: _,
-        source_incarnation: _,
+        source_incarnation,
         amount: _,
         is_combat: _,
         source_name,
@@ -6577,13 +6621,17 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
         source_zone: _,
         excess: _,
     } = record;
-    *source_name = HIDDEN_CARD_NAME.to_string();
-    source_core_types.clear();
+    redact_damage_source(
+        source_id,
+        source_incarnation,
+        source_name,
+        source_core_types,
+    );
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();
-    *source_power = None;
-    *source_toughness = None;
+    *source_power = None.into();
+    *source_toughness = None.into();
     source_colors.clear();
     *source_mana_value = 0;
 }
@@ -6622,10 +6670,10 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     // identifies the card as much as its other characteristics do.
     produceable_mana_types.clear();
     *token_image_ref = None;
-    *power = None;
-    *toughness = None;
-    *base_power = None;
-    *base_toughness = None;
+    *power = None.into();
+    *toughness = None.into();
+    *base_power = None.into();
+    *base_toughness = None.into();
     *mana_value = 0;
     card_types.clear();
     subtypes.clear();
@@ -6633,7 +6681,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     keywords.clear();
     colors.clear();
     chosen_attributes.clear();
-    counters.clear();
+    counters.read_mut(Reader::Outside).clear();
     attachments.clear();
 }
 
@@ -6647,10 +6695,10 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.trigger_definitions.clear();
     record.trigger_source_context = None;
     record.departure_copy = None;
-    record.power = None;
-    record.toughness = None;
-    record.base_power = None;
-    record.base_toughness = None;
+    record.power = (None).into();
+    record.toughness = (None).into();
+    record.base_power = (None).into();
+    record.base_toughness = (None).into();
     record.colors.clear();
     record.mana_value = 0;
     record.cast_from_zone = None;
@@ -6675,10 +6723,10 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         redact_printed_identity(obj);
         // CR 708.2a + CR 708.4: base characteristics clear here, not in `redact_printed_identity`,
         // because a face-down permanent's or spell's base values are its public characteristics.
-        obj.base_power = None;
-        obj.base_toughness = None;
-        obj.layer_base_power = None;
-        obj.layer_base_toughness = None;
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_layer_base_power(None);
+        obj.set_layer_base_toughness(None);
         obj.base_loyalty = None;
         obj.base_printed_loyalty = None;
         obj.base_defense = None;
@@ -6692,11 +6740,11 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.base_color.clear();
         Arc::make_mut(&mut obj.abilities).clear();
         obj.clear_keywords();
-        obj.power = None;
-        obj.toughness = None;
-        obj.loyalty = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_loyalty(None);
         obj.printed_loyalty = None;
-        obj.defense = None;
+        obj.set_defense(None);
         obj.card_types = Default::default();
         obj.mana_cost = Default::default();
         obj.color.clear();
@@ -7450,13 +7498,13 @@ mod tests {
             subtypes: vec!["Bear".to_string()],
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: Some(3),
-            toughness: Some(3),
+            power: (Some(3)).into(),
+            toughness: (Some(3)).into(),
             colors: vec![crate::types::mana::ManaColor::Green],
             mana_value: 4,
             controller: owner,
             owner,
-            counters: HashMap::from([(CounterType::Plus1Plus1, 1)]),
+            counters: (HashMap::from([(CounterType::Plus1Plus1, 1)])).into(),
         };
         state
             .counter_added_this_turn
@@ -7573,8 +7621,14 @@ mod tests {
         assert!(counter.core_types.is_empty());
         assert!(counter.subtypes.is_empty());
         assert!(counter.colors.is_empty());
-        assert!(counter.counters.is_empty());
-        assert_eq!((counter.power, counter.toughness), (None, None));
+        assert!(counter.counters.read(Reader::Outside).is_empty());
+        assert_eq!(
+            (
+                counter.power.read(Reader::Outside),
+                counter.toughness.read(Reader::Outside)
+            ),
+            (None, None)
+        );
         assert_eq!(counter.mana_value, 0);
         assert_eq!(
             (
@@ -11891,10 +11945,10 @@ mod tests {
             obj.token_rules_text = Some("Secret token rules".to_string());
             obj.spellbook = vec!["Secret Spellbook Card".to_string()];
             obj.unimplemented_mechanics = vec!["Secret mechanic".to_string()];
-            obj.power = Some(7);
-            obj.toughness = Some(9);
-            obj.base_power = Some(7);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(7));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_power(Some(7));
+            obj.set_copiable_base_toughness(Some(9));
             obj.card_types = card_types.clone();
             obj.base_card_types = card_types;
             obj.mana_cost = ManaCost::generic(7);
@@ -11913,8 +11967,8 @@ mod tests {
             owned.unimplemented_mechanics,
             vec!["Secret mechanic".to_string()]
         );
-        assert_eq!(owned.base_power, Some(7));
-        assert_eq!(owned.base_toughness, Some(9));
+        assert_eq!(owned.copiable_base_power(Reader::Outside), Some(7));
+        assert_eq!(owned.copiable_base_toughness(Reader::Outside), Some(9));
         assert_ne!(owned.base_card_types, CardType::default());
         assert_eq!(owned.base_mana_cost, ManaCost::generic(7));
 
@@ -11926,10 +11980,10 @@ mod tests {
         assert!(hidden.token_rules_text.is_none());
         assert!(hidden.spellbook.is_empty());
         assert!(hidden.unimplemented_mechanics.is_empty());
-        assert_eq!(hidden.power, None);
-        assert_eq!(hidden.toughness, None);
-        assert_eq!(hidden.base_power, None);
-        assert_eq!(hidden.base_toughness, None);
+        assert_eq!(hidden.power(Reader::Outside), None);
+        assert_eq!(hidden.toughness(Reader::Outside), None);
+        assert_eq!(hidden.copiable_base_power(Reader::Outside), None);
+        assert_eq!(hidden.copiable_base_toughness(Reader::Outside), None);
         assert_eq!(hidden.card_types, CardType::default());
         assert_eq!(hidden.base_card_types, CardType::default());
         assert_eq!(hidden.mana_cost, ManaCost::default());
@@ -14324,8 +14378,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14348,8 +14402,8 @@ mod tests {
         let controller_obj = controller_view.objects.get(&secret).unwrap();
         assert!(controller_obj.face_down);
         assert_eq!(controller_obj.name, "Secret Manifest");
-        assert_eq!(controller_obj.power, Some(2));
-        assert_eq!(controller_obj.toughness, Some(2));
+        assert_eq!(controller_obj.power(Reader::Outside), Some(2));
+        assert_eq!(controller_obj.toughness(Reader::Outside), Some(2));
         let controller_back = controller_obj
             .back_face
             .as_ref()
@@ -14367,8 +14421,8 @@ mod tests {
             opponent_obj.back_face.is_none(),
             "opponent must not see the manifested card's hidden identity"
         );
-        assert_eq!(opponent_obj.power, Some(2));
-        assert_eq!(opponent_obj.toughness, Some(2));
+        assert_eq!(opponent_obj.power(Reader::Outside), Some(2));
+        assert_eq!(opponent_obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -14390,7 +14444,9 @@ mod tests {
             .expect("finality permanent exists");
         finality.face_down = true;
         finality.back_face = Some(finality_back_face);
-        finality.counters.insert(CounterType::Finality, 1);
+        finality
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Finality, 1);
 
         let redirect_source = create_object(
             &mut state,
@@ -14579,7 +14635,9 @@ mod tests {
             .expect("hidden replacement source exists");
         hidden_object.face_down = true;
         hidden_object.back_face = Some(hidden_back_face);
-        hidden_object.counters.insert(CounterType::Finality, 1);
+        hidden_object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Finality, 1);
 
         let redirect_source = create_object(
             &mut state,
@@ -14743,8 +14801,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14851,8 +14909,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(6);
-            obj.toughness = Some(3);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(3));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14989,8 +15047,8 @@ mod tests {
         );
         for (id, p, t) in [(p1_secret, 6, 3), (p2_secret, 1, 1)] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(p);
-            obj.toughness = Some(t);
+            obj.set_power(Some(p));
+            obj.set_toughness(Some(t));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -15630,6 +15688,7 @@ mod tests {
                 occurrence_owner: Some(
                     crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());
@@ -17040,6 +17099,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: ShortcutDecisionSchema {
                 suggested_declaration: None,
@@ -19363,8 +19423,10 @@ mod tests {
             subtypes: vec!["Angel".to_string()],
         };
         obj.base_card_types = obj.card_types.clone();
-        (obj.power, obj.toughness) = (Some(4), Some(4));
-        (obj.base_power, obj.base_toughness) = (Some(4), Some(4));
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(4));
         obj.keywords = vec![Keyword::Flying, Keyword::Vigilance];
         obj.base_keywords = obj.keywords.clone();
         angel
@@ -19413,8 +19475,17 @@ mod tests {
 
         let view = after_layer_pass(proposer_hidden_view(&state, P1));
         let obj = &view.objects[&angel];
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(obj.base_card_types.core_types, vec![CoreType::Creature]);
     }
@@ -19453,7 +19524,10 @@ mod tests {
         for (label, view) in &views {
             let obj = &view.objects[&angel];
             assert_eq!(
-                (obj.base_power, obj.base_toughness),
+                (
+                    obj.copiable_base_power(Reader::Outside),
+                    obj.copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "{label}"
             );
@@ -19497,8 +19571,17 @@ mod tests {
 
         let view = after_layer_pass(proposer_hidden_view(&state, P1));
         let obj = &view.objects[&angel];
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(2)));
-        assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(3), Some(2))
+        );
         assert_eq!(obj.base_card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(obj.keywords, ward);
         assert_eq!(obj.base_keywords, ward);
@@ -19582,7 +19665,10 @@ mod tests {
         for (label, view) in &views {
             let obj = &view.objects[&slayer];
             assert_eq!(
-                (obj.base_power, obj.base_toughness),
+                (
+                    obj.copiable_base_power(Reader::Outside),
+                    obj.copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "{label}"
             );

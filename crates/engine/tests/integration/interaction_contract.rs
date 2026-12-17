@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::analysis::decision_template::{
@@ -3374,12 +3375,12 @@ fn from_among_counter_cost_projects_and_submits_typed_amount_assignments() {
     )
     .expect("typed per-object/per-counter assignments pay the real cost");
     let remaining = runner.state().objects[&first]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)
         + runner.state().objects[&second]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0);
@@ -3635,6 +3636,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema {
                 iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
@@ -3701,6 +3703,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             // A NARROWED offer, i.e. what a producer that measured a threshold on a real board
@@ -3758,6 +3761,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
@@ -3848,23 +3852,23 @@ fn preview_offer_with_points(
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
-            per_cycle: per_cycle.map(|delta| {
-                engine::analysis::resource::PeriodSignature::EveryRepetition(
-                    engine::analysis::resource::PeriodicDelta {
-                        delta,
-                        declarable_victims: Vec::new(),
-                        forced_aims: Vec::new(),
-                        victim_slot,
-                        seat_life_charge: Vec::new(),
-                        cleanup: None,
-                        instructed_mills: None,
-                        growth: Default::default(),
-                        seat_life_charge_growth: Vec::new(),
-                        seat_takes: Vec::new(),
-                        zero_lifetimes: Vec::new(),
-                    },
-                )
+            per_cycle: per_cycle.map(|delta| engine::analysis::resource::PeriodSignature {
+                scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+                period: engine::analysis::resource::PeriodicDelta {
+                    delta,
+                    declarable_victims: Vec::new(),
+                    forced_aims: Vec::new(),
+                    victim_slot,
+                    seat_life_charge: Vec::new(),
+                    cleanup: None,
+                    instructed_mills: None,
+                    growth: Default::default(),
+                    seat_life_charge_growth: Vec::new(),
+                    seat_takes: Vec::new(),
+                    zero_lifetimes: Vec::new(),
+                },
             }),
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             iteration_count,
@@ -4313,6 +4317,12 @@ fn loop_shortcut_preview_never_routes_through_the_clone_apply_previewer() {
          over this span would be unwritable and therefore vacuous — the pin is the guard"
     );
     assert_eq!(
+        params_of("loop_shortcut_net_change"),
+        "projection: &LoopShortcutProjection, objects: &PeriodObjects, preview: &[InteractionShortcutPreview]",
+        "type-level pin: one repetition's net change is read from the projection, the offer's \
+         period objects and the published preview alone, none of which reaches a `GameState`"
+    );
+    assert_eq!(
         params_of("declared_shortcut_projection"),
         "waiting_for: &WaitingFor",
         "type-level pin: the respond-side decode reads the already-redacted WAITING-FOR state \
@@ -4521,6 +4531,7 @@ fn the_preview_list_and_its_allocation_default_when_absent_and_are_omitted_when_
         preview,
         outcome: None,
         confirm: engine::types::interaction::ConfirmSemantics::Explicit,
+        period: None,
     };
 
     assert_defaulting_list_carrier(
@@ -4552,6 +4563,105 @@ const R_DRAINED: PlayerId = PlayerId(3);
 
 fn four_seat_state() -> GameState {
     GameState::new(FormatConfig::standard(), 4, 42)
+}
+
+/// CR 732.2a: a signature no producer bounded the count with still states every repetition, so
+/// the offer's preview extrapolates it; one stating a single repetition extrapolates nothing.
+#[test]
+fn an_unbounded_signature_extrapolates_the_offer_preview() {
+    use engine::analysis::resource::SignatureScope;
+    let rescoped = |mut state: GameState, scope: SignatureScope| {
+        let WaitingFor::LoopShortcut {
+            certificate: engine::analysis::loop_check::LoopCertificate { per_cycle, .. },
+            ..
+        } = &mut state.waiting_for
+        else {
+            panic!("no shortcut window: {:?}", state.waiting_for)
+        };
+        let signature = per_cycle.as_mut().expect("the window carries a signature");
+        signature.scope = scope;
+        signature.period.growth.tokens_created.insert(P0, 1);
+        state
+    };
+    let offered = |scope| {
+        shortcut_preview_of(&rescoped(
+            preview_offer(
+                IterationCount::Fixed(5),
+                Some(5),
+                Some(preview_period_delta()),
+            ),
+            scope,
+        ))
+    };
+    let every = offered(SignatureScope::EveryRepetition);
+    assert!(
+        every.iter().any(|element| !element.entries.is_empty()),
+        "{every:?}"
+    );
+    assert_eq!(offered(SignatureScope::Unbounded), every);
+    let one = offered(SignatureScope::OneRepetition);
+    assert!(
+        !one.is_empty() && one.iter().all(|element| element.entries.is_empty()),
+        "{one:?}"
+    );
+}
+
+/// CR 732.2a: a live unbounded offer's signature charges no announced slot, so the responder's
+/// declared element states the proposer's partition and no magnitude, while the offer it came
+/// from states one. Smaug the Impenetrable: "Whenever Smaug is dealt noncombat damage, create
+/// that many Treasure tokens." Mayhem Devil: "Whenever a player sacrifices a permanent, this
+/// creature deals 1 damage to any target."
+#[test]
+fn a_live_unbounded_declaration_reaches_its_responder_as_a_partition_alone() {
+    use crate::loop_period_remade_token_source::{activate, make_treasures, settle, Answers};
+    use engine::analysis::resource::SignatureScope;
+    let db = load_db().expect("the Smaug and Mayhem Devil fixtures");
+    let mut scenario = GameScenario::new_n_player(4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let smaug = scenario.add_real_card(P0, "Smaug the Impenetrable", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mayhem Devil", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    make_treasures(&mut state, P0, 1);
+    state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
+    let treasure = *(state.battlefield.iter())
+        .find(|id| state.objects[id].name == "Treasure")
+        .expect("P0's Treasure");
+    activate(&mut state, treasure, 0);
+    let answers = Answers {
+        color: ManaType::Red,
+        aim: Some(TargetRef::Object(smaug)),
+        cost: None,
+        accept: true,
+    };
+    settle(&mut state, &answers);
+
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("the Treasure loop is offered: {:?}", state.waiting_for);
+    };
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the offer's signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert!(signature.period.victim_slot.is_empty());
+
+    let draft = crate::period_confirm_rows::Draft::at(&state, 2, &[]);
+    assert!(
+        (draft.published.iter()).any(|element| !element.entries.is_empty()),
+        "reach: the offer states magnitudes: {:?}",
+        draft.published
+    );
+    let (responder, declared, _) = draft.take();
+    assert_eq!(responder, R_RESPONDER);
+    let declared = declared.expect("the declaration is published");
+    assert_eq!(draft.ids.len(), 1);
+    assert_eq!(
+        (declared.allocation.iter())
+            .map(|part| part.amount)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(declared.entries, Vec::new());
 }
 
 /// One CR 732.2b accept-or-shorten window on `state`, carrying the proposer's declaration.
@@ -4587,7 +4697,10 @@ fn respond_window_on(
                     DecisionKind::LoopChoice,
                 ),
             }),
-            per_cycle: per_cycle.map(engine::analysis::resource::PeriodSignature::EveryRepetition),
+            per_cycle: per_cycle.map(|period| engine::analysis::resource::PeriodSignature {
+                period,
+                scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+            }),
             shortened_by: None,
             published_declaration: None,
             leading_aims: Vec::new(),
@@ -4757,40 +4870,10 @@ fn declared_amounts(element: &InteractionShortcutPreview) -> Vec<u32> {
         .collect()
 }
 
-/// **CR 119.3 — the attribution guard fires on ONE board and on no other.**
-///
-/// `victim_charge` refuses for FOUR reasons; only one of them is about this
-/// call site's narrower seat domain. The guard therefore re-asks that same rule over the period's
-/// own life-map keys and withholds the MAGNITUDES only when the charge it resolves names a seat
-/// the declaration does NOT announce — because folding it without a split would key the whole
-/// drain on the seat the period was measured on, which is the number the responder decides on.
-///
-/// Leg 1b is the same class on a period whose announced charge is DECOUPLED from that seat's own
-/// loss — the shape a sign-mixed period now mints. The reader resolves on it, so the guard is
-/// what withholds it.
-///
-/// # What the guard withholds is the MAGNITUDES, never the partition
-///
-/// Segment lengths are not magnitudes, so the declaration's own partition is published on the
-/// board the guard fires on too — only its entry list is empty there.
-///
-/// # All four legs run in ONE invocation, so each is the others' positive control
-///
-/// Leg 1 is the board the guard exists for; legs 2, 3 and 4 each falsify exactly one conjunct.
-/// Every leg asserts a POSITIVE fact — a published point set, a present element carrying the
-/// declaration's own two distinct segments — so "the projection published nothing" cannot satisfy
-/// any of them.
-///
-/// REVERT-PROBES: delete the guard ⇒ legs 1 and 1b's empty-entries assertions flip (the
-/// responder is handed the whole drain attributed to a seat the declaration never names);
-/// restore the cancel conjunct between the announced charge and the seat's loss ⇒ leg 1b's
-/// assertion flips instead, since the reader would refuse and both sides would fold alike;
-/// delete the `!announced.contains(..)` conjunct ⇒ leg 2 fails; take the charge probe without the
-/// `basis.seats` wrapper ⇒ leg 4 fails; use `basis.charge.is_none()` as the probe ⇒ leg 3 fails
-/// on its first assertion; refuse the whole element on the magnitude leg instead of emptying its
-/// entries ⇒ leg 1's partition assertion fails.
+/// CR 119.3: a responder's declared element states magnitudes only where a `VictimSplit`
+/// attributes the period's charge over the declared allocation, and its partition on every board.
 #[test]
-fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the_declaration() {
+fn a_responders_declared_magnitudes_are_stated_only_where_a_split_resolves() {
     const COUNT: u32 = 6;
     const STARTS: [u32; 2] = [0, 2];
     let slot = preview_slot(ChoicePoint::AnnouncedTarget, 0);
@@ -4917,9 +5000,7 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
          so a producer that re-attributed uniformly fails here"
     );
 
-    // ── LEG 3 — the probe conjunct, over the whole class of remaining refusals. On each board
-    //    the charged seat is unannounced AND `victim_charge` refuses over the period's own keys
-    //    too, so BOTH sides fold the period unsplit and publishing is correct. ──
+    // ── LEG 3 — boards on which no charge resolves over the announced seats. ──
     for (why, period) in [
         (
             "no victim_slot entry for this point's slot",
@@ -4930,18 +5011,6 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
             respond_period(&[(P0, -12), (R_DRAINED, -36)], vec![(slot.clone(), 36)]),
         ),
     ] {
-        let expected: Vec<InteractionShortcutPreviewEntry> = period
-            .delta
-            .life
-            .iter()
-            .map(|(seat, amount)| {
-                preview_entry(
-                    InteractionShortcutPreviewFamily::Life,
-                    Some(seat.0),
-                    (*amount * i64::from(COUNT)) as i32,
-                )
-            })
-            .collect();
         let state = respond_window(
             IterationCount::Fixed(COUNT),
             Some(period),
@@ -4952,29 +5021,23 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
             )],
         );
         let reply = respond_reply_of(&state);
-        let element = reply.declared.as_ref().unwrap_or_else(|| {
-            panic!("the guard must NOT fire on the board where {why}: both sides refuse alike")
-        });
+        let element = reply
+            .declared
+            .as_ref()
+            .unwrap_or_else(|| panic!("the partition is published on the board where {why}"));
         assert_eq!(
             declared_amounts(element),
             vec![2, 4],
             "the responder still sees the partition on the {why} board"
         );
         assert!(
-            !element.entries.is_empty(),
-            "reach-guard: the {why} board really states magnitudes, so the equality below is \
-             not two empty lists"
-        );
-        assert_eq!(
-            element.entries, expected,
-            "CR 732.2a: with no resolvable charge over its own domain the element folds the \
-             PERIOD's own seat keys, unsplit — which is what the offer's element does on the \
-             identical period ({why})"
+            element.entries.is_empty(),
+            "CR 119.3: no split attributes the period on the {why} board. got {:?}",
+            element.entries
         );
     }
 
-    // ── LEG 4 — the seat-domain conjunct. A declaration announcing OBJECTS has no seat domain
-    //    at all, so nothing narrowed and the offer's own fold is right for it too. ──
+    // ── LEG 4 — a declaration announcing OBJECTS has no seat domain to split over. ──
     let objects = respond_window(
         IterationCount::Fixed(COUNT),
         Some(respond_period(
@@ -4991,32 +5054,27 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
         )],
     );
     let reply = respond_reply_of(&objects);
-    let element = reply.declared.as_ref().expect(
-        "a declaration whose announced subjects are OBJECTS narrows no seat domain, so the \
-         attribution guard has nothing to fire on",
-    );
+    let element = reply
+        .declared
+        .as_ref()
+        .expect("the partition of a declaration announcing objects is published");
     assert!(
         reply.points[0]
             .candidate_ids
             .iter()
             .all(|id| respond_seat_of(&reply, id).is_none()),
         "reach-guard: this board really publishes OBJECT subjects — if either resolved to a \
-         seat, `allocated_seats` would answer `Some` and this leg would be leg 2 again"
+         seat, this leg would be leg 2 again"
     );
     assert_eq!(
         declared_amounts(element),
         vec![2, 4],
         "the partition is still the declaration's own"
     );
-    assert_eq!(
-        element.entries,
-        vec![preview_entry(
-            InteractionShortcutPreviewFamily::Life,
-            Some(R_DRAINED.0),
-            -72
-        )],
-        "CR 732.2a: the period's own seat key, times the declared count — the offer's fold, \
-         reached unchanged"
+    assert!(
+        element.entries.is_empty(),
+        "CR 119.3: no seat split attributes the period over objects. got {:?}",
+        element.entries
     );
 }
 
@@ -7185,6 +7243,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -7419,6 +7478,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -7564,6 +7624,7 @@ fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -8865,6 +8926,7 @@ fn stage_sequenced_offer(
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,

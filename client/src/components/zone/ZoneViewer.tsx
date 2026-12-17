@@ -24,7 +24,7 @@ import {
 import { CASTABLE_AFFORDANCE_ACTIVE } from "../../viewmodel/castableAffordance.ts";
 import {
   collectObjectActions,
-  isManaObjectAction,
+  delveActionsForObject,
   isPlayOrCastAction,
   resolveSingleActionDispatch,
 } from "../../viewmodel/cardActionChoice.ts";
@@ -91,11 +91,7 @@ export function ZoneViewer({
 
   const hasPriority = waitingFor?.type === "Priority" && canActForWaitingState;
 
-  const canDelveFromGraveyard =
-    zone === "graveyard"
-    && canActForWaitingState
-    && waitingFor?.type === "ManaPayment"
-    && waitingFor.data.convoke_mode === "Delve";
+  const canDelveFromGraveyard = zone === "graveyard" && canActForWaitingState;
 
   const currentLegalTargets = useMemo(() => {
     const targets = new Set<number>();
@@ -178,9 +174,7 @@ export function ZoneViewer({
                 ? collectObjectActions(legalActionsByObject, obj.id)
                 : [];
               const delveActions = canDelveFromGraveyard
-                ? collectObjectActions(legalActionsByObject, obj.id).filter((action) =>
-                    isManaObjectAction(action, obj),
-                  )
+                ? delveActionsForObject(waitingFor, legalActionsByObject, obj)
                 : [];
               const isValidTarget = currentLegalTargets.has(obj.id);
               // CR 406.3 + CR 702.75a + CR 702.143e: a face-down card sitting

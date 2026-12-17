@@ -1,3 +1,4 @@
+use crate::game::object_reads::{Reader, SnapshotCounters, SnapshotPt};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
@@ -42,7 +43,7 @@ use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
 use super::card_type::{CoreType, Supertype};
-use super::counter::{counter_map_serde, CounterMatch, CounterType};
+use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
@@ -1124,18 +1125,18 @@ pub struct LKISnapshot {
     /// token image without falling back to name-based lookup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_image_ref: Option<TokenImageRef>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as it last existed in the public zone
     /// (layer-7b value). Threaded so that an LKI snapshot converted to a
     /// `ZoneChangeRecord` (see `matches_target_filter_on_lki_snapshot`)
     /// evaluates `PtComparison { scope: Base }` against the base value rather
     /// than defaulting to 0.
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as it last existed in the public zone.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
@@ -1162,8 +1163,8 @@ pub struct LKISnapshot {
     pub chosen_attributes: Vec<ChosenAttribute>,
     /// CR 400.7: Counters as they last existed on the object.
     /// Used by `TriggerCondition::HadCounters` for "if it had counters on it" patterns.
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
     /// CR 110.5 + CR 110.5d: Tap status as it last existed on the battlefield.
     /// A permanent's tapped/untapped status is battlefield-only — once the object
     /// leaves a public zone it is neither tapped nor untapped, so a look-back rider
@@ -1692,7 +1693,7 @@ impl TriggerSourceContext {
             String::new(),
             Zone::Battlefield,
         );
-        blank.counters = counters;
+        *blank.counters_mut(Reader::Bookkeeping) = counters;
         blank
             .snapshot_for_zone_change(ObjectId(0), Some(Zone::Battlefield), Zone::Battlefield)
             .trigger_source_context()
@@ -1747,10 +1748,10 @@ impl TriggerSourceContext {
     /// zone-change record after the zone authority captures them.
     fn sync_zone_change_projections(&mut self, record: &ZoneChangeRecord) {
         self.lki.name.clone_from(&record.name);
-        self.lki.power = record.power;
-        self.lki.toughness = record.toughness;
-        self.lki.base_power = record.base_power;
-        self.lki.base_toughness = record.base_toughness;
+        self.lki.power = (record.power.read(Reader::Bookkeeping)).into();
+        self.lki.toughness = (record.toughness.read(Reader::Bookkeeping)).into();
+        self.lki.base_power = (record.base_power.read(Reader::Bookkeeping)).into();
+        self.lki.base_toughness = (record.base_toughness.read(Reader::Bookkeeping)).into();
         self.lki.mana_value = record.mana_value;
         self.lki.controller = record.controller;
         self.lki.owner = record.owner;
@@ -2592,19 +2593,19 @@ pub struct ZoneChangeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 208.1: Power as of the zone change.
-    pub power: Option<i32>,
+    pub power: SnapshotPt,
     /// CR 208.1: Toughness as of the zone change.
-    pub toughness: Option<i32>,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as of the zone change (the layer-7b
     /// value, ignoring +1/+1 counters and non-setting P/T modifiers in layer
     /// 7c). Read by `PtComparison` filters with `scope = Base` on the look-back
     /// (leaves-the-battlefield / dies) path so base-vs-current is honored after
     /// the object has left the battlefield (CR 603.10a).
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as of the zone change.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     /// CR 105.1 / CR 202.2: Colors as of the zone change.
     pub colors: Vec<ManaColor>,
     /// CR 202.3: Mana value as of the zone change.
@@ -2921,10 +2922,10 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
-            power,
-            toughness,
-            base_power,
-            base_toughness,
+            power: power.into(),
+            toughness: toughness.into(),
+            base_power: base_power.into(),
+            base_toughness: base_toughness.into(),
             colors,
             mana_value,
             controller,
@@ -3781,10 +3782,10 @@ impl ZoneChangeRecord {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
@@ -4419,9 +4420,9 @@ pub struct DamageRecord {
     #[serde(default)]
     pub source_keywords: Vec<Keyword>,
     #[serde(default)]
-    pub source_power: Option<i32>,
+    pub source_power: SnapshotPt,
     #[serde(default)]
-    pub source_toughness: Option<i32>,
+    pub source_toughness: SnapshotPt,
     #[serde(default)]
     pub source_colors: Vec<ManaColor>,
     #[serde(default)]
@@ -4442,6 +4443,135 @@ pub struct DamageRecord {
     /// "was dealt excess damage this turn" intervening-if condition class.
     #[serde(default)]
     pub excess: u32,
+}
+
+/// CR 120.2a + CR 120.2b: A hit results from combat or a spell or ability's effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum DamageKind {
+    Noncombat,
+    Combat,
+}
+
+impl DamageRecord {
+    pub(crate) fn kind(&self) -> DamageKind {
+        if self.is_combat {
+            DamageKind::Combat
+        } else {
+            DamageKind::Noncombat
+        }
+    }
+}
+
+/// CR 608.2i: Damage-time characteristics plus provenance for viewer redaction.
+/// Distinct sources may become hidden independently, even for equal facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerDamageHistoryEntry {
+    pub recipient: PlayerId,
+    pub(crate) kind: DamageKind,
+    pub source_name: String,
+    pub source_core_types: Vec<CoreType>,
+    pub source_id: ObjectId,
+    pub source_incarnation: Option<u64>,
+}
+
+impl PlayerDamageHistoryEntry {
+    fn from_record(record: &DamageRecord) -> Option<Self> {
+        let TargetRef::Player(recipient) = record.target else {
+            return None;
+        };
+        let mut source_core_types = record.source_core_types.clone();
+        source_core_types.sort_unstable();
+        source_core_types.dedup();
+        Some(Self {
+            recipient,
+            kind: record.kind(),
+            source_name: record.source_name.clone(),
+            source_core_types,
+            source_id: record.source_id,
+            source_incarnation: record.source_incarnation,
+        })
+    }
+
+    pub fn is_combat(&self) -> bool {
+        self.kind == DamageKind::Combat
+    }
+
+    fn fact(&self) -> PlayerDamageFact {
+        PlayerDamageFact {
+            recipient: self.recipient,
+            kind: self.kind,
+            source_name: self.source_name.to_lowercase(),
+            source_core_types: self.source_core_types.clone(),
+        }
+    }
+}
+
+/// Canonical damage fact. AI keys keep the full set of damage-time types.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PlayerDamageFact {
+    recipient: PlayerId,
+    kind: DamageKind,
+    source_name: String,
+    source_core_types: Vec<CoreType>,
+}
+
+impl PlayerDamageFact {
+    /// Representative of one positive named-creature answer in a loop frame.
+    pub(crate) fn named_creature(recipient: PlayerId, name: &str, kind: DamageKind) -> Self {
+        Self {
+            recipient,
+            kind,
+            source_name: name.to_lowercase(),
+            source_core_types: vec![CoreType::Creature],
+        }
+    }
+
+    // Projected loop frames use the ordinary GameState equality machinery.
+    pub(crate) fn into_projected_record(self) -> PlayerDamageHistoryEntry {
+        PlayerDamageHistoryEntry {
+            recipient: self.recipient,
+            kind: self.kind,
+            source_id: ObjectId(0),
+            source_incarnation: None,
+            source_name: self.source_name,
+            source_core_types: self.source_core_types,
+        }
+    }
+}
+
+impl GameState {
+    /// CR 608.2i + CR 120.8: Records a committed, nonzero hit to a player in the
+    /// game-long history, keeping only the first hit per distinct fact.
+    pub(crate) fn record_player_damage_history(&mut self, record: &DamageRecord) {
+        let Some(entry) = PlayerDamageHistoryEntry::from_record(record) else {
+            return;
+        };
+        if !self.player_damage_history.contains(&entry) {
+            Arc::make_mut(&mut self.player_damage_history).push_back(entry);
+        }
+    }
+
+    /// CR 608.2i + CR 201.2a: The observable lifetime facts (recipient, combat
+    /// kind, damage-time name and core types), sorted and deduplicated so source
+    /// identity and hit amounts never distinguish equal answers.
+    pub(crate) fn player_damage_facts(&self) -> Vec<PlayerDamageFact> {
+        let mut facts: Vec<_> = self
+            .player_damage_history
+            .iter()
+            .map(PlayerDamageHistoryEntry::fact)
+            .collect();
+        facts.sort_unstable();
+        facts.dedup();
+        facts
+    }
+
+    pub fn player_damage_history_digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.player_damage_facts().hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 /// The five-field damage event/journal join (CR 400.7 + CR 608.2k).
@@ -4532,8 +4662,8 @@ impl Default for DamageRecord {
             source_subtypes: Vec::new(),
             source_supertypes: Vec::new(),
             source_keywords: Vec::new(),
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: Vec::new(),
             source_mana_value: 0,
             source_controller_snapshot: PlayerId(0),
@@ -4569,14 +4699,14 @@ pub struct CounterAddedRecord {
     pub subtypes: Vec<String>,
     pub supertypes: Vec<Supertype>,
     pub keywords: Vec<Keyword>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     pub colors: Vec<ManaColor>,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
 }
 
 #[cfg(feature = "test-support")]
@@ -8615,6 +8745,19 @@ pub struct PendingDiscardBatch {
     /// (`PersistedRestoreError::LegacyDiscardOccurrenceNotRestorable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence_owner: Option<DiscardOccurrenceOwner>,
+    /// CR 701.9c: the noun this instruction's settlement counts by, latched
+    /// when the discard was raised — directly when the resolver pauses, or
+    /// through the `WaitingFor::DiscardChoice` prompt that latched it when the
+    /// selected cards pause. A `DiscardChoice` completion counts by it. Every
+    /// live pause writes `Some`.
+    ///
+    /// `None` is only the reading of a save written before this field
+    /// existed. That writer recorded no noun, so restore rebuilds it from the
+    /// instruction the save still holds, or as unrestricted when the save
+    /// shows that nothing relies on it, and refuses the save otherwise
+    /// (`PersistedRestoreError::LegacyDiscardNounNotRestorable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noun: Option<DiscardNoun>,
 }
 
 /// Who queues the ordinary trigger occurrence of a paused discard batch.
@@ -8688,6 +8831,46 @@ pub enum PendingDiscardBatchCompletion {
     /// Keep their incarnation references so neither an id-reused object nor a
     /// later hand card can satisfy the original selection after a pause.
     DiscardChoice { chosen: Vec<ObjectIncarnationRef> },
+}
+
+/// The noun a discard instruction's settlement counts by, latched once when
+/// the discard is raised (its prompt, or the batch a replacement choice
+/// parks).
+///
+/// CR 701.9c: "If a card is discarded, but an effect causes it to be put into
+/// a hidden zone instead of into its owner's graveyard without being revealed,
+/// all values of that card's characteristics are considered to be undefined."
+/// Such a card is still discarded (CR 701.9a names only the default
+/// destination), so it counts toward a noun that names no characteristic, but
+/// nothing establishes it as the card a characteristic noun names ("land
+/// cards", "a nonland card").
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
+pub enum DiscardNoun {
+    /// Every delivered card counts: the instruction names no characteristic
+    /// ("a card", "cards"), or no continuation relies on the noun it names.
+    Unrestricted,
+    /// The instruction names a characteristic its own continuation relies on
+    /// ("discard any number of land cards. ... draw that many cards"): only a
+    /// delivered card whose characteristics stay defined counts.
+    Characteristic {
+        filter: Box<crate::types::ability::TargetFilter>,
+    },
+}
+
+impl DiscardNoun {
+    /// The characteristic a settlement restricts its count to, if any.
+    ///
+    /// `noun` is a latched `Option<DiscardNoun>`: every live writer records
+    /// `Some`, and restore repairs or refuses each `None` a save written
+    /// before the field existed left (`GameState::restore_discard_nouns`), so
+    /// a `None` reaching settlement names no characteristic.
+    pub fn characteristic(noun: Option<&Self>) -> Option<&crate::types::ability::TargetFilter> {
+        match noun? {
+            Self::Unrestricted => None,
+            Self::Characteristic { filter } => Some(filter),
+        }
+    }
 }
 
 /// The remainder of a `player_scope` discard clause whose fan-out was
@@ -21239,12 +21422,7 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
         ..
     } = &state.waiting_for
     {
-        if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
-            && certificate.per_cycle.is_none()
-            && period.is_empty()
-            && schema.iteration_count
-                != crate::analysis::decision_template::IterationCount::WithoutEnd
-        {
+        if crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period) {
             let player = *proposer;
             // Retiring a loop negotiation records no transition and needs no ordinals.
             state.set_waiting_for(WaitingFor::Priority { player });
@@ -26152,6 +26330,10 @@ pub enum PersistedRestoreError {
     /// statics.
     #[error("persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
     AmbiguousLegacyDamageHistory { object_id: ObjectId },
+    /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
+    /// from the current turn's journal or an object's per-kind latch.
+    #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
+    MissingPlayerDamageHistory,
     /// CR 603.3b: a save written before queued triggered abilities recorded
     /// their placement process holds a queue while a placement may be under
     /// way. The remainder of that process cannot be told from what triggered
@@ -26179,6 +26361,15 @@ pub enum PersistedRestoreError {
     /// could not be kept together as the one simultaneous discard they are.
     #[error("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE: This saved game was paused while a player chose cards to discard, and it was made by an earlier version of the game that did not record which discards belong together. Their triggers cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
     LegacyDiscardChoiceOccurrenceNotRestorable,
+    /// CR 701.9c: a discard paused at its card-selection prompt or at a
+    /// replacement choice by a writer that did not record the noun its
+    /// settlement counts by, whose instruction the save does not hold, while
+    /// the saved continuation relies on that noun. A card a replacement puts
+    /// into a hidden zone unrevealed counts toward a noun that names no
+    /// characteristic but not toward one that does, and nothing in the save
+    /// tells which the instruction named.
+    #[error("RESTORE_INCOMPATIBLE_DISCARD_NOUN: This saved game was paused during a discard whose result is used later in the same effect, and it was made by an earlier version of the game that did not record which cards that discard counts. The save no longer holds the instruction that says so, so the result cannot be rebuilt as the rules require and the game cannot be continued. Load a save from before the discard or start a new game.")]
+    LegacyDiscardNounNotRestorable,
     /// CR 602.2a + CR 707.9a: a save written before activations bound "this
     /// ability" at announcement holds an announced activation whose copy
     /// effect keeps it, without that text. The text is never re-derived from
@@ -26223,14 +26414,17 @@ pub(crate) fn recovered_prompt_names_live_objects(probe: &GameState) -> bool {
             count,
             cards,
             up_to,
+            min_count,
             ..
         } => probe
             .players
             .iter()
             .find(|seat| seat.id == *player)
             .is_some_and(|seat| {
+                // The handler requires exactly `count` choices unless the
+                // discard is "up to", which requires `min_count`.
                 cards.iter().all(|card| seat.hand.contains(card))
-                    && (*up_to || cards.len() >= *count)
+                    && cards.len() >= if *up_to { *min_count } else { *count }
             }),
         // The handler accepts between `min_count` and `count` choices.
         WaitingFor::PayCost {
@@ -26390,6 +26584,21 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // CR 608.2i: either board may become authoritative. The callback can
+        // introduce a reader that the saved definitions did not yet contain.
+        let missing = std::mem::take(&mut state.missing_player_damage_history);
+        let checkpoint_missing = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|tx| tx.recovered.as_deref_mut())
+            .is_some_and(|checkpoint| {
+                std::mem::take(&mut checkpoint.state.missing_player_damage_history)
+            });
+        if (missing || checkpoint_missing)
+            && !crate::game::player_damage_history::lifetime_damage_predicates(&state).is_empty()
+        {
+            return Err(PersistedRestoreError::MissingPlayerDamageHistory);
+        }
         // CR 613.1f: a recovery checkpoint whose printed faces the host just
         // refreshed carries each object's printed abilities until the layers
         // are applied again; an ability-removing effect (Humility) decides
@@ -26653,6 +26862,7 @@ impl PersistedGameState {
             return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
         }
         state.restore_discard_occurrence_owners()?;
+        state.restore_discard_nouns()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
@@ -26673,6 +26883,7 @@ impl PersistedGameState {
                 return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
+            checkpoint.state.restore_discard_nouns()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
@@ -28180,9 +28391,19 @@ pub enum WaitingFor {
         cards: Vec<ObjectId>,
         source_id: ObjectId,
         effect_kind: crate::types::ability::EffectKind,
-        /// CR 701.9b: When true, the player may discard 0..=count cards ("discard up to N").
+        /// When true, the player may discard `min_count..=count` cards rather
+        /// than exactly `count`, as the card's own wording allows ("up to N",
+        /// "any number of", "one or more"); `min_count` holds the floor.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
+        /// CR 701.9b: the discarding player chooses the cards. When `up_to`,
+        /// the fewest cards the player must choose (`min_count..=count`): 0
+        /// for "up to N" / "any number of" (CR 107.1c: "any number" includes
+        /// zero), 1 for "one or more" (a minimum set by the card's own text).
+        /// Latched when the prompt is raised; the answer is validated against
+        /// this field. Ignored when `!up_to`.
+        #[serde(default, skip_serializing_if = "is_zero_usize")]
+        min_count: usize,
         /// CR 608.2c: "discard N unless you discard a [type]" — when set,
         /// the player may discard 1 card matching this filter instead of `count`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28202,6 +28423,14 @@ pub enum WaitingFor {
         /// (`GameState::restore_discard_occurrence_owners`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence_owner: Option<DiscardOccurrenceOwner>,
+        /// CR 701.9c: the noun the answer's settlement counts by, latched
+        /// when the prompt is raised and carried onto the answer's batch if a
+        /// replacement choice pauses the selected cards (see
+        /// [`PendingDiscardBatch::noun`]). Every live writer records `Some`;
+        /// `None` is only a save written before this field existed, which
+        /// restore rebuilds or refuses (`GameState::restore_discard_nouns`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        noun: Option<DiscardNoun>,
     },
     /// Turtle Team-Up: one hero's card-selection step inside a hero-choice
     /// Event ("each hero …" sequences and "as a team" captain choices). The
@@ -36659,6 +36888,11 @@ declare_game_state! {
     /// of deep-copying them on the AI-search hot path.
     #[serde(default)]
     pub damage_dealt_this_turn: im::Vector<DamageRecord>,
+    /// CR 608.2i: First delivered hit for each distinct player damage fact.
+    /// Cleanup leaves this game-long ledger intact.
+    /// Always serialized, including known-empty history.
+    #[serde(default)]
+    pub player_damage_history: Arc<im::Vector<PlayerDamageHistoryEntry>>,
     /// CR 702.110b + CR 400.7: Exploit records this turn for "if it exploited that creature" queries.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub creatures_exploited_this_turn: im::Vector<ExploitRecord>,
@@ -37142,6 +37376,11 @@ declare_game_state! {
     /// resolution is never visible here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub noted_numbers_this_resolution: Vec<(PlayerId, i32)>,
+
+    /// CR 608.2c + CR 701.24a: storage seats whose top cards a player put
+    /// back in a chosen Dig order during this resolution. Display evidence only.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
+    pub arranged_libraries_this_resolution: DisplayOnly<BTreeSet<PlayerId>>,
 
     /// CR 609.7a-b: The most recently chosen damage source and its source
     /// filter. Set by `DamageSourceChoice`, consumed by prevention/replacement
@@ -38027,6 +38266,11 @@ declare_game_state! {
     /// `PersistedGameState::prepare_for_restore`.
     #[serde(default, skip_serializing)]
     pub(crate) legacy_unmarked_placement_queue: bool,
+
+    /// Decode-only evidence, consumed after printed faces and pools are restored.
+    /// Never admit a serialized marker as authority for field presence.
+    #[serde(skip)]
+    pub(crate) missing_player_damage_history: bool,
 
     /// CR 601.2c + CR 601.2i: a spell announcement's trigger carrier, held here
     /// for the duration of ONE reducer action and returned to whichever
@@ -40809,6 +41053,7 @@ impl GameStateDecode {
         }
         // Defaults must not turn unknown old attack authority into a recorded
         // ended relation. Preserve these input-presence facts through decoding.
+        let missing_player_damage_history = value.get("player_damage_history").is_none();
         let attack_map_present = value
             .get("combat")
             .is_none_or(|combat| combat.is_null() || combat.get("attacked_permanents").is_some());
@@ -40826,6 +41071,7 @@ impl GameStateDecode {
         let mut state = serde_json::from_value::<ResolutionStateWire>(value)
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
+        state.missing_player_damage_history = missing_player_damage_history;
         state.validate_restored_life_setup()?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
@@ -45656,15 +45902,15 @@ impl GameState {
                 supertypes: object.card_types.supertypes.clone(),
                 colors: object.effective_colors(),
                 keywords: object.keywords.clone(),
-                power: object.power,
-                toughness: object.toughness,
+                power: (object.power(Reader::Bookkeeping)).into(),
+                toughness: (object.toughness(Reader::Bookkeeping)).into(),
                 // CR 208.4b + CR 613.4a-b: preserve current base P/T after
                 // characteristic-defining and setting effects for this event
                 // snapshot; counters and later modifiers are excluded.
-                base_power: object.layer_base_power.or(object.base_power),
-                base_toughness: object.layer_base_toughness.or(object.base_toughness),
+                base_power: (object.effective_base_power(Reader::Bookkeeping)).into(),
+                base_toughness: (object.effective_base_toughness(Reader::Bookkeeping)).into(),
                 mana_value: object.effective_mana_value(),
-                counters: object.counters.clone(),
+                counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
                 is_commander: object.is_commander,
                 tapped: object.tapped,
@@ -45853,12 +46099,12 @@ impl GameState {
                 supertypes: lki.supertypes.clone(),
                 colors: lki.colors.clone(),
                 keywords: lki.keywords.clone(),
-                power: lki.power,
-                toughness: lki.toughness,
-                base_power: lki.base_power,
-                base_toughness: lki.base_toughness,
+                power: (lki.power.read(Reader::Bookkeeping)).into(),
+                toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
+                base_power: (lki.base_power.read(Reader::Bookkeeping)).into(),
+                base_toughness: (lki.base_toughness.read(Reader::Bookkeeping)).into(),
                 mana_value: lki.mana_value,
-                counters: lki.counters.clone(),
+                counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
                 // CR 903.3: commander status is a property of the card, but the
                 // departure evidence does not record it; absent, not inferred.
@@ -47940,6 +48186,151 @@ impl GameState {
         }
     }
 
+    /// CR 701.9c: restore the discard noun a writer from before the field
+    /// existed left out of a paused discard batch or a `DiscardChoice` prompt.
+    ///
+    /// The noun decides whether a card a replacement put into a hidden zone
+    /// unrevealed (Library of Leng) counts: it does toward a noun that names
+    /// no characteristic, and it does not toward one that does when the
+    /// instruction's own continuation relies on it (Nantuko Cultivator's
+    /// "draw that many", Loamcrafter Faun's "When you do"). The noun is
+    /// rebuilt by the writer's own classification from the instruction the
+    /// save still holds (see [`Self::legacy_discard_noun`]); the save is
+    /// refused only when that instruction is not in it and the discard's
+    /// continuation relies on the noun.
+    fn restore_discard_nouns(&mut self) -> Result<(), PersistedRestoreError> {
+        if let Some(batch) = self
+            .pending_discard_batch
+            .as_deref()
+            .filter(|batch| batch.noun.is_none())
+        {
+            let noun = self
+                .legacy_discard_noun(
+                    batch.effect_kind,
+                    batch.discard_frame,
+                    batch.source_id,
+                    batch.fan_out.as_deref(),
+                )
+                .ok_or(PersistedRestoreError::LegacyDiscardNounNotRestorable)?;
+            if let Some(batch) = self.pending_discard_batch.as_deref_mut() {
+                batch.noun = Some(noun);
+            }
+        }
+        let WaitingFor::DiscardChoice {
+            noun: None,
+            effect_kind,
+            discard_frame,
+            source_id,
+            ..
+        } = &self.waiting_for
+        else {
+            return Ok(());
+        };
+        // CR 101.4: a seat's pick that the scoped-clause carrier answers is
+        // delivered and counted by the carrier, which never reads the noun.
+        let noun =
+            if crate::game::effects::scoped_discard::carrier_collects_discard(self, *source_id) {
+                DiscardNoun::Unrestricted
+            } else {
+                self.legacy_discard_noun(*effect_kind, *discard_frame, *source_id, None)
+                    .ok_or(PersistedRestoreError::LegacyDiscardNounNotRestorable)?
+            };
+        self.edit_waiting_for(|prompt| {
+            if let WaitingFor::DiscardChoice { noun: slot, .. } = prompt {
+                *slot = Some(noun);
+            }
+        });
+        Ok(())
+    }
+
+    /// CR 701.9c + CR 603.12: the noun the writer would have latched for the
+    /// discard this save paused, or `None` when the save cannot prove it.
+    ///
+    /// Only a resolving `Effect::Discard` names a noun (a `DiscardCard`
+    /// discard names specific cards; a cost payment's prompt is the cost
+    /// layer's). A framed discard exists only for a continuation whose
+    /// condition reads the discarded card's own characteristics, which never
+    /// relies on the instruction's noun. Every other discard is classified by
+    /// the writer's own authority (`effects::discard::instruction_discard_noun`)
+    /// applied to the instruction the save still holds:
+    ///
+    /// - An interrupted fan-out holds the instruction as its scoped template,
+    ///   whose filter and continuation are exactly what the writer classified.
+    /// - Otherwise the resolving stack entry holds the resolving ability tree
+    ///   as it was put on the stack, which contains the paused instruction
+    ///   (see [`Self::held_discard_instruction_noun`]).
+    ///
+    /// When neither proves the noun, it is rebuilt as
+    /// [`DiscardNoun::Unrestricted`] only if nothing reads it: a single-subject
+    /// pause parked the discard's continuation as an ability continuation of
+    /// the same source; it may sit beneath another resolution frame, so every
+    /// parked continuation of the source is checked, and having none means the
+    /// discard had none (`effects::reader_relies_on_discard_noun`).
+    fn legacy_discard_noun(
+        &self,
+        effect_kind: crate::types::ability::EffectKind,
+        discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+        source_id: ObjectId,
+        fan_out: Option<&PendingDiscardFanOut>,
+    ) -> Option<DiscardNoun> {
+        if effect_kind != crate::types::ability::EffectKind::Discard || discard_frame.is_some() {
+            return Some(DiscardNoun::Unrestricted);
+        }
+        let held = match fan_out {
+            Some(fan_out) => {
+                crate::game::effects::discard::instruction_discard_noun(&fan_out.scoped_template)
+            }
+            None => self.held_discard_instruction_noun(source_id),
+        };
+        if held.is_some() {
+            return held;
+        }
+        let unread = match fan_out {
+            Some(fan_out) => !crate::game::effects::reader_relies_on_discard_noun(
+                fan_out.scoped_template.sub_ability.as_deref(),
+            ),
+            None => self
+                .resolution_stack
+                .ability_continuations()
+                .filter(|pending| pending.chain.source_id == source_id)
+                .all(|pending| {
+                    !crate::game::effects::reader_relies_on_discard_noun(Some(&pending.chain))
+                }),
+        };
+        unread.then_some(DiscardNoun::Unrestricted)
+    }
+
+    /// CR 608.2c: the noun the paused discard's instruction names, read from
+    /// the resolving ability tree the resolving stack entry still holds.
+    ///
+    /// The resolving entry is the stack object as it was popped, before any
+    /// instruction ran, so every live `Effect::Discard` node of `source_id` in
+    /// its tree (sub, else and coin-flip branches) is a candidate for the
+    /// paused instruction. The noun is proved only when there is at least one
+    /// candidate and all of them classify to the same noun under the writer's
+    /// own authority; otherwise `None`.
+    fn held_discard_instruction_noun(&self, source_id: ObjectId) -> Option<DiscardNoun> {
+        fn collect(
+            node: &crate::types::ability::ResolvedAbility,
+            source_id: ObjectId,
+            nouns: &mut Vec<DiscardNoun>,
+        ) {
+            if node.source_id == source_id {
+                nouns.extend(crate::game::effects::discard::instruction_discard_noun(
+                    node,
+                ));
+            }
+            for (_, child) in node.child_links() {
+                collect(child, source_id, nouns);
+            }
+        }
+        let root = self.resolving_stack_entry.as_ref()?.ability()?;
+        let mut nouns = Vec::new();
+        collect(root, source_id, &mut nouns);
+        let (first, rest) = nouns.split_first()?;
+        rest.iter().all(|noun| noun == first).then(|| first.clone())
+    }
+
     fn validate_restored_life_setup(&self) -> Result<(), String> {
         if self.format_config.format == GameFormat::Horde {
             self.format_config.validate_restored_for_player_count(
@@ -48286,6 +48677,7 @@ impl GameState {
             batched_zone_change_trigger_fired: im::HashSet::new(),
             battlefield_entries_this_turn: im::Vector::new(),
             damage_dealt_this_turn: im::Vector::new(),
+            player_damage_history: Arc::default(),
             creatures_exploited_this_turn: im::Vector::new(),
             assassin_or_commander_dealt_combat_damage_this_turn: HashSet::new(),
             creature_types_dealt_combat_damage_this_turn: im::HashSet::new(),
@@ -48353,6 +48745,7 @@ impl GameState {
             named_card_name_this_resolution: None,
             placed_sticker_this_resolution: None,
             noted_numbers_this_resolution: Vec::new(),
+            arranged_libraries_this_resolution: Default::default(),
             last_chosen_damage_source: None,
             all_creature_types: Vec::new(),
             all_card_names: Arc::from([]),
@@ -48444,6 +48837,7 @@ impl GameState {
             pending_cast: None,
             legacy_unrouted_pending_casts: Vec::new(),
             legacy_unmarked_placement_queue: false,
+            missing_player_damage_history: false,
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
@@ -49921,6 +50315,11 @@ impl GameState {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn loop_fingerprint_for_test(&self) -> u64 {
+        self.loop_fingerprint()
+    }
+
     /// CR 104.4b: a cheap pre-filter fingerprint of loop-mutable state. It need
     /// NOT be complete — a confirmation pass (`loop_states_equal`) deep-compares
     /// before any draw, so a fingerprint collision can never cause a wrongful
@@ -49951,6 +50350,7 @@ impl GameState {
         // resolution's note, so distinct live values must not share a loop
         // pre-filter fingerprint.
         self.noted_numbers_this_resolution.hash(&mut h);
+        // Exclude arranged_libraries_this_resolution (display evidence only).
         self.stack.len().hash(&mut h);
         self.objects.len().hash(&mut h);
         // im::Vector<ObjectId>: Hash, ordered.
@@ -49974,7 +50374,7 @@ impl GameState {
             let mut object_hash = rustc_hash::FxHasher::default();
             id.0.hash(&mut object_hash);
             object.tapped.hash(&mut object_hash);
-            object.damage_marked.hash(&mut object_hash);
+            object.damage_marked(Reader::Outside).hash(&mut object_hash);
             objects_rollup ^= object_hash.finish();
         }
         objects_rollup.hash(&mut h);
@@ -51958,6 +52358,11 @@ impl GameState {
         }
         // Full journal identity participates in the same pool as its event.
         // Do not prune or reorder damage-time look-back payload (CR 608.2i).
+        for entry in self.player_damage_history.iter() {
+            if let Some(epoch) = entry.source_incarnation {
+                present.entry(entry.source_id).or_default().push(epoch);
+            }
+        }
         for record in &self.damage_dealt_this_turn {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
@@ -52424,6 +52829,13 @@ impl GameState {
                 *stamp = canonical(record.object_id, *stamp);
             }
         }
+        if !self.player_damage_history.is_empty() {
+            for entry in Arc::make_mut(&mut self.player_damage_history).iter_mut() {
+                if let Some(epoch) = &mut entry.source_incarnation {
+                    *epoch = canonical(entry.source_id, *epoch);
+                }
+            }
+        }
         for record in self.damage_dealt_this_turn.iter_mut() {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
@@ -52652,6 +53064,7 @@ impl GameState {
             lki_by_incarnation: _,
             lki_copiable_values_by_incarnation: _,
             damage_dealt_this_turn: _,
+            player_damage_history: _,
             creature_blocked_attackers_this_turn: _,
             combat: _,
             // Rewind snapshot OF combat (plus pools/life): ranked with it.
@@ -53006,6 +53419,7 @@ impl GameState {
             named_card_name_this_resolution: _,
             placed_sticker_this_resolution: _,
             noted_numbers_this_resolution: _,
+            arranged_libraries_this_resolution: _,
             last_chosen_damage_source: _,
             all_creature_types: _,
             all_card_names: _,
@@ -53076,6 +53490,7 @@ impl GameState {
             pending_cast: _,
             legacy_unrouted_pending_casts: _,
             legacy_unmarked_placement_queue: _,
+            missing_player_damage_history: _,
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
@@ -53805,6 +54220,7 @@ pub(crate) fn loop_states_equal(a: &GameState, b: &GameState) -> bool {
         || a.active_player != b.active_player
         || a.stack.len() != b.stack.len()
         || a.damage_dealt_this_turn.len() != b.damage_dealt_this_turn.len()
+        || a.player_damage_history.len() != b.player_damage_history.len()
     {
         return false;
     }
@@ -54053,7 +54469,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // must not compare equal — else a loop that phases a permanent in and out
         // is a wrongful CR 104.4b draw.
         && x.phase_status == y.phase_status
-        && x.damage_marked == y.damage_marked
+        && x.damage_marked(Reader::Outside) == y.damage_marked(Reader::Outside)
         && x.dealt_deathtouch_damage == y.dealt_deathtouch_damage
         // CR 120.2a/120.2b + CR 732.2a: combat vs noncombat history decides "hasn't dealt
         // combat damage yet" hexproof, i.e. which targets are legal; two frames differing in
@@ -54062,11 +54478,11 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.attached_to == y.attached_to
         && x.attachments == y.attachments
         && x.paired_with == y.paired_with
-        && x.counters == y.counters
-        && x.power == y.power
-        && x.toughness == y.toughness
-        && x.loyalty == y.loyalty
-        && x.defense == y.defense
+        && x.counters(Reader::Outside) == y.counters(Reader::Outside)
+        && x.power(Reader::Outside) == y.power(Reader::Outside)
+        && x.toughness(Reader::Outside) == y.toughness(Reader::Outside)
+        && x.loyalty(Reader::Outside) == y.loyalty(Reader::Outside)
+        && x.defense(Reader::Outside) == y.defense(Reader::Outside)
         && x.name == y.name
         // Firewall-blind numeric/growable accumulators and
         // oscillating designations that a loop body can drift on a stable object.
@@ -54398,6 +54814,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         batched_zone_change_trigger_fired: _,
         battlefield_entries_this_turn: _,
         damage_dealt_this_turn: _,
+        player_damage_history: _,
         creatures_exploited_this_turn: _,
         assassin_or_commander_dealt_combat_damage_this_turn: _,
         creature_types_dealt_combat_damage_this_turn: _,
@@ -54445,6 +54862,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         named_card_name_this_resolution: _,
         placed_sticker_this_resolution: _,
         noted_numbers_this_resolution: _,
+        arranged_libraries_this_resolution: _,
         last_chosen_damage_source: _,
         all_creature_types: _,
         all_card_names: _,
@@ -54553,6 +54971,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_cast: _,
         legacy_unrouted_pending_casts: _,
         legacy_unmarked_placement_queue: _,
+        missing_player_damage_history: _,
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,
@@ -55150,6 +55569,7 @@ impl PartialEq for GameState {
             && self.batched_zone_change_trigger_fired == other.batched_zone_change_trigger_fired
             && self.battlefield_entries_this_turn == other.battlefield_entries_this_turn
             && self.damage_dealt_this_turn == other.damage_dealt_this_turn
+            && self.player_damage_history == other.player_damage_history
             && self.creatures_exploited_this_turn == other.creatures_exploited_this_turn
             && self.assassin_or_commander_dealt_combat_damage_this_turn
                 == other.assassin_or_commander_dealt_combat_damage_this_turn
@@ -55220,6 +55640,7 @@ impl PartialEq for GameState {
             && self.named_card_name_this_resolution == other.named_card_name_this_resolution
             && self.placed_sticker_this_resolution == other.placed_sticker_this_resolution
             && self.noted_numbers_this_resolution == other.noted_numbers_this_resolution
+        // Exclude arranged_libraries_this_resolution (display evidence only).
             && self.last_revealed_ids == other.last_revealed_ids
             && self.private_look_ids == other.private_look_ids
             && self.private_look_player == other.private_look_player
@@ -56557,6 +56978,7 @@ mod drain_stack_reentrancy_tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         discard_with_tail = discard_with_tail.sub_ability(
@@ -61445,6 +61867,7 @@ mod tests {
             fan_out: None,
             preceding_events: vec![persisted_zone_change_event(record)],
             occurrence_owner: Some(DiscardOccurrenceOwner::EnclosingAction),
+            noun: Some(DiscardNoun::Unrestricted),
         })
     }
 
@@ -66705,13 +67128,13 @@ mod tests {
             subtypes: Vec::new(),
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: Some(2),
-            toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
         }
     }
 
@@ -66871,7 +67294,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .objects
             .get_mut(&runner)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .extend(counters.iter().cloned());
         let context = crate::game::triggers::trigger_source_context_for_latch(
             &state,
@@ -66991,7 +67414,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .as_ref()
             .expect("a counter-reading ability of a departed source keeps its read");
         assert_eq!(
-            projection.lki.counters,
+            projection.lki.counters.read(Reader::Outside).clone(),
             HashMap::from([(CounterType::Plus1Plus1, 2)])
         );
         assert_eq!(
@@ -67694,10 +68117,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -67707,7 +68130,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -67819,10 +68242,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -67832,7 +68255,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -68237,10 +68660,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Prodigal Pyromancer".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 3,
                 controller,
                 owner: PlayerId(0),
@@ -68250,7 +68673,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: vec![ManaColor::Red],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
@@ -68573,7 +68996,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 target_incarnation: Some(target + shift),
                 amount: 1,
                 source_name: "Dealer".to_string(),
-                source_power: Some(2),
+                source_power: Some(2).into(),
                 ..Default::default()
             });
         }
@@ -68611,6 +69034,32 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
+    #[test]
+    fn player_damage_history_strict_loop_equality_preserves_damage_time_snapshot() {
+        let frame = |shift| {
+            let mut state = relational_damage_frame(5, shift);
+            let mut row = state.damage_dealt_this_turn[0].clone();
+            row.target = TargetRef::Player(PlayerId(1));
+            row.target_incarnation = None;
+            state.record_player_damage_history(&row);
+            state.damage_dealt_this_turn.clear();
+            state
+        };
+        let early = frame(0);
+        let later = frame(20);
+        assert_eq!(early.player_damage_history.len(), 1);
+        assert_ne!(early.player_damage_history, later.player_damage_history);
+        assert!(normalized_equal(&early, &later));
+
+        let mut changed = later;
+        Arc::make_mut(&mut changed.player_damage_history)[0].source_name =
+            "Different creature".to_owned();
+        assert!(!normalized_equal(&early, &changed));
+        let mut without_history = early.clone();
+        without_history.player_damage_history = Arc::default();
+        assert!(!normalized_equal(&early, &without_history));
+    }
+
     /// CR 608.2i: strict comparison preserves complete meaningful history, not just pending readers.
     #[test]
     fn loop_relational_strict_damage_full_history() {
@@ -68622,7 +69071,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         for changed in 0..6 {
             let mut other = state.clone();
             match changed {
-                0 => other.damage_dealt_this_turn[0].source_power = Some(8),
+                0 => other.damage_dealt_this_turn[0].source_power = Some(8).into(),
                 1 => other.damage_dealt_this_turn[0].source_controller_snapshot = PlayerId(1),
                 2 => other.damage_dealt_this_turn[0].amount = 2,
                 3 => {
@@ -70904,7 +71353,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..CombatState::default()
             });
             let mut departed = state.objects[&x].snapshot_public_characteristics();
-            departed.power = Some(power);
+            departed.power = (Some(power)).into();
             state
                 .lki_by_incarnation
                 .entry(x)
@@ -70924,7 +71373,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         .lki_by_incarnation
                         .get(&reference.object_id)
                         .and_then(|history| history.get(&reference.incarnation))
-                        .and_then(|row| row.power)
+                        .and_then(|row| row.power.read(Reader::Outside))
                 })
                 .collect();
             assert_eq!(
@@ -71504,10 +71953,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let x = state.stack[0].source_id;
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
-            selected.power = Some(5);
-            selected.toughness = Some(6);
-            selected.base_power = Some(2);
-            selected.base_toughness = Some(3);
+            selected.power = (Some(5)).into();
+            selected.toughness = (Some(6)).into();
+            selected.base_power = (Some(2)).into();
+            selected.base_toughness = (Some(3)).into();
             selected.mana_value = 4;
             selected.card_types = vec![CoreType::Creature];
             selected.colors = vec![ManaColor::Red];
@@ -71521,7 +71970,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }];
             let mut latest = selected.clone();
             latest.controller = PlayerId(0);
-            latest.power = Some(9);
+            latest.power = (Some(9)).into();
             let newer = state.objects[&x].incarnation - 1;
             assert_ne!(named, newer, "the selected and latest snapshots differ");
             let history = state.lki_by_incarnation.entry(x).or_default();
@@ -71715,7 +72164,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             second.name = "Other Damage Source".to_string();
             second.controller = PlayerId(0);
             second.owner = PlayerId(1);
-            second.power = Some(3);
+            second.power = (Some(3)).into();
             state
                 .lki_by_incarnation
                 .entry(y)
@@ -71799,11 +72248,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let (mut state, x) = records_naming(live, &[]);
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
-            selected.power = Some(5);
-            selected.toughness = Some(4);
+            selected.power = (Some(5)).into();
+            selected.toughness = (Some(4)).into();
             let mut unreferenced = selected.clone();
             unreferenced.controller = PlayerId(0);
-            unreferenced.power = Some(9);
+            unreferenced.power = (Some(9)).into();
             let newer = live - 1;
             assert_ne!(
                 named, newer,
@@ -71941,8 +72390,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.objects.get_mut(&remembered).unwrap().incarnation = remembered_live;
         let mut selected = state.objects[&source].snapshot_public_characteristics();
         selected.controller = PlayerId(1);
-        selected.power = Some(5);
-        selected.toughness = Some(6);
+        selected.power = (Some(5)).into();
+        selected.toughness = (Some(6)).into();
         selected.colors = vec![ManaColor::Red];
         selected.chosen_attributes = vec![ChosenAttribute::Number(17)];
         if let Some(pin) = remembered_pin {
@@ -72401,10 +72850,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Prodigal Pyromancer".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 3,
                 controller,
                 owner: PlayerId(0),
@@ -72414,7 +72863,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: vec![ManaColor::Red],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
@@ -72732,10 +73181,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let snapshot = LKISnapshot {
             name: "Prodigal Pyromancer".to_string(),
             token_image_ref: None,
-            power: Some(1),
-            toughness: Some(1),
-            base_power: Some(1),
-            base_toughness: Some(1),
+            power: (Some(1)).into(),
+            toughness: (Some(1)).into(),
+            base_power: (Some(1)).into(),
+            base_toughness: (Some(1)).into(),
             mana_value: 3,
             controller: PlayerId(1),
             owner: PlayerId(0),
@@ -72745,7 +73194,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             keywords: Vec::new(),
             colors: vec![ManaColor::Red],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: true,
             is_suspected: false,
             was_prepared: false,
@@ -73254,7 +73703,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             // replacement at the same key is a genuine content change
             // (`object_content_eq` compares it) — load-bearing for the
             // "changed reachable record" assertion below.
-            object.power = Some(power);
+            object.set_power(Some(power));
             DepartedStackSpell {
                 entry: StackEntry {
                     id: ObjectId(41),
@@ -74038,34 +74487,88 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!loop_states_equal(&fresh, &legacy));
     }
 
+    fn with_recovered_payment_board(mut state: GameState) -> GameState {
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let checkpoint = state.clone();
+        state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+            wire_version: 1,
+            owner: PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
+                Effect::NoOp,
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            ))),
+            transcript: vec![],
+            base_waiting_for: state.waiting_for.clone(),
+            resolving_trigger_context: None,
+            recovered: Some(Box::new(PaymentRecoveryCheckpoint {
+                state: Box::new(checkpoint),
+                events: vec![],
+                log_entries: vec![],
+                consumed: 0,
+            })),
+        }));
+        state
+    }
+
+    #[test]
+    fn missing_player_damage_history_on_recovered_board_is_checked_after_refresh() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::database::CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/player_damage/gollum.json"),
+        )
+        .unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.add_real_card(P0, "Gollum, Obsessed Stalker", Zone::Library, &db);
+        let mut state = with_recovered_payment_board(GameState::new_two_player(42));
+        let checkpoint = state
+            .payment_transaction
+            .as_mut()
+            .unwrap()
+            .recovered
+            .as_mut()
+            .unwrap();
+        *checkpoint.state = scenario.build().state().clone();
+        checkpoint.state.waiting_for = state.waiting_for.clone();
+        let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+        wire["state"]["payment_transaction"]["recovered"]["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
+        let saved: PersistedGameState = serde_json::from_value(wire).unwrap();
+        let prepared = saved
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap();
+        assert_eq!(
+            prepared
+                .finalize_after_rehydration(|state| {
+                    assert!(!state.missing_player_damage_history);
+                    assert!(
+                        state
+                            .payment_transaction
+                            .as_ref()
+                            .unwrap()
+                            .recovered
+                            .as_ref()
+                            .unwrap()
+                            .state
+                            .missing_player_damage_history
+                    );
+                    Ok(())
+                })
+                .unwrap_err(),
+            PersistedRestoreError::MissingPlayerDamageHistory
+        );
+    }
+
     #[test]
     fn restored_starting_life_validates_recovered_checkpoint() {
-        fn descriptor(mut state: GameState) -> GameState {
-            state.waiting_for = WaitingFor::Priority {
-                player: PlayerId(0),
-            };
-            let checkpoint = state.clone();
-            state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
-                wire_version: 1,
-                owner: PlayerId(0),
-                root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
-                    Effect::NoOp,
-                    vec![],
-                    ObjectId(1),
-                    PlayerId(0),
-                ))),
-                transcript: vec![],
-                base_waiting_for: state.waiting_for.clone(),
-                resolving_trigger_context: None,
-                recovered: Some(Box::new(PaymentRecoveryCheckpoint {
-                    state: Box::new(checkpoint),
-                    events: vec![],
-                    log_entries: vec![],
-                    consumed: 0,
-                })),
-            }));
-            state
-        }
         let mut odd = FormatConfig::two_headed_giant();
         odd.starting_life = 31;
         for (config, reason) in [
@@ -74077,7 +74580,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 "Horde starting totals",
             ),
         ] {
-            let valid = descriptor(GameState::new(config, 4, 7));
+            let valid = with_recovered_payment_board(GameState::new(config, 4, 7));
             assert!(PersistedGameState::capture(valid.clone())
                 .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
                 .is_ok());
@@ -75342,8 +75845,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(nc.objects_that_dealt_damage, cb.objects_that_dealt_damage);
         let (x, y) = (&nc.objects[&ruric], &cb.objects[&ruric]);
         assert_eq!(
-            (x.zone, x.tapped, &x.counters),
-            (y.zone, y.tapped, &y.counters)
+            (x.zone, x.tapped, x.counters(Reader::Outside)),
+            (y.zone, y.tapped, y.counters(Reader::Outside))
         );
         assert!(!x.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
         assert!(y.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
@@ -76970,6 +77473,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             occurrence_owner: Some(
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
+            min_count: 0,
+            noun: Some(DiscardNoun::Unrestricted),
         }));
         variants.push(Box::new(WaitingFor::EffectZoneChoice {
             prior_choices: Default::default(),
@@ -85830,10 +86335,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&performer).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(2);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -85863,10 +86368,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         let stalker_incarnation = {
             let obj = state.objects.get_mut(&stalker).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.incarnation
@@ -86019,10 +86524,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&performer).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(2);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86035,10 +86540,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&stalker).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.keywords.push(Keyword::Lifelink);
@@ -86159,10 +86664,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&nighthawk).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(3);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86183,8 +86688,8 @@ mod legacy_damage_each_player_source_restore_tests {
             source_subtypes: vec![],
             source_supertypes: vec![],
             source_keywords: vec![],
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: vec![],
             source_mana_value: 1,
             source_controller_snapshot: PlayerId(0),
@@ -86213,8 +86718,8 @@ mod legacy_damage_each_player_source_restore_tests {
             source_subtypes: vec![],
             source_supertypes: vec![],
             source_keywords: vec![],
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: vec![],
             source_mana_value: 1,
             source_controller_snapshot: PlayerId(0),

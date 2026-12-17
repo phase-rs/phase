@@ -14,6 +14,7 @@
 //! fixture. The tests self-skip when the shared card DB is unavailable (CI).
 
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -141,7 +142,7 @@ fn mizzium_mortars_overload_castable_with_no_opposing_creature() {
     // don't control" — the caster's own creature is NOT affected (it is not a
     // creature the caster doesn't control).
     assert_eq!(
-        runner.state().objects[&own_creature].damage_marked,
+        runner.state().objects[&own_creature].damage_marked(Reader::Outside),
         0,
         "overload DamageAll (\"each you don't control\") must spare the caster's own creature"
     );

@@ -2444,6 +2444,10 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 603.1 + CR 608.2k: what the condition names decides whether a
         // bare "it" in the body can only be the ability's own object.
         trigger_condition_objects: trigger_condition_objects(&cond_lower, &partial_def),
+        // CR 119.9 + CR 603.2c: each source's gain is a separate occurrence.
+        life_gain_player: (partial_def.mode == TriggerMode::LifeGained
+            && partial_def.valid_target == Some(TargetFilter::Controller))
+        .then_some(PlayerScope::Controller),
         departure_subject_noun: if !partial_def.batched
             && matches!(partial_def.valid_card, Some(TargetFilter::Typed(_)))
             && (condition == TriggerMode::LeavesBattlefield

@@ -70,6 +70,7 @@ fn draw_then_discard_that_many(draw: Effect) -> AbilityDefinition {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )));
     ability

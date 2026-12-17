@@ -276,6 +276,8 @@ function formatQuantityRef(ref: { type: string; [key: string]: unknown }): strin
     case "LifeAboveStarting": return "life above your starting total";
     case "LifeLost":
       return ref.window === "LastTurn" ? "life you lost last turn" : "life you lost this turn";
+    case "LifeGained":
+      return ref.basis === "TriggeringEvent" ? "life you gained" : "life you gained this turn";
     case "LifeGainedThisTurn": return "life you gained this turn";
     case "OpponentLifeLostThisTurn": return "life an opponent lost this turn";
     // Source-object references

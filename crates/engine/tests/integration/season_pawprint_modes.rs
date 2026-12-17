@@ -1,5 +1,6 @@
 use crate::support::shared_card_db;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ChoiceType;
@@ -193,11 +194,16 @@ fn gathering_chooses_shrouded_creature_during_resolution() {
     assert_resolved(&runner);
 
     let creature = &runner.state().objects[&shrouded];
-    assert_eq!(creature.counters.get(&CounterType::Plus1Plus1), Some(&1));
+    assert_eq!(
+        creature
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
     assert!(has_keyword(creature, &Keyword::Vigilance));
     assert!(has_keyword(creature, &Keyword::Trample));
     assert!(!runner.state().objects[&other]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 
     // CR 514.2: The temporary grant expires during cleanup. The counter stays.
@@ -205,7 +211,12 @@ fn gathering_chooses_shrouded_creature_during_resolution() {
     runner.advance_to_phase(Phase::Upkeep);
     assert!(runner.state().turn_number > turn);
     let creature = &runner.state().objects[&shrouded];
-    assert_eq!(creature.counters.get(&CounterType::Plus1Plus1), Some(&1));
+    assert_eq!(
+        creature
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
     assert!(!has_keyword(creature, &Keyword::Vigilance));
     assert!(!has_keyword(creature, &Keyword::Trample));
 }

@@ -57,4 +57,28 @@ describe("MenuShell", () => {
 
     expect(container.firstElementChild).not.toHaveClass("h-full", "min-h-0", "flex-1");
   });
+
+  it("lets a growing embedded column keep its content height inside a scrolling scene", () => {
+    const { container } = render(
+      <ShellProvider value>
+        <MenuShell compactTopPadding fillEmbeddedHeight embeddedOverflow="grow">
+          <span>Desktop deck builder</span>
+        </MenuShell>
+      </ShellProvider>,
+    );
+
+    // No boundary pins the column to the scene's height, so the scene's scroll
+    // range covers the content and the column's bottom padding.
+    const outer = container.firstElementChild!;
+    const layout = outer.firstElementChild!;
+    const children = layout.lastElementChild!;
+    expect(outer).toHaveClass("flex-1", "pb-9");
+    expect(outer).not.toHaveClass("h-full");
+    for (const boundary of [outer, layout, children]) {
+      expect(boundary).toHaveClass("flex-1");
+      expect(boundary).not.toHaveClass("min-h-0");
+    }
+    expect(layout).toHaveClass("flex", "flex-col");
+    expect(children).toHaveClass("flex", "flex-col");
+  });
 });

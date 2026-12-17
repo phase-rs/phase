@@ -9,6 +9,7 @@
 //! through the cast pipeline; vanilla bodies use printed vanilla cards' names.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
@@ -95,7 +96,7 @@ fn assert_finished(runner: &GameRunner) {
 
 fn counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

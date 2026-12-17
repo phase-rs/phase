@@ -8,6 +8,7 @@
 //! land goes to hand, otherwise a +1/+1 counter goes on the exploring
 //! permanent and the player may put the revealed card into their graveyard.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -336,7 +337,7 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
 
 fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -346,7 +347,7 @@ fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
 fn assert_all_plus1_zero(runner: &GameRunner, why: &str) {
     for (id, object) in runner.state().objects.iter() {
         let count = object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);

@@ -26,6 +26,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -520,7 +521,7 @@ fn call_board() -> (Board, Vec<Vec<ObjectId>>, ObjectId, ObjectId) {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let o = &runner.state().objects[&id];
-    (o.power, o.toughness)
+    (o.power(Reader::Outside), o.toughness(Reader::Outside))
 }
 
 /// W5(a). The Aura's own cast is one of the two spells (the ruling's example): P0 casts Call of the

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use crate::game::arithmetic;
 use crate::game::engine::EngineError;
-use crate::game::quantity::resolve_quantity_with_targets;
+use crate::game::quantity::resolve_amount_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
@@ -178,9 +178,11 @@ pub fn resolve_gain(
         return Ok(());
     }
 
-    let final_amount = resolve_quantity_with_targets(state, amount, ability);
+    // CR 119.3 + CR 107.1b: the amount gained (a power/toughness Sum is exact;
+    // see resolve_amount_with_targets); a negative total gains nothing.
+    let final_amount = resolve_amount_with_targets(state, amount, ability);
 
-    if final_amount <= 0 {
+    if final_amount == 0 {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -191,7 +193,7 @@ pub fn resolve_gain(
 
     let proposed = ProposedEvent::LifeGain {
         player_id,
-        amount: final_amount as u32,
+        amount: final_amount,
         applied: HashSet::new(),
         damage_source: DamageResultSource::default(),
     };
@@ -1495,9 +1497,11 @@ fn loss_amount(
     if matches!(target, Some(TargetFilter::DefendingPlayer { .. })) {
         let mut scoped = ability.clone();
         scoped.scoped_player = Some(recipient);
-        return resolve_quantity_with_targets(state, amount, &scoped).max(0) as u32;
+        return resolve_amount_with_targets(state, amount, &scoped);
     }
-    resolve_quantity_with_targets(state, amount, ability).max(0) as u32
+    // CR 119.3 + CR 107.1: the exact amount reaches settlement, which takes
+    // the full u32. CR 107.1b: a negative total is 0.
+    resolve_amount_with_targets(state, amount, ability)
 }
 
 /// CR 608.2d: check whether the named player can lose life when the choice is

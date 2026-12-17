@@ -31,6 +31,7 @@ use super::rules::{
     GameAction, GameRunner, GameScenario, ObjectId, Phase, WaitingFor, Zone, P0, P1,
 };
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ChosenAttribute, ControllerRef, Duration, Effect, FilterProp,
@@ -173,7 +174,10 @@ fn remembered_cards(runner: &GameRunner, host: ObjectId) -> Vec<ObjectId> {
 /// `(power, toughness)` after the current layer state.
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 // ─── Probe A: the pump excludes exactly the source and the remembered object ──
