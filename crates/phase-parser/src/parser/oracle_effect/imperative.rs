@@ -6118,50 +6118,49 @@ pub(super) fn is_battlefield_object_class_filter(filter: &TargetFilter) -> bool 
 /// durability reconcile considers.
 ///
 /// `rest` is the original-case text after the "choose " strip; `rest_lower` is
-/// its lowercase twin.
+/// its lowercase twin. For an already-bound tracked set, validate its inner
+/// class and use the fresh parse only to check whole-phrase consumption.
 fn parse_battlefield_object_choice_core(
     rest: &str,
     rest_lower: &str,
     ctx: &mut ParseContext,
+    tracked_class: Option<&TargetFilter>,
 ) -> Option<(TargetFilter, u32, Option<u32>)> {
-    let (min, max, after_lower, count_word) =
-        if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("any number of ").parse(rest_lower) {
-            (0u32, None, after, CountWord::Plain)
-        } else if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("up to ").parse(rest_lower) {
-            let (after_count, count) = parse_multi_target_count_expr(after).ok()?;
-            // Mirror `multi_target_spec_min_max`: a literal max is concrete; a
-            // dynamic max ("up to X") collapses to the unbounded reading rather
-            // than guessing a number.
-            let max = match count {
-                QuantityExpr::Fixed { value } => u32::try_from(value).ok(),
-                _ => None,
-            };
-            (0u32, max, after_count, CountWord::Plain)
-        } else if let Ok((after, count_word)) = alt((
-            value(CountWord::Plain, tag::<_, _, OracleError<'_>>("a ")),
-            value(CountWord::Plain, tag("an ")),
-            value(CountWord::SourceExclusion, tag("another ")),
-        ))
-        .parse(rest_lower)
-        {
-            (1u32, Some(1u32), after, count_word)
-        } else {
-            return None;
-        };
-    // Map the lowercase remainder back to the original chunk text.
-    let after = &rest[rest.len() - after_lower.len()..];
+    let (after, spec) = strip_leading_quantifier(rest);
+    let (spec, after, count_word) = if let Some(spec) = spec {
+        (spec, after, CountWord::Plain)
+    } else {
+        let (count_word, after) = nom_on_lower(rest, rest_lower, |input| {
+            alt((
+                value(CountWord::Plain, tag("a ")),
+                value(CountWord::Plain, tag("an ")),
+                value(CountWord::SourceExclusion, tag("another ")),
+            ))
+            .parse(input)
+        })?;
+        (MultiTargetSpec::fixed(1, 1), after, count_word)
+    };
+    // Check the printed bound before lowering: "up to X" also lowers to (0, None).
+    if tracked_class.is_some()
+        && (spec.max.is_some() || nom_primitives::scan_contains(after, "target "))
+    {
+        return None;
+    }
     let (mut filter, remainder) = parse_target_with_ctx(after.trim_end(), ctx);
-    // Optional clause terminator ("." or ",") after a whole-phrase filter parse.
-    let remainder = opt(alt((tag::<_, _, OracleError<'_>>("."), tag(","))))
-        .parse(remainder.trim_end())
-        .ok()?
-        .0;
-    if !remainder.trim().is_empty() || matches!(filter, TargetFilter::Any) {
+    let whole = if tracked_class.is_some() {
+        terminal_punctuation_only(remainder)
+    } else {
+        opt(one_of::<_, _, OracleError<'_>>(".,"))
+            .parse(remainder.trim_end())
+            .ok()?
+            .0
+            .trim()
+            .is_empty()
+    };
+    if !whole || !is_battlefield_object_class_filter(tracked_class.unwrap_or(&filter)) {
         return None;
     }
-    if !is_battlefield_object_class_filter(&filter) {
-        return None;
-    }
+    let (min, max) = super::multi_target_spec_min_max(&spec);
     // CR 115.10: the class is affected, not targeted ("choose another creature
     // you control"). "another " scopes the class to objects other than the
     // source, but the quantifier consumed the word as a bare count of 1 — so
@@ -6209,7 +6208,7 @@ fn try_parse_choose_battlefield_object(
     if !nom_target::chain_text_mentions_chosen_object(chain_lower) {
         return None;
     }
-    let (filter, min, max) = parse_battlefield_object_choice_core(rest, rest_lower, ctx)?;
+    let (filter, min, max) = parse_battlefield_object_choice_core(rest, rest_lower, ctx, None)?;
     Some(ChooseImperativeAst::BattlefieldObject { filter, min, max })
 }
 
@@ -6232,6 +6231,7 @@ fn try_parse_choose_object_and_player(
         object_text.original,
         object_text.lower,
         &mut choice_ctx,
+        None,
     )?;
     if min != 1 || max != Some(1) {
         return None;
@@ -6262,7 +6262,19 @@ fn try_parse_choose_object_and_player(
 /// Gate A the producer?". The reader-text conjunct that completes Gate B's
 /// consideration set is applied by `reconcile_object_choice_durability`.
 pub(super) fn is_standalone_object_choice_clause(fragment: &str) -> bool {
+    is_battlefield_object_choice_clause(fragment, None)
+}
+
+pub(super) fn is_battlefield_object_choice_clause(
+    fragment: &str,
+    tracked_class: Option<&TargetFilter>,
+) -> bool {
     let lower = fragment.to_ascii_lowercase();
+    let fragment = if tracked_class.is_some() {
+        lower.as_str()
+    } else {
+        fragment
+    };
     let Some((_, rest)) = nom_on_lower(fragment, &lower, |input| {
         value((), tag("choose ")).parse(input)
     }) else {
@@ -6270,7 +6282,7 @@ pub(super) fn is_standalone_object_choice_clause(fragment: &str) -> bool {
     };
     let rest_lower = &lower[lower.len() - rest.len()..];
     let mut throwaway = ParseContext::default();
-    parse_battlefield_object_choice_core(rest, rest_lower, &mut throwaway).is_some()
+    parse_battlefield_object_choice_core(rest, rest_lower, &mut throwaway, tracked_class).is_some()
 }
 
 fn is_you_controlled_target(target: &TargetFilter) -> bool {
@@ -8504,16 +8516,12 @@ pub(super) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> 
 fn parse_choose_anaphoric(lower: &str) -> Option<(u32, Chooser, CardSelectionMode)> {
     type E<'a> = OracleError<'a>;
 
-    // Determine chooser from prefix: "an opponent chooses" / "target opponent chooses" → Opponent,
-    // "you choose" / bare "choose" → Controller.
+    // Determine chooser from prefix: "an opponent chooses" → Opponent,
+    // "you choose" / bare "choose" → Controller. The targeted form ("target
+    // opponent chooses", CR 115.1a / CR 115.1c / CR 115.1d + CR 601.2c)
+    // announces its chooser as a target; the subject lowering binds it (`lower_targeted_pool_chooser`).
     let (rest, chooser) = alt((
-        value(
-            Chooser::Opponent,
-            alt((
-                tag::<_, _, E>("an opponent chooses "),
-                tag("target opponent chooses "),
-            )),
-        ),
+        value(Chooser::Opponent, tag::<_, _, E>("an opponent chooses ")),
         value(
             Chooser::Controller,
             alt((tag::<_, _, E>("you choose "), tag("choose "))),
@@ -26633,12 +26641,14 @@ mod tests {
                     matches!(
                         amount,
                         QuantityExpr::Ref {
-                            qty: QuantityRef::LifeGainedThisTurn {
-                                player: PlayerScope::Controller
+                            qty: QuantityRef::LifeGained {
+                                basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                                    PlayerScope::Controller
+                                )
                             }
                         }
                     ),
-                    "Expected LifeGainedThisTurn {{ Controller }}, got {amount:?}"
+                    "Expected LifeGained {{ Controller }}, got {amount:?}"
                 );
             }
             other => panic!("Expected LoseLife, got {other:?}"),

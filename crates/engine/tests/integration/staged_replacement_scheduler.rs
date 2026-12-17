@@ -10,6 +10,7 @@
 //! setting the objects directly, instead of casting them; every destruction
 //! population is produced by a public cast.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::game_object::AttachTarget;
@@ -1276,7 +1277,7 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
 
 fn void_counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("void".to_string()))
         .copied()
         .unwrap_or(0)
@@ -2644,7 +2645,10 @@ fn a_held_entry_payment_is_asked_on_its_present_terms_after_a_departure() {
     finish(&mut runner);
     assert_eq!(runner.life(P0), life_before - 3);
     assert_eq!(zone(&runner, minion), Zone::Battlefield);
-    assert_eq!(runner.state().objects[&minion].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&minion].power(Reader::Outside),
+        Some(3)
+    );
     // CR 704.5f: Nameless Race entered as a 0/0 and was put into its owner's
     // graveyard.
     assert_eq!(zone(&runner, race), Zone::Graveyard);

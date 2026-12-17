@@ -42824,8 +42824,8 @@ mod issue_4548_full_create_tests {
                 name.to_string(),
                 engine::types::zones::Zone::Battlefield,
             );
-            flyer.power = Some(power);
-            flyer.toughness = Some(toughness);
+            flyer.set_power(Some(power));
+            flyer.set_toughness(Some(toughness));
             flyer.keywords = vec![engine::types::Keyword::Flying];
             state.objects.insert(id, flyer);
             state.battlefield.push_back(id);
@@ -51166,8 +51166,8 @@ mod issue_4548_deadlock_tests {
             105,
         );
         let permanent = state.objects.get_mut(&permanent).expect("permanent exists");
-        permanent.power = Some(2);
-        permanent.toughness = Some(2);
+        permanent.set_power(Some(2));
+        permanent.set_toughness(Some(2));
         permanent.keywords = vec![engine::types::Keyword::Flying];
         state
     }
@@ -55237,10 +55237,30 @@ mod auto_pass_refusal_wire_tests {
 
         let (wire, derived) = sent_frame(runner.state(), P0);
         let prompt = &wire["data"]["derived"]["choice_presentation"];
+        assert_eq!(
+            prompt["done_steps"],
+            serde_json::json!([{"type":"LookAtTop","library":{"type":"You"},"count":3}])
+        );
+        assert_eq!(
+            prompt["question"],
+            serde_json::json!({"type":"ShuffleLibrary","library":{"type":"You"}})
+        );
+        assert_eq!(
+            prompt["later_steps"],
+            serde_json::json!([{"type":"Draw","player":{"type":"You"},"count":1}])
+        );
         assert_eq!(prompt["default_answer"]["type"], "Decline");
         assert_eq!(prompt["outcomes"][0]["tone"], "safe");
         assert_eq!(prompt["outcomes"][1]["tone"], "discards");
         let choice = derived.choice_presentation.unwrap();
+        assert_eq!(
+            serde_json::to_value(&choice.done_steps).unwrap(),
+            prompt["done_steps"]
+        );
+        assert_eq!(
+            serde_json::to_value(&choice.later_steps).unwrap(),
+            prompt["later_steps"]
+        );
         assert_eq!(choice.default_answer, Some(AutoMayChoice::Decline));
         assert_eq!(choice.outcomes[0].tone, ChoiceOutcomeTone::Safe);
         assert_eq!(choice.outcomes[1].tone, ChoiceOutcomeTone::Discards);

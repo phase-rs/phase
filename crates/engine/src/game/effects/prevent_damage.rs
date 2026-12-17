@@ -929,6 +929,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::{effects::deal_damage, zones::create_object};
     use crate::types::ability::{
         PreventionAmount, PtValue, QuantityExpr, QuantityRef, ShieldKind, TypedFilter,
@@ -2021,8 +2022,8 @@ mod tests {
         for id in [gideon, bystander] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(6);
-            obj.toughness = Some(6);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(6));
         }
 
         let ability = ResolvedAbility::new(
@@ -2207,7 +2208,14 @@ mod tests {
             creature_result,
             deal_damage::DamageResult::Applied(2)
         ));
-        assert_eq!(state.objects.get(&creature).unwrap().damage_marked, 2);
+        assert_eq!(
+            state
+                .objects
+                .get(&creature)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            2
+        );
     }
 
     #[test]
@@ -2343,7 +2351,14 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(bear_result, deal_damage::DamageResult::Applied(2)));
-        assert_eq!(state.objects.get(&bear).unwrap().damage_marked, 2);
+        assert_eq!(
+            state
+                .objects
+                .get(&bear)
+                .unwrap()
+                .damage_marked(Reader::Outside),
+            2
+        );
     }
 
     /// CR 608.2c + CR 611.2c + CR 615.11 (issue #6682): A `TrackedSet(0)`
@@ -2510,7 +2525,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&countered).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         let uncountered = create_object(
             &mut state,
@@ -2565,13 +2581,13 @@ mod tests {
             .objects
             .get_mut(&uncountered)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&countered)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .remove(&CounterType::Plus1Plus1);
 
         let attacker = create_object(
@@ -2867,7 +2883,11 @@ mod tests {
         // Shield must still exist and still be unconsumed — every fire was
         // absorbed without depleting the host's replacement_definitions.
         let host = state.objects.get(&target_creature).unwrap();
-        assert_eq!(host.damage_marked, 0, "no damage should have been marked");
+        assert_eq!(
+            host.damage_marked(Reader::Outside),
+            0,
+            "no damage should have been marked"
+        );
         assert_eq!(
             host.replacement_definitions.len(),
             1,
@@ -4426,8 +4446,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&host).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let source = create_object(
             &mut state,
@@ -4524,7 +4544,8 @@ mod tests {
         .expect("submit the CR 616.1 replacement choice");
 
         assert_eq!(
-            state.objects[&host].damage_marked, 0,
+            state.objects[&host].damage_marked(Reader::Outside),
+            0,
             "the damage is prevented"
         );
         // CR 614.5: exactly ONE of the two shields absorbs the event — compared by
@@ -4588,8 +4609,8 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&host).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(2);
-                obj.toughness = Some(2);
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
             }
             let shield_source = create_object(
                 &mut state,

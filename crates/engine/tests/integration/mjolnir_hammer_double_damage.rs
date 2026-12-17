@@ -15,6 +15,7 @@
 //!      `AttachedTo` scoping (unattached / non-equipped creatures unaffected).
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{DamageModification, ReplacementDefinition, TargetFilter};
@@ -78,7 +79,12 @@ fn attached_to_source_filter_doubles_equipped_combat_damage() {
 
     run_combat(&mut runner, vec![attacker], vec![(blocker, attacker)]);
 
-    let marked = runner.state().objects.get(&blocker).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&blocker)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 4,
         "CR 614.1a: equipped creature's 2 damage must double to 4 via AttachedTo source filter"
@@ -108,7 +114,12 @@ fn unattached_equipment_does_not_double_damage() {
 
     run_combat(&mut runner, vec![attacker], vec![(blocker, attacker)]);
 
-    let marked = runner.state().objects.get(&blocker).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&blocker)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 2,
         "unattached equipment has no AttachedTo host: damage must stay 2"
@@ -158,7 +169,12 @@ fn mjolnir_parsed_line_doubles_equipped_damage() {
 
     run_combat(&mut runner, vec![attacker], vec![(blocker, attacker)]);
 
-    let marked = runner.state().objects.get(&blocker).unwrap().damage_marked;
+    let marked = runner
+        .state()
+        .objects
+        .get(&blocker)
+        .unwrap()
+        .damage_marked(Reader::Outside);
     assert_eq!(
         marked, 4,
         "parsed Mjolnir line must double equipped damage to 4"
@@ -213,13 +229,13 @@ fn mjolnir_non_equipped_creature_not_doubled() {
         .objects
         .get(&blocker_a)
         .unwrap()
-        .damage_marked;
+        .damage_marked(Reader::Outside);
     let unequipped_target = runner
         .state()
         .objects
         .get(&blocker_b)
         .unwrap()
-        .damage_marked;
+        .damage_marked(Reader::Outside);
     assert_eq!(
         equipped_target, 4,
         "equipped creature's damage doubles to 4"

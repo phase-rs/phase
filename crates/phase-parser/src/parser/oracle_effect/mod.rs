@@ -127,6 +127,7 @@ use super::oracle_util::{
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_owns_resolution_zone_choice,
     effect_parent_ref_slot_count, effect_requires_parent_target_object,
@@ -7892,7 +7893,7 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 ///
 /// The static-line authority (`parse_static_line`) already lowers the entire
 /// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
-/// `LifeLost`/`LifeGainedThisTurn` `dynamic_count`); we delegate to it
+/// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
 /// rather than re-implementing cost-modifier parsing. The resulting static is
 /// then granted onto the resolving source for one turn via `GrantStaticAbility`
 /// on `SelfRef` (mirroring `try_parse_combat_tax_effect_clause`), so layer-6
@@ -18968,7 +18969,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -28683,7 +28684,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
-            | QuantityRef::LifeGainedThisTurn { .. }
+            | QuantityRef::LifeGained { .. }
             | QuantityRef::CardsDrawnThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -35752,6 +35753,40 @@ fn bind_quantity_damage_source_anaphors(clauses: &mut [ClauseIr]) {
     }
 }
 
+/// CR 107.1c + CR 115.10a + CR 608.2d: choosing any number from a
+/// previous instruction's population is a resolution choice. Its plural
+/// reader consumes the new selection, including when the player chose zero.
+fn lift_tracked_population_choices(clauses: &mut [ClauseIr]) {
+    let mut previous_choice = false;
+    for clause in clauses {
+        let fragment = clause.source.fragment().unwrap_or_default();
+        if previous_choice && starts_with_plural_subject_anaphor(&fragment.to_ascii_lowercase()) {
+            rewrite_parent_targets_to_tracked_set(&mut clause.parsed.effect, false);
+        }
+        previous_choice = false;
+        let Effect::TargetOnly {
+            target: filter @ TargetFilter::TrackedSetFiltered { filter: inner, .. },
+        } = &clause.parsed.effect
+        else {
+            continue;
+        };
+        if !imperative::is_battlefield_object_choice_clause(fragment, Some(inner)) {
+            continue;
+        }
+        clause.parsed.effect = Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Controller,
+            filter: filter.clone(),
+            min: 0,
+            max: None,
+            cardinality: Some(ObjectSelectionCardinality::AnyNumber),
+            eligibility: None,
+        };
+        clause.multi_target = None;
+        clause.declares_chosen_clause = None;
+        previous_choice = true;
+    }
+}
+
 /// CR 608.2c: a plural "the chosen <objects>" reader names the complete
 /// target group announced by an earlier `choose target` instruction. The
 /// ordinary `ParentTarget` lowering is sufficient for a single target, but it
@@ -37148,6 +37183,58 @@ fn lower_targeted_opponent_causative(
     clause
 }
 
+/// CR 608.2c: the unfiltered "choose N [of them / of those cards]" choice over
+/// the pool an earlier instruction of the chain published (the cards a search
+/// found, the cards a reveal revealed), before a subject names its chooser.
+fn is_tracked_pool_choice(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            zone_owner: crate::types::ability::ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::Legacy,
+            reciprocal_role: None,
+            gather_role: None,
+            ..
+        }
+    )
+}
+
+/// CR 115.1a / CR 115.1c / CR 115.1d + CR 601.2c + CR 608.2c: "target
+/// opponent chooses N [of those cards]". The subject declares the targeted
+/// player (a `TargetOnly` root, announced as the spell or ability is put on the
+/// stack) and the pool choice beneath it belongs to
+/// that announced player, named through the clause's declared-player group
+/// rather than "an opponent" picked at resolution. The same group protocol as
+/// `lower_targeted_opponent_causative`.
+fn lower_targeted_pool_chooser(
+    mut choice: ParsedEffectClause,
+    player_target: &TargetFilter,
+    subject: &SubjectPhraseAst,
+    ctx: &mut ParseContext,
+) -> ParsedEffectClause {
+    let group = ChosenGroupId::declared_player(ctx.next_declared_player_group);
+    ctx.next_declared_player_group += 1;
+    ctx.clause_declared_group = Some(group);
+    if let Effect::ChooseFromZone { chooser, .. } = &mut choice.effect {
+        *chooser = ZoneChoiceChooser::DeclaredPlayer { group };
+    }
+    let (inner, history) = ability_definition_from_clause(AbilityKind::Spell, choice);
+    let mut clause = parsed_clause(Effect::TargetOnly {
+        target: player_target.clone(),
+    });
+    clause.sub_ability = Some(Box::new(inner));
+    clause.multi_target = subject.multi_target.clone();
+    clause.optional = subject.is_optional;
+    carry_nested_clause_history(
+        &mut clause.history,
+        history,
+        crate::parser::oracle_ir::history_provenance::InstructionStep::SubAbility,
+    );
+    clause
+}
+
 /// The body of [`lower_subject_predicate_ast`]. `seeded` is the subject
 /// antecedent the entry wrote into the context (whichever field carries it), or
 /// `None` when the entry seeded nothing.
@@ -37729,6 +37816,21 @@ fn lower_subject_predicate_ast_body(
                 {
                     *chooser = crate::types::ability::Chooser::Opponent.into();
                     return clause;
+                }
+            }
+            // CR 115.1a / CR 115.1c + CR 601.2c + CR 608.2c: "target opponent
+            // chooses one [of those cards]" (Intuition, Gifts Ungiven, The Karst,
+            // Enchanted, Thran Tome) — the targeted form of the anaphoric pool
+            // choice. The subject is announced as a target when the spell or
+            // ability is put on the stack, and the choice belongs to that
+            // announced player.
+            if let Some(player_target) = subject
+                .target
+                .as_ref()
+                .filter(|filter| target_filter_can_target_player(filter))
+            {
+                if is_tracked_pool_choice(&clause.effect) {
+                    return lower_targeted_pool_chooser(clause, player_target, &subject, ctx);
                 }
             }
             if matches!(
@@ -48853,7 +48955,9 @@ fn rewrite_condition_quantity_expr(expr: &mut QuantityExpr) {
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Controller =>
             {
@@ -49301,7 +49405,9 @@ pub(crate) fn rewrite_player_quantity_refs_to_source_chosen(def: &mut AbilityDef
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if matches!(
                     *player,
@@ -49356,7 +49462,9 @@ pub(crate) fn rewrite_event_player_quantity_refs_to_scoped(def: &mut AbilityDefi
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Target =>
             {
@@ -49508,7 +49616,9 @@ pub(crate) fn rewrite_event_anchored_zone_counts_to_scoped(def: &mut AbilityDefi
             | QuantityRef::GraveyardSize { player }
             | QuantityRef::StartingLifeTotal { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Target =>
             {
@@ -50183,8 +50293,8 @@ fn quantity_expr_references_controller_life_gained(expr: &QuantityExpr) -> bool 
     match expr {
         QuantityExpr::Ref {
             qty:
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
         } => true,
         QuantityExpr::Offset { inner, .. }
@@ -50224,8 +50334,8 @@ pub(crate) fn rewrite_gained_life_that_many_distribution_refs(def: &mut AbilityD
     fn rewrite_qty(expr: &mut QuantityExpr) {
         match expr {
             QuantityExpr::Ref { qty } if matches!(*qty, QuantityRef::EventContextAmount) => {
-                *qty = QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                *qty = QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 };
             }
             QuantityExpr::Offset { inner, .. }
@@ -59000,6 +59110,7 @@ fn parse_effect_chain_ir_body(
             // kinds-census pronoun gate reads it. Spelled for the same reason
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
+            life_gain_player: ctx.life_gain_player.clone(),
             departure_subject_noun: ctx.departure_subject_noun,
             prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first
@@ -62434,6 +62545,7 @@ fn parse_effect_chain_ir_body(
     withhold_resolution_timing_before_root_slot_readers(builder.clauses_mut());
     // CR 608.2c: after player tagging, so a producer's player group is final and
     // the object-group stamp cannot suppress it.
+    lift_tracked_population_choices(builder.clauses_mut());
     bind_anaphors_across_resolution_choices(builder.clauses_mut(), ctx.body_scope);
     bind_chosen_target_list_readers(builder.clauses_mut());
 

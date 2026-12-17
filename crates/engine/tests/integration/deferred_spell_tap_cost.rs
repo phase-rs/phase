@@ -4,6 +4,7 @@
 //! window (CR 601.2g), are held for that payment, and are tapped when the total
 //! cost is paid. Oracle text is verbatim from Scryfall.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AdditionalCost, AdditionalCostOrigin, AdditionalCostRepeatability, TargetRef,
@@ -1225,7 +1226,10 @@ fn teamwork_selection_is_revalidated_when_the_cost_is_paid() {
 
         assert_eq!(run.tapped_at_targets, Some(vec![false]));
         assert_eq!(runner.state().objects[&sacrificed].zone, Zone::Graveyard);
-        assert_eq!(runner.state().objects[&gold_myr].power, Some(power));
+        assert_eq!(
+            runner.state().objects[&gold_myr].power(Reader::Outside),
+            Some(power)
+        );
         assert_eq!(taps(&run, gold_myr), usize::from(paid));
         assert_eq!(runner.state().objects[&gold_myr].tapped, paid);
     }

@@ -12,6 +12,7 @@
 //! aggregation, etc.). This module is a thin presentation-facing wrapper
 //! that composes those helpers into a client-ready shape.
 
+use crate::game::object_reads::Reader;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -727,7 +728,11 @@ pub struct ChoicePresentation {
     pub interaction_id: Option<InteractionId>,
     pub source: Option<ChoiceSourceView>,
     pub trigger_events: Vec<TriggerContextDisplay>,
+    #[serde(default)]
+    pub done_steps: Vec<DoneStep>,
     pub question: ChoiceQuestion,
+    #[serde(default)]
+    pub later_steps: Vec<LaterStep>,
     pub outcomes: Vec<ChoiceOutcomeView>,
     pub default_answer: Option<AutoMayChoice>,
 }
@@ -759,6 +764,30 @@ pub enum ChoiceOutcomeTone {
 pub enum PlayerRef {
     You,
     Player(PlayerId),
+}
+
+impl PlayerRef {
+    fn relative(seat: PlayerId, viewer: PlayerId) -> Self {
+        if seat == viewer {
+            Self::You
+        } else {
+            Self::Player(seat)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum DoneStep {
+    /// CR 701.20e: the chooser privately looked at these cards.
+    LookAtTop { library: PlayerRef, count: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum LaterStep {
+    /// CR 121.1: the next instruction calls for a draw.
+    Draw { player: PlayerRef, count: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,11 +954,31 @@ fn choice_presentation(
                 .answer,
         ),
     };
+    let mut done_steps = Vec::new();
+    let mut later_steps = Vec::new();
+    if let (
+        WaitingFor::OptionalEffectChoice { .. },
+        Some(frame),
+        ChoiceQuestion::ShuffleLibrary { library },
+    ) = (&state.waiting_for, frame, &question)
+    {
+        if let Some(look) = frame.completed_look.get() {
+            if PlayerRef::relative(look.library, viewer) == *library && look.count > 0 {
+                done_steps.push(DoneStep::LookAtTop {
+                    library: *library,
+                    count: look.count,
+                });
+            }
+        }
+        later_steps.extend(direct_draw(state, &frame.ability, viewer));
+    }
     Some(ChoicePresentation {
         interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
         source,
         trigger_events,
+        done_steps,
         question,
+        later_steps,
         outcomes: outcomes.into(),
         default_answer,
     })
@@ -954,6 +1003,48 @@ fn neutral_outcomes(
     })
 }
 
+/// CR 608.2c + CR 614.6: preview the next written instruction on both
+/// answers. A replacement can still change what the draw delivers.
+fn direct_draw(
+    state: &GameState,
+    offer: &crate::types::ability::ResolvedAbility,
+    viewer: PlayerId,
+) -> Option<LaterStep> {
+    use super::engine_resolution_choices::has_direct_execution;
+    use crate::types::ability::{QuantityExpr, SubAbilityLink};
+    let child = offer.sub_ability.as_deref()?;
+    // Context-dependent recipients can acquire bindings only when the offer resumes.
+    let Effect::Draw {
+        count: QuantityExpr::Fixed { value },
+        target: TargetFilter::Controller,
+    } = &child.effect
+    else {
+        return None;
+    };
+    if !offer.optional
+        || !has_direct_execution(offer)
+        || !has_direct_execution(child)
+        || offer.scoped_player.is_some()
+        || offer.delayed_origin.is_some()
+        || child.sub_link != SubAbilityLink::SequentialSibling
+        || child.optional
+        || child.optional_player.is_some()
+        || child.condition.is_some()
+        || child.delayed_origin.is_some()
+        || child.scoped_player.is_some()
+        || child.controller != offer.controller
+        || child.source_id != offer.source_id
+        || *value <= 0
+        || !matches!(super::effects::optional_decline_branch(state,offer)?, Cow::Borrowed(selected) if std::ptr::eq(selected,child))
+    {
+        return None;
+    }
+    Some(LaterStep::Draw {
+        player: PlayerRef::relative(child.controller, viewer),
+        count: *value as u32,
+    })
+}
+
 fn typed_choice(
     state: &GameState,
     frame: &crate::types::resolution::OptionalEffectFrame,
@@ -963,17 +1054,10 @@ fn typed_choice(
     use crate::types::ability::QuantityExpr;
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
-    let relative = |seat| {
-        if seat == viewer {
-            PlayerRef::You
-        } else {
-            PlayerRef::Player(seat)
-        }
-    };
     match &ability.effect {
         Effect::Shuffle { target } if !matches!(target, TargetFilter::TrackedSet { .. }) => {
             let holder = super::effects::resolve_player_for_context_ref(state, ability, target)?;
-            let library = relative(holder);
+            let library = PlayerRef::relative(holder, viewer);
             let [mut accept, mut decline] = neutral_outcomes(
                 remember,
                 Label::ShuffleLibrary { library },
@@ -1010,13 +1094,16 @@ fn typed_choice(
         {
             // CR 608.2: the response handler restores the suspended firing's
             // event before resolving a draw addressed to the triggering player.
-            let player = relative(match target {
-                TargetFilter::TriggeringPlayer => super::targeting::extract_player_from_event(
-                    frame.trigger_event.as_ref()?,
-                    state,
-                )?,
-                _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
-            });
+            let player = PlayerRef::relative(
+                match target {
+                    TargetFilter::TriggeringPlayer => super::targeting::extract_player_from_event(
+                        frame.trigger_event.as_ref()?,
+                        state,
+                    )?,
+                    _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
+                },
+                viewer,
+            );
             let count = u32::try_from(*value).ok()?;
             // CR 603.3d + CR 601.2c: each firing chooses its own targets.
             // Remember the answer, without promising a future recipient.
@@ -2945,13 +3032,13 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
         }
         let object = state.objects.get(id);
         let count = object
-            .and_then(|obj| obj.counters.get(ct).copied())
+            .and_then(|obj| obj.counters(Reader::Outside).get(ct).copied())
             .unwrap_or(0);
         // A battlefield id with no `state.objects` entry cannot answer the CR 306.5c question, so
         // the row goes to the pill strip — matching what this channel published before it widened.
         push_counter_row(
             display.entry(*id).or_default(),
-            object.is_some_and(|obj| obj.loyalty.is_some()),
+            object.is_some_and(|obj| obj.loyalty(Reader::Outside).is_some()),
             CounterRowView {
                 counter: ct.clone(),
                 count,
@@ -2963,13 +3050,14 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
 
     for (id, object) in &state.objects {
         let annotated_here = annotated.get(id);
-        let finite: BTreeMap<&CounterType, u32> = positive_counter_entries(&object.counters)
-            .filter(|(counter, _)| !annotated_here.is_some_and(|set| set.contains(counter)))
-            .collect();
+        let finite: BTreeMap<&CounterType, u32> =
+            positive_counter_entries(object.counters(Reader::Outside))
+                .filter(|(counter, _)| !annotated_here.is_some_and(|set| set.contains(counter)))
+                .collect();
         for (counter, count) in finite {
             push_counter_row(
                 display.entry(*id).or_default(),
-                object.loyalty.is_some(),
+                object.loyalty(Reader::Outside).is_some(),
                 CounterRowView {
                     counter: counter.clone(),
                     count,
@@ -6360,8 +6448,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&hidden).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7605,10 +7693,10 @@ mod tests {
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
                 departure_copy: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 colors: Vec::new(),
                 mana_value: 0,
                 controller: PlayerId(1),
@@ -9566,7 +9654,8 @@ mod tests {
             .get_mut(&id)
             .expect("the bearer was just created");
         for (counter, count) in counters {
-            obj.counters.insert(counter.clone(), *count);
+            obj.counters_mut(Reader::Outside)
+                .insert(counter.clone(), *count);
         }
         id
     }
@@ -9771,7 +9860,7 @@ mod tests {
             .objects
             .get_mut(&walker)
             .expect("the walker exists")
-            .loyalty = Some(4);
+            .set_loyalty(Some(4));
         let creature = make_counter_bearer(
             &mut state,
             2,
@@ -9779,7 +9868,7 @@ mod tests {
             &[(CounterType::Loyalty, 1)],
         );
         assert!(
-            state.objects[&creature].loyalty.is_none(),
+            state.objects[&creature].loyalty(Reader::Outside).is_none(),
             "reach-guard: arm 2's object must have NO loyalty characteristic, or it is arm 1 again"
         );
 
@@ -9877,7 +9966,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&hidden).expect("the bearer exists");
             obj.face_down = true;
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
         let viewer = PlayerId(1);
         let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
@@ -9893,7 +9983,8 @@ mod tests {
 
         // ARM 2 — THE PIN: `hide_card` does not clear counters.
         assert_eq!(
-            filtered.objects[&hidden].counters, state.objects[&hidden].counters,
+            filtered.objects[&hidden].counters(Reader::Outside),
+            state.objects[&hidden].counters(Reader::Outside),
             "`hide_card` must leave the counter map alone; clearing it there turns the widened \
              projection into a leak"
         );

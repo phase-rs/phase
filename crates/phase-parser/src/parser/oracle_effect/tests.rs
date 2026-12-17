@@ -6242,7 +6242,9 @@ fn dig_conditional_instead_alternative_preserves_both_branches() {
     assert!(matches!(
         lhs,
         QuantityExpr::Ref {
-            qty: QuantityRef::LifeGainedThisTurn { .. }
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(_)
+            }
         }
     ));
     assert_eq!(*comparator, Comparator::GE);
@@ -18252,6 +18254,66 @@ fn show_and_tell_each_player_may_put_is_optional_per_player() {
     assert!(ability.optional, "Show and Tell must be optional");
     assert_eq!(ability.player_scope, Some(PlayerFilter::All));
     assert!(matches!(&*ability.effect, Effect::ChangeZone { .. }));
+}
+
+#[test]
+fn counter_recipient_relative_clause_preserves_class_and_controller() {
+    for count in ["a counter", "counters"] {
+        for pronoun in ["it", "them"] {
+            let phrase =
+                format!("permanents you control that had {count} put on {pronoun} this way");
+            let (filter, tail) = crate::parser::oracle_target::parse_target(&phrase);
+            assert_eq!(tail, "");
+            assert_eq!(
+                filter,
+                TargetFilter::TrackedSetFiltered {
+                    id: TrackedSetId(0),
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::permanent().controller(ControllerRef::You)
+                    )),
+                    caused_by: None,
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn ripples_of_potential_selects_from_proliferate_recipients() {
+    let parsed = parse_oracle_text("Proliferate, then choose any number of permanents you control that had a counter put on them this way. Those permanents phase out.", "Ripples of Potential", &[], &["Instant".into()], &[]);
+    let [root] = parsed.abilities.as_slice() else {
+        panic!("{:?}", parsed.abilities)
+    };
+    assert_eq!(*root.effect, Effect::Proliferate);
+    let choice = root.sub_ability.as_deref().unwrap();
+    assert_eq!(
+        *choice.effect,
+        Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Controller,
+            filter: TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter: Box::new(TargetFilter::Typed(
+                    TypedFilter::permanent().controller(ControllerRef::You)
+                )),
+                caused_by: None,
+            },
+            min: 0,
+            max: None,
+            cardinality: Some(ObjectSelectionCardinality::AnyNumber),
+            eligibility: None,
+        }
+    );
+    assert!(choice.multi_target.is_none() && choice.declares_chosen_group.is_none());
+    let phase = choice.sub_ability.as_deref().unwrap();
+    assert_eq!(
+        *phase.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+        }
+    );
+    assert!(phase.sub_ability.is_none());
 }
 
 #[test]
@@ -67631,8 +67693,8 @@ fn each_opponent_loses_life_equal_to_life_you_gained_stays_lose_life() {
     assert!(matches!(
         amount,
         QuantityExpr::Ref {
-            qty: QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         }
     ));
@@ -108160,8 +108222,8 @@ fn life_count_slot_cells() {
             "GainLife",
             "amount",
             &QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
         ),
@@ -108548,7 +108610,7 @@ fn frodo_uses_the_temptation_count_in_its_draw_gate() {
     );
     assert_eq!(serialized_effects(&frodo, "Draw").len(), 1, "{frodo}");
     let ast = frodo.to_string();
-    for leaf in ["IsRingBearer", "RingTemptCount", "LifeGainedThisTurn"] {
+    for leaf in ["IsRingBearer", "RingTemptCount", "LifeGained"] {
         assert!(ast.contains(leaf), "{frodo}");
     }
 }
@@ -119349,6 +119411,175 @@ fn a_choice_partition_rest_enters_the_battlefield_tapped() {
     );
 }
 
+/// Verbatim Oracle text of the targeted-chooser pool class.
+const INTUITION_ORACLE: &str = "Search your library for three cards and reveal them. Target opponent chooses one. Put that card into your hand and the rest into your graveyard. Then shuffle.";
+const GIFTS_UNGIVEN_ORACLE: &str = "Search your library for up to four cards with different names and reveal them. Target opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest into your hand. Then shuffle.";
+const THRAN_TOME_ORACLE: &str = "{5}, {T}: Reveal the top three cards of your library. Target opponent chooses one of those cards. Put that card into your graveyard, then draw two cards.";
+
+/// CR 115.1a / CR 115.1c + CR 601.2c + CR 608.2c: a targeted chooser of an
+/// anaphoric pool announces the opponent as a target (a `TargetOnly` root declaring a player
+/// group) and the pool choice beneath it belongs to that announced player —
+/// the bare count (Intuition), the counted anaphor after a search (Gifts
+/// Ungiven) and after a reveal (Thran Tome) alike.
+#[test]
+fn targeted_pool_chooser_announces_and_binds_the_opponent() {
+    for (name, text, types, count) in [
+        ("Intuition", INTUITION_ORACLE, "Instant", 1),
+        ("Gifts Ungiven", GIFTS_UNGIVEN_ORACLE, "Instant", 2),
+        ("Thran Tome", THRAN_TOME_ORACLE, "Artifact", 1),
+    ] {
+        let root = p4b_spell_spine(name, text, types);
+        let spine = p4b_spine(&root);
+        let shape: Vec<_> = spine
+            .iter()
+            .map(|def| format!("{:?}", def.effect))
+            .collect();
+        let announce = spine
+            .iter()
+            .position(|def| matches!(def.effect.as_ref(), Effect::TargetOnly { .. }))
+            .unwrap_or_else(|| panic!("{name} announces its chooser: {shape:?}"));
+        assert!(
+            matches!(
+                spine[announce].effect.as_ref(),
+                Effect::TargetOnly { target: TargetFilter::Typed(tf) }
+                    if tf.controller == Some(crate::types::ability::ControllerRef::Opponent)
+                        && tf.type_filters.is_empty()
+                        && tf.properties.is_empty()
+            ),
+            "{name}: {shape:?}"
+        );
+        let group = spine[announce]
+            .declares_chosen_group
+            .unwrap_or_else(|| panic!("{name}'s announcement declares a group: {shape:?}"));
+        assert!(
+            matches!(
+                spine[announce + 1].effect.as_ref(),
+                Effect::ChooseFromZone {
+                    count: chosen,
+                    chooser: crate::types::ability::ZoneChoiceChooser::DeclaredPlayer { group: bound },
+                    ..
+                } if *chosen == count && *bound == group
+            ),
+            "{name}: {shape:?}"
+        );
+        assert_eq!(
+            spine
+                .iter()
+                .filter(|def| matches!(def.effect.as_ref(), Effect::ChooseFromZone { .. }))
+                .count(),
+            1,
+            "{name}: {shape:?}"
+        );
+    }
+}
+
+/// CR 608.2c: Intuition's printed instructions in order — search and reveal, the
+/// announced opponent's choice, the chosen card to hand and the rest to the
+/// graveyard, then the shuffle. The singular "that card" names the choice, so
+/// the search's own default put-step does not move the found cards first.
+#[test]
+fn intuition_partitions_the_announced_opponents_choice() {
+    let intuition = p4b_spell_spine("Intuition", INTUITION_ORACLE, "Instant");
+    let spine = p4b_spine(&intuition);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| format!("{:?}", def.effect))
+        .collect();
+    assert_eq!(spine.len(), 6, "{shape:?}");
+    assert!(
+        matches!(
+            spine[0].effect.as_ref(),
+            Effect::SearchLibrary { reveal: true, .. }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::TargetOnly { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[2].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[4].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[5].effect.as_ref(), Effect::Shuffle { .. }),
+        "{shape:?}"
+    );
+}
+
+/// CR 608.2c: Murmurs from Beyond's singular "that card" names the opponent's
+/// choice among the revealed cards — the chosen card to the graveyard, the rest
+/// to hand — rather than one move of the whole revealed set.
+#[test]
+fn murmurs_from_beyond_partitions_the_revealed_choice() {
+    let murmurs = p4b_spell_spine(
+        "Murmurs from Beyond",
+        "Reveal the top three cards of your library. An opponent chooses one of them. Put that card into your graveyard and the rest into your hand.",
+        "Instant",
+    );
+    let spine = p4b_spine(&murmurs);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| format!("{:?}", def.effect))
+        .collect();
+    assert_eq!(spine.len(), 4, "{shape:?}");
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::RevealTop { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::ChooseFromZone {
+                count: 1,
+                chooser: crate::types::ability::ZoneChoiceChooser::Opponent,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+}
+
 /// CR 120.1 + CR 601.2c + CR 208.1: Origin of Thor Chapter III — target creature
 /// dealing power damage to each opponent wraps in `TargetOnly` + `DamageEachPlayer`
 /// with `damage_source: Some(DamageSource::Target)` and `Power { Target }`, and
@@ -122878,8 +123109,10 @@ fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
             &*ability.effect,
             Effect::LoseLife {
                 amount: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller
+                        )
                     },
                 },
                 target: None,

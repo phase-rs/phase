@@ -1,3 +1,4 @@
+use crate::game::object_reads::{Reader, SnapshotCounters, SnapshotPt};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
@@ -42,7 +43,7 @@ use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
 use super::card_type::{CoreType, Supertype};
-use super::counter::{counter_map_serde, CounterMatch, CounterType};
+use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
@@ -1124,18 +1125,18 @@ pub struct LKISnapshot {
     /// token image without falling back to name-based lookup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_image_ref: Option<TokenImageRef>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as it last existed in the public zone
     /// (layer-7b value). Threaded so that an LKI snapshot converted to a
     /// `ZoneChangeRecord` (see `matches_target_filter_on_lki_snapshot`)
     /// evaluates `PtComparison { scope: Base }` against the base value rather
     /// than defaulting to 0.
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as it last existed in the public zone.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
@@ -1162,8 +1163,8 @@ pub struct LKISnapshot {
     pub chosen_attributes: Vec<ChosenAttribute>,
     /// CR 400.7: Counters as they last existed on the object.
     /// Used by `TriggerCondition::HadCounters` for "if it had counters on it" patterns.
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
     /// CR 110.5 + CR 110.5d: Tap status as it last existed on the battlefield.
     /// A permanent's tapped/untapped status is battlefield-only — once the object
     /// leaves a public zone it is neither tapped nor untapped, so a look-back rider
@@ -1692,7 +1693,7 @@ impl TriggerSourceContext {
             String::new(),
             Zone::Battlefield,
         );
-        blank.counters = counters;
+        *blank.counters_mut(Reader::Bookkeeping) = counters;
         blank
             .snapshot_for_zone_change(ObjectId(0), Some(Zone::Battlefield), Zone::Battlefield)
             .trigger_source_context()
@@ -1747,10 +1748,10 @@ impl TriggerSourceContext {
     /// zone-change record after the zone authority captures them.
     fn sync_zone_change_projections(&mut self, record: &ZoneChangeRecord) {
         self.lki.name.clone_from(&record.name);
-        self.lki.power = record.power;
-        self.lki.toughness = record.toughness;
-        self.lki.base_power = record.base_power;
-        self.lki.base_toughness = record.base_toughness;
+        self.lki.power = (record.power.read(Reader::Bookkeeping)).into();
+        self.lki.toughness = (record.toughness.read(Reader::Bookkeeping)).into();
+        self.lki.base_power = (record.base_power.read(Reader::Bookkeeping)).into();
+        self.lki.base_toughness = (record.base_toughness.read(Reader::Bookkeeping)).into();
         self.lki.mana_value = record.mana_value;
         self.lki.controller = record.controller;
         self.lki.owner = record.owner;
@@ -2592,19 +2593,19 @@ pub struct ZoneChangeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 208.1: Power as of the zone change.
-    pub power: Option<i32>,
+    pub power: SnapshotPt,
     /// CR 208.1: Toughness as of the zone change.
-    pub toughness: Option<i32>,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as of the zone change (the layer-7b
     /// value, ignoring +1/+1 counters and non-setting P/T modifiers in layer
     /// 7c). Read by `PtComparison` filters with `scope = Base` on the look-back
     /// (leaves-the-battlefield / dies) path so base-vs-current is honored after
     /// the object has left the battlefield (CR 603.10a).
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as of the zone change.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     /// CR 105.1 / CR 202.2: Colors as of the zone change.
     pub colors: Vec<ManaColor>,
     /// CR 202.3: Mana value as of the zone change.
@@ -2921,10 +2922,10 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
-            power,
-            toughness,
-            base_power,
-            base_toughness,
+            power: power.into(),
+            toughness: toughness.into(),
+            base_power: base_power.into(),
+            base_toughness: base_toughness.into(),
             colors,
             mana_value,
             controller,
@@ -3781,10 +3782,10 @@ impl ZoneChangeRecord {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
@@ -4419,9 +4420,9 @@ pub struct DamageRecord {
     #[serde(default)]
     pub source_keywords: Vec<Keyword>,
     #[serde(default)]
-    pub source_power: Option<i32>,
+    pub source_power: SnapshotPt,
     #[serde(default)]
-    pub source_toughness: Option<i32>,
+    pub source_toughness: SnapshotPt,
     #[serde(default)]
     pub source_colors: Vec<ManaColor>,
     #[serde(default)]
@@ -4661,8 +4662,8 @@ impl Default for DamageRecord {
             source_subtypes: Vec::new(),
             source_supertypes: Vec::new(),
             source_keywords: Vec::new(),
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: Vec::new(),
             source_mana_value: 0,
             source_controller_snapshot: PlayerId(0),
@@ -4698,14 +4699,14 @@ pub struct CounterAddedRecord {
     pub subtypes: Vec<String>,
     pub supertypes: Vec<Supertype>,
     pub keywords: Vec<Keyword>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     pub colors: Vec<ManaColor>,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
 }
 
 #[cfg(feature = "test-support")]
@@ -5043,6 +5044,20 @@ fn default_next_return_result_occurrence_id() -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingContinuation {
+    /// Private look awaiting a complete reorder of the original pile.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub pending_look:
+        crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
+    /// Settled evidence for this head only. Prepending a new head discards it.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub predecessor_look:
+        crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
     pub chain: Box<ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -5232,6 +5247,8 @@ impl PendingContinuation {
     pub fn new(chain: Box<ResolvedAbility>, state: &GameState) -> Self {
         Self {
             chain,
+            pending_look: Default::default(),
+            predecessor_look: Default::default(),
             return_result_occurrence: state.active_return_result_occurrence,
             pending_return_result_producer: None,
             parent_kind: None,
@@ -5259,21 +5276,8 @@ impl PendingContinuation {
         state: &GameState,
     ) -> Self {
         Self {
-            chain,
-            return_result_occurrence: state.active_return_result_occurrence,
-            pending_return_result_producer: None,
             parent_kind: Some(parent_kind),
-            search_attach_host: None,
-            trigger_context: ResolvingTriggerContext::capture(state),
-            trigger_firing: state.resolving_trigger_firing,
-            attachment_choice: None,
-            attachment_remainder: None,
-            attach_completion: None,
-            player_scope_tail: state.resolving_player_scope_tail.clone(),
-            player_scope_queue_end: false,
-            x_announcement: None,
-            replacement_action: crate::game::quantity::current_replacement_action(),
-            head_payment_origin: ResolutionPaymentOrigin::FreshChoice,
+            ..Self::new(chain, state)
         }
     }
 }
@@ -13020,6 +13024,19 @@ pub struct PendingEffectResolved {
 }
 
 impl PendingEffectResolved {
+    fn proliferate_continuations(&self) -> impl Iterator<Item = &PendingProliferateActions> {
+        self.post_actions.iter().filter_map(|action| match action {
+            PendingCounterPostAction::ContinueProliferateActions { pending } => Some(pending),
+            _ => None,
+        })
+    }
+
+    /// Destination owned by the proliferate action this batch completes, if any.
+    pub(crate) fn proliferate_referent_set(&self) -> Option<TrackedSetId> {
+        self.proliferate_continuations()
+            .find_map(|pending| pending.referent_set)
+    }
+
     pub fn new(kind: EffectKind, source_id: ObjectId) -> Self {
         Self {
             kind,
@@ -13760,6 +13777,16 @@ pub struct PendingCounterAdditionQueue {
     pub remaining: Vec<PendingCounterAddition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<PendingEffectResolved>,
+}
+
+impl PendingCounterAdditionQueue {
+    /// The queue owns the proliferate continuation while a replacement is pending.
+    /// Replay must advance that frame just as it advances the direct choice.
+    fn continues_proliferate(&self) -> bool {
+        self.completion
+            .as_ref()
+            .is_some_and(|completion| completion.proliferate_continuations().next().is_some())
+    }
 }
 
 /// CR 701.12c + CR 119.7 + CR 119.8 + CR 616.1: Remaining deltas from a
@@ -16460,6 +16487,97 @@ impl GameState {
                     ));
                 }
                 pending.restore_face_down_in_origin_zone = Some(false);
+            }
+            Ok(())
+        };
+
+        for owner in PendingCastOwner::ALL {
+            self.edit_pending_cast_at(owner, check_or_repair)
+                .transpose()?;
+        }
+        if let Some(pending) = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|o| o.resume_after_ordering.as_deref_mut())
+            .and_then(WaitingFor::pending_cast_mut)
+        {
+            check_or_repair(pending)?;
+        }
+        if let Some(pending) = self
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|t| t.base_waiting_for.pending_cast_mut())
+        {
+            check_or_repair(pending)?;
+        }
+        Ok(())
+    }
+
+    /// CR 601.2h + CR 602.2b: Save writers before `activation_cost_committed`
+    /// persisted it may have written an activation at its non-mana cost prompt
+    /// (its `cost` is NoCost) with the commit marker still false, even after a
+    /// positive mana leg was paid. Phase's withdrawal policy refuses
+    /// `CancelCast` only after a cost component is paid, so recover that marker
+    /// from the activation's locked cost snapshot:
+    /// - a locked cost with a positive payable mana leg, with no positive mana
+    ///   leg left in the unpaid residual (or an explicit prepaid/hoisted-mana
+    ///   remainder), commits the activation;
+    /// - a zero-obligation activation (no positive payable mana leg) stays
+    ///   uncommitted and cancellable;
+    /// - a save without the snapshot cannot prove which case it is, so restore
+    ///   refuses it rather than guessing (except the mana-free loyalty fast
+    ///   path, the one current production activation that carries no snapshot).
+    pub(crate) fn restore_or_refuse_legacy_activation_commitment(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        let check_or_repair = |pending: &mut PendingCast| -> Result<(), PersistedRestoreError> {
+            if pending.activation_ability_index.is_none()
+                || pending.activation_cost_committed
+                || !pending.cost.is_without_paying_mana()
+            {
+                return Ok(());
+            }
+            let Some(snapshot) = pending.activation_cost_snapshot.as_deref() else {
+                let free_loyalty_fast_path = pending
+                    .activation_cost
+                    .as_ref()
+                    .is_some_and(crate::types::ability::is_loyalty_ability_cost);
+                if !free_loyalty_fast_path {
+                    return Err(PersistedRestoreError::AmbiguousLegacyActivationCommitment {
+                        object_id: pending.object_id,
+                    });
+                }
+                return Ok(());
+            };
+            // An Open lock has not reached its fold: the snapshot still carries
+            // symbolic costs and a detour residual marker is pre-cost
+            // announcement state, not payment evidence. Leave it uncommitted.
+            if matches!(
+                snapshot.lock,
+                crate::types::casting_costs::ActivationCostLock::Open { .. }
+            ) {
+                return Ok(());
+            }
+            // Some paths preserve a prepaid spend counter or a hoisted-mana
+            // residual marker; root rebuilds drop the former, so the paid
+            // residual comparison below remains the main recovery evidence.
+            let payment_evidence = pending.prepaid_actual_mana_spent.is_some()
+                || matches!(
+                    pending.activation_residual,
+                    ActivationResidual::ManaLeg | ActivationResidual::XMana
+                );
+            if !crate::game::casting::activation_locked_cost_has_positive_mana_leg(
+                snapshot, pending,
+            ) {
+                return Ok(());
+            }
+            // The locked total demands mana. Unless the still-unpaid residual
+            // itself holds a mana leg, that positive obligation was already
+            // paid, so recover the commitment marker.
+            if payment_evidence
+                || !crate::game::casting::activation_remaining_cost_has_positive_mana_leg(pending)
+            {
+                pending.mark_activation_cost_committed();
             }
             Ok(())
         };
@@ -19317,10 +19435,7 @@ impl SpellCostSource {
     }
 }
 
-/// Serde default for offer-payload source fields added after the variant
-/// shipped: saved states predating the field deserialize to the `ObjectId(0)`
-/// sentinel (never a real object; such windows never read the source).
-#[cfg(test)]
+/// Legacy saves without a source use the unknown-object sentinel.
 pub(crate) fn zero_object_id() -> ObjectId {
     ObjectId(0)
 }
@@ -26322,6 +26437,14 @@ pub enum PersistedRestoreError {
     InvalidStagedScheduler(String),
     #[error("persisted legacy pending cast cannot be restored: {0}")]
     LegacyPendingCastNotRestorable(String),
+    /// CR 601.2h + CR 602.2b: a save written before `activation_cost_committed`
+    /// recorded an in-flight activation at a non-mana cost prompt (its `cost`
+    /// is NoCost) but lacks the `activation_cost_snapshot` needed to prove
+    /// whether that locked cost contained a positive mana obligation. The save
+    /// is refused rather than guessing whether the activation remains
+    /// cancellable.
+    #[error("RESTORE_INCOMPATIBLE_ACTIVATION_COMMITMENT: This saved game contains an in-flight activation for {object_id:?} at a non-mana cost prompt without its cost snapshot. The earlier writer did not record whether its locked cost included a positive mana payment, so Phase cannot tell whether the activation may still be withdrawn. Load a save from before the activation or start a new game.")]
+    AmbiguousLegacyActivationCommitment { object_id: ObjectId },
     /// CR 120.2a + CR 120.2b + CR 400.7: a save written before the per-kind
     /// damage latch cannot prove whether this object dealt combat damage in an
     /// earlier turn. The history is never inferred, so the save is refused
@@ -26863,6 +26986,7 @@ impl PersistedGameState {
         state.restore_discard_occurrence_owners()?;
         state.restore_discard_nouns()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
+        state.restore_or_refuse_legacy_activation_commitment()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
@@ -26886,6 +27010,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_activation_commitment()?;
             crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
                 &mut checkpoint.state,
             );
@@ -31858,8 +31985,12 @@ impl WaitingFor {
             )
     }
 
-    /// CR 733.1 + CR 602.2b: Whether the current prompt permits withdrawing
-    /// the pending spell-cast or a pre-cost keyword-activation announcement.
+    /// Phase's withdrawal policy: whether the current prompt permits
+    /// withdrawing the pending spell-cast, a pre-cost keyword-activation
+    /// announcement, or a mana ability at its own payment window. Withdrawal
+    /// is a Phase affordance; once taken, the play is reversed and its
+    /// payments are canceled as CR 733.1 describes for an action that can't
+    /// be legally completed.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
     /// so their pre-cost target/crew-choice steps (Equip CR 702.6a, Crew
@@ -31868,7 +31999,28 @@ impl WaitingFor {
     /// `has_pending_cast`: a cast can be pending at a mandatory choice without
     /// granting a cancellation action. Keyword activations and turn-face-up
     /// announcements (CR 107.3d + CR 702.37e) have no `PendingCast` at all.
-    pub fn allows_cancel_cast(&self) -> bool {
+    pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
+        // Phase's withdrawal policy: a nested mana-ability withdrawal concerns
+        // the inner prompt and resumes the enclosing payment, so the enclosing
+        // activation's commitment cannot decide it. Phase reuses the CR 733.1
+        // reversal path for the withdrawn inner mana ability.
+        if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
+            return true;
+        }
+        if matches!(
+            self,
+            WaitingFor::CollectEvidenceChoice { resume, .. }
+                if matches!(resume.as_ref(), CollectEvidenceResume::ManaAbility { .. })
+        ) {
+            return true;
+        }
+        if self
+            .pending_cast_ref()
+            .is_some_and(|pending| pending.activation_cost_committed)
+            || external_pending.is_some_and(|pending| pending.activation_cost_committed)
+        {
+            return false;
+        }
         (self.has_pending_cast() && !matches!(self, WaitingFor::ManaSourceSelection { .. }))
             || self.is_turn_face_up_announcement()
             || matches!(
@@ -31880,6 +32032,19 @@ impl WaitingFor {
                     | WaitingFor::CrewVehicle { .. }
                     | WaitingFor::StationTarget { .. }
                     | WaitingFor::SaddleMount { .. }
+            )
+            // Phase's withdrawal policy: a spell-cast or legacy effect evidence
+            // prompt can be withdrawn; the engine accepts `CancelCast` for each
+            // and rejects it only for a resolving ability's mandatory choice
+            // (`handle_collect_evidence_cancel`).
+            || matches!(
+                self,
+                WaitingFor::CollectEvidenceChoice { resume, .. }
+                    if matches!(
+                        resume.as_ref(),
+                        CollectEvidenceResume::Casting { .. }
+                            | CollectEvidenceResume::Effect { .. }
+                    )
             )
     }
 
@@ -44423,7 +44588,14 @@ impl GameState {
 
     /// Park a new CounterAdditions queue as the active inner frame.
     pub fn push_counter_additions(&mut self, pending: PendingCounterAdditionQueue) {
-        self.resolution_stack.push_counter_additions(pending);
+        if !pending.continues_proliferate() {
+            self.resolution_stack.push_counter_additions(pending);
+            return;
+        }
+        self.resolve_and_apply_frame_transition(ResolvedFrameTransition::Push {
+            frame: ResolutionFrame::CounterAdditions(pending),
+        })
+        .expect("a counter-additions frame must push atomically");
     }
 
     /// Insert a CounterAdditions queue immediately below the active child.
@@ -44453,8 +44625,15 @@ impl GameState {
         &mut self,
         pending: PendingCounterAdditionQueue,
     ) -> Result<(), ResolutionStackError> {
-        self.resolution_stack
-            .replace_active_counter_additions(pending)
+        if !self
+            .active_counter_additions()
+            .is_some_and(PendingCounterAdditionQueue::continues_proliferate)
+        {
+            return self
+                .resolution_stack
+                .replace_active_counter_additions(pending);
+        }
+        self.replace_active_frame_journaled(ResolutionFrame::CounterAdditions(pending))
     }
 
     /// Consume exactly the active CounterAdditions queue after its final entry
@@ -44462,7 +44641,15 @@ impl GameState {
     pub fn take_active_counter_additions(
         &mut self,
     ) -> Result<Option<PendingCounterAdditionQueue>, ResolutionStackError> {
-        self.resolution_stack.take_active_counter_additions()
+        let Some(queue) = self
+            .active_counter_additions()
+            .filter(|queue| queue.continues_proliferate())
+            .cloned()
+        else {
+            return self.resolution_stack.take_active_counter_additions();
+        };
+        self.pop_active_frame_journaled(FrameKind::CounterAdditions)?;
+        Ok(Some(queue))
     }
 
     /// Returns the CopyToken owner only when its typed frame owns the stack top.
@@ -45901,15 +46088,15 @@ impl GameState {
                 supertypes: object.card_types.supertypes.clone(),
                 colors: object.effective_colors(),
                 keywords: object.keywords.clone(),
-                power: object.power,
-                toughness: object.toughness,
+                power: (object.power(Reader::Bookkeeping)).into(),
+                toughness: (object.toughness(Reader::Bookkeeping)).into(),
                 // CR 208.4b + CR 613.4a-b: preserve current base P/T after
                 // characteristic-defining and setting effects for this event
                 // snapshot; counters and later modifiers are excluded.
-                base_power: object.layer_base_power.or(object.base_power),
-                base_toughness: object.layer_base_toughness.or(object.base_toughness),
+                base_power: (object.effective_base_power(Reader::Bookkeeping)).into(),
+                base_toughness: (object.effective_base_toughness(Reader::Bookkeeping)).into(),
                 mana_value: object.effective_mana_value(),
-                counters: object.counters.clone(),
+                counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
                 is_commander: object.is_commander,
                 tapped: object.tapped,
@@ -46098,12 +46285,12 @@ impl GameState {
                 supertypes: lki.supertypes.clone(),
                 colors: lki.colors.clone(),
                 keywords: lki.keywords.clone(),
-                power: lki.power,
-                toughness: lki.toughness,
-                base_power: lki.base_power,
-                base_toughness: lki.base_toughness,
+                power: (lki.power.read(Reader::Bookkeeping)).into(),
+                toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
+                base_power: (lki.base_power.read(Reader::Bookkeeping)).into(),
+                base_toughness: (lki.base_toughness.read(Reader::Bookkeeping)).into(),
                 mana_value: lki.mana_value,
-                counters: lki.counters.clone(),
+                counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
                 // CR 903.3: commander status is a property of the card, but the
                 // departure evidence does not record it; absent, not inferred.
@@ -50373,7 +50560,7 @@ impl GameState {
             let mut object_hash = rustc_hash::FxHasher::default();
             id.0.hash(&mut object_hash);
             object.tapped.hash(&mut object_hash);
-            object.damage_marked.hash(&mut object_hash);
+            object.damage_marked(Reader::Outside).hash(&mut object_hash);
             objects_rollup ^= object_hash.finish();
         }
         objects_rollup.hash(&mut h);
@@ -54468,7 +54655,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // must not compare equal — else a loop that phases a permanent in and out
         // is a wrongful CR 104.4b draw.
         && x.phase_status == y.phase_status
-        && x.damage_marked == y.damage_marked
+        && x.damage_marked(Reader::Outside) == y.damage_marked(Reader::Outside)
         && x.dealt_deathtouch_damage == y.dealt_deathtouch_damage
         // CR 120.2a/120.2b + CR 732.2a: combat vs noncombat history decides "hasn't dealt
         // combat damage yet" hexproof, i.e. which targets are legal; two frames differing in
@@ -54477,11 +54664,11 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.attached_to == y.attached_to
         && x.attachments == y.attachments
         && x.paired_with == y.paired_with
-        && x.counters == y.counters
-        && x.power == y.power
-        && x.toughness == y.toughness
-        && x.loyalty == y.loyalty
-        && x.defense == y.defense
+        && x.counters(Reader::Outside) == y.counters(Reader::Outside)
+        && x.power(Reader::Outside) == y.power(Reader::Outside)
+        && x.toughness(Reader::Outside) == y.toughness(Reader::Outside)
+        && x.loyalty(Reader::Outside) == y.loyalty(Reader::Outside)
+        && x.defense(Reader::Outside) == y.defense(Reader::Outside)
         && x.name == y.name
         // Firewall-blind numeric/growable accumulators and
         // oscillating designations that a loop body can drift on a stable object.
@@ -67127,13 +67314,13 @@ mod tests {
             subtypes: Vec::new(),
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: Some(2),
-            toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
         }
     }
 
@@ -67293,7 +67480,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .objects
             .get_mut(&runner)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .extend(counters.iter().cloned());
         let context = crate::game::triggers::trigger_source_context_for_latch(
             &state,
@@ -67413,7 +67600,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .as_ref()
             .expect("a counter-reading ability of a departed source keeps its read");
         assert_eq!(
-            projection.lki.counters,
+            projection.lki.counters.read(Reader::Outside).clone(),
             HashMap::from([(CounterType::Plus1Plus1, 2)])
         );
         assert_eq!(
@@ -68116,10 +68303,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -68129,7 +68316,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -68241,10 +68428,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -68254,7 +68441,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -68659,10 +68846,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Prodigal Pyromancer".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 3,
                 controller,
                 owner: PlayerId(0),
@@ -68672,7 +68859,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: vec![ManaColor::Red],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
@@ -68995,7 +69182,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 target_incarnation: Some(target + shift),
                 amount: 1,
                 source_name: "Dealer".to_string(),
-                source_power: Some(2),
+                source_power: Some(2).into(),
                 ..Default::default()
             });
         }
@@ -69070,7 +69257,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         for changed in 0..6 {
             let mut other = state.clone();
             match changed {
-                0 => other.damage_dealt_this_turn[0].source_power = Some(8),
+                0 => other.damage_dealt_this_turn[0].source_power = Some(8).into(),
                 1 => other.damage_dealt_this_turn[0].source_controller_snapshot = PlayerId(1),
                 2 => other.damage_dealt_this_turn[0].amount = 2,
                 3 => {
@@ -71352,7 +71539,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..CombatState::default()
             });
             let mut departed = state.objects[&x].snapshot_public_characteristics();
-            departed.power = Some(power);
+            departed.power = (Some(power)).into();
             state
                 .lki_by_incarnation
                 .entry(x)
@@ -71372,7 +71559,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         .lki_by_incarnation
                         .get(&reference.object_id)
                         .and_then(|history| history.get(&reference.incarnation))
-                        .and_then(|row| row.power)
+                        .and_then(|row| row.power.read(Reader::Outside))
                 })
                 .collect();
             assert_eq!(
@@ -71952,10 +72139,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let x = state.stack[0].source_id;
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
-            selected.power = Some(5);
-            selected.toughness = Some(6);
-            selected.base_power = Some(2);
-            selected.base_toughness = Some(3);
+            selected.power = (Some(5)).into();
+            selected.toughness = (Some(6)).into();
+            selected.base_power = (Some(2)).into();
+            selected.base_toughness = (Some(3)).into();
             selected.mana_value = 4;
             selected.card_types = vec![CoreType::Creature];
             selected.colors = vec![ManaColor::Red];
@@ -71969,7 +72156,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }];
             let mut latest = selected.clone();
             latest.controller = PlayerId(0);
-            latest.power = Some(9);
+            latest.power = (Some(9)).into();
             let newer = state.objects[&x].incarnation - 1;
             assert_ne!(named, newer, "the selected and latest snapshots differ");
             let history = state.lki_by_incarnation.entry(x).or_default();
@@ -72163,7 +72350,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             second.name = "Other Damage Source".to_string();
             second.controller = PlayerId(0);
             second.owner = PlayerId(1);
-            second.power = Some(3);
+            second.power = (Some(3)).into();
             state
                 .lki_by_incarnation
                 .entry(y)
@@ -72247,11 +72434,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let (mut state, x) = records_naming(live, &[]);
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
-            selected.power = Some(5);
-            selected.toughness = Some(4);
+            selected.power = (Some(5)).into();
+            selected.toughness = (Some(4)).into();
             let mut unreferenced = selected.clone();
             unreferenced.controller = PlayerId(0);
-            unreferenced.power = Some(9);
+            unreferenced.power = (Some(9)).into();
             let newer = live - 1;
             assert_ne!(
                 named, newer,
@@ -72389,8 +72576,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.objects.get_mut(&remembered).unwrap().incarnation = remembered_live;
         let mut selected = state.objects[&source].snapshot_public_characteristics();
         selected.controller = PlayerId(1);
-        selected.power = Some(5);
-        selected.toughness = Some(6);
+        selected.power = (Some(5)).into();
+        selected.toughness = (Some(6)).into();
         selected.colors = vec![ManaColor::Red];
         selected.chosen_attributes = vec![ChosenAttribute::Number(17)];
         if let Some(pin) = remembered_pin {
@@ -72849,10 +73036,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Prodigal Pyromancer".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 3,
                 controller,
                 owner: PlayerId(0),
@@ -72862,7 +73049,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: vec![ManaColor::Red],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
@@ -72874,6 +73061,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
         fn optional_frame(trigger_events: Vec<GameEvent>) -> ResolutionFrame {
             ResolutionFrame::OptionalEffect(OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: Box::new(ResolvedAbility::new(
                     Effect::Draw {
@@ -73180,10 +73368,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let snapshot = LKISnapshot {
             name: "Prodigal Pyromancer".to_string(),
             token_image_ref: None,
-            power: Some(1),
-            toughness: Some(1),
-            base_power: Some(1),
-            base_toughness: Some(1),
+            power: (Some(1)).into(),
+            toughness: (Some(1)).into(),
+            base_power: (Some(1)).into(),
+            base_toughness: (Some(1)).into(),
             mana_value: 3,
             controller: PlayerId(1),
             owner: PlayerId(0),
@@ -73193,7 +73381,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             keywords: Vec::new(),
             colors: vec![ManaColor::Red],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: true,
             is_suspected: false,
             was_prepared: false,
@@ -73702,7 +73890,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             // replacement at the same key is a genuine content change
             // (`object_content_eq` compares it) — load-bearing for the
             // "changed reachable record" assertion below.
-            object.power = Some(power);
+            object.set_power(Some(power));
             DepartedStackSpell {
                 entry: StackEntry {
                     id: ObjectId(41),
@@ -75844,8 +76032,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(nc.objects_that_dealt_damage, cb.objects_that_dealt_damage);
         let (x, y) = (&nc.objects[&ruric], &cb.objects[&ruric]);
         assert_eq!(
-            (x.zone, x.tapped, &x.counters),
-            (y.zone, y.tapped, &y.counters)
+            (x.zone, x.tapped, x.counters(Reader::Outside)),
+            (y.zone, y.tapped, y.counters(Reader::Outside))
         );
         assert!(!x.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
         assert!(y.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
@@ -77932,7 +78120,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             convoke_mode: None,
         };
         assert!(source_selection.has_pending_cast());
-        assert!(!source_selection.allows_cancel_cast());
+        assert!(!source_selection.allows_cancel_cast(None));
     }
 
     #[test]
@@ -78140,7 +78328,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         };
         for state in [&equip, &crew, &station, &saddle] {
             assert!(
-                state.allows_cancel_cast(),
+                state.allows_cancel_cast(None),
                 "{state:?} must allow withdrawing the pre-cost announcement"
             );
             assert!(
@@ -78165,7 +78353,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 remaining_cost: None,
             },
         };
-        assert!(turn_face_up.allows_cancel_cast());
+        assert!(turn_face_up.allows_cancel_cast(None));
         assert!(!turn_face_up.has_pending_cast());
 
         let resolution = WaitingFor::PayCost {
@@ -78176,7 +78364,124 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             min_count: 1,
             resume: CostResume::Resolution,
         };
-        assert!(!resolution.allows_cancel_cast());
+        assert!(!resolution.allows_cancel_cast(None));
+    }
+
+    #[test]
+    fn allows_cancel_cast_refuses_committed_activation_root() {
+        let pending = |committed: bool| {
+            let mut pending = PendingCast::new(
+                ObjectId(1),
+                CardId(1),
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                ManaCost::NoCost,
+            );
+            pending.activation_cost_committed = committed;
+            pending
+        };
+        let target_selection = |committed: bool| WaitingFor::TargetSelection {
+            player: PlayerId(0),
+            pending_cast: Box::new(pending(committed)),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            selection: TargetSelectionProgress::default(),
+        };
+        assert!(target_selection(false).allows_cancel_cast(None));
+        assert!(!target_selection(true).allows_cancel_cast(None));
+
+        let mana_payment = WaitingFor::ManaPayment {
+            player: PlayerId(0),
+            convoke_mode: None,
+        };
+        let uncommitted = pending(false);
+        let committed = pending(true);
+        assert!(mana_payment.allows_cancel_cast(Some(&uncommitted)));
+        assert!(!mana_payment.allows_cancel_cast(Some(&committed)));
+        assert!(mana_payment.allows_cancel_cast(None));
+
+        let mana_ability_payment = WaitingFor::ManaAbilityManaPayment {
+            player: PlayerId(0),
+            pending_mana_ability: Box::new(
+                super::announcement_in_flight_recipient_tests::mana_pending(
+                    ManaAbilityResume::Priority,
+                ),
+            ),
+        };
+        assert!(mana_ability_payment.allows_cancel_cast(Some(&uncommitted)));
+        assert!(
+            mana_ability_payment.allows_cancel_cast(Some(&committed)),
+            "a nested mana-ability withdrawal resumes the enclosing payment"
+        );
+        assert!(mana_ability_payment.allows_cancel_cast(None));
+    }
+
+    #[test]
+    fn allows_cancel_cast_matches_collect_evidence_withdrawal() {
+        let mana_ability = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::ManaAbility {
+                pending_mana_ability: Box::new(
+                    super::announcement_in_flight_recipient_tests::mana_pending(
+                        ManaAbilityResume::Priority,
+                    ),
+                ),
+            }),
+        };
+        assert!(mana_ability.allows_cancel_cast(None));
+        let mut committed_outer = PendingCast::new(
+            ObjectId(1),
+            CardId(1),
+            ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+            ManaCost::NoCost,
+        );
+        committed_outer.activation_cost_committed = true;
+        assert!(
+            mana_ability.allows_cancel_cast(Some(&committed_outer)),
+            "a nested mana-ability evidence prompt is independent of the enclosing activation's commitment"
+        );
+
+        let effect = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Effect {
+                pending_ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    Vec::new(),
+                    ObjectId(1),
+                    PlayerId(0),
+                )),
+            }),
+        };
+        assert!(effect.allows_cancel_cast(None));
+
+        let casting = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Casting {
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(1),
+                    CardId(1),
+                    ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                    ManaCost::NoCost,
+                )),
+                source: Default::default(),
+            }),
+        };
+        assert!(casting.allows_cancel_cast(None));
+
+        let resolution = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Resolution {
+                source_id: ObjectId(1),
+            }),
+        };
+        assert!(!resolution.allows_cancel_cast(None));
     }
 
     /// The broadening flips exactly the four keyword states: Priority,
@@ -78187,14 +78492,14 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let priority = WaitingFor::Priority {
             player: PlayerId(0),
         };
-        assert!(!priority.allows_cancel_cast());
+        assert!(!priority.allows_cancel_cast(None));
 
         let source_selection = WaitingFor::ManaSourceSelection {
             player: PlayerId(0),
             options: Vec::new(),
             convoke_mode: None,
         };
-        assert!(!source_selection.allows_cancel_cast());
+        assert!(!source_selection.allows_cancel_cast(None));
 
         let ability_modes = WaitingFor::AbilityModeChoice {
             player: PlayerId(0),
@@ -78208,7 +78513,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             unavailable_modes: Vec::new(),
             activation_payment_mode: CastPaymentMode::Auto,
         };
-        assert!(!ability_modes.allows_cancel_cast());
+        assert!(!ability_modes.allows_cancel_cast(None));
 
         let modal_face = WaitingFor::ModalFaceChoice {
             player: PlayerId(0),
@@ -78217,7 +78522,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             payment_mode: CastPaymentMode::Auto,
             resolution_additional_cost: None,
         };
-        assert!(!modal_face.allows_cancel_cast());
+        assert!(!modal_face.allows_cancel_cast(None));
     }
 
     #[test]
@@ -83345,6 +83650,7 @@ mod restored_exact_attack_authority_tests {
                     state
                         .resolution_stack
                         .push_optional_effect(OptionalEffectFrame {
+                            completed_look: Default::default(),
                             parked_poll: None,
                             ability: Box::new(ResolvedAbility::new(
                                 Effect::NoOp,
@@ -83595,6 +83901,7 @@ mod restored_exact_attack_authority_tests {
         state
             .resolution_stack
             .push_optional_effect(OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: node.clone(),
                 trigger_event: trigger_event.clone(),
@@ -83767,6 +84074,7 @@ mod restored_exact_attack_authority_tests {
                 state
                     .resolution_stack
                     .push_optional_effect(OptionalEffectFrame {
+                        completed_look: Default::default(),
                         parked_poll: None,
                         ability: harmless,
                         trigger_event: trigger_event.clone(),
@@ -84828,6 +85136,7 @@ mod restored_exact_attack_authority_tests {
                             paused_at_index: 0,
                             completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                                 frame: Box::new(OptionalEffectFrame {
+                                    completed_look: Default::default(),
                                     parked_poll: None,
                                     ability: node.clone(),
                                     trigger_event: trigger_event.clone(),
@@ -85426,7 +85735,7 @@ mod announcement_in_flight_recipient_tests {
     }
 
     /// The exact field list the engine's own triggered-mana fixture uses.
-    fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
+    pub(super) fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
         PendingManaAbility {
             player: P1,
             source_id: ObjectId(1),
@@ -85827,6 +86136,7 @@ mod prompt_and_frame_journal_tests {
         let pending = |remaining| PendingProliferateActions {
             actor: P0,
             source_id: ObjectId(9),
+            referent_set: None,
             remaining,
         };
 
@@ -86334,10 +86644,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&performer).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(2);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86367,10 +86677,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         let stalker_incarnation = {
             let obj = state.objects.get_mut(&stalker).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.incarnation
@@ -86523,10 +86833,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&performer).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(2);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86539,10 +86849,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&stalker).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.keywords.push(Keyword::Lifelink);
@@ -86663,10 +86973,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&nighthawk).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(3);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86687,8 +86997,8 @@ mod legacy_damage_each_player_source_restore_tests {
             source_subtypes: vec![],
             source_supertypes: vec![],
             source_keywords: vec![],
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: vec![],
             source_mana_value: 1,
             source_controller_snapshot: PlayerId(0),
@@ -86717,8 +87027,8 @@ mod legacy_damage_each_player_source_restore_tests {
             source_subtypes: vec![],
             source_supertypes: vec![],
             source_keywords: vec![],
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: vec![],
             source_mana_value: 1,
             source_controller_snapshot: PlayerId(0),

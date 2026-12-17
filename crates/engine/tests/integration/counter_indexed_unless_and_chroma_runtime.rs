@@ -11,6 +11,7 @@
 //!   symbols devotion counts (CR 700.5): each symbol once, hybrid once, only the
 //!   controller's permanents, the Shepherd itself included.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
@@ -42,7 +43,7 @@ fn wind() -> CounterType {
 
 fn counters(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(counter)
         .copied()
         .unwrap_or(0)
@@ -131,7 +132,10 @@ fn cyclone_declined_is_sacrificed_without_damage() {
 
     // Reach guard for the negatives below: the decline took effect.
     assert_eq!(runner.state().objects[&cyclone].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&witness].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&witness].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.life(P0), 20);
     assert_eq!(runner.life(P1), 20);
 }
@@ -260,7 +264,10 @@ fn springjack_shepherd_creates_a_goat_per_white_symbol() {
     assert!(!goats.is_empty(), "the ETB trigger must create Goats");
     for goat in &goats {
         assert_eq!(goat.controller, P0);
-        assert_eq!((goat.power, goat.toughness), (Some(0), Some(1)));
+        assert_eq!(
+            (goat.power(Reader::Outside), goat.toughness(Reader::Outside)),
+            (Some(0), Some(1))
+        );
         assert_eq!(goat.color, vec![ManaColor::White]);
     }
     assert_eq!(

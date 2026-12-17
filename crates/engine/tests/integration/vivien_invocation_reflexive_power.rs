@@ -28,6 +28,7 @@
 //! parser change (amount back to `Power{Source}`) flips the recipient's marked
 //! damage from 4 to 0 and fails this test.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
@@ -183,7 +184,7 @@ fn vivien_invocation_reflexive_trigger_deals_entering_creatures_power() {
         }
     }
 
-    let marked = runner.state().objects[&recipient].damage_marked;
+    let marked = runner.state().objects[&recipient].damage_marked(Reader::Outside);
     assert_eq!(
         marked, 4,
         "CR 603.2 + CR 208.1: the recipient must be dealt the ENTERING creature's \
@@ -192,7 +193,7 @@ fn vivien_invocation_reflexive_trigger_deals_entering_creatures_power() {
     );
     // The entering creature is the source, not a recipient — it takes no damage.
     assert_eq!(
-        runner.state().objects[&entering].damage_marked,
+        runner.state().objects[&entering].damage_marked(Reader::Outside),
         0,
         "the entering creature is the damage source and must take 0"
     );

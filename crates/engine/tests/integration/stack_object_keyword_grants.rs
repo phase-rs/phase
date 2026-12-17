@@ -56,6 +56,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::functioning_abilities::active_static_definitions;
 use engine::game::keywords::stack_has_split_second;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, Outcome, P0, P1};
 use engine::types::ability::{ContinuousModification, DelayedTriggerCondition, TargetRef};
 use engine::types::actions::GameAction;
@@ -417,7 +418,7 @@ fn ogre_battledriver_still_grants_haste_on_the_battlefield() {
          battlefield permanent is still Zone::Battlefield."
     );
     assert_eq!(
-        runner.state().objects[&entering].power,
+        runner.state().objects[&entering].power(Reader::Outside),
         Some(4),
         "REGRESSION: the +2/+0 rides on the SAME TCE as the haste grant — if the zone-domain \
          change had disturbed the battlefield population, the pump would vanish with it"
@@ -806,7 +807,10 @@ fn a_green_fight_spell_gets_no_firesong_lifelink_and_fighters_deal_the_damage() 
         let outcome = cast.resolve();
         outcome.assert_zone(&[bears], Zone::Graveyard);
         outcome.assert_zone(&[dreadmaw], Zone::Battlefield);
-        assert_eq!(outcome.state().objects[&dreadmaw].damage_marked, 2);
+        assert_eq!(
+            outcome.state().objects[&dreadmaw].damage_marked(Reader::Outside),
+            2
+        );
         assert!(outcome.events().iter().any(|event| matches!(event,
             GameEvent::DamageDealt { source_id, target: TargetRef::Object(target), amount: 2, .. }
                 if *source_id == bears && *target == dreadmaw)));

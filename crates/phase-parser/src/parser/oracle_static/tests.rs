@@ -17876,14 +17876,17 @@ fn graveyard_cast_permission_oathsworn_vampire_if_gate() {
         Some(StaticCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn { player },
+                    qty:
+                        QuantityRef::LifeGained {
+                            basis: crate::types::ability::LifeGainBasis::ThisTurn(player),
+                        },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
         }) => {
             assert_eq!(player, PlayerScope::Controller);
         }
-        other => panic!("expected LifeGainedThisTurn >= 1 condition, got {other:?}"),
+        other => panic!("expected LifeGained >= 1 condition, got {other:?}"),
     }
 }
 
@@ -38574,13 +38577,16 @@ fn will_scion_of_peace_activated_ability_parses_clean() {
         panic!("expected a single GrantStaticAbility");
     };
     let StaticMode::ModifyCost {
-        dynamic_count: Some(QuantityRef::LifeGainedThisTurn { .. }),
+        dynamic_count:
+            Some(QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(_),
+            }),
         spell_filter: Some(TF::Typed(tf)),
         ..
     } = &definition.mode
     else {
         panic!(
-            "expected ModifyCost keyed to LifeGainedThisTurn, got {:?}",
+            "expected ModifyCost keyed to LifeGained, got {:?}",
             definition.mode
         );
     };

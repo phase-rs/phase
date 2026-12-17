@@ -583,11 +583,11 @@ fn recast_fires_when_encoded_creature_dies_in_combat() {
     {
         // 1/1 with lethal damage already marked — SBA will destroy it.
         let obj = state.objects.get_mut(&host).unwrap();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
-        obj.damage_marked = 1;
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
+        obj.set_damage_marked(1);
     }
     let card = create_object(
         &mut state,

@@ -3,6 +3,7 @@
 //! Land type (CR 205.1a + CR 205.1b), so the Aura is not an illegal attachment
 //! (CR 704.5m) and goes to the graveyard only if the land dies.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::identifiers::ObjectId;
@@ -51,8 +52,8 @@ fn corrupted_zendikon_stays_attached_and_land_remains_a_land() {
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(enchanted.power, Some(3));
-    assert_eq!(enchanted.toughness, Some(3));
+    assert_eq!(enchanted.power(Reader::Outside), Some(3));
+    assert_eq!(enchanted.toughness(Reader::Outside), Some(3));
 
     let other = &state.objects[&other_land];
     assert!(!other.card_types.core_types.contains(&CoreType::Creature));
@@ -107,8 +108,8 @@ fn corrupted_zendikon_on_artifact_land_keeps_artifact_type() {
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(enchanted.power, Some(3));
-    assert_eq!(enchanted.toughness, Some(3));
+    assert_eq!(enchanted.power(Reader::Outside), Some(3));
+    assert_eq!(enchanted.toughness(Reader::Outside), Some(3));
 
     let other = &state.objects[&other_land];
     assert!(!other.card_types.core_types.contains(&CoreType::Creature));
@@ -171,8 +172,8 @@ fn corrupted_zendikon_on_creature_land_keeps_prior_creature_types() {
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(enchanted.power, Some(3));
-    assert_eq!(enchanted.toughness, Some(3));
+    assert_eq!(enchanted.power(Reader::Outside), Some(3));
+    assert_eq!(enchanted.toughness(Reader::Outside), Some(3));
 
     let other = &state.objects[&other_land];
     assert!(!other.card_types.core_types.contains(&CoreType::Creature));

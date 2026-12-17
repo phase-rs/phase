@@ -3,6 +3,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::AttackRelationReading;
@@ -552,7 +553,7 @@ fn arc_trail_each_damage_node_acts_on_its_own_target() {
     runner.resolve_top();
     assert_eq!(
         (
-            runner.state().objects[&first].damage_marked,
+            runner.state().objects[&first].damage_marked(Reader::Outside),
             runner.state().objects.get(&second).map(|o| o.zone)
         ),
         (2, Some(Zone::Graveyard)),
@@ -612,8 +613,8 @@ fn creature(state: &mut GameState, owner: PlayerId) -> ObjectId {
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     id
 }
 
@@ -1599,7 +1600,10 @@ fn a_slot_reads_the_root_of_its_own_entry() {
     }
     assert!(runner.state().stack.len() < initial_stack_len);
     assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&first].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&first].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         runner.state().objects[&second].zone,
         Zone::Graveyard,
@@ -1661,7 +1665,12 @@ fn a_batched_trigger_acts_on_every_subject_of_its_batch() {
     state.priority_player = PlayerId(0);
     let mut runner = GameRunner::from_state(state);
     runner.resolve_top();
-    let counters_on = |id| runner.state().objects[&id].counters.values().sum::<u32>();
+    let counters_on = |id| {
+        runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .values()
+            .sum::<u32>()
+    };
     assert_eq!(
         (counters_on(first), counters_on(second)),
         (1, 1),
@@ -2272,7 +2281,11 @@ fn burst_lightning_answers_the_damage_node_its_kicker_selects() {
         assert_eq!(nodes[1].2, instead, "kicked: {kicked}");
         runner.resolve_top();
         assert_eq!(
-            runner.state().objects.get(&big).map(|o| o.damage_marked),
+            runner
+                .state()
+                .objects
+                .get(&big)
+                .map(|o| o.damage_marked(Reader::Outside)),
             Some(if kicked { 4 } else { 2 }),
             "engine agreement, kicked: {kicked}"
         );
@@ -2374,7 +2387,7 @@ fn a_repeated_node_acts_on_nothing() {
     assert!(reach(&state, entry)[0].2.is_empty());
     let runner = resolve_raw(state);
     assert_eq!(
-        runner.state().objects[&aimed].damage_marked,
+        runner.state().objects[&aimed].damage_marked(Reader::Outside),
         0,
         "engine agreement: repeated zero times"
     );
@@ -2718,7 +2731,7 @@ fn a_child_whose_targets_are_set_during_resolution_acts_on_nothing() {
     assert!(reach(&state, entry)[1].2.is_empty(), "each-target sources");
     let runner = resolve_raw(state);
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "engine agreement: a source that is not a creature deals nothing"
     );
@@ -2763,7 +2776,10 @@ fn pariah_moves_damage_off_its_controller_so_the_damage_node_acts_on_nothing() {
             "Pariah: {with_pariah}"
         );
         runner.resolve_top();
-        let outcome = (runner.life(P0), runner.state().objects[&host].damage_marked);
+        let outcome = (
+            runner.life(P0),
+            runner.state().objects[&host].damage_marked(Reader::Outside),
+        );
         assert_eq!(
             outcome,
             if with_pariah { (20, 2) } else { (18, 0) },
@@ -3062,7 +3078,7 @@ fn a_one_sided_fight_without_its_subject_acts_on_nothing() {
         assert!(answer.is_empty());
         let runner = resolve_raw(state);
         assert_eq!(
-            runner.state().objects[&recipient].damage_marked,
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
             0,
             "engine agreement: with no subject, no damage"
         );
@@ -3327,7 +3343,11 @@ fn source_permanent(state: &mut GameState) -> ObjectId {
 fn an_instead_node_below_the_first_instruction_acts_on_nothing() {
     let mut state = GameState::new_two_player(42);
     let aimed = creature(&mut state, PlayerId(0));
-    state.objects.get_mut(&aimed).unwrap().toughness = Some(9);
+    state
+        .objects
+        .get_mut(&aimed)
+        .unwrap()
+        .set_toughness(Some(9));
     let source = spell_object(&mut state, PlayerId(1));
     let damage = |amount: i32, target: TargetFilter| {
         effect(serde_json::json!({
@@ -3354,7 +3374,7 @@ fn an_instead_node_below_the_first_instruction_acts_on_nothing() {
     assert!(nodes[1].2.is_empty() && nodes[2].2.is_empty());
     let runner = resolve_raw(state);
     assert_eq!(
-        runner.state().objects[&aimed].damage_marked,
+        runner.state().objects[&aimed].damage_marked(Reader::Outside),
         4,
         "engine agreement: the kicked node replaces the base one"
     );
@@ -3882,8 +3902,10 @@ fn a_node_that_chooses_from_the_board_below_a_pump_acts_on_nothing() {
         let mut state = GameState::new_two_player(42);
         let source = creature(&mut state, PlayerId(1));
         let object = state.objects.get_mut(&source).unwrap();
-        (object.power, object.toughness) = (Some(5), Some(5));
-        (object.base_power, object.base_toughness) = (Some(5), Some(5));
+        object.set_power(Some(5));
+        object.set_toughness(Some(5));
+        object.set_copiable_base_power(Some(5));
+        object.set_copiable_base_toughness(Some(5));
         let first = if pumped {
             effect(serde_json::json!({
                 "type": "Pump", "power": {"type": "Fixed", "value": -3},
@@ -3985,7 +4007,8 @@ fn a_group_whose_shared_quality_a_pump_may_change_acts_on_nothing() {
         let second = creature(&mut state, PlayerId(0));
         for id in [first, second] {
             let object = state.objects.get_mut(&id).unwrap();
-            (object.base_power, object.base_toughness) = (Some(2), Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
         }
         let source = spell_object(&mut state, PlayerId(1));
         let root_effect = if pumped {
@@ -4094,7 +4117,7 @@ fn a_damage_node_whose_subject_a_redirect_reads_acts_on_nothing() {
             assert_eq!(
                 (
                     runner.life(P1),
-                    runner.state().objects[&martyrs].damage_marked
+                    runner.state().objects[&martyrs].damage_marked(Reader::Outside)
                 ),
                 if artifact { (20, 3) } else { (17, 0) },
                 "{name}: engine agreement, artifact subject: {artifact}"
@@ -4259,7 +4282,7 @@ fn warstorm_surge_at_p1(artifact: bool) -> (Vec<TargetRef>, (i32, u32)) {
     runner.resolve_top();
     let after = (
         runner.life(P1),
-        runner.state().objects[&martyrs].damage_marked,
+        runner.state().objects[&martyrs].damage_marked(Reader::Outside),
     );
     (acted_on, after)
 }
@@ -4333,7 +4356,7 @@ fn compel_brutality_planeswalker_mode(dawn_elemental: bool) -> (ObjectId, Vec<Ta
     (
         recipient,
         acted_on,
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
     )
 }
 
