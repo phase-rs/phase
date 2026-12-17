@@ -204,6 +204,18 @@ impl std::fmt::Display for StepEndManaAction {
     }
 }
 
+/// CR 702.33a + CR 702.33d: whether the spell's controller declared the
+/// intention to pay one or more of its kicker costs, so the spell has been
+/// "kicked".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum KickerStatus {
+    /// No kicker cost has been declared for the spell.
+    #[default]
+    NotKicked,
+    /// At least one kicker cost has been declared for the spell.
+    Kicked,
+}
+
 /// Lightweight descriptor of the spell being paid for.
 /// Used by `ManaRestriction::allows_spell` to decide whether restricted mana
 /// may be spent on a given spell.
@@ -287,9 +299,10 @@ pub struct SpellMeta {
     /// to pay one or more of its kicker costs, so the spell has been "kicked".
     /// Consulted by [`SpellProperty::Kicked`]. Sourced from the in-flight
     /// `PendingCast` kicker declarations (with the cast object's stamped
-    /// `kickers_paid` as the non-pending fallback); `false` before a kicker is
-    /// declared or when the spell has no kicker.
-    pub was_kicked: bool,
+    /// `kickers_paid` as the non-pending fallback);
+    /// [`KickerStatus::NotKicked`] before a kicker is declared or when the spell
+    /// has no kicker.
+    pub was_kicked: KickerStatus,
 }
 
 /// CR 106.6: Context for a mana-payment decision. Distinguishes "paying for a
@@ -616,7 +629,10 @@ impl SpellProperty {
                 .types
                 .iter()
                 .any(|kind| kind.eq_ignore_ascii_case("Creature")),
-            SpellProperty::Kicked => meta.was_kicked,
+            SpellProperty::Kicked => match meta.was_kicked {
+                KickerStatus::NotKicked => false,
+                KickerStatus::Kicked => true,
+            },
         }
     }
 }
@@ -2675,7 +2691,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let instant_spell = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -2692,7 +2708,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let legendary_spell = SpellMeta {
             types: vec!["Legendary".to_string(), "Creature".to_string()],
@@ -2709,7 +2725,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&creature_spell));
         assert!(!restriction.allows_spell(&instant_spell));
@@ -2742,7 +2758,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let omen_spell = SpellMeta {
             types: vec!["Enchantment".to_string(), "Omen".to_string()],
@@ -2759,7 +2775,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -2776,7 +2792,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Matches one branch each.
         assert!(restriction.allows_spell(&dragon_spell));
@@ -2831,7 +2847,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let turtle_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -2848,7 +2864,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -2865,7 +2881,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&ninja_creature));
         assert!(!restriction.allows_spell(&turtle_creature));
@@ -3028,7 +3044,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let source_types = vec!["Artifact".to_string()];
         let source_subtypes = Vec::new();
@@ -3062,7 +3078,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3079,7 +3095,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let elf_instant = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3096,7 +3112,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&elf_creature));
         assert!(!restriction.allows_spell(&goblin_creature));
@@ -3127,7 +3143,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let tribal_elemental_instant = SpellMeta {
             types: vec!["Tribal".to_string(), "Instant".to_string()],
@@ -3144,7 +3160,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3161,7 +3177,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let plain_instant = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3178,7 +3194,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&elemental_creature));
         assert!(restriction.allows_spell(&tribal_elemental_instant));
@@ -3209,7 +3225,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_eldrazi = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3226,7 +3242,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colorless_construct = SpellMeta {
             types: vec!["Artifact".to_string(), "Colorless".to_string()],
@@ -3243,7 +3259,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&colorless_eldrazi));
         assert!(!restriction.allows_spell(&colored_eldrazi));
@@ -3304,7 +3320,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3321,7 +3337,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Spell half: still gated to the named type.
         assert!(restriction.allows_spell(&colorless_spell));
@@ -3367,7 +3383,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let artifact_creature_spell = SpellMeta {
             types: vec!["Artifact".to_string(), "Creature".to_string()],
@@ -3384,7 +3400,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let instant_spell = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3401,7 +3417,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3418,7 +3434,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Permitted: any artifact spell (incl. artifact creatures).
         assert!(restriction.allows(&PaymentContext::Spell(&artifact_spell)));
@@ -3465,7 +3481,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3482,7 +3498,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let artifact_types = vec!["Artifact".to_string()];
         let creature_types = vec!["Creature".to_string()];
@@ -3578,7 +3594,7 @@ mod tests {
         // declaration snapshot, not the printed kicker keyword.
         let kicked_restriction = ManaRestriction::OnlyForSpellProperty(SpellProperty::Kicked);
         let kicked_spell = SpellMeta {
-            was_kicked: true,
+            was_kicked: KickerStatus::Kicked,
             ..SpellMeta::default()
         };
         assert!(kicked_restriction.allows_spell(&kicked_spell));
@@ -3747,7 +3763,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let sorcery = SpellMeta {
             types: vec!["Sorcery".to_string()],
@@ -3764,7 +3780,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3781,7 +3797,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Manamorphose is an instant — the {R}{R} restricted mana must pay for it.
         assert!(restriction.allows_spell(&instant));
@@ -3830,7 +3846,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let normal_spell = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3847,7 +3863,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&flashback_spell));
         assert!(!restriction.allows_spell(&normal_spell));
@@ -4392,7 +4408,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&equipment_spell));
         // Non-Equipment artifact spell: REJECTED.
@@ -4411,7 +4427,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(!restriction.allows_spell(&artifact_spell));
     }

@@ -3853,7 +3853,11 @@ pub(super) fn build_spell_meta(
     // no keyword instance granted to this spell cast (Jasmine Boreal of the
     // Seven's "creature spells with no abilities" reading).
     let has_no_abilities = object_has_no_abilities(obj) && keyword_kinds.is_empty();
-    let was_kicked = spell_was_kicked(state, object_id);
+    let was_kicked = if spell_was_kicked(state, object_id) {
+        crate::types::mana::KickerStatus::Kicked
+    } else {
+        crate::types::mana::KickerStatus::NotKicked
+    };
     Some(SpellMeta {
         types: object_type_names(obj),
         subtypes: obj.card_types.subtypes.clone(),

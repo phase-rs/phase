@@ -1645,7 +1645,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let spent = pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&spell))
@@ -1679,7 +1679,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&elf_spell))
@@ -1747,7 +1747,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
-            was_kicked: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&goblin_spell))
