@@ -1928,7 +1928,7 @@ fn enter_the_unknown_board() -> (
 
 /// CR 608.2m + CR 800.4a + CR 701.44b: Enter the Unknown's caster, who decides
 /// the explore, concedes at the open prompt. The spell has started to resolve,
-/// so its instructions go on although the spell is exiled with its owner; the
+/// so its instructions go on after the spell leaves the game with its owner. The
 /// revealed card left the game too (CR 800.4a), so the disposition is
 /// impossible (CR 609.3) and the explore still completes: exactly one pair.
 #[test]
