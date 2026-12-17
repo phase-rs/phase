@@ -4,6 +4,8 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 
+import i18n from "../../i18n";
+import germanMenu from "../../i18n/locales/de/menu.json";
 import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX, listSavedDeckNames } from "../../constants/storage";
 import { launchAiGame } from "../../services/aiGameLaunch";
 import type { DeckCatalogCandidate } from "../../services/deckCatalog";
@@ -146,8 +148,9 @@ describe("MyDecksPage import link", () => {
     vi.mocked(launchAiGame).mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
+    await i18n.changeLanguage("en");
   });
 
   it("opens the prefilled import dialog once and clears the hash", async () => {
@@ -202,6 +205,25 @@ describe("MyDecksPage import link", () => {
     expect(await screen.findByText(NO_CARDS)).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue("// none");
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/my-decks\|$/);
+    expect(launchAiGame).not.toHaveBeenCalled();
+  });
+
+  it("never re-runs a settled start=now link when the language changes", async () => {
+    const user = userEvent.setup();
+    renderAt("#import=%2F%2F%20none&play=ai&start=now");
+    expect(await screen.findByText(NO_CARDS)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByPlaceholderText(/Paste deck list here/i)).toBeNull());
+
+    await act(async () => {
+      await i18n.changeLanguage("de");
+    });
+    expect(await screen.findByText(germanMenu.myDecksPage.description)).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.queryByPlaceholderText(/Paste deck list here/i)).toBeNull();
     expect(launchAiGame).not.toHaveBeenCalled();
   });
 

@@ -51,7 +51,8 @@ export function MyDecksPage() {
   }, [location.hash, location.pathname, location.search, navigate, openLinkDialog]);
 
   // `start=now`: launch without saving. A list with no cards, or a failed preparation, falls
-  // back to the prefilled dialog with its error.
+  // back to the prefilled dialog with its error. A settled run consumes its link, so no later
+  // dependency change (a new `t` after a language switch) prepares or launches it again.
   useEffect(() => {
     const launch = immediateLink?.launch;
     if (!immediateLink || !launch) return;
@@ -59,6 +60,7 @@ export function MyDecksPage() {
     prepareImportedDeckLaunch(immediateLink.text, launch.format).then(
       (prepared) => {
         if (cancelled) return;
+        setImmediateLink(null);
         if (prepared.type === "NoCards") {
           openLinkDialog(immediateLink, t("importDeck.errorNoCards"));
           return;
@@ -72,6 +74,7 @@ export function MyDecksPage() {
       },
       () => {
         if (cancelled) return;
+        setImmediateLink(null);
         openLinkDialog(immediateLink, t("importDeck.errorGeneric"));
       },
     );
