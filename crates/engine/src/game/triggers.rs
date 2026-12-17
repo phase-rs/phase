@@ -528,6 +528,14 @@ pub struct PendingTriggerContext {
     /// closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) causes: Vec<GameEvent>,
+    /// CR 603.3d + CR 117.5: how this queued trigger announces its targets at
+    /// placement. A targeted reflexive created while its parent resolves keeps
+    /// its parent-side explicit target declaration prompt even when the legal
+    /// set has a single member, matching the direct construction path it was
+    /// queued from; every other queued trigger takes the ordinary placement
+    /// policy.
+    #[serde(default, skip_serializing_if = "TriggerTargetPromptPolicy::is_auto")]
+    pub(crate) target_prompt_policy: TriggerTargetPromptPolicy,
     /// CR 603.3b: whether this ability belongs to the placement process under
     /// way (see [`TriggerPlacementProcess`]). Serialized on every context, so a
     /// saved context without it was written before this field existed
@@ -538,6 +546,22 @@ pub struct PendingTriggerContext {
 
 fn trigger_firing_is_unknown(firing: &TriggerFiring) -> bool {
     matches!(firing, TriggerFiring::UnknownLegacy)
+}
+
+/// CR 603.3d: whether placement takes the ordinary target-preparation policy
+/// (including its solitaire auto-selection) or preserves a targeted reflexive's
+/// explicit announcement prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TriggerTargetPromptPolicy {
+    #[default]
+    Auto,
+    Explicit,
+}
+
+impl TriggerTargetPromptPolicy {
+    fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
 }
 
 /// Public alias for the deferred-queue element type used by `GameState`.
@@ -578,6 +602,7 @@ impl PendingTriggerContext {
             batch_origin: DeferredTriggerBatchOrigin::Ordinary,
             firing,
             causes: Vec::new(),
+            target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
         }
     }
@@ -612,6 +637,7 @@ impl PendingTriggerContext {
             batch_origin: DeferredTriggerBatchOrigin::Ordinary,
             firing,
             causes,
+            target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
         }
     }
@@ -630,6 +656,7 @@ impl PendingTriggerContext {
             batch_origin: DeferredTriggerBatchOrigin::Ordinary,
             firing: identity.firing(),
             causes,
+            target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
         }
     }
@@ -6316,8 +6343,7 @@ fn latched_suppress_trigger_statics(
         .collect()
 }
 
-#[cfg(test)]
-fn event_is_suppressed_by_static_triggers(state: &GameState, event: &GameEvent) -> bool {
+pub(crate) fn event_is_suppressed_by_static_triggers(state: &GameState, event: &GameEvent) -> bool {
     let active_suppress_triggers = active_suppress_trigger_statics(state);
     event_is_suppressed_by_static_triggers_cached(state, event, None, &active_suppress_triggers)
 }
@@ -15167,6 +15193,18 @@ pub(crate) fn defer_pending_trigger(state: &mut GameState, trigger: PendingTrigg
     defer_pending(state, vec![PendingTriggerContext::single(trigger)]);
 }
 
+/// CR 603.12 + CR 603.3d: Queue a targeted reflexive for shared post-resolution
+/// placement while preserving the direct target declaration prompt (including a
+/// one-member legal target set) the parent-side construction path used.
+pub(crate) fn defer_pending_trigger_prompting_targets(
+    state: &mut GameState,
+    trigger: PendingTrigger,
+) {
+    let mut context = PendingTriggerContext::single(trigger);
+    context.target_prompt_policy = TriggerTargetPromptPolicy::Explicit;
+    defer_pending(state, vec![context]);
+}
+
 /// CR 603.3: Put triggered ability on the stack. Returns the `ObjectId` of the
 /// newly created `StackEntry` so callers that need to track the entry for
 /// in-construction mutation (mode / target / division still being chosen) can
@@ -16531,7 +16569,11 @@ enum PreparedTriggerTargets {
     NeedsFallbackPush,
 }
 
-fn prepare_trigger_targets(state: &GameState, trigger: &PendingTrigger) -> PreparedTriggerTargets {
+fn prepare_trigger_targets_with_policy(
+    state: &GameState,
+    trigger: &PendingTrigger,
+    target_prompt_policy: TriggerTargetPromptPolicy,
+) -> PreparedTriggerTargets {
     let mut target_slots =
         match super::ability_utils::build_trigger_target_slots(state, &trigger.ability) {
             Ok(Some(target_slots)) => target_slots,
@@ -16563,6 +16605,10 @@ fn prepare_trigger_targets(state: &GameState, trigger: &PendingTrigger) -> Prepa
             rng: prepared_state.rng,
             events: Vec::new(),
         };
+    }
+
+    if matches!(target_prompt_policy, TriggerTargetPromptPolicy::Explicit) {
+        return PreparedTriggerTargets::NeedsPlayerChoice { target_slots };
     }
 
     // CR 115.1 + CR 701.9b: Random target selection uses the staged RNG;
@@ -16934,6 +16980,7 @@ fn dispatch_pending_trigger_context_core(
         duration_events,
         firing,
         causes,
+        target_prompt_policy,
         ..
     } = trigger_context;
 
@@ -17073,7 +17120,7 @@ fn dispatch_pending_trigger_context_core(
         trigger.damage_total,
     );
 
-    let prepared = prepare_trigger_targets(state, &trigger);
+    let prepared = prepare_trigger_targets_with_policy(state, &trigger, target_prompt_policy);
 
     if immediate {
         // CR 605.4a: the stackless backend. The classifier already proved an
@@ -42908,7 +42955,11 @@ pub mod tests {
 
         let PreparedTriggerTargets::NoTargets {
             trigger, events, ..
-        } = prepare_trigger_targets(&state, &context.pending)
+        } = prepare_trigger_targets_with_policy(
+            &state,
+            &context.pending,
+            TriggerTargetPromptPolicy::Auto,
+        )
         else {
             panic!("a divided trigger with no legal targets must prepare without a prompt");
         };
@@ -42956,7 +43007,11 @@ pub mod tests {
         };
 
         let PreparedTriggerTargets::NeedsPlayerChoice { target_slots } =
-            prepare_trigger_targets(&state, &context.pending)
+            prepare_trigger_targets_with_policy(
+                &state,
+                &context.pending,
+                TriggerTargetPromptPolicy::Auto,
+            )
         else {
             panic!("one slot with two legal targets must prompt the controller");
         };
@@ -46932,6 +46987,7 @@ pub mod tests {
                     group_by: None,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Excess,
+                    window: crate::types::ability::TurnWindow::ThisTurn,
                 },
             },
             comparator: Comparator::GE,

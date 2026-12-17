@@ -351,6 +351,7 @@ mod come_back_wrong_finality_counter;
 mod comet_stellar_pup;
 mod comeuppance;
 mod command_the_dreadhorde_production;
+mod command_the_stage;
 mod commander_draft_deck_legality;
 mod commander_draft_filler;
 mod commander_team_formats;
