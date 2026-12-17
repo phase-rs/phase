@@ -27,7 +27,7 @@ const captured = vi.hoisted(() => ({
   builderLayout: null as ResponsiveDraftLayout | null,
   builderShowSuggestions: null as boolean | null,
   previews: [] as Array<{ mode?: string; hoverDelayMs?: number }>,
-  menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean } | null,
+  menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string } | null,
   presentation: null as PackDisplayPresentation | null,
   packLayout: null as ResponsiveDraftLayout | null,
   phoneToolbarPinned: null as boolean | null,
@@ -176,11 +176,13 @@ vi.mock("../../components/chrome/ShellContext", async (importOriginal) => ({
     captured.topActions = topActions ?? [];
   },
 }));
-vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { children: ReactNode; layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean }) => {
+vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { children: ReactNode; layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string }) => {
   captured.menuShell = props;
   return <>{props.children}</>;
 } }));
 vi.mock("../../components/draft/HostControls", () => ({
+  // These pods are P2P: the native host's strip renders nothing for them.
+  NativeHostStrip: () => null,
   HostControls: ({
     draftTopActions,
     endDraftAction,
@@ -248,7 +250,7 @@ vi.mock("../../components/draft/PackDisplay", () => ({
 vi.mock("../../components/draft/workspace/DraftWorkspace", () => ({
   DraftWorkspace: (props: DraftWorkspaceProps) => {
     captured.workspace = props;
-    return <div data-testid="workspace" />;
+    return <div data-testid="workspace">{props.deckSummary}</div>;
   },
 }));
 vi.mock("../../services/deckCompatibility", () => ({
@@ -262,7 +264,7 @@ vi.mock("../../components/draft/LimitedDeckBuilder", async (importOriginal) => {
   return {
     ...actual,
     LimitedDeckBuilder: (props: {
-      local?: WorkspaceDeckBuilderController;
+      local: WorkspaceDeckBuilderController;
       responsiveLayout?: ResponsiveDraftLayout;
       showSuggestions?: boolean;
     }) => {
@@ -640,7 +642,7 @@ describe("DraftPodPage workspace", () => {
       </ShellProvider>,
     );
 
-    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true });
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true, embeddedOverflow: "contain" });
   });
 
   it("keeps the pod status dialog mounted through its exit animation after closing", async () => {
@@ -817,6 +819,26 @@ describe("DraftPodPage workspace", () => {
     expect(captured.floatingActions.map(({ id }) => id)).toEqual(["end-draft"]);
     expect(captured.floatingEndAction).toBe(captured.hostEndActions[captured.hostEndActions.length - 1]);
     expect(screen.getByTestId("host-controls-floating")).toBeInTheDocument();
+  });
+
+  it("moves the host action into shell chrome during embedded desktop deckbuilding", () => {
+    store.state.phase = "deckbuilding";
+    const { container } = render(
+      <ShellProvider value>
+        <MemoryRouter><DraftPodPage /></MemoryRouter>
+      </ShellProvider>,
+    );
+
+    expect(captured.shellMode).toBe("desktop-deckbuilding");
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true, embeddedOverflow: "grow" });
+    expect(container.querySelector(".menu-scene")).toHaveClass("overflow-y-auto");
+    // The scrolling scene's column grows with the builder instead of holding the scene's height.
+    const column = container.querySelector(".menu-scene > .flex.w-full.flex-col")!;
+    expect(column).toHaveClass("flex-1");
+    expect(column).not.toHaveClass("h-full");
+    expect(column).not.toHaveClass("min-h-0");
+    expect(captured.topActions.map(({ id }) => id)).toEqual(["end-draft"]);
+    expect(screen.queryByTestId("host-controls-floating")).not.toBeInTheDocument();
   });
 
   it("latches two compact end actions from one act before React rerenders", async () => {

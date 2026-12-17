@@ -28,6 +28,19 @@ pub enum CubeImportError {
     InvalidLine { line: usize },
     #[error("card not found: {name}")]
     UnknownCard { name: String },
+    #[error("too many custom addable cards: {count} (at most {max})")]
+    TooManyAddableCards { count: usize, max: usize },
+}
+
+/// Every import error in its own words (each variant's message), joined: the
+/// text a player reads when a cube cannot start, with the counts and limits
+/// the errors carry.
+pub fn describe_cube_import_errors(errors: &[CubeImportError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 pub fn parse_cube_list(text: &str) -> Result<Vec<CubeListEntry>, Vec<CubeImportError>> {
@@ -144,6 +157,13 @@ pub fn resolve_addable_cards(
     custom.sort();
     custom.dedup();
     resolved.custom = custom;
+    // The bound every view's `addable_cards` (and so every P2P guest) relies on.
+    if let Err(limit) = resolved.admit_custom_limit() {
+        errors.push(CubeImportError::TooManyAddableCards {
+            count: limit.count,
+            max: limit.max,
+        });
+    }
 
     if errors.is_empty() {
         Ok(resolved)
@@ -289,6 +309,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
 
     use super::*;
+    use crate::types::MAX_CUSTOM_ADDABLE_CARDS;
     use crate::types::{
         DeckAddableCards, DraftKind, DraftSource, PodPolicy, SpectatorVisibility, TournamentFormat,
     };
@@ -427,6 +448,62 @@ mod tests {
             &errors[0],
             CubeImportError::UnknownCard { name } if name == "Not A Card"
         ));
+    }
+
+    /// A database of `count` distinct vanilla creatures, "Card 0000" onward.
+    fn database_of(count: usize) -> CardDatabase {
+        let map: serde_json::Map<String, serde_json::Value> = (0..count)
+            .map(|index| {
+                let name = format!("Card {index:04}");
+                (
+                    name.to_lowercase(),
+                    serde_json::json!({
+                        "name": name,
+                        "mana_cost": { "type": "NoCost" },
+                        "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+                        "power": null, "toughness": null, "loyalty": null, "defense": null,
+                        "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                        "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                        "color_override": null, "legalities": {}
+                    }),
+                )
+            })
+            .collect();
+        CardDatabase::from_json_str(&serde_json::Value::Object(map).to_string()).unwrap()
+    }
+
+    // The bound a P2P guest relies on: no cube may authorize more custom
+    // addable names than `MAX_CUSTOM_ADDABLE_CARDS`; exactly that many import.
+    #[test]
+    fn resolve_addable_cards_refuses_more_custom_names_than_the_cap() {
+        let db = database_of(MAX_CUSTOM_ADDABLE_CARDS + 1);
+        let addable = |count: usize| DeckAddableCards {
+            policy: crate::types::DeckAddableCardPolicy::CustomOnly,
+            custom: (0..count).map(|index| format!("Card {index:04}")).collect(),
+        };
+        let resolved = resolve_addable_cards(&addable(MAX_CUSTOM_ADDABLE_CARDS), &db).unwrap();
+        assert_eq!(resolved.custom.len(), MAX_CUSTOM_ADDABLE_CARDS);
+        let errors =
+            resolve_addable_cards(&addable(MAX_CUSTOM_ADDABLE_CARDS + 1), &db).unwrap_err();
+        assert_eq!(
+            errors,
+            vec![CubeImportError::TooManyAddableCards {
+                count: MAX_CUSTOM_ADDABLE_CARDS + 1,
+                max: MAX_CUSTOM_ADDABLE_CARDS,
+            }]
+        );
+        // The player reads the count and the limit.
+        assert_eq!(
+            describe_cube_import_errors(&errors),
+            format!(
+                "too many custom addable cards: {} (at most {MAX_CUSTOM_ADDABLE_CARDS})",
+                MAX_CUSTOM_ADDABLE_CARDS + 1
+            )
+        );
+        // The same name listed twice counts once.
+        let mut repeated = addable(MAX_CUSTOM_ADDABLE_CARDS);
+        repeated.custom.push("Card 0000".to_string());
+        assert!(resolve_addable_cards(&repeated, &db).is_ok());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -19,7 +20,6 @@ import {
   normalizeWorkspaceMoveTarget,
   rebuildWorkspaceZone,
   rebuildWorkspaceZoneRows,
-  resolveWorkspaceRow,
   resolveAvailableBoardSort,
   type WorkspaceBoardModel,
   type WorkspaceCardEntryModel,
@@ -30,13 +30,19 @@ import type { DraftWorkspaceState, DraftZone } from "./types";
 import type { DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
-  WorkspaceDragOrigin,
+  WorkspaceDragPreviewImage,
   WorkspaceDragSource,
 } from "./useDraftWorkspaceDrag";
-import type { WorkspaceDragProjection } from "./WorkspaceCard";
+import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
 
 export interface CardPoolBoardProps {
   heading?: string;
+  /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
+  deckOnlyIds: ReadonlySet<string>;
+  crossZoneDirection?: "horizontal" | "vertical";
+  focusInstanceId?: string;
+  onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
+  onFocusRestored?(): void;
   deckTypeCounts?: { creatures: number; lands: number };
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
@@ -57,6 +63,7 @@ export interface CardPoolBoardProps {
   forceShowHeaders?: boolean;
   phoneToolbar?: boolean;
   phoneLayoutDialog?: boolean;
+  layoutControls?: "inline" | "popover";
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
   responsiveDraftGrouping?: boolean;
@@ -69,9 +76,9 @@ export interface CardPoolBoardProps {
   touchDragEnabled?: boolean;
   touchScrollEnabled?: boolean;
   desktopCardAreaMinHeight?: boolean;
-  draggedSourceInstanceId?: string;
-  dragProjection?: WorkspaceDragProjection;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  liftedSource?: WorkspaceLiftedSource;
+  dropPlaceholder?: WorkspaceDropPlaceholderTarget;
+  onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftBoardPreferences): void;
 }
 
@@ -129,6 +136,11 @@ function crossRowCard(
 
 export function CardPoolBoard({
   heading,
+  deckOnlyIds,
+  crossZoneDirection = "vertical",
+  focusInstanceId,
+  onCrossZoneFocus,
+  onFocusRestored,
   deckTypeCounts,
   deckControls,
   trailingControls,
@@ -149,6 +161,7 @@ export function CardPoolBoard({
   forceShowHeaders = false,
   phoneToolbar = false,
   phoneLayoutDialog = false,
+  layoutControls = "inline",
   phonePortraitDeckToolbar = false,
   tabletMode = false,
   responsiveDraftGrouping = false,
@@ -161,8 +174,8 @@ export function CardPoolBoard({
   touchDragEnabled = false,
   touchScrollEnabled = false,
   desktopCardAreaMinHeight = false,
-  draggedSourceInstanceId,
-  dragProjection,
+  liftedSource,
+  dropPlaceholder,
   onWorkspaceChange,
   onPreferencesChange,
 }: CardPoolBoardProps) {
@@ -215,16 +228,6 @@ export function CardPoolBoard({
       ),
     );
   const showHeaders = forceShowHeaders || model.showHeaders;
-  const resolvedDragProjection = dragProjection === undefined
-    ? undefined
-    : {
-      ...dragProjection,
-      row: dragProjection.row ?? resolveWorkspaceRow(
-        dragProjection.sourceInstanceId,
-        resolvedPreferences,
-        poolGroups,
-      ),
-    };
 
   useEffect(() => {
     if (interactionLocked) return;
@@ -251,7 +254,15 @@ export function CardPoolBoard({
     if (card !== null) cardRefs.current.get(card.key)?.focus();
   };
 
-  const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget): boolean => {
+  useLayoutEffect(() => {
+    if (focusInstanceId === undefined) return;
+    const element = cardRefs.current.get(focusInstanceId);
+    if (element === undefined) return;
+    element.focus();
+    onFocusRestored?.();
+  }, [focusInstanceId, onFocusRestored]);
+
+  const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;
     const next = moveWorkspaceInstance(
       workspace,
@@ -260,10 +271,11 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
       target,
+      deckOnlyIds,
     );
-    if (next === workspace) return false;
-    pendingCardFocus.current = card.key;
-    onWorkspaceChange(next);
+    if (next === workspace || onWorkspaceChange(next) === false) return false;
+    if (target.zone === zone) pendingCardFocus.current = card.key;
+    else if (keyboard) onCrossZoneFocus?.(target.zone, card.instanceId);
     const destinationModel = buildCardPoolBoardModel(
       target.zone,
       pool,
@@ -285,8 +297,7 @@ export function CardPoolBoard({
     card: WorkspaceCardEntryModel,
     previewWidth: number,
     previewHeight: number,
-    previewImage: import("./useDraftWorkspaceDrag").WorkspaceDragPreviewImage,
-    origin: WorkspaceDragOrigin,
+    previewImage: WorkspaceDragPreviewImage,
   ): WorkspaceDragSource => {
     const draftCard = pool.find((entry) => entry.instance_id === card.instanceId) ?? {
       instance_id: card.instanceId,
@@ -312,7 +323,6 @@ export function CardPoolBoard({
       canonicalTarget,
       previewWidth,
       previewHeight,
-      origin,
       previewImage,
       onDrop: (target) => {
         const normalizedTarget = normalizeWorkspaceMoveTarget(
@@ -343,8 +353,7 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
     );
-    if (next === workspace) return;
-    onWorkspaceChange(next);
+    if (next === workspace || onWorkspaceChange(next) === false) return;
     if (card.isVirtualBasic) {
       setAnnouncement(t("limitedDeck.removeCard", { name: card.name }));
       return;
@@ -410,13 +419,15 @@ export function CardPoolBoard({
     let moveTarget: WorkspaceMoveTarget | null = null;
 
     if (event.ctrlKey && event.shiftKey) {
-      if (event.key === "ArrowDown" && zone === "deck") {
+      const towardPool = crossZoneDirection === "horizontal" ? "ArrowLeft" : "ArrowDown";
+      const towardDeck = crossZoneDirection === "horizontal" ? "ArrowRight" : "ArrowUp";
+      if (event.key === towardPool && zone === "deck") {
         moveTarget = {
           zone: "sideboard",
           column: Math.min(location.column, oppositeModel.columnCount - 1),
           beforeInstanceId: null,
         };
-      } else if (event.key === "ArrowUp" && zone === "sideboard") {
+      } else if (event.key === towardDeck && zone === "sideboard") {
         moveTarget = {
           zone: "deck",
           column: Math.min(location.column, oppositeModel.columnCount - 1),
@@ -473,7 +484,7 @@ export function CardPoolBoard({
 
     if (moveTarget !== null) {
       event.preventDefault();
-      dispatchMove(card, moveTarget);
+      dispatchMove(card, moveTarget, true);
     } else if (focusTarget !== null) {
       event.preventDefault();
       focusCard(focusTarget);
@@ -495,8 +506,8 @@ export function CardPoolBoard({
       touchScrollEnabled={touchScrollEnabled}
       desktopCardAreaMinHeight={desktopCardAreaMinHeight}
       compactPhoneDraft={compactPhoneDraft}
-      draggedSourceInstanceId={draggedSourceInstanceId}
-      dragProjection={resolvedDragProjection}
+      liftedSource={liftedSource}
+      dropPlaceholder={dropPlaceholder}
       makeDragSource={makeDragSource}
       registerRoot={registerColumn?.(zone, column.column)}
       registerCard={(instanceId) => (element) => {
@@ -528,6 +539,7 @@ export function CardPoolBoard({
         interactionLocked={interactionLocked}
         phoneMode={phoneToolbar}
         phoneLayoutDialog={phoneLayoutDialog}
+        layoutControls={layoutControls}
         phonePortraitDeckToolbar={phonePortraitDeckToolbar}
         tabletMode={tabletMode}
         responsiveDraftGrouping={responsiveDraftGrouping}
