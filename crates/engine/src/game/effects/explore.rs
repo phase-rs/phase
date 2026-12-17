@@ -263,9 +263,10 @@ pub fn resolve(
         // CR 701.44c: an explore whose exploring object has no identity — no
         // pin, not on the battlefield, and not the ability's own source — has
         // no last known information to decide which object explored or who
-        // controlled it. No printed producer route reaches this arm; one that
-        // did would re-charter D1.4 / D3.2, since the explore must stay visible
-        // to observers. Propose, reveal and publish nothing.
+        // controlled it. No printed producer route reaches this arm; a route
+        // that did would hide a performed explore from its observers (CR
+        // 701.44c), so it must bind an identity instead of relying on this
+        // arm. Propose, reveal and publish nothing.
         return Ok(());
     };
 
