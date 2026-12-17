@@ -1480,25 +1480,27 @@ fn assert_no_fallback_cancel(run: &phase_ai::auto_play::AiActionsRun, what: &str
 }
 
 /// V3 sibling (mana-first, formerly the "no-witness" dead-end): board with
-/// exactly 3 artifacts (Mox + one plain artifact + Claws — itself an artifact),
-/// so EVERY eligible sacrifice would drop the artifact count to 2 → Metalcraft
-/// off. CR 601.2g pays {1} from the Mox on the INTACT 3-artifact board BEFORE the
-/// sacrifice, so the Claws activation is LEGAL and the AI loop completes it
-/// without dead-ending. REVERT-FAILING: reverting the mana-first detour restores
-/// the sacrifice-first ordering, where `can_pay` is rejected (or the activation
-/// dead-ends), so `legal_actions` no longer surfaces the Claws activation — the
-/// `activation_legal_for` precondition below is what fails, and the pending-cost
-/// loop then escapes through `fallback_action`'s `CancelCast`, which
-/// [`assert_no_fallback_cancel`] catches. (That branch used to `debug_assert!`
-/// with the message "AI fallback reached during pending cast …"; that string no
-/// longer exists — the surviving `tracing::error!` reads "AI fallback cancelled
-/// an uncompletable cast".)
+/// exactly 3 artifacts (printed Mox Opal + one plain artifact + printed Claws of
+/// Gix — itself an artifact), so sacrificing ANY artifact drops the artifact
+/// count to 2 → Metalcraft off. CR 601.2g pays {1} from the Mox on the intact
+/// 3-artifact board BEFORE the sacrifice, so the Claws activation is legal and
+/// the AI loop completes it without dead-ending. REVERT-FAILING: reverting the
+/// mana-first detour restores sacrifice-before-mana ordering, where the
+/// post-activation sacrifice prompt opens with Mox still untapped (and, if the
+/// remaining {1} became unpayable, `activation_legal_for` drops the activation);
+/// the manifest below is what fails, and the pending-cost loop then escapes
+/// through `fallback_action`'s `CancelCast`, which [`assert_no_fallback_cancel`]
+/// catches. (That branch used to `debug_assert!` with the message "AI fallback
+/// reached during pending cast …"; that string no longer exists — the surviving
+/// `tracing::error!` reads "AI fallback cancelled an uncompletable cast".)
 ///
-/// Ajani's Pridemate is a non-artifact lifegain payoff: the Claws activation's
-/// paid mana leg commits it and removes the old post-payment `CancelCast`
-/// escape from AI search, so the search now prices the artifact sacrifice and
-/// the tapped Mox honestly. With the Pridemate reward, VeryHard still chooses
-/// the legal activation at priority and completes the payable line.
+/// Ajani's Pridemate is a non-artifact lifegain payoff that makes the activation
+/// worth choosing under VeryHard search once a paid mana leg commits the
+/// activation and removes the old post-payment `CancelCast` escape. Because it is
+/// also an eligible non-artifact sacrifice, the test asserts the payment order
+/// directly from the post-activation state: Mox is already tapped (the spent
+/// mana leg), the committed sacrifice prompt is open, then the AI selects an
+/// artifact and puts the Claws ability on the stack while the Pridemate remains.
 #[test]
 fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
     use engine::database::CardDatabase;
@@ -1507,26 +1509,18 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
 
     let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
     let mut scenario = GameScenario::new();
-    {
-        let mut mox = scenario.add_creature(P0, "Mox Opal", 0, 0);
-        mox.as_artifact();
-        mox.with_ability_definition(metalcraft_mox_def());
-    }
-    // One plain artifact; with the Mox and the (artifact) Claws this is exactly
-    // 3 artifacts. Sacrificing ANY of the three drops the count to 2 → no
-    // Metalcraft → the {1} leg would be unpayable AFTER the sacrifice, but the
+    let mox = scenario.add_real_card(P0, "Mox Opal", Zone::Battlefield, &db);
+    // One plain artifact; with the printed Mox and printed Claws this is
+    // exactly 3 artifacts. Sacrificing ANY artifact drops the count to 2 → no
+    // Metalcraft → its {1} leg would be unpayable AFTER the sacrifice, but the
     // mana-first detour pays it on the intact board before that.
-    {
+    let plain_artifact = {
         let mut a = scenario.add_creature(P0, "Artifact 0", 0, 1);
         a.as_artifact();
-    }
-    let claws = {
-        let mut claws = scenario.add_creature(P0, "Claws of Gix", 0, 1);
-        claws.as_artifact();
-        claws.with_ability_definition(claws_of_gix_def());
-        claws.id()
+        a.id()
     };
-    scenario.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, &db);
+    let claws = scenario.add_real_card(P0, "Claws of Gix", Zone::Battlefield, &db);
+    let priddemate = scenario.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, &db);
 
     let mut runner = scenario.build();
     {
@@ -1537,7 +1531,8 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
         state.waiting_for = WaitingFor::Priority { player: P0 };
     }
 
-    // The activation is now legal because the {1} is paid on the intact board.
+    // The activation is legal on the intact board; the payment-order assertions
+    // below carry the mana-first proof directly.
     assert!(
         activation_legal_for(runner.state(), claws),
         "mana-first pays {{1}} on the intact 3-artifact board → Claws activation must be legal"
@@ -1557,20 +1552,100 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
         &ai_session,
     );
     assert_no_fallback_cancel(&results, "mana-first board must not dead-end the AI loop");
-    // Positive half: "completes" must mean the activation actually happened, not
-    // merely that nothing cancelled. Without it the test would also pass on a board
-    // the AI simply passes priority on — which is what the witness sibling does.
+    // Positive half: VeryHard must choose the Claws activation at priority.
+    let activation = results
+        .results
+        .first()
+        .expect("the AI loop must take an action");
     assert!(
-        results
-            .results
-            .iter()
-            .any(|r| matches!(r.action, GameAction::ActivateAbility { .. })),
+        matches!(
+            activation.action,
+            GameAction::ActivateAbility { source_id, .. } if source_id == claws
+        ),
         "mana-first board must ACTIVATE the Claws (actions: {:?})",
         results
             .results
             .iter()
             .map(|r| &r.action)
             .collect::<Vec<_>>(),
+    );
+
+    // Manifest of the mana-first ordering: the {1} is already paid from Mox
+    // when the committed sacrifice prompt opens.
+    let after_activation = &activation.state;
+    assert!(
+        after_activation.objects[&mox].tapped,
+        "the {{1}} leg must be paid from Mox before the sacrifice prompt opens"
+    );
+    assert!(
+        matches!(
+            after_activation.waiting_for,
+            WaitingFor::PayCost {
+                kind: engine::types::game_state::PayCostKind::Sacrifice,
+                ..
+            }
+        ),
+        "expected the post-mana sacrifice cost prompt, got {:?}",
+        after_activation.waiting_for
+    );
+    assert!(
+        after_activation
+            .waiting_for
+            .pending_cast_ref()
+            .is_some_and(|pending| pending.activation_cost_committed),
+        "the paid mana leg commits the activation at the sacrifice prompt"
+    );
+    assert!(
+        !after_activation.allows_cancel_cast,
+        "the committed sacrifice prompt must not publish cancellation"
+    );
+
+    // The AI must then pay with an artifact and put the Claws ability on the
+    // stack, rather than stalling at the committed cost prompt.
+    let sacrifice = results
+        .results
+        .get(1)
+        .expect("the AI must answer the sacrifice prompt");
+    let GameAction::SelectCards { cards } = &sacrifice.action else {
+        panic!(
+            "expected SelectCards for the sacrifice cost, got {:?}",
+            sacrifice.action
+        );
+    };
+    assert_eq!(cards.len(), 1, "exactly one permanent is sacrificed");
+    let chosen = cards[0];
+    let chosen_object = after_activation
+        .objects
+        .get(&chosen)
+        .expect("the sacrificed permanent exists");
+    assert!(
+        chosen_object
+            .card_types
+            .core_types
+            .contains(&CoreType::Artifact),
+        "the AI must sacrifice an artifact, not the nonartifact Pridemate"
+    );
+    assert!(
+        [mox, plain_artifact, claws].contains(&chosen),
+        "the sacrifice must be one of the three artifacts"
+    );
+    assert_ne!(chosen, priddemate);
+    assert_eq!(
+        sacrifice.state.objects[&chosen].zone,
+        Zone::Graveyard,
+        "the selected artifact was sacrificed"
+    );
+    assert_eq!(
+        sacrifice.state.objects[&priddemate].zone,
+        Zone::Battlefield,
+        "the lifegain payoff remains on the battlefield"
+    );
+    assert!(
+        sacrifice.state.stack.iter().any(|entry| matches!(
+            &entry.kind,
+            StackEntryKind::ActivatedAbility { source_id, .. } if *source_id == claws
+        )),
+        "the Claws activation is on the stack after paying the sacrifice"
     );
 }
 
