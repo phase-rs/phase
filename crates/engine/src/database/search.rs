@@ -174,7 +174,16 @@ impl CardDatabase {
                 }
             }
 
-            let rank = if needle.is_empty() || name_lower.contains(&needle) {
+            // CR 709.4a: a split card has two names, and every multiface card
+            // is found by any face's name, so a name hit on a sibling face
+            // ranks the card as a name match whichever face row survived the
+            // oracle-id deduplication above.
+            let rank = if needle.is_empty()
+                || name_lower.contains(&needle)
+                || self
+                    .sibling_names_lower(header)
+                    .any(|n| n.contains(&needle))
+            {
                 0
             } else {
                 1
@@ -235,23 +244,31 @@ impl CardDatabase {
     /// `scryfall_oracle_id` → `oracle_id_index` → `face_index` headers.
     fn text_matches(&self, name_lower: &str, header: FaceHeaderView<'_>, words: &[&str]) -> bool {
         let mut haystack = name_lower.to_string();
-        if let Some(oid) = header.scryfall_oracle_id {
-            if let Some(keys) = self.oracle_id_index.get(oid) {
-                for key in keys {
-                    if let Some(sibling) = self.face_index.header(key) {
-                        if !sibling.name.eq_ignore_ascii_case(header.name) {
-                            haystack.push(' ');
-                            haystack.push_str(&sibling.name.to_lowercase());
-                        }
-                    }
-                }
-            }
+        for sibling in self.sibling_names_lower(header) {
+            haystack.push(' ');
+            haystack.push_str(&sibling);
         }
         if let Some(text) = header.oracle_text {
             haystack.push(' ');
             haystack.push_str(&text.to_lowercase());
         }
         words.iter().all(|w| haystack.contains(w))
+    }
+
+    /// Lowercased names of the other faces sharing `header`'s oracle id,
+    /// enumerated layout-agnostically via `oracle_id_index` → `face_index`.
+    fn sibling_names_lower<'a>(
+        &'a self,
+        header: FaceHeaderView<'a>,
+    ) -> impl Iterator<Item = String> + 'a {
+        header
+            .scryfall_oracle_id
+            .and_then(|oid| self.oracle_id_index.get(oid))
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.face_index.header(key))
+            .filter(move |sibling| !sibling.name.eq_ignore_ascii_case(header.name))
+            .map(|sibling| sibling.name.to_lowercase())
     }
 }
 
@@ -1013,6 +1030,60 @@ mod tests {
                 "{name} carries both halves' card types"
             );
         }
+    }
+
+    /// CR 709.4a: a split card has two names, so searching one half's name
+    /// ranks the card as a name match even when the type filter lets the other
+    /// half's row (Said, face order 0, scanned first) win the oracle-id
+    /// deduplication: `Done` with Instant selected puts Said // Done ahead of a
+    /// card that only mentions "done" in its text, although that card's name
+    /// sorts first.
+    #[test]
+    fn a_sibling_face_name_hit_ranks_ahead_of_incidental_text_hits() {
+        let db = db_from(&[
+            (
+                "said",
+                ordered_face(
+                    layout_face("Said", "o-said-done", &["Blue"], 2, "Sorcery", "split"),
+                    0,
+                ),
+            ),
+            (
+                "done",
+                ordered_face(
+                    layout_face("Done", "o-said-done", &["Blue"], 3, "Instant", "split"),
+                    1,
+                ),
+            ),
+            (
+                "aardvark answer",
+                card(
+                    "Aardvark Answer",
+                    "o-aardvark",
+                    &["Red"],
+                    1,
+                    "Instant",
+                    &["Red"],
+                    "Once you're done casting it, draw a card.",
+                    json!({}),
+                    &[],
+                ),
+            ),
+        ]);
+        let results = db.search(&CardSearchQuery {
+            text: "Done".into(),
+            type_line: "instant".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            results
+                .results
+                .iter()
+                .map(|r| r.oracle_id.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("o-said-done"), Some("o-aardvark")],
+            "one Said // Done result, ahead of the incidental text hit"
+        );
     }
 
     /// One face of a multiface card at its recorded face order.
