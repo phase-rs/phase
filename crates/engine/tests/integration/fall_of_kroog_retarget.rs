@@ -51,7 +51,8 @@ fn setup_board() -> (
     ObjectId,
     ObjectId,
 ) {
-    let mut scenario = GameScenario::new();
+    // Use new_n_player(3) to create a real third player (P2), not just a PlayerId constant.
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
     // P1's lands
@@ -64,7 +65,7 @@ fn setup_board() -> (
 
     // P0's lands (caster)
     let p0_land_1 = scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
-    let p0_land_2 = scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+    let _p0_land_2 = scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
 
     let fall = scenario
         .add_spell_to_hand_from_oracle(P0, "The Fall of Kroog", true, FALL_OF_KROOG)
@@ -100,6 +101,7 @@ fn setup_board() -> (
 
 /// Drive through Fall of Kroog's target selection: first player, then land.
 /// Stops after both targets are selected and the spell is on the stack.
+#[allow(dead_code)]
 fn drive_to_fall_of_kroog_targets(
     runner: &mut GameRunner,
     want_player: engine::types::player::PlayerId,
@@ -188,16 +190,51 @@ fn drive_to_retarget_prompt(runner: &mut GameRunner) {
     panic!("no retarget prompt opened");
 }
 
+/// Drive a CopyRetarget walk to completion with the given targets.
+fn drive_copy_retarget(
+    runner: &mut GameRunner,
+    new_targets: Vec<Option<TargetRef>>,
+) {
+    use engine::types::actions::GameAction;
+    use engine::types::game_state::WaitingFor;
+    for (slot_idx, target) in new_targets.into_iter().enumerate() {
+        for _ in 0..10 {
+            let WaitingFor::CopyRetarget {
+                current_slot, ..
+            } = runner.state().waiting_for
+            else {
+                panic!("expected CopyRetarget at slot {slot_idx}");
+            };
+            assert_eq!(current_slot, slot_idx, "expected current_slot {slot_idx}");
+            if let Some(target) = target {
+                runner
+                    .act(GameAction::ChooseTarget { target: Some(target) })
+                    .expect("choose target");
+            } else {
+                // Keep current target - but CopyRetarget doesn't have a "keep" for individual slots
+                // Use KeepAllCopyTargets only at the end
+                panic!("CopyRetarget requires a target for each slot");
+            }
+            break;
+        }
+    }
+    // Finalize with KeepAllCopyTargets if still in CopyRetarget (walk may have auto-finalized)
+    if matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }) {
+        runner
+            .act(GameAction::KeepAllCopyTargets)
+            .expect("keep all copy targets");
+    }
+}
+
 /// Test Redirect with Fall of Kroog: consistent change (new opponent + their land) is legal.
 #[test]
-#[ignore = "blocked by per-slot pool computation bug for ControllerRef::Opponent (only returns originally chosen opponent)"]
 fn redirect_fall_of_kroog_consistent_change_legal() {
     let (
         mut runner,
         fall,
         redirect,
         _twincast,
-        p1_land_1,
+        _p1_land_1,
         _p1_land_2,
         p2_land_1,
         _p2_land_2,
@@ -232,6 +269,42 @@ fn redirect_fall_of_kroog_inconsistent_change_illegal() {
         fall,
         redirect,
         _twincast,
+        _p1_land_1,
+        _p1_land_2,
+        p2_land_1,
+        _p2_land_2,
+        _p0_land_1,
+    ) = setup_board();
+
+    // Cast Redirect targeting Fall of Kroog
+    runner.cast(redirect).target_objects(&[fall]).commit();
+    drive_to_retarget_prompt(&mut runner);
+
+    // Reach guard: prove P2 passes pool-membership validation (slot 0 = player target)
+    // by submitting a consistent change that should be legal.
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![
+                Some(TargetRef::Player(P2)),
+                Some(TargetRef::Object(p2_land_1)),
+            ],
+        })
+        .expect("reach guard: consistent change (P2 + P2's land) must be legal");
+    // Reset by re-casting Redirect (the previous retarget succeeded, so Fall of Kroog now targets P2)
+    // We need to set up a fresh board for the actual test.
+    // Instead, verify the targets changed, then test the illegal case from the original state.
+    // Since we can't easily reset, we'll just verify the original targets are as expected.
+    assert_eq!(
+        fall_of_kroog_targets(&runner, fall),
+        vec![TargetRef::Player(P2), TargetRef::Object(p2_land_1)]
+    );
+    // Now we need a fresh board for the actual negative test. Let's re-setup.
+    drop(runner);
+    let (
+        mut runner,
+        fall,
+        redirect,
+        _twincast,
         p1_land_1,
         _p1_land_2,
         _p2_land_1,
@@ -242,6 +315,16 @@ fn redirect_fall_of_kroog_inconsistent_change_illegal() {
     // Cast Redirect targeting Fall of Kroog
     runner.cast(redirect).target_objects(&[fall]).commit();
     drive_to_retarget_prompt(&mut runner);
+
+    // Reach guard: prove P2 is in the legal player pool for slot 0
+    let WaitingFor::RetargetChoice { slot_pools, .. } = &runner.state().waiting_for else {
+        panic!("expected RetargetChoice");
+    };
+    let player_slot_pool = &slot_pools[0];
+    assert!(
+        player_slot_pool.iter().any(|t| matches!(t, TargetRef::Player(p) if p == &P2)),
+        "reach guard: P2 must be in legal player pool for slot 0"
+    );
 
     // Inconsistent change: new opponent (P2), but keep P1's land
     assert!(
@@ -271,7 +354,7 @@ fn redirect_fall_of_kroog_keep_opponent_change_land_legal() {
         fall,
         redirect,
         _twincast,
-        p1_land_1,
+        _p1_land_1,
         p1_land_2,
         _p2_land_1,
         _p2_land_2,
@@ -300,7 +383,6 @@ fn redirect_fall_of_kroog_keep_opponent_change_land_legal() {
 
 /// Test Twincast copy with Fall of Kroog: consistent change is legal.
 #[test]
-#[ignore = "blocked by per-slot pool computation bug for ControllerRef::Opponent (only returns originally chosen opponent)"]
 fn twincast_fall_of_kroog_consistent_change_legal() {
     let (
         mut runner,
@@ -324,14 +406,13 @@ fn twincast_fall_of_kroog_consistent_change_legal() {
     assert_eq!(target_slots.len(), 2);
 
     // Consistent change: new opponent (P2) + a land P2 controls
-    runner
-        .act(GameAction::RetargetSpell {
-            new_targets: vec![
-                Some(TargetRef::Player(P2)),
-                Some(TargetRef::Object(p2_land_1)),
-            ],
-        })
-        .expect("consistent change should be legal for Twincast copy");
+    drive_copy_retarget(
+        &mut runner,
+        vec![
+            Some(TargetRef::Player(P2)),
+            Some(TargetRef::Object(p2_land_1)),
+        ],
+    );
 
     // The copy's targets should be updated
     // Find the copy on the stack
@@ -348,15 +429,19 @@ fn twincast_fall_of_kroog_consistent_change_legal() {
         })
         .expect("Twincast copy on stack")
         .id;
-    let copy_targets = runner
-        .state()
-        .stack
-        .iter()
-        .find(|entry| entry.id == copy_id)
-        .and_then(|entry| entry.ability())
-        .expect("copy ability")
-        .targets
-        .clone();
+    let copy_targets: Vec<_> = {
+        let copy_entry = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == copy_id)
+            .expect("copy entry");
+        let copy_ability = copy_entry.ability().expect("copy ability");
+        // Use chain_retarget_slots to get all targets from the ability chain
+        use engine::game::ability_utils::chain_retarget_slots;
+        let bindings = chain_retarget_slots(copy_ability);
+        bindings.iter().map(|b| b.current.clone()).collect()
+    };
     assert_eq!(
         copy_targets,
         vec![TargetRef::Player(P2), TargetRef::Object(p2_land_1)]
@@ -382,18 +467,28 @@ fn twincast_fall_of_kroog_inconsistent_change_illegal() {
     runner.cast(twincast).target_objects(&[fall]).commit();
     drive_to_retarget_prompt(&mut runner);
 
-    // Inconsistent change: new opponent (P2), but keep P1's land
+    // Reach guard: prove P2 is in the legal player pool for slot 0
+    let WaitingFor::CopyRetarget { target_slots, .. } = &runner.state().waiting_for else {
+        panic!("expected CopyRetarget");
+    };
+    let player_slot_pool = &target_slots[0].legal_alternatives;
     assert!(
-        runner
-            .act(GameAction::RetargetSpell {
-                new_targets: vec![
-                    Some(TargetRef::Player(P2)),
-                    Some(TargetRef::Object(p1_land_1))
-                ],
-            })
-            .is_err(),
-        "keeping old opponent's land while changing opponent should be illegal for Twincast copy"
+        player_slot_pool.iter().any(|t| matches!(t, TargetRef::Player(p) if p == &P2)),
+        "reach guard: P2 must be in legal player pool for slot 0"
     );
+
+    // Inconsistent change: new opponent (P2), but keep P1's land
+    // This should fail at slot 1 (land) because P1's land is not controlled by P2
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drive_copy_retarget(
+            &mut runner,
+            vec![
+                Some(TargetRef::Player(P2)),
+                Some(TargetRef::Object(p1_land_1)),
+            ],
+        );
+    }));
+    assert!(result.is_err(), "keeping old opponent's land while changing opponent should be illegal for Twincast copy");
 
     // Original targets should be unchanged
     assert_eq!(
@@ -404,14 +499,13 @@ fn twincast_fall_of_kroog_inconsistent_change_illegal() {
 
 /// Test Twincast copy with Fall of Kroog: keep opponent, change to different land they control is legal.
 #[test]
-#[ignore = "blocked by per-slot pool computation bug for ControllerRef::Opponent (only returns originally chosen opponent)"]
 fn twincast_fall_of_kroog_keep_opponent_change_land_legal() {
     let (
         mut runner,
         fall,
         _redirect,
         twincast,
-        p1_land_1,
+        _p1_land_1,
         p1_land_2,
         _p2_land_1,
         _p2_land_2,
@@ -423,16 +517,13 @@ fn twincast_fall_of_kroog_keep_opponent_change_land_legal() {
     drive_to_retarget_prompt(&mut runner);
 
     // Keep opponent (P1), change to different land P1 controls
-    runner
-        .act(GameAction::RetargetSpell {
-            new_targets: vec![
-                Some(TargetRef::Player(P1)),
-                Some(TargetRef::Object(p1_land_2)),
-            ],
-        })
-        .expect(
-            "changing to another land the same opponent controls should be legal for Twincast copy",
-        );
+    drive_copy_retarget(
+        &mut runner,
+        vec![
+            Some(TargetRef::Player(P1)),
+            Some(TargetRef::Object(p1_land_2)),
+        ],
+    );
 
     let copy_id = runner
         .state()
@@ -447,15 +538,19 @@ fn twincast_fall_of_kroog_keep_opponent_change_land_legal() {
         })
         .expect("Twincast copy on stack")
         .id;
-    let copy_targets = runner
-        .state()
-        .stack
-        .iter()
-        .find(|entry| entry.id == copy_id)
-        .and_then(|entry| entry.ability())
-        .expect("copy ability")
-        .targets
-        .clone();
+    let copy_targets: Vec<_> = {
+        let copy_entry = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == copy_id)
+            .expect("copy entry");
+        let copy_ability = copy_entry.ability().expect("copy ability");
+        // Use chain_retarget_slots to get all targets from the ability chain
+        use engine::game::ability_utils::chain_retarget_slots;
+        let bindings = chain_retarget_slots(copy_ability);
+        bindings.iter().map(|b| b.current.clone()).collect()
+    };
     assert_eq!(
         copy_targets,
         vec![TargetRef::Player(P1), TargetRef::Object(p1_land_2)]
@@ -514,7 +609,7 @@ fn debug_fall_of_kroog_retarget_slots() {
 #[test]
 #[ignore = "debug test"]
 fn debug_redirect_retarget_scope() {
-    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use engine::game::scenario::{GameScenario, P0, P1};
     use engine::types::actions::GameAction;
     use engine::types::game_state::WaitingFor;
     use engine::types::mana::ManaCost;

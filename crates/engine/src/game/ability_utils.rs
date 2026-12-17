@@ -15671,6 +15671,42 @@ pub(crate) fn widen_dependent_retarget_pools(
                 continue;
             }
         }
+        // CR 115.7d + CR 601.2c: a filter whose controller is TargetPlayer,
+        // TargetOpponent, or DeclaredPlayer reads a declared player target.
+        // Widen its pool over that player target's candidates.
+        if crate::types::ability::filter_target_player_controller(filter).is_some() {
+            // Find the first player target binding (the referent for TargetPlayer/TargetOpponent/DeclaredPlayer).
+            let player_binding_idx = bindings.iter().position(|b| matches!(b.current, TargetRef::Player(_)));
+            if let Some(player_idx) = player_binding_idx {
+                // For DeclaredPlayer, we could verify the group matches the player binding's node,
+                // but for now we use the first player target as the referent (matching
+                // target_player_from_ability_or_root used in validation).
+                let referent_pool = pools.get(player_idx).cloned().unwrap_or_default();
+                let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
+                    continue;
+                };
+                let mut widened = Vec::new();
+                for referent in referent_pool {
+                    if let TargetRef::Player(player) = referent {
+                        let modified_filter =
+                            crate::types::ability::filter_replace_target_player(filter, player);
+                        for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                            state,
+                            &modified_filter,
+                            node,
+                            pool_controller,
+                            trigger_context,
+                        ) {
+                            if !widened.contains(&target) {
+                                widened.push(target);
+                            }
+                        }
+                    }
+                }
+                pools[i] = widened;
+                continue;
+            }
+        }
         let [slot] = declared_slots_read_by(filter)[..] else {
             continue;
         };
