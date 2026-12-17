@@ -3269,8 +3269,14 @@ impl AdvanceOperands for DamageRecord {
             f,
             *source_id,
             [
-                (source_power, Characteristic::Power),
-                (source_toughness, Characteristic::Toughness),
+                (
+                    source_power.read_mut(Reader::Outside),
+                    Characteristic::Power,
+                ),
+                (
+                    source_toughness.read_mut(Reader::Outside),
+                    Characteristic::Toughness,
+                ),
             ],
         );
         // CR 120.10: excess damage is the part of the amount past lethal damage, loyalty or

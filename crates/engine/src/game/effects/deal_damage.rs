@@ -1733,8 +1733,8 @@ fn emit_damage_dealt_at_recipient(
             record.source_subtypes = obj.card_types.subtypes.clone();
             record.source_supertypes = obj.card_types.supertypes.clone();
             record.source_keywords = obj.keywords.clone();
-            record.source_power = obj.power(Reader::Bookkeeping);
-            record.source_toughness = obj.toughness(Reader::Bookkeeping);
+            record.source_power = obj.power(Reader::Bookkeeping).into();
+            record.source_toughness = obj.toughness(Reader::Bookkeeping).into();
             // CR 202.3d + CR 702.102b: snapshot the source's colors / mana value
             // through the split-aware authority so a FUSED split spell freezes its
             // COMBINED colors and mana value for damage-history source filters. For
@@ -1757,8 +1757,8 @@ fn emit_damage_dealt_at_recipient(
                 record.source_subtypes = lki.subtypes.clone();
                 record.source_supertypes = lki.supertypes.clone();
                 record.source_keywords = lki.keywords.clone();
-                record.source_power = lki.power.read(Reader::Bookkeeping);
-                record.source_toughness = lki.toughness.read(Reader::Bookkeeping);
+                record.source_power = lki.power.read(Reader::Bookkeeping).into();
+                record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
                 record.source_colors = lki.colors.clone();
                 record.source_mana_value = lki.mana_value;
                 record.source_controller_snapshot = lki.controller;

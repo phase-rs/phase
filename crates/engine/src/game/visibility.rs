@@ -6629,8 +6629,8 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();
-    *source_power = None;
-    *source_toughness = None;
+    *source_power = None.into();
+    *source_toughness = None.into();
     source_colors.clear();
     *source_mana_value = 0;
 }

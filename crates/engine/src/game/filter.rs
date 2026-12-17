@@ -7776,8 +7776,8 @@ pub fn matches_target_filter_on_damage_record_source(
         record.source_zone,
     );
     obj.controller = record.source_controller_snapshot;
-    obj.set_power(record.source_power);
-    obj.set_toughness(record.source_toughness);
+    obj.set_power(record.source_power.read(Reader::Bookkeeping));
+    obj.set_toughness(record.source_toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.source_core_types.clone();
     obj.card_types.subtypes = record.source_subtypes.clone();
     obj.card_types.supertypes = record.source_supertypes.clone();
