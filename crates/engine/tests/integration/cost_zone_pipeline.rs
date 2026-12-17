@@ -2643,6 +2643,65 @@ fn paused_mana_source_funds_a_combat_tax_through_the_resumable_root() {
     );
 }
 
+/// CR 508.1i + CR 508.2 + CR 117.3a: the answer to the mana source's own choice
+/// pays the tax and finishes the attack. The source leaving triggers Extractor
+/// Demon, whose controller chooses its target; the active player then has priority.
+#[test]
+fn attack_finished_by_a_paused_tax_payment_leaves_priority_with_the_active_player() {
+    use engine::game::combat::AttackTarget;
+    use engine::parser::oracle_static::parse_static_line;
+    use engine::types::ability::TargetRef;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_self_sacrifice_mana_source(&mut scenario, P0, true);
+    let attacker = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let attack_tax = parse_static_line(
+        "As long as this creature is untapped, creatures can't attack you or planeswalkers you \
+         control unless their controller pays {1} for each of those creatures.",
+    )
+    .expect("the attack-tax static should parse");
+    scenario
+        .add_creature(P1, "Tithe Collector", 3, 5)
+        .with_static_definition(attack_tax);
+    let demon = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Extractor Demon",
+            5,
+            5,
+            "Flying\nWhenever another creature leaves the battlefield, you may have target player mill two cards.\nUnearth {2}{B}",
+        )
+        .id();
+    let mut runner = scenario.build();
+    runner.pass_both_players();
+    for action in [
+        GameAction::DeclareAttackers {
+            attacks: vec![(attacker, AttackTarget::Player(P1))],
+            bands: vec![],
+        },
+        GameAction::PayCombatTax { accept: true },
+        GameAction::ChooseReplacement { index: 0 },
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        },
+    ] {
+        runner.act(action).expect("each prompt is answered in turn");
+    }
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    let sources: Vec<ObjectId> = runner
+        .state()
+        .stack
+        .iter()
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(sources, vec![demon]);
+}
+
 /// Well of Lost Dreams ("Whenever you gain life, you may pay {X}, where X is less
 /// than or equal to the amount of life you gained. If you do, draw X cards.")
 /// with the self-sacrificing mana source as P0's only mana. Returns the
