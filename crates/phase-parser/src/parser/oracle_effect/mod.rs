@@ -127,6 +127,7 @@ use super::oracle_util::{
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_owns_resolution_zone_choice,
     effect_parent_ref_slot_count, effect_requires_parent_target_object,
@@ -7892,7 +7893,7 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 ///
 /// The static-line authority (`parse_static_line`) already lowers the entire
 /// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
-/// `LifeLost`/`LifeGainedThisTurn` `dynamic_count`); we delegate to it
+/// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
 /// rather than re-implementing cost-modifier parsing. The resulting static is
 /// then granted onto the resolving source for one turn via `GrantStaticAbility`
 /// on `SelfRef` (mirroring `try_parse_combat_tax_effect_clause`), so layer-6
@@ -18968,7 +18969,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -28683,7 +28684,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
-            | QuantityRef::LifeGainedThisTurn { .. }
+            | QuantityRef::LifeGained { .. }
             | QuantityRef::CardsDrawnThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -48920,7 +48921,9 @@ fn rewrite_condition_quantity_expr(expr: &mut QuantityExpr) {
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Controller =>
             {
@@ -49368,7 +49371,9 @@ pub(crate) fn rewrite_player_quantity_refs_to_source_chosen(def: &mut AbilityDef
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if matches!(
                     *player,
@@ -49423,7 +49428,9 @@ pub(crate) fn rewrite_event_player_quantity_refs_to_scoped(def: &mut AbilityDefi
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Target =>
             {
@@ -49575,7 +49582,9 @@ pub(crate) fn rewrite_event_anchored_zone_counts_to_scoped(def: &mut AbilityDefi
             | QuantityRef::GraveyardSize { player }
             | QuantityRef::StartingLifeTotal { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Target =>
             {
@@ -50250,8 +50259,8 @@ fn quantity_expr_references_controller_life_gained(expr: &QuantityExpr) -> bool 
     match expr {
         QuantityExpr::Ref {
             qty:
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
         } => true,
         QuantityExpr::Offset { inner, .. }
@@ -50291,8 +50300,8 @@ pub(crate) fn rewrite_gained_life_that_many_distribution_refs(def: &mut AbilityD
     fn rewrite_qty(expr: &mut QuantityExpr) {
         match expr {
             QuantityExpr::Ref { qty } if matches!(*qty, QuantityRef::EventContextAmount) => {
-                *qty = QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                *qty = QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 };
             }
             QuantityExpr::Offset { inner, .. }
@@ -59067,6 +59076,7 @@ fn parse_effect_chain_ir_body(
             // kinds-census pronoun gate reads it. Spelled for the same reason
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
+            life_gain_player: ctx.life_gain_player.clone(),
             departure_subject_noun: ctx.departure_subject_noun,
             prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first
