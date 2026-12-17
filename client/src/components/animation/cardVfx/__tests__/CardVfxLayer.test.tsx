@@ -1831,6 +1831,7 @@ describe("CardVfxLayer damage strike", () => {
     const attacker = anchor({ "data-permanent-card": String(X) }, 40, 400);
     if (lifted) anchor({ "data-card-swing-clip": "" }).append(attacker);
     addFace(attacker);
+    attacker.style.borderTopLeftRadius = "4px";
     addFace(anchor({ "data-permanent-card": String(Y) }, 300, 400));
     const knock = (sourceId: number, objectId: number) => present({
       kind: "knockback", objectId, face: face(objectId), sourceId, amount: 2, pace: 1,
@@ -1839,14 +1840,17 @@ describe("CardVfxLayer damage strike", () => {
     try {
       applyCardSlam(attacker, 330, 440, 1, vi.fn(), performance.now(), COMBAT_STRIKE_BANDS.medium);
       const sprite = lifted ? document.querySelector<HTMLElement>("[data-card-swing-surface]")! : attacker;
-      stubBox(sprite, CARD_W, CARD_H);
+      // A lifted copy is sized in screen pixels, here of a seat drawn at double size.
+      if (lifted) stubBox(sprite, 2 * CARD_W, 2 * CARD_H);
       knock(X, Y);
       const loader = faceLoader();
       await act(async () => { if (loader) fireEvent.load(loader); });
       await frames(2);
       sprite.getBoundingClientRect = () => new DOMRect(300, 400, CARD_W, CARD_H);
       const mask = create.mock.calls.at(-1)?.[1].occluder;
-      expect(mask?.(new DOMRect(0, 0, 800, 600))?.pose.x).toBeCloseTo(300 + CARD_W / 2);
+      const masked = mask?.(new DOMRect(0, 0, 800, 600));
+      expect(masked?.pose.x).toBeCloseTo(300 + CARD_W / 2);
+      expect(masked?.radius).toBeCloseTo((4 * masked!.pose.w) / CARD_W);
       await advance(510);
       expect(knock(Y, X)).toHaveBeenCalledOnce();
       expect(veiled(X)).toBe(false);

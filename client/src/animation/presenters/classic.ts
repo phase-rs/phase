@@ -331,7 +331,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     cardElement: (id, combat) => {
       if (!combat) return findCardElement(id);
       const card = permanentSurface(id);
-      return card && visibleCentre(visibleRect(card), presentingBounds()) ? card : null;
+      return card && visibleCentre(visibleRect(card, swingHome(card)), presentingBounds()) ? card : null;
     },
     pileRect: (pile, seat) =>
       document.querySelector<HTMLElement>(`[data-${pile}-pile="${seat}"]`)?.getBoundingClientRect() ??

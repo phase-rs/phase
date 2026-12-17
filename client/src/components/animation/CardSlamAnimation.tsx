@@ -34,6 +34,13 @@ function pitchAnimation(
   return element.animate(frames, { duration: totalMs * speedMultiplier, composite: "add" });
 }
 
+interface ActiveSwing {
+  sprite: HTMLElement;
+  home?: DOMRect;
+  /** Set once the hit has landed: ends the return so the card can swing again. */
+  finish?: () => void;
+}
+
 /**
  * Elements with a slam or knockback currently in flight. A collapsed identical-
  * permanent group renders one representative card for the whole swarm, so
@@ -42,12 +49,6 @@ function pitchAnimation(
  * element's `translate`/`scale`. We animate it once; callers fall back to a
  * floating number for the rest (so every hit still shows a number).
  */
-interface ActiveSwing {
-  sprite: HTMLElement;
-  home?: DOMRect;
-  /** Set once the hit has landed: ends the return so the card can swing again. */
-  finish?: () => void;
-}
 const activeSlams = new WeakMap<HTMLElement, ActiveSwing | null>();
 
 /** Only the impact mask follows the moving copy. Normal lookups keep the original. */

@@ -126,7 +126,7 @@ function playCombatBatch(
   events: GameEvent[],
   newLife: number,
   source: "rendered" | "missing" = "rendered",
-  { frameMs = 1, spectator = false } = {},
+  { frameMs = 1, spectator = false, clipped = false } = {},
 ) {
   // Keep the DOM slam's frame clock separate from the step timeout clock.
   vi.spyOn(performance, "now").mockImplementation(() => Date.now());
@@ -145,7 +145,7 @@ function playCombatBatch(
     pacingMultipliers: usePreferencesStore.getState().pacingMultipliers,
   });
   render(<>
-    {source === "rendered" && objects.map((object) =>
+    {source === "rendered" && <div data-battlefield-clip={clipped ? "" : undefined}>{objects.map((object) =>
       <div
         key={object.id}
         data-object-id={object.id}
@@ -157,7 +157,7 @@ function playCombatBatch(
           card.getBoundingClientRect = () => new DOMRect(40, 100, 63, 88);
         }}
       />,
-    )}
+    )}</div>}
     <AnimationOverlay containerRef={{ current: null }} />
     <LifeTotal playerId={0} />
     {spectator && <LifeTotal playerId={2} />}
@@ -394,7 +394,8 @@ describe("LifeTotal effects pacing", () => {
     });
   });
 
-  describe("a buffed creature's swing at the fastest combat pacing", () => {
+  // The live board clips its cards, so there a swing moves a lifted copy.
+  describe.each([true, false])("a buffed creature's swing at the fastest combat pacing (lifted: %s)", (clipped) => {
     const { flightMs, returnMs } = COMBAT_STRIKE_BANDS.colossal;
 
     /** A base 3/3 attacking at power 9, run until its only step has ended. */
@@ -407,29 +408,40 @@ describe("LifeTotal effects pacing", () => {
         { type: "LifeChanged", data: { player_id: 0, amount: -9, new_total: { total: 11 }, damage_source: 11 } },
         { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 9, is_combat: true } },
       ];
-      const { steps, playback } = playCombatBatch([attacker], events, 11, "rendered", { frameMs: 16 });
+      const { steps, playback } = playCombatBatch([attacker], events, 11, "rendered", { frameMs: 16, clipped });
       const step = steps[0].duration;
       expect(step).toBeLessThan(flightMs + returnMs);
       await act(async () => { await vi.advanceTimersByTimeAsync(step + 1); });
       await playback;
       expect(useAnimationStore.getState().activeStep).toBeNull();
-      const card = screen.getByTestId("strike-11");
-      expect(card.style.translate).not.toBe("");
-      return { card, step };
+      const card = document.querySelector<HTMLElement>('[data-permanent-card="11"]')!;
+      const copy = document.querySelector<HTMLElement>("[data-card-swing-surface]");
+      expect(copy !== null).toBe(clipped);
+      expect(card.hasAttribute("data-swing-original")).toBe(clipped);
+      const sprite = copy ?? card;
+      expect(sprite.style.translate).not.toBe("");
+      return { card, sprite, step };
+    }
+
+    function expectAtRest(card: HTMLElement) {
+      expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+      expect(card.hasAttribute("data-swing-original")).toBe(false);
+      expect(card.style.translate).toBe("");
     }
 
     it("finishes its return after the step has ended", async () => {
-      const { card, step } = await playToDrain();
+      const { card, sprite, step } = await playToDrain();
       await act(async () => { await vi.advanceTimersByTimeAsync(flightMs + returnMs - step - 48); });
-      expect(card.style.translate).not.toBe("");
+      expect(sprite.isConnected).toBe(true);
+      expect(sprite.style.translate).not.toBe("");
       await act(async () => { await vi.advanceTimersByTimeAsync(80); });
-      expect(card.style.translate).toBe("");
+      expectAtRest(card);
     });
 
     it("ends at once when the presentation is cleared", async () => {
       const { card } = await playToDrain();
       act(() => useAnimationStore.getState().clearQueue());
-      expect(card.style.translate).toBe("");
+      expectAtRest(card);
     });
   });
 
