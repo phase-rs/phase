@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1944,15 +1945,26 @@ pub fn candidate_actions_broad_with_probe(
             // Offer a few valid kept-subsets within the cap: keep nothing
             // (sacrifice all) and a greedy subset that keeps the most creatures
             // (lowest power first while the running total fits the cap).
-            let power = |id: &ObjectId| state.objects.get(id).and_then(|o| o.power).unwrap_or(0);
+            let power = |id: &ObjectId| {
+                state
+                    .objects
+                    .get(id)
+                    .and_then(|o| o.power(Reader::Outside))
+                    .unwrap_or(0)
+            };
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
             let mut greedy = Vec::new();
-            let mut total = 0i32;
+            // CR 107.1b: negative power counts, so the running total is signed and
+            // exact (i64, as `arithmetic::sum_exact_i64` adds): later positive powers
+            // cancel earlier negative ones even past the i32 limits. The action check
+            // (`choose_and_sacrifice_rest::total_power`) sums the same powers exactly
+            // and narrows once, so it accepts every subset offered here.
+            let mut total = 0i64;
             for id in by_power {
-                let p = power(&id);
-                if total + p <= *cap {
-                    total += p;
+                let next = total.saturating_add(i64::from(power(&id)));
+                if next <= i64::from(*cap) {
+                    total = next;
                     greedy.push(id);
                 }
             }
@@ -2346,13 +2358,17 @@ pub fn candidate_actions_broad_with_probe(
             count,
             cards,
             up_to,
+            min_count,
             unless_filter,
             source_id,
             ..
         } => {
-            // CR 701.9b: When up_to, generate combinations for all valid sizes 0..=count.
+            // CR 701.9b: the discarding player chooses the cards. When up_to,
+            // generate combinations for every size min_count..=count: the
+            // floor is 0 for "up to N" / "any number" (CR 107.1c: "any number"
+            // includes zero) and 1 for the card's own "one or more" wording.
             let sizes = if *up_to {
-                (0..=*count).collect()
+                (*min_count..=*count).collect()
             } else {
                 vec![*count]
             };
@@ -4310,7 +4326,7 @@ pub(crate) fn power_threshold_witness(
             return None;
         }
         chosen.push(id);
-        total += power;
+        total = total.saturating_add(power);
         if total >= threshold {
             return Some(chosen);
         }
@@ -6816,15 +6832,13 @@ where
     let mut actions = Vec::new();
     for size in 1..=creatures_with_power.len() {
         for combo in combinations_generic(&ids, size) {
-            let total: i32 = combo
-                .iter()
-                .filter_map(|id| {
+            let total =
+                crate::game::arithmetic::sum_saturating_i32(combo.iter().filter_map(|id| {
                     creatures_with_power
                         .iter()
                         .find(|(cid, _)| cid == id)
                         .map(|(_, p)| *p)
-                })
-                .sum();
+                }));
             if satisfies(total) {
                 actions.push(candidate(wrap(combo), TacticalClass::Utility, Some(player)));
                 if actions.len() >= MAX_CANDIDATES {
@@ -7928,8 +7942,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(toughness);
+        object.set_power(Some(1));
+        object.set_toughness(Some(toughness));
         object.mana_cost = match generic {
             0 => ManaCost::NoCost,
             generic => ManaCost::Cost {
@@ -8583,8 +8597,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };
@@ -8639,8 +8653,8 @@ mod tests {
             "Big".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&small).unwrap().power = Some(3);
-        state.objects.get_mut(&big).unwrap().power = Some(5);
+        state.objects.get_mut(&small).unwrap().set_power(Some(3));
+        state.objects.get_mut(&big).unwrap().set_power(Some(5));
         let vehicle = crate::types::identifiers::ObjectId(99);
 
         let actions = crew_vehicle_candidates(&state, p0, vehicle, 3, &[small, big]);
@@ -8671,9 +8685,9 @@ mod tests {
         let a = create_object(&mut state, CardId(1), p0, "A".into(), Zone::Battlefield);
         let b = create_object(&mut state, CardId(2), p0, "B".into(), Zone::Battlefield);
         let c = create_object(&mut state, CardId(3), p0, "C".into(), Zone::Battlefield);
-        state.objects.get_mut(&a).unwrap().power = Some(2);
-        state.objects.get_mut(&b).unwrap().power = Some(2);
-        state.objects.get_mut(&c).unwrap().power = Some(2);
+        state.objects.get_mut(&a).unwrap().set_power(Some(2));
+        state.objects.get_mut(&b).unwrap().set_power(Some(2));
+        state.objects.get_mut(&c).unwrap().set_power(Some(2));
         let vehicle = crate::types::identifiers::ObjectId(99);
 
         let actions = crew_vehicle_candidates(&state, p0, vehicle, 3, &[a, b, c]);
@@ -8728,7 +8742,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&c).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
+        obj.set_power(Some(2));
         c
     }
 
@@ -8877,7 +8891,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&vehicle).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
 
         assert!(
@@ -8906,8 +8920,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&c).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.goaded_by.insert(PlayerId(1));
             ids.push(c);
         }
@@ -9302,8 +9316,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };
@@ -9354,8 +9368,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&attacker).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
         }
         let first = AttackTarget::Player(PlayerId(1));
@@ -9414,8 +9428,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             obj.goaded_by.insert(goader);
             id
@@ -9473,8 +9487,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };

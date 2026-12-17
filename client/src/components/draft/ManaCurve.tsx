@@ -1,15 +1,18 @@
-import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance } from "../../adapter/draft-adapter";
 import type { DeckColorDistributionEntry } from "../../services/deckCompatibility";
 import { ColorDistribution } from "../deck-builder/ColorDistribution";
 
 // ── Types ───────────────────────────────────────────────────────────────
 
 interface ManaCurveProps {
-  pool: DraftCardInstance[];
-  cards: string[];
+  /**
+   * The engine's nonland counts by mana value 0, 1, 2, 3, 4, 5 and 6+
+   * (`DraftWorkspaceDeckStatistics.curve`), or `null` while unavailable.
+   */
+  curve: readonly number[] | null;
+  /** Shown in place of the meters while `curve` is unavailable. */
+  unavailableLabel: string;
   colorDistribution: readonly DeckColorDistributionEntry[];
   /**
    * Compact is a presentation-only variant for space-constrained summaries.
@@ -30,33 +33,11 @@ const COMPACT_MAX_BAR_HEIGHT = 24;
 
 // ── Component ───────────────────────────────────────────────────────────
 
-export function ManaCurve({ pool, cards, colorDistribution, presentation = "default" }: ManaCurveProps) {
+export function ManaCurve({ curve, unavailableLabel, colorDistribution, presentation = "default" }: ManaCurveProps) {
   const { t } = useTranslation("draft");
   const compact = presentation === "compact";
   const maxBarHeight = compact ? COMPACT_MAX_BAR_HEIGHT : MAX_BAR_HEIGHT;
-
-  const counts = useMemo(() => {
-    const cmcByName = new Map<string, number>();
-    for (const card of pool) {
-      cmcByName.set(card.name, card.cmc);
-    }
-
-    const buckets = new Map<string, number>();
-    for (const bucket of CMC_BUCKETS) buckets.set(bucket, 0);
-
-    for (const name of cards) {
-      const card = pool.find((entry) => entry.name === name);
-      if (card === undefined || /\bland\b/i.test(card.type_line)) continue;
-      const cmc = cmcByName.get(name) ?? 0;
-      const key = cmc >= 6 ? "6+" : String(cmc);
-      buckets.set(key, (buckets.get(key) ?? 0) + 1);
-    }
-
-    return CMC_BUCKETS.map((key) => ({
-      label: key,
-      count: buckets.get(key) ?? 0,
-    }));
-  }, [cards, pool]);
+  const counts = CMC_BUCKETS.map((label, index) => ({ label, count: curve?.[index] ?? 0 }));
 
   const maxCount = Math.max(1, ...counts.map((b) => b.count));
 
@@ -75,7 +56,12 @@ export function ManaCurve({ pool, cards, colorDistribution, presentation = "defa
       >
         {t("manaCurve.title")}
       </div>
-      <div
+      {curve === null && (
+        <p data-mana-curve-unavailable role="status" className="text-[10px] text-white/45">
+          {unavailableLabel}
+        </p>
+      )}
+      {curve !== null && <div
         data-mana-curve-plot
         className={compact ? "flex items-end gap-1" : "flex items-end gap-1.5"}
         style={{ height: compact ? COMPACT_CURVE_HEIGHT : DEFAULT_CURVE_HEIGHT }}
@@ -118,7 +104,7 @@ export function ManaCurve({ pool, cards, colorDistribution, presentation = "defa
             </span>
           </div>
         ))}
-      </div>
+      </div>}
       <ColorDistribution distribution={colorDistribution} presentation={presentation} />
     </div>
   );

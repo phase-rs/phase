@@ -1,5 +1,6 @@
 //! Issue #7884 — immediate `BecomesTarget` event-object bindings.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{Effect, FilterProp, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -174,7 +175,7 @@ fn pawpatch_target_prompt_excludes_the_triggering_creature_and_counters_another_
 
     assert_eq!(
         runner.state().objects[&b]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -183,7 +184,7 @@ fn pawpatch_target_prompt_excludes_the_triggering_creature_and_counters_another_
     );
     assert_eq!(
         runner.state().objects[&a]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

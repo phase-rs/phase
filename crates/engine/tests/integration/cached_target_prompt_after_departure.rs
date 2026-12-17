@@ -8,6 +8,7 @@
 //! only the two original targets and rejected the returned Bear ("Illegal
 //! target selected").
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -466,7 +467,7 @@ fn a_conceding_control_source_rebuilds_the_casts_target_prompt() {
         "REACH: Ranger's Guile resolved"
     );
     assert_eq!(
-        runner.state().objects[&returned].power,
+        runner.state().objects[&returned].power(Reader::Outside),
         Some(3),
         "the spell's +1/+1 went to the returned Bear"
     );

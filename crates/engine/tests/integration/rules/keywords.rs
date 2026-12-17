@@ -1,12 +1,13 @@
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> Option<u32> {
     runner
         .state()
         .objects
         .get(&id)?
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
 }
@@ -286,11 +287,13 @@ fn flying_blocked_by_reach_creature() {
         "1/3 reach blocker should survive 2 damage"
     );
     assert_eq!(
-        state.objects[&reach_blocker].damage_marked, 2,
+        state.objects[&reach_blocker].damage_marked(Reader::Outside),
+        2,
         "Reach blocker should have 2 damage from flying attacker"
     );
     assert_eq!(
-        state.objects[&attacker_id].damage_marked, 1,
+        state.objects[&attacker_id].damage_marked(Reader::Outside),
+        1,
         "Flying attacker should have 1 damage from reach blocker"
     );
 }

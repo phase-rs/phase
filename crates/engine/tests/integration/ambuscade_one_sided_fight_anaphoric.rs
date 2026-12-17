@@ -24,6 +24,7 @@
 //!     resolves to 0 (no effect-context/event/cost referent), so the opponent
 //!     takes 0 instead of the boosted power.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -65,12 +66,12 @@ fn venom_blast_selected_optional_recipient_gets_boosted_power_damage() {
 
     outcome.assert_counters(source, CounterType::Plus1Plus1, 2);
     assert_eq!(
-        outcome.state().objects[&recipient].damage_marked,
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
         4,
         "the countered 2/2 must deal its resulting power (4) to the selected recipient"
     );
     assert_eq!(
-        outcome.state().objects[&source].damage_marked,
+        outcome.state().objects[&source].damage_marked(Reader::Outside),
         0,
         "the counter recipient is the damage source, not the damage recipient"
     );
@@ -102,7 +103,7 @@ fn venom_blast_can_decline_its_optional_damage_recipient() {
     );
     outcome.assert_counters(source, CounterType::Plus1Plus1, 2);
     assert_eq!(
-        outcome.state().objects[&recipient].damage_marked,
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "an undeclared optional recipient must not take damage"
     );
@@ -141,8 +142,8 @@ fn ambuscade_boosted_creature_deals_its_power_to_opponent_creature() {
     // creature) -> foe.
     let outcome = runner.cast(spell).target_objects(&[own, foe]).resolve();
 
-    let foe_damage = outcome.state().objects[&foe].damage_marked;
-    let own_damage = outcome.state().objects[&own].damage_marked;
+    let foe_damage = outcome.state().objects[&foe].damage_marked(Reader::Outside);
+    let own_damage = outcome.state().objects[&own].damage_marked(Reader::Outside);
 
     assert_eq!(
         foe_damage, 3,
@@ -178,8 +179,8 @@ fn conditional_then_it_deals_variant_reads_boosted_power() {
 
     let outcome = runner.cast(spell).target_objects(&[own, foe]).resolve();
 
-    let foe_damage = outcome.state().objects[&foe].damage_marked;
-    let own_damage = outcome.state().objects[&own].damage_marked;
+    let foe_damage = outcome.state().objects[&foe].damage_marked(Reader::Outside);
+    let own_damage = outcome.state().objects[&own].damage_marked(Reader::Outside);
 
     assert_eq!(
         foe_damage, 4,
@@ -228,8 +229,8 @@ to target creature or planeswalker you don't control.";
 
     let outcome = runner.cast(spell).target_objects(&[own, foe]).resolve();
 
-    let foe_damage = outcome.state().objects[&foe].damage_marked;
-    let own_damage = outcome.state().objects[&own].damage_marked;
+    let foe_damage = outcome.state().objects[&foe].damage_marked(Reader::Outside);
+    let own_damage = outcome.state().objects[&own].damage_marked(Reader::Outside);
 
     assert_eq!(
         foe_damage, 4,
@@ -259,8 +260,8 @@ fn bite_down_on_crime_boosted_creature_deals_its_power() {
 
     let outcome = runner.cast(spell).target_objects(&[own, foe]).resolve();
 
-    let foe_damage = outcome.state().objects[&foe].damage_marked;
-    let own_damage = outcome.state().objects[&own].damage_marked;
+    let foe_damage = outcome.state().objects[&foe].damage_marked(Reader::Outside);
+    let own_damage = outcome.state().objects[&own].damage_marked(Reader::Outside);
 
     assert_eq!(
         foe_damage, 3,

@@ -469,11 +469,12 @@ fn has_choice_partition_destinations(lower: &str) -> bool {
 }
 
 /// Parse count from "choose one/two/three/N of them/those" text using nom combinator.
-/// Handles all chooser prefix forms: "choose ", "you choose ", "an opponent chooses ",
-/// "target opponent chooses ".
+/// Handles the untargeted chooser prefix forms: "choose ", "you choose ",
+/// "an opponent chooses ". The targeted form is a subject the clause parser
+/// announces (`lower_targeted_pool_chooser`).
 fn parse_choose_count_from_text(lower: &str) -> u32 {
     // Strip chooser prefix using nom combinators (input already lowercase).
-    let rest = alt((tag("an opponent chooses "), tag("target opponent chooses ")))
+    let rest = tag("an opponent chooses ")
         .parse(lower)
         .map(|(rest, _)| rest)
         .unwrap_or_else(|_: nom::Err<OracleError<'_>>| {
@@ -610,6 +611,8 @@ fn parse_chosen_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<Orac
         alt((
             tag::<_, _, OracleError<'_>>("the chosen cards"),
             tag("the chosen card"),
+            tag("that card"),
+            tag("the card"),
         )),
     )
     .parse(input)
@@ -1672,6 +1675,30 @@ fn target_filter_uses_chosen_card_predicate(filter: &TargetFilter) -> bool {
             filters.iter().any(target_filter_uses_chosen_card_predicate)
         }
         _ => false,
+    }
+}
+
+/// CR 608.2c: the zone-choice node a choice continuation ("put the chosen cards
+/// … and the rest …") attaches to — the previous definition itself, or the
+/// pool choice beneath the `TargetOnly` root a targeted chooser announces
+/// ("Target opponent chooses one", `lower_targeted_pool_chooser`).
+fn zone_choice_node_mut(def: &mut AbilityDefinition) -> Option<&mut AbilityDefinition> {
+    if matches!(&*def.effect, Effect::ChooseFromZone { .. }) {
+        return Some(def);
+    }
+    match (&*def.effect, def.sub_ability.as_deref_mut()) {
+        (Effect::TargetOnly { .. }, Some(choice))
+            if matches!(
+                &*choice.effect,
+                Effect::ChooseFromZone {
+                    chooser: crate::types::ability::ZoneChoiceChooser::DeclaredPlayer { .. },
+                    ..
+                }
+            ) =>
+        {
+            Some(choice)
+        }
+        _ => None,
     }
 }
 
@@ -7587,8 +7614,8 @@ pub(super) fn apply_clause_continuation(
             // For ChooseFromZone, the sub_ability is ChangeZone(Library→Hand) and we
             // attach the bottom-placement as *its* sub_ability (unchosen targets flow there).
             // For a bare ChangeZone(Library→Hand), attach directly.
-            let target_def = if matches!(&*previous.effect, Effect::ChooseFromZone { .. }) {
-                previous.sub_ability.as_deref_mut()
+            let target_def = if zone_choice_node_mut(previous).is_some() {
+                zone_choice_node_mut(previous).and_then(|choice| choice.sub_ability.as_deref_mut())
             } else {
                 Some(previous)
             };
@@ -7611,67 +7638,65 @@ pub(super) fn apply_clause_continuation(
             rest_destination,
             rest_enter_tapped,
         } => {
-            let Some(previous) = defs.last_mut() else {
+            let Some(previous) = defs.last_mut().and_then(zone_choice_node_mut) else {
                 return;
             };
-            if matches!(&*previous.effect, Effect::ChooseFromZone { .. }) {
-                let existing_tail = previous.sub_ability.take();
-                let mut chosen_def = AbilityDefinition::new(
+            let existing_tail = previous.sub_ability.take();
+            let mut chosen_def = AbilityDefinition::new(
+                kind,
+                Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
+                    origin: None,
+                    destination: chosen_destination,
+                    target: TargetFilter::Any,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    up_to: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                },
+            );
+            let mut rest_def = AbilityDefinition::new(
+                kind,
+                Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
+                    origin: None,
+                    destination: rest_destination,
+                    target: TargetFilter::Any,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: rest_enter_tapped,
+                    enters_attacking: false,
+                    up_to: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                },
+            );
+            if (chosen_destination == Zone::Library || rest_destination == Zone::Library)
+                && existing_tail.is_none()
+            {
+                rest_def.sub_ability = Some(Box::new(AbilityDefinition::new(
                     kind,
-                    Effect::ChangeZone {
-                        actor: crate::types::ability::LibraryInstructionActor::Controller,
-                        library_shuffle: Default::default(),
-                        origin: None,
-                        destination: chosen_destination,
-                        target: TargetFilter::Any,
-                        owner_library: false,
-                        enter_transformed: false,
-                        enters_under: None,
-                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                        enters_attacking: false,
-                        up_to: false,
-                        enter_with_counters: vec![],
-                        conditional_enter_with_counters: vec![],
-                        face_down_profile: None,
-                        enters_modified_if: None,
+                    Effect::Shuffle {
+                        target: TargetFilter::Controller,
                     },
-                );
-                let mut rest_def = AbilityDefinition::new(
-                    kind,
-                    Effect::ChangeZone {
-                        actor: crate::types::ability::LibraryInstructionActor::Controller,
-                        library_shuffle: Default::default(),
-                        origin: None,
-                        destination: rest_destination,
-                        target: TargetFilter::Any,
-                        owner_library: false,
-                        enter_transformed: false,
-                        enters_under: None,
-                        enter_tapped: rest_enter_tapped,
-                        enters_attacking: false,
-                        up_to: false,
-                        enter_with_counters: vec![],
-                        conditional_enter_with_counters: vec![],
-                        face_down_profile: None,
-                        enters_modified_if: None,
-                    },
-                );
-                if (chosen_destination == Zone::Library || rest_destination == Zone::Library)
-                    && existing_tail.is_none()
-                {
-                    rest_def.sub_ability = Some(Box::new(AbilityDefinition::new(
-                        kind,
-                        Effect::Shuffle {
-                            target: TargetFilter::Controller,
-                        },
-                    )));
-                }
-                if let Some(tail) = existing_tail {
-                    append_definition_to_sub_chain(&mut rest_def, *tail);
-                }
-                chosen_def.sub_ability = Some(Box::new(rest_def));
-                previous.sub_ability = Some(Box::new(chosen_def));
+                )));
             }
+            if let Some(tail) = existing_tail {
+                append_definition_to_sub_chain(&mut rest_def, *tail);
+            }
+            chosen_def.sub_ability = Some(Box::new(rest_def));
+            previous.sub_ability = Some(Box::new(chosen_def));
         }
         ContinuationAst::PutChosenCardsAtLibraryPosition { position } => {
             let Some(previous) = defs.last_mut() else {
@@ -11543,9 +11568,12 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 parse_put_chosen_cards_at_library_position(&lower)
                     .map(|position| ContinuationAst::PutChosenCardsAtLibraryPosition { position })
             }),
-        // CR 608.2d: "Choose/You choose/An opponent chooses/Target opponent chooses one/two/N
-        // of them/those" after ChangeZone, ExileTop, RevealTop, RevealHand, or a search
-        // whose found cards wait in the library → ChooseFromZone building block
+        // CR 608.2d: "Choose/You choose/An opponent chooses one/two/N of them/those"
+        // after ChangeZone, ExileTop, RevealTop, RevealHand, or a search whose found
+        // cards wait in the library → ChooseFromZone building block. The targeted
+        // form ("Target opponent chooses …", CR 115.1a / CR 115.1c / CR 115.1d +
+        // CR 601.2c) announces its chooser as a target, so it is lowered as a subject clause
+        // (`lower_targeted_pool_chooser`), never collapsed into `Chooser::Opponent`.
         Effect::ChangeZone { .. }
         | Effect::ExileTop { .. }
         | Effect::RevealTop { .. }
@@ -11557,18 +11585,14 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                     tag::<_, _, OracleError<'_>>("choose "),
                     tag("you choose "),
                     tag("an opponent chooses "),
-                    tag("target opponent chooses "),
                 ))
                 .parse(lower.as_str())
                 .is_ok() =>
         {
             let count = parse_choose_count_from_text(&lower);
-            let chooser = if alt((
-                tag::<_, _, OracleError<'_>>("an opponent chooses "),
-                tag("target opponent chooses "),
-            ))
-            .parse(lower.as_str())
-            .is_ok()
+            let chooser = if tag::<_, _, OracleError<'_>>("an opponent chooses ")
+                .parse(lower.as_str())
+                .is_ok()
             {
                 Chooser::Opponent
             } else {
@@ -15742,6 +15766,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         def.sub_ability = Some(Box::new(AbilityDefinition::new(

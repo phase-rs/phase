@@ -6238,6 +6238,9 @@ pub(super) fn handle_resolution_choice(
                 // information boundary as the shared reorder helper. Advance
                 // product knowledge before any unkept cards leave the library.
                 state.advance_library_knowledge_epoch(library_owner);
+                if kept.len() >= 2 {
+                    state.arranged_libraries_this_resolution.insert(holder);
+                }
                 if !rest_remainder.is_route() {
                     // CR 701.20a + CR 701.20e: the unchosen looked-at cards stay
                     // in the library, so their reveal ends with the instruction
@@ -7922,9 +7925,11 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 effect_kind,
                 up_to,
+                min_count,
                 unless_filter,
                 discard_frame,
                 occurrence_owner,
+                noun,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7945,6 +7950,17 @@ pub(super) fn handle_resolution_choice(
                     return Err(EngineError::InvalidAction(format!(
                         "Must discard at most {} card(s), got {}",
                         count,
+                        chosen.len()
+                    )));
+                }
+                // "Discard one or more" (card text) requires at least
+                // `min_count` cards. A floor is only emitted by the quantifier
+                // arm, which never carries an `unless_filter`, so the two never
+                // co-occur.
+                if up_to && chosen.len() < min_count {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Must discard at least {} card(s), got {}",
+                        min_count,
                         chosen.len()
                     )));
                 }
@@ -8074,6 +8090,9 @@ pub(super) fn handle_resolution_choice(
                             // and any later pause, and its completion queues
                             // every selected card as one occurrence.
                             occurrence_owner,
+                            // CR 701.9c: the noun latched when the prompt
+                            // was raised; the batch's completion counts by it.
+                            noun,
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(
@@ -8115,9 +8134,13 @@ pub(super) fn handle_resolution_choice(
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
                 };
-            effects::finalize_discard_choice_completion(
+            // The synchronous answer has no later count install, so the
+            // completion's own count write stands; its return is only for the
+            // parked drain (`drain_pending_discard_batch`).
+            let _ = effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                noun.as_ref(),
                 source_id,
                 discard_frame,
                 &events[events_before_effect..],
@@ -13786,6 +13809,7 @@ fn propagate_targets_through_search_shuffle(ability: &mut ResolvedAbility, targe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
@@ -14271,7 +14295,10 @@ mod tests {
                     let QuantityExpr::Fixed { value } = quantity else {
                         unreachable!("fixture counters are fixed");
                     };
-                    assert_eq!(entered.counters.get(counter).copied(), Some(*value as u32));
+                    assert_eq!(
+                        entered.counters(Reader::Outside).get(counter).copied(),
+                        Some(*value as u32)
+                    );
                 }
             }
             let shuffles: Vec<_> = events
@@ -15414,10 +15441,10 @@ mod tests {
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
         object.mana_cost = crate::types::mana::ManaCost::zero();
-        object.power = Some(2);
-        object.toughness = Some(2);
-        object.base_power = object.power;
-        object.base_toughness = object.toughness;
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_power(object.power(Reader::Outside));
+        object.set_copiable_base_toughness(object.toughness(Reader::Outside));
         id
     }
 

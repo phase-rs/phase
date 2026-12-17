@@ -11,6 +11,7 @@
 
 use super::rules::run_combat;
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -146,7 +147,7 @@ fn grim_activation_resolves_after_noncombat_damage_to_opponent() {
     outcome.assert_zone(&[grim], Zone::Battlefield);
     assert_eq!(
         *outcome.state().objects[&grim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .unwrap_or(&0),
         1,
@@ -228,7 +229,7 @@ fn grim_activation_refused_after_damage_to_creature_only() {
 
     let _ = runner.cast(shock).target_object(bearer).resolve();
     assert!(
-        runner.state().objects[&bearer].damage_marked > 0,
+        runner.state().objects[&bearer].damage_marked(Reader::Outside) > 0,
         "reach-guard: the Shock really dealt damage to the creature"
     );
     assert_eq!(

@@ -39,6 +39,7 @@
 //!   absent-on-wire default `Recorded` fails U6's refusal.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, ContinuousEffectOnset, Effect, ResolvedAbility, SubAbilityLink, TargetRef,
@@ -140,7 +141,10 @@ fn mana(kind: ManaType, n: usize) -> Vec<ManaUnit> {
 }
 
 fn power(state: &GameState, id: ObjectId) -> Option<i32> {
-    state.objects.get(&id).and_then(|o| o.power)
+    state
+        .objects
+        .get(&id)
+        .and_then(|o| o.power(Reader::Outside))
 }
 
 /// The entry observations recorded for `id` (the power each one read).
@@ -149,7 +153,7 @@ fn observed_powers(state: &GameState, id: ObjectId) -> Vec<Option<i32>> {
         .battlefield_entry_observations
         .values()
         .filter(|row| row.identity.reference.object_id == id)
-        .map(|row| row.lki.power)
+        .map(|row| row.lki.power.read(Reader::Outside))
         .collect()
 }
 
@@ -253,7 +257,7 @@ fn v2_hunting_wilds_kicked_become_rider_is_not_observed() {
             object.card_types.core_types.contains(&CoreType::Creature),
             "reach: the Forest became a creature"
         );
-        assert_eq!(object.power, Some(3));
+        assert_eq!(object.power(Reader::Outside), Some(3));
     }
     assert_eq!(
         forests
@@ -305,7 +309,13 @@ fn v3_rampaging_growth_becomes_rider_is_not_observed() {
         object.card_types.core_types.contains(&CoreType::Creature),
         "reach: the land became a creature"
     );
-    assert_eq!((object.power, object.toughness), (Some(4), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(3))
+    );
     assert_eq!(
         observed_powers(outcome.state(), forest),
         vec![None],
@@ -347,7 +357,7 @@ fn soldier_powers(outcome: &CastOutcome) -> Vec<Option<i32>> {
         .battlefield
         .iter()
         .filter(|id| outcome.state().objects[id].is_token)
-        .map(|id| outcome.state().objects[id].power)
+        .map(|id| outcome.state().objects[id].power(Reader::Outside))
         .collect()
 }
 
@@ -420,9 +430,18 @@ fn v6_admiral_brass_has_rider_is_observed() {
         Zone::Battlefield,
         "reach: the trigger resolved"
     );
-    assert_eq!((object.power, object.toughness), (Some(4), Some(4)));
     assert_eq!(
-        object.counters.get(&CounterType::Finality).copied(),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality)
+            .copied(),
         Some(1)
     );
     assert!(object.has_keyword(&Keyword::Haste));
@@ -442,7 +461,10 @@ fn v6_has_rider_defers_the_observation() {
     let object = &outcome.state().objects[&returned];
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(4), Some(4)),
         "reach"
     );
@@ -595,7 +617,10 @@ fn v9_bare_comma_has_conjunct_is_observed() {
     let object = &outcome.state().objects[&returned];
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(4), Some(4)),
         "reach"
     );
@@ -642,7 +667,13 @@ fn v10_brilliance_unleashed_contracted_copula_is_observed() {
         object.card_types.core_types.contains(&CoreType::Creature),
         "reach: the Otherwise animation applied"
     );
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(object.has_keyword(&Keyword::Flying));
     outcome.assert_hand_drawn(P0, 1);
 }
@@ -1252,7 +1283,13 @@ fn chandra_elementals_keep_haste_and_cleanup_but_the_copy_does_not() {
     let copy = copies[0];
     let elemental = &outcome.state().objects[&copy];
     assert_eq!(elemental.name, "Elemental");
-    assert_eq!((elemental.power, elemental.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            elemental.power(Reader::Outside),
+            elemental.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert!(
         !elemental.has_keyword(&Keyword::Haste),
         "Quasiduplicate's Elemental must not copy haste"
@@ -1314,7 +1351,13 @@ fn vviza_lander_is_observed_before_it_becomes_a_creature() {
         assert_eq!(token.zone, Zone::Battlefield);
         assert!(token.card_types.core_types.contains(&CoreType::Artifact));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
-        assert_eq!((token.power, token.toughness), (Some(2), Some(1)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(1))
+        );
         assert!(token.has_keyword(&Keyword::Flying));
         assert!(
             token
@@ -1428,9 +1471,20 @@ fn excava_returned_artifact_enters_as_a_spirit_creature() {
         .subtypes
         .iter()
         .any(|subtype| subtype == "Spirit"));
-    assert_eq!((returned.power, returned.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            returned.power(Reader::Outside),
+            returned.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert!(returned.has_keyword(&Keyword::Flying));
-    assert_eq!(returned.counters.get(&CounterType::Finality), Some(&1));
+    assert_eq!(
+        returned
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality),
+        Some(&1)
+    );
     assert_eq!(
         runner.life(P0) - before,
         1,

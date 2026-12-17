@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -53,7 +54,7 @@ fn crackle_with_power_x2_hits_a_player_and_creature_for_ten_each() {
     // triple-X cost and five-times-X effect amount as the spell deals damage.
     outcome.assert_life_delta(P1, -10);
     assert_eq!(
-        outcome.state().objects[&creature].damage_marked,
+        outcome.state().objects[&creature].damage_marked(Reader::Outside),
         10,
         "X=2 must deal five times X damage to the targeted creature"
     );
@@ -70,10 +71,13 @@ fn crackle_with_power_x2_allows_fewer_targets_without_hitting_bystanders() {
 
     let outcome = runner.cast(spell).x(2).target_object(target).resolve();
 
-    assert_eq!(outcome.state().objects[&target].damage_marked, 10);
+    assert_eq!(
+        outcome.state().objects[&target].damage_marked(Reader::Outside),
+        10
+    );
     // CR 601.2c + CR 115.6: the caster chooses fewer than the maximum targets.
     assert_eq!(
-        outcome.state().objects[&bystander].damage_marked,
+        outcome.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "up to X targets must not damage an unselected creature"
     );

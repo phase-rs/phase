@@ -12,6 +12,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::token_presets::known_token_preset_by_id;
 use engine::types::ability::{
@@ -98,7 +99,7 @@ fn jace_token_enters_with_zero_loyalty_and_thopter_with_none() {
 
     let jace_obj = &runner.state().objects[&jace];
     assert_eq!(jace_obj.zone, Zone::Battlefield);
-    assert_eq!(jace_obj.loyalty, Some(0));
+    assert_eq!(jace_obj.loyalty(Reader::Outside), Some(0));
 
     let thopter_obj = &runner.state().objects[&thopter];
     assert_eq!(thopter_obj.zone, Zone::Battlefield);
@@ -106,7 +107,7 @@ fn jace_token_enters_with_zero_loyalty_and_thopter_with_none() {
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(thopter_obj.loyalty, None);
+    assert_eq!(thopter_obj.loyalty(Reader::Outside), None);
     assert_eq!(thopter_obj.printed_loyalty, None);
 }
 
@@ -154,7 +155,7 @@ fn jace_token_body_and_catalog_channel_injects_nothing() {
     assert_eq!(obj.color, vec![ManaColor::Blue]);
 
     // All four loyalty fields, each asserted separately.
-    assert_eq!(obj.loyalty, Some(0));
+    assert_eq!(obj.loyalty(Reader::Outside), Some(0));
     assert_eq!(obj.printed_loyalty, Some(PrintedLoyalty::Fixed(0)));
     assert_eq!(obj.base_loyalty, Some(0));
     assert_eq!(obj.base_printed_loyalty, Some(PrintedLoyalty::Fixed(0)));
@@ -229,7 +230,7 @@ fn jace_token_with_a_loyalty_counter_survives_state_based_actions() {
 
     let obj = &runner.state().objects[&jace];
     assert_eq!(obj.zone, Zone::Battlefield);
-    assert_eq!(obj.loyalty, Some(1));
+    assert_eq!(obj.loyalty(Reader::Outside), Some(1));
 }
 
 /// CR 606.3 + CR 606.6: with one loyalty counter, only `[−1]` is offered; the
@@ -249,7 +250,7 @@ fn jace_token_loyalty_abilities_are_enumerated_by_cost() {
 
     let obj = &runner.state().objects[&jace];
     assert_eq!(
-        obj.loyalty,
+        obj.loyalty(Reader::Outside),
         Some(1),
         "reach-guard: the entry counter must reach the derived loyalty"
     );
@@ -264,7 +265,10 @@ fn zero_loyalty_jace_token_offers_no_loyalty_ability() {
     let mut runner = debug_runner();
     let (jace, _) = create_preset(&mut runner, JACE_TOKEN_PRESET_ID, Vec::new());
     assert_eq!(runner.state().objects[&jace].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&jace].loyalty, Some(0));
+    assert_eq!(
+        runner.state().objects[&jace].loyalty(Reader::Outside),
+        Some(0)
+    );
 
     assert!(enumerated_ability_indices(&runner, jace).is_empty());
 }
@@ -296,7 +300,11 @@ fn jace_token_loyalty_abilities_respect_once_per_turn() {
 
     let obj = &runner.state().objects[&jace];
     assert_eq!(obj.zone, Zone::Battlefield);
-    assert_eq!(obj.loyalty, Some(1), "[−1] must have been paid");
+    assert_eq!(
+        obj.loyalty(Reader::Outside),
+        Some(1),
+        "[−1] must have been paid"
+    );
     assert_eq!(obj.loyalty_activations_this_turn, 1);
     assert!(runner.state().stack.is_empty());
 
@@ -347,7 +355,10 @@ fn jace_token_loyalty_abilities_need_own_main_phase() {
         );
         assert_activation_refused(&mut runner, jace, 0);
         assert_activation_refused(&mut runner, jace, 1);
-        assert_eq!(runner.state().objects[&jace].loyalty, Some(3));
+        assert_eq!(
+            runner.state().objects[&jace].loyalty(Reader::Outside),
+            Some(3)
+        );
         assert!(runner.state().stack.is_empty());
     }
 
@@ -367,7 +378,10 @@ fn jace_token_loyalty_abilities_need_own_main_phase() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activating [−1] in the postcombat main phase must succeed");
-    assert_eq!(runner.state().objects[&jace].loyalty, Some(2));
+    assert_eq!(
+        runner.state().objects[&jace].loyalty(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 606.3: "during a main phase of their turn". On the opponent's turn the
@@ -397,7 +411,10 @@ fn jace_token_loyalty_abilities_need_own_turn() {
         );
         assert_activation_refused(&mut runner, jace, 0);
         assert_activation_refused(&mut runner, jace, 1);
-        assert_eq!(runner.state().objects[&jace].loyalty, Some(3));
+        assert_eq!(
+            runner.state().objects[&jace].loyalty(Reader::Outside),
+            Some(3)
+        );
         assert!(runner.state().stack.is_empty());
     }
 }
@@ -443,7 +460,10 @@ fn jace_token_loyalty_abilities_need_an_empty_stack() {
 
     assert!(enumerated_ability_indices(&runner, second).is_empty());
     assert_activation_refused(&mut runner, second, 0);
-    assert_eq!(runner.state().objects[&second].loyalty, Some(3));
+    assert_eq!(
+        runner.state().objects[&second].loyalty(Reader::Outside),
+        Some(3)
+    );
     assert_eq!(runner.state().stack.len(), 1);
 }
 

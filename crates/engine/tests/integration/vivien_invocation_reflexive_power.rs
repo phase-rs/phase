@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -304,7 +305,7 @@ fn vivien_invocation_reflexive_trigger_deals_entering_creatures_power() {
         Zone::Battlefield
     );
     assert_eq!(
-        fx.runner.state().objects[&fx.nighthawk].damage_marked,
+        fx.runner.state().objects[&fx.nighthawk].damage_marked(Reader::Outside),
         0,
         "entering creature deals the damage and takes none"
     );
@@ -450,7 +451,10 @@ fn vivien_invocation_reflexive_is_ordered_with_the_entering_creatures_etb_trigge
         );
         if reflexive_resolves_first {
             assert_eq!(runner.state().objects[&dreadmaw].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&dreadmaw].damage_marked, 5);
+            assert_eq!(
+        runner.state().objects[&dreadmaw].damage_marked(Reader::Outside),
+        5
+    );
         } else {
             assert_eq!(runner.state().objects[&dreadmaw].zone, Zone::Graveyard);
         }
@@ -514,7 +518,13 @@ fn vivien_invocation_declined_dig_creates_no_reflexive_trigger() {
         fx.runner.state().objects[&fx.hill_giant].zone,
         Zone::Battlefield
     );
-    assert_eq!(fx.runner.state().objects[&fx.hill_giant].damage_marked, 0);
+    assert_eq!(
+        fx.runner
+            .state()
+            .objects[&fx.hill_giant]
+            .damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(fx.runner.life(P0), life_before);
 }
 
@@ -594,7 +604,13 @@ fn vivien_invocation_reflexive_is_suppressed_by_torpor_orb() {
         fx.runner.state().objects[&fx.hill_giant].zone,
         Zone::Battlefield
     );
-    assert_eq!(fx.runner.state().objects[&fx.hill_giant].damage_marked, 0);
+    assert_eq!(
+        fx.runner
+            .state()
+            .objects[&fx.hill_giant]
+            .damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(fx.runner.life(P0), life_before);
 }
 

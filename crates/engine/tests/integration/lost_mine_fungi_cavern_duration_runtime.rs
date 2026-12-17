@@ -10,6 +10,7 @@
 
 use engine::game::dungeon::DungeonId;
 use engine::game::effects::venture;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{Effect, ResolvedAbility};
 use engine::types::actions::GameAction;
@@ -18,7 +19,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 
 fn power_of(runner: &GameRunner, obj: ObjectId) -> Option<i32> {
-    runner.state().objects[&obj].power
+    runner.state().objects[&obj].power(Reader::Outside)
 }
 
 /// Drive the REAL turn machinery until `turn_number` reaches `target_turn`

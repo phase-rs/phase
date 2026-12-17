@@ -23,6 +23,7 @@
 use crate::support::shared_card_db;
 use engine::game::coverage::card_face_gaps;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AbilityDefinition, Effect, TargetRef};
@@ -36,7 +37,7 @@ use engine::types::zones::Zone;
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -294,7 +295,7 @@ fn granted_zero_ability_proliferates_through_loyalty_activation() {
         "the chosen permanent gained exactly one counter of its kind"
     );
     assert_eq!(
-        runner.state().objects[&walker].loyalty,
+        runner.state().objects[&walker].loyalty(Reader::Outside),
         Some(12),
         "CR 606.4: a [0] cost removes no loyalty"
     );
@@ -334,7 +335,7 @@ fn granted_minus_twelve_ability_buys_an_extra_turn() {
         "the activator takes the extra turn"
     );
     assert_eq!(
-        runner.state().objects[&walker].loyalty,
+        runner.state().objects[&walker].loyalty(Reader::Outside),
         Some(8),
         "CR 606.4: [-12] removes twelve loyalty (20 -> 8)"
     );

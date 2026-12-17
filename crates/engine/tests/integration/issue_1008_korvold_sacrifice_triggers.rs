@@ -1,6 +1,7 @@
 //! Issue #1008 — Korvold, Fae-Cursed King must draw and get a +1/+1 counter for
 //! each permanent sacrificed, not just once when multiple are sacrificed together.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -65,7 +66,11 @@ fn korvold_triggers_once_per_spell_effect_sacrifice() {
         .state()
         .objects
         .get(&korvold)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0);
 
     assert_eq!(
@@ -143,7 +148,11 @@ fn korvold_triggers_once_per_cost_sacrifice() {
         .state()
         .objects
         .get(&korvold)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0);
 
     assert_eq!(

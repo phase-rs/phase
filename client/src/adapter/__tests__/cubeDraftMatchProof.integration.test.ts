@@ -1,3 +1,7 @@
+import "fake-indexeddb/auto";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createElement } from "react";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -5,6 +9,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import initDraft from "@wasm/draft";
 import initEngine, {
   clear_game_state, export_game_state_json, get_legal_actions_js, submit_action, initialize_draft_match_game, initialize_game, load_card_database as loadEngineCards,
+  search_cards_js,
 } from "@wasm/engine";
 
 const { hostRoom, saveDraftHostSession } = vi.hoisted(() => ({
@@ -27,7 +32,9 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
 
 import fixture from "../../test/fixtures/draftMatchProof.json";
 import {
+  analyzeWorkspaceDeck,
   DraftAdapter,
+  draftViewSessionId,
   draftViewPrompt,
   withDraftEngineOperation,
   type CubeDraftSettings,
@@ -41,22 +48,53 @@ import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from
 import type { AcceptedLimitedRegistrations } from "../engine-worker-client";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
+import { LimitedDeckBuilder } from "../../components/draft/LimitedDeckBuilder";
+import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
+import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
+import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
+import { clearQuickDraftSession, drainQuickDraftPersistence, loadQuickDraftSession, persistQuickDraftSnapshot } from "../../services/quickDraftPersistence";
+import { useDraftStore } from "../../stores/draftStore";
+import { CUSTOM_CUBE_SET_CODE } from "../draftKinds";
+
 const wasmDir = resolve(__dirname, "../../wasm");
 const cubeList = fixture.spells.map((name) => `15 ${name}`).join("\n");
 /** The local runtime's explicit time for every call this file makes on it. */
 const PROOF_NOW_MS = 1_700_000_000_000;
+const FIXTURE_DIR = resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards");
 
+/** Printed card records from the committed engine integration card fixture, keyed as the card export keys them. */
+function fixtureCardRecords(names: readonly string[]): Array<readonly [string, unknown]> {
+  return names.map((name) => {
+    const key = name.toLowerCase();
+    const rows = readFileSync(resolve(FIXTURE_DIR, `${key[0]}.jsonl`), "utf8");
+    const entry = rows.split("\n").find((row) => row.startsWith(`{"key":"${key}",`));
+    if (!entry) throw new Error(`No printed card fixture for ${name}`);
+    const { card } = JSON.parse(entry) as { card: unknown };
+    return [key, card] as const;
+  });
+}
+
+const RUINS = "Academy Ruins";
 const YORION = "Yorion, Sky Nomad";
+const GYRUDA = "Gyruda, Doom of Depths";
+/** Bala Ged Recovery // Bala Ged Sanctuary, by either face's name. */
+const BALA_GED = ["Bala Ged Recovery", "Bala Ged Sanctuary"] as const;
+/** Real printed records every card export in this file carries beside the synthetic cards. */
+const PRINTED_RECORDS = fixtureCardRecords([...BALA_GED, GYRUDA]);
 
 function cardData(): string {
-  return JSON.stringify(Object.fromEntries([...fixture.spells, ...fixture.basics, YORION].map((name) => [
+  return JSON.stringify({ ...syntheticCardRecords(), ...Object.fromEntries(PRINTED_RECORDS) });
+}
+
+function syntheticCardRecords(): Record<string, unknown> {
+  return Object.fromEntries([...fixture.spells, ...fixture.basics, YORION, RUINS].map((name) => [
     name.toLowerCase(),
     {
       name,
       mana_cost: { type: "NoCost" },
       card_type: {
-        supertypes: fixture.basics.includes(name) ? ["Basic"] : [],
-        core_types: [fixture.basics.includes(name) ? "Land" : "Creature"],
+        supertypes: name === RUINS ? ["Legendary"] : fixture.basics.includes(name) ? ["Basic"] : [],
+        core_types: [name === RUINS || fixture.basics.includes(name) ? "Land" : "Creature"],
         subtypes: [],
       },
       power: fixture.basics.includes(name) ? null : "1",
@@ -75,7 +113,7 @@ function cardData(): string {
         game_changer: false, mass_land_denial: false, extra_turn: false, efficient_tutor: false,
       },
     },
-  ])));
+  ]));
 }
 
 function settings(minDeckSize: number): CubeDraftSettings {
@@ -92,9 +130,14 @@ function settings(minDeckSize: number): CubeDraftSettings {
  * A public cube start on the local FIFO runtime, drafted to deckbuilding by
  * one selection on each live prompt: the owner and the last view.
  */
-async function draftTwenty(adapter: DraftAdapter, minimum: number): Promise<LocalFifoSession> {
+async function draftTwenty(
+  adapter: DraftAdapter,
+  minimum: number,
+  list = cubeList,
+  cubeSettings = settings(minimum),
+): Promise<LocalFifoSession> {
   const started = await adapter.initializeCube(
-    cubeList, "Twenty-card proof", settings(minimum), 0, 291, "EngineBots", PROOF_NOW_MS,
+    list, "Twenty-card proof", cubeSettings, 0, 291, "EngineBots", PROOF_NOW_MS,
   );
   expect(typeof started.owner).toBe("number");
   expect(started.view.status).toBe("Drafting");
@@ -164,6 +207,87 @@ describe("custom Cube submission to real Limited game", () => {
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);
   }, 300_000);
+
+  it("resumes a mixed Cube workspace before clearing and restoring exact copies", async () => {
+    const draft = useDraftStore.getState;
+    const id = "cube-resume-clear";
+    const preferences = createDefaultDraftWorkspacePreferences();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(cardData())));
+    try {
+      const cubeSettings = { ...settings(20), addable_cards: { policy: "CustomOnly" as const, custom: [RUINS] } };
+      const { owner, view } = await draftTwenty(new DraftAdapter(), 20, `40 ${RUINS}`, cubeSettings);
+      const [physical, arrival, ...pooled] = view.pool;
+      expect(physical.name).toBe(RUINS);
+      expect(view.addable_cards).toContain(RUINS);
+      const virtualId = "saved-virtual-ruins";
+      const saved: DraftWorkspaceState = {
+        ...createDraftWorkspaceState(),
+        placements: {
+          ...Object.fromEntries(pooled.map((card, order) => [
+            card.instance_id, { zone: "sideboard", column: 2, row: 0, order },
+          ])),
+          [physical.instance_id]: { zone: "deck", column: 3, row: 0, order: 0 },
+          [virtualId]: { zone: "deck", column: 4, row: 0, order: 0 },
+        },
+        virtualBasics: [{ instanceId: virtualId, name: RUINS }],
+      };
+      const sessionId = draftViewSessionId(view);
+      if (sessionId === null) throw new Error("Expected the Cube FIFO session ID");
+      const sessionJson = await withDraftEngineOperation((lease) => lease.exportLocalFifoSession(owner));
+      await persistQuickDraftSnapshot(id, sessionJson, {
+        phase: "deckbuilding", workspace: saved, mainDeck: [RUINS, RUINS], landCounts: {}, poolSortMode: "color", poolPanelOpen: true,
+      }, {
+        id, kind: "Quick", setCode: CUSTOM_CUBE_SET_CODE, difficulty: 0, phase: "deckbuilding",
+        pickCount: view.pool.length, updatedAt: Date.now(), localFifoSessionId: sessionId,
+      });
+      expect((await loadQuickDraftSession(id))?.workspace).toEqual(saved);
+      expect(await draft().resumeDraft()).toEqual({ status: "resumed", draftId: id });
+      const restored = {
+        ...saved,
+        placements: {
+          ...saved.placements,
+          [arrival.instance_id]: { zone: "sideboard", column: 0, row: 0, order: 0 },
+        },
+      };
+      expect(draft().workspaceState).toEqual(restored);
+
+      function Builder() {
+        const state = useDraftStore();
+        return createElement(LimitedDeckBuilder, {
+          responsiveLayout: "phone-portrait",
+          showSuggestions: false,
+          local: {
+            view: state.view!, workspace: state.workspaceState!, preferences,
+            interactionLocked: false, onPreferencesChange: () => {},
+            onWorkspaceChange: state.setWorkspaceState, onSubmitDeck: state.submitDeck,
+            onWorkspaceTransaction: (next, baseline) => (state.setWorkspaceState(next, baseline)
+              ? useDraftStore.getState().workspaceState
+              : null),
+            onAddBasicLand: state.addBasicLand, onRemoveBasicLand: state.removeBasicLand,
+          },
+        });
+      }
+
+      render(createElement(Builder));
+      // Clear acts on the real engine's classification of this workspace, so
+      // it waits for that analysis (which loads the card data it needs).
+      const clear = screen.getByRole("button", { name: "Clear deck" });
+      await waitFor(() => expect(clear).toBeEnabled());
+      fireEvent.click(clear);
+      const clearedPlacements = { ...restored.placements };
+      delete clearedPlacements[virtualId];
+      clearedPlacements[physical.instance_id] = { zone: "sideboard", column: 3, row: 0, order: 0 };
+      expect(draft().workspaceState).toEqual({ ...restored, placements: clearedPlacements, virtualBasics: [] });
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(draft().workspaceState).toEqual(restored);
+    } finally {
+      cleanup();
+      draft().reset();
+      await drainQuickDraftPersistence();
+      await clearQuickDraftSession(id);
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("installs the exact exported 20-card submission as an engine game", async () => {
     const adapter = new DraftAdapter();
@@ -323,6 +447,93 @@ describe("custom Cube submission to real Limited game", () => {
     },
     300_000,
   );
+
+  /**
+   * A public cube start drafted to deckbuilding, picking each of `wanted` once
+   * when its pack offers it (else the pack's first card): the owner and view.
+   */
+  async function draftPicking(
+    adapter: DraftAdapter, list: string, wanted: readonly string[],
+  ): Promise<LocalFifoSession> {
+    const started = await adapter.initializeCube(
+      list, "Companion proof", settings(20), 0, 291, "EngineBots", PROOF_NOW_MS,
+    );
+    let view = started.view;
+    const picked = new Set<string>();
+    for (let step = 0; step < 25 && view.status === "Drafting"; step += 1) {
+      const prompt = draftViewPrompt(view);
+      const pack = view.current_pack ?? [];
+      const card = pack.find((c) => wanted.includes(c.name) && !picked.has(c.name)) ?? pack[0];
+      if (!prompt || !card) throw new Error(`Cube draft stalled at selection ${step}: ${view.status}`);
+      picked.add(card.name);
+      view = await withDraftEngineOperation((lease) => lease.localFifoSelect(started.owner, {
+        prompt_id: prompt,
+        picked_card_instance_ids: [card.instance_id],
+        burned_card_instance_ids: [],
+        effect_card_instance_ids: [],
+      }, PROOF_NOW_MS));
+    }
+    expect(view.status).toBe("Deckbuilding");
+    return { owner: started.owner, view };
+  }
+
+  // CR 712.8a: "While a double-faced card is outside the game or in a zone
+  // other than the battlefield or stack, it has only the characteristics of its
+  // front face." CR 702.139a: a companion's condition must be "fulfilled by
+  // your starting deck". A Cube records the name it was given, so a copy of Bala
+  // Ged Recovery // Bala Ged Sanctuary (front a {2}{G} sorcery, "Return target
+  // card from your graveyard to your hand."; back a land) may carry either
+  // face's name. Drafted beside Gyruda, Doom of Depths ("Your starting deck
+  // contains only cards with even mana values."), either spelling plus Forests
+  // shows the same Deck statistics -- one mana-value-3 sorcery -- and the public
+  // submit action refuses Gyruda for it, while an all-Forest deck (mana value 0,
+  // CR 202.3a) admits Gyruda. Real records from the engine's committed fixture.
+  it("refuses Gyruda for a Bala Ged deck under either face's name, with identical statistics", async () => {
+    const statistics = [];
+    for (const name of BALA_GED) {
+      const { owner, view } = await draftPicking(new DraftAdapter(), `20 ${name}\n20 ${GYRUDA}`, [name, GYRUDA]);
+      const copy = view.pool.find((card) => card.name === name);
+      if (!copy) throw new Error(`${name} was not drafted`);
+      expect(view.pool.some((card) => card.name === GYRUDA), "Gyruda is drafted, outside the deck").toBe(true);
+
+      const analysis = await analyzeWorkspaceDeck({
+        physical_deck: [copy],
+        virtual_deck: Array.from({ length: 19 }, (_, index) => ({
+          instance_id: `forest-${index}`, name: "Forest", zone: "deck" as const,
+        })),
+        authorized_addition_names: [],
+      });
+      statistics.push(analysis.statistics);
+
+      const deck = [name, ...Array<string>(19).fill("Forest")];
+      await expect(submitLocalDeck(owner, deck, GYRUDA))
+        .rejects.toThrow(`companion '${GYRUDA}' is not a legal companion for this starting deck`);
+      expect((await withDraftEngineOperation((lease) => lease.localFifoView(owner)))
+        .seats[0].has_submitted_deck).toBe(false);
+
+      const control = await submitLocalDeck(owner, Array<string>(20).fill("Forest"), GYRUDA);
+      expect(control.seats[0].has_submitted_deck).toBe(true);
+      expect(control.submitted_companion).toBe(GYRUDA);
+    }
+    expect(statistics[0]).toEqual(statistics[1]);
+    expect(statistics[0]).toMatchObject({
+      lands: 19, spells: 1, curve: [0, 0, 0, 1, 0, 0, 0], color_pips: [0, 0, 0, 0, 1],
+    });
+    expect(statistics[0]?.type_rows.find((row) => row.core_type === "Sorcery")?.count).toBe(1);
+  }, 300_000);
+
+  // CR 712.8a + CR 105.2: the deck builder's search (the engine's search
+  // export) reads one whole card per filter set: Bala Ged is a green sorcery,
+  // never a green land, and either face's name finds it.
+  it("searches Bala Ged as a green sorcery under either face's name", () => {
+    const names = (query: Record<string, unknown>) =>
+      (search_cards_js(query) as { results: Array<{ name: string }> }).results.map((card) => card.name);
+    expect(names({ text: "bala ged", colors: ["G"], type_line: "land" })).toEqual([]);
+    expect(names({ text: "bala ged", colors: ["G"], type_line: "sorcery" })).toEqual(["Bala Ged Recovery"]);
+    for (const name of BALA_GED) {
+      expect(names({ text: name, colors: ["G"] }), name).toEqual(["Bala Ged Recovery"]);
+    }
+  });
 
   it("rejects the adjacent 21-card Cube minimum after reaching Deckbuilding", async () => {
     const adapter = new DraftAdapter();
@@ -591,17 +802,9 @@ describe("custom Cube submission to real Limited game", () => {
     expect(resolved.view.seats[1].fifo_progress?.completed_steps).toBe(1);
   }, 300_000);
   it.each([true, false])("draft_wasm_gyruda_reveal_purchase_or_decline_then_living_wish (reveal=%s)", async (reveal) => {
-    const fixtureDir = resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards");
     const gyruda = "Gyruda, Doom of Depths";
     const wish = "Living Wish";
-    const cards = await Promise.all(["Forest", gyruda, wish].map(async (name) => {
-      const key = name.toLowerCase();
-      const rows = await readFile(resolve(fixtureDir, `${key[0]}.jsonl`), "utf8");
-      const entry = rows.split("\n").find((row) => row.startsWith(`{"key":"${key}",`));
-      if (!entry) throw new Error(`No printed card fixture for ${name}`);
-      const { card } = JSON.parse(entry) as { card: unknown };
-      return [key, card] as const;
-    }));
+    const cards = fixtureCardRecords(["Forest", gyruda, wish]);
     expect(loadEngineCards(new TextEncoder().encode(JSON.stringify(Object.fromEntries(cards))))).toBe(3);
     try {
       const stamp = (collector_number: string, finish: NonNullable<CardPrinting["resolved_finish"]>) => ({

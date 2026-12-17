@@ -8,6 +8,7 @@
 //! must come from the instruction just before it; the body's object reference
 //! must not be an unbound parent target).
 
+use engine::game::object_reads::Reader;
 use std::collections::VecDeque;
 
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
@@ -177,7 +178,7 @@ fn cast(r: &mut GameRunner, spell: ObjectId) {
 
 fn counters(r: &GameRunner, id: ObjectId) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -261,7 +262,7 @@ fn glacial_dragonhunt_targets_after_the_discard() {
         vec![Zone::Graveyard],
         "one target prompt, after the card was discarded"
     );
-    assert_eq!(r.state().objects[&opp].damage_marked, 3);
+    assert_eq!(r.state().objects[&opp].damage_marked(Reader::Outside), 3);
 }
 
 /// CR 603.12: declining the optional discard means the event never happened.
@@ -289,7 +290,7 @@ fn glacial_dragonhunt_decline_creates_no_reflexive() {
         Zone::Hand,
         "reach: nothing discarded"
     );
-    assert_eq!(r.state().objects[&opp].damage_marked, 0);
+    assert_eq!(r.state().objects[&opp].damage_marked(Reader::Outside), 0);
 }
 
 /// Borborygmos and Fblthp's body: "twice that much" reads the number discarded
@@ -321,7 +322,7 @@ fn borborygmos_body_twice_that_much_survives_the_stack() {
     );
     assert_eq!(out.target_prompts, vec![Zone::Graveyard]);
     assert_eq!(
-        r.state().objects[&opp].damage_marked,
+        r.state().objects[&opp].damage_marked(Reader::Outside),
         4,
         "twice the two discarded"
     );
@@ -375,7 +376,7 @@ fn glacial_dragonhunt_reflexive_fires_when_rest_in_peace_exiles_the_discard() {
         "one target prompt, after the card was discarded into exile"
     );
     assert_eq!(out.triggers_on_stack, 1, "one reflexive on the stack");
-    assert_eq!(r.state().objects[&opp].damage_marked, 3);
+    assert_eq!(r.state().objects[&opp].damage_marked(Reader::Outside), 3);
 }
 
 /// Control: a forced discard with no choice (the hand's only card) under Rest
@@ -408,7 +409,7 @@ fn forced_discard_under_rest_in_peace_fires_the_reflexive() {
     assert_eq!(out.discard_choices, 0, "reach: no choice, a forced discard");
     assert_eq!(r.state().objects[&three].zone, Zone::Exile);
     assert_eq!(out.target_prompts, vec![Zone::Exile]);
-    assert_eq!(r.state().objects[&opp].damage_marked, 3);
+    assert_eq!(r.state().objects[&opp].damage_marked(Reader::Outside), 3);
 }
 
 /// The replacement-paused path: Library of Leng asks whether the chosen discard
@@ -459,7 +460,7 @@ fn library_of_leng_discard(apply: bool) {
     };
     assert_eq!(r.state().objects[&three].zone, landed);
     assert_eq!(out.target_prompts, vec![landed]);
-    assert_eq!(r.state().objects[&opp].damage_marked, 3);
+    assert_eq!(r.state().objects[&opp].damage_marked(Reader::Outside), 3);
 }
 
 #[test]
@@ -589,7 +590,7 @@ fn serum_core_chimera_activation_reflexive_targets_after_the_discard() {
     .expect("activate");
     assert_eq!(
         r.state().objects[&chimera]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("oil".to_string()))
             .copied()
             .unwrap_or(0),
@@ -605,7 +606,7 @@ fn serum_core_chimera_activation_reflexive_targets_after_the_discard() {
     assert_eq!(out.optional_prompts, 1, "reach: the optional discard");
     assert_eq!(out.discard_choices, 1, "reach: an actual discard choice");
     assert_eq!(out.target_prompts, vec![Zone::Graveyard]);
-    assert_eq!(r.state().objects[&opp].damage_marked, 3);
+    assert_eq!(r.state().objects[&opp].damage_marked(Reader::Outside), 3);
 }
 
 const TEO: &str = "Flying\nWhenever one or more creatures you control with flying attack, draw a card, then discard a card. When you discard a nonland card this way, put a +1/+1 counter on target creature you control.";
@@ -1835,7 +1836,10 @@ fn reflexive_survives_save_and_restore_at_the_producers_discard_choice() {
             .target(vec![TargetRef::Object(opp)]),
     );
     assert_eq!(out.target_prompts, vec![Zone::Graveyard]);
-    assert_eq!(restored.state().objects[&opp].damage_marked, 3);
+    assert_eq!(
+        restored.state().objects[&opp].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// CR 603.12 + CR 603.3d (fail closed): printed class members the reflexive

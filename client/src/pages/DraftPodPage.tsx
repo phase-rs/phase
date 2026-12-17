@@ -8,6 +8,7 @@
  * 4. Deckbuilding: LimitedDeckBuilder (reuses Quick Draft component)
  */
 
+import { AnimatePresence } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
@@ -29,7 +30,7 @@ import { DraftIntro } from "../components/draft/DraftIntro";
 import { DraftPodLobby } from "../components/draft/DraftPodLobby";
 import { DraftProgress } from "../components/draft/DraftProgress";
 import { EliminationBracket } from "../components/draft/EliminationBracket";
-import { HostControls, useHostDraftTopActions } from "../components/draft/HostControls";
+import { HostControls, NativeHostStrip, useHostDraftTopActions } from "../components/draft/HostControls";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
 import { PackDisplay, type PackDisplayController } from "../components/draft/PackDisplay";
 import { PickTimer } from "../components/draft/PickTimer";
@@ -55,7 +56,7 @@ import {
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
-import { resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
+import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
   type DraftDropRequest,
@@ -79,6 +80,7 @@ import {
   intergamePromptKey,
   isDraftPodWorkspacePhase,
   isMultiplayerDraftPodLive,
+  podDeckRegistrationRoute,
   useMultiplayerDraftStore,
   type DraftPodScreen,
   type GuestDraftResumeOutcome,
@@ -939,9 +941,15 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
   const deckSubmissionOpen = useMultiplayerDraftStore((s) => s.view?.deck_submission_open === true);
   const [editing, setEditing] = useState(false);
 
+  // On desktop a native host's controls sit in a strip at the top of this
+  // screen, the standings and the between-rounds editor alike, so none covers
+  // the editor's Deck footer or its Submit.
+  const hostStrip = responsiveLayout === "desktop" && <NativeHostStrip />;
+
   if (deckSubmissionOpen && editing) {
     return (
       <div className="flex w-full flex-col gap-3">
+        {hostStrip}
         <div className="flex flex-wrap items-center justify-between gap-3 px-2">
           <p className="text-sm text-white/60">{t("podPhaseView.editDeckHint")}</p>
           <button
@@ -961,6 +969,7 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 py-8">
+      {hostStrip}
       <PodErrorBanner />
       <h2 className="text-center text-xl font-medium text-white">
         {t("podPhaseView.roundComplete")}
@@ -1182,11 +1191,11 @@ function DraftingPhaseContent({
     // `installEventView` place and publish the arrivals against the PREVIOUS
     // columns. This is the only path that changes `deck`: the scale setters
     // below spread `current` and touch one numeric field.
-    setArrivingCardBoardPreferences(next.deck);
+    setArrivingCardBoardPreferences(next.sideboard);
   }, []);
   // Mount only. The change path publishes for itself, above.
   useEffect(() => {
-    setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().deck);
+    setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().sideboard);
   }, []);
   const setPackScale = useCallback((next: number) => {
     setWorkspacePreferences((current) => {
@@ -1232,7 +1241,6 @@ function DraftingPhaseContent({
   const sharedStack = view?.shared_stack ?? null;
   const dragController = useDraftWorkspaceDrag({
     enabled: introDismissed && !interactionLocked,
-    workspaceProjectionEnabled: responsiveLayout === "desktop",
     retainLastValidWorkspaceTarget: true,
     readPickInteraction,
     subscribePickInteraction,
@@ -1244,7 +1252,7 @@ function DraftingPhaseContent({
     placementHint?: DraftPickPlacementHint,
   ) => {
     const state = useMultiplayerDraftStore.getState();
-    if (placementHint !== undefined || destination !== "deck") {
+    if (placementHint !== undefined) {
       return state.confirmPick(destination, placementHint);
     }
     const card = state.view?.current_pack?.find((entry) => entry.instance_id === state.selectedCard);
@@ -1255,11 +1263,11 @@ function DraftingPhaseContent({
         state.view.pool,
         state.view.pool_groups,
         state.workspaceState,
-        workspacePreferences.deck,
+        workspacePreferences[destination],
       )
       : { column: 0 };
     return state.confirmPick(destination, resolvedPlacement);
-  }, [workspacePreferences.deck]);
+  }, [workspacePreferences]);
   const handleSharedStackDecision = useCallback((pile: number, decision: SharedStackPileDecision) => {
     void useMultiplayerDraftStore.getState().submitSharedStackDecision(pile, decision);
   }, []);
@@ -1271,16 +1279,16 @@ function DraftingPhaseContent({
         card.instance_id,
         resolveWorkspacePickPlacement(
           card,
-          "deck",
+          DEFAULT_PHYSICAL_DRAFT_ZONE,
           currentView.pool,
           currentView.pool_groups,
           workspaceState,
-          workspacePreferences.deck,
+          workspacePreferences.sideboard,
         ),
       ]))
       : undefined;
     return state.autoPickCard(placementHints);
-  }, [workspacePreferences.deck]);
+  }, [workspacePreferences.sideboard]);
   const packController = useMemo<PackDisplayController>(() => ({
     kind: "local-workspace",
     view,
@@ -1444,6 +1452,9 @@ function DraftingPhaseContent({
               preferences={workspacePreferences}
               interactionLocked={interactionLocked}
               dragController={dragController}
+              // Grants are never offered while drafting: the drafting phase's workspace
+              // holds no Deck-only addition, so the capability is explicitly empty.
+              deckOnlyIds={NO_DECK_ONLY_IDS}
               onWorkspaceChange={(next) => useMultiplayerDraftStore.getState().setWorkspaceState(next)}
               onPreferencesChange={handlePreferencesChange}
               onCardHover={setHoveredCard}
@@ -1485,9 +1496,11 @@ type PodDeckBuilderMode =
 function PodDeckBuilder({
   responsiveLayout,
   mode,
+  fillDesktopHeight = false,
 }: {
   responsiveLayout: ResponsiveDraftLayout;
   mode: PodDeckBuilderMode;
+  fillDesktopHeight?: boolean;
 }) {
   const { t } = useTranslation("draft");
   const view = useMultiplayerDraftStore((s) => s.view);
@@ -1561,7 +1574,11 @@ function PodDeckBuilder({
           preferences,
           interactionLocked,
           capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" && !nativeSession },
-          onWorkspaceChange: (next) => useMultiplayerDraftStore.getState().setWorkspaceState(next),
+          registrationRoute: podDeckRegistrationRoute(nativeSession, view),
+          onWorkspaceChange: (next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline),
+          onWorkspaceTransaction: (next, baseline) => (useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)
+            ? useMultiplayerDraftStore.getState().workspaceState
+            : null),
           onPreferencesChange: handlePreferencesChange,
           onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),
           onRemoveBasicLand: (name) => useMultiplayerDraftStore.getState().removeBasicLand(name),
@@ -1572,6 +1589,7 @@ function PodDeckBuilder({
         submissionError={submissionError}
         showSuggestions
         responsiveLayout={responsiveLayout}
+        responsiveHeightMode={fillDesktopHeight ? "container" : "viewport"}
       />
       <ConfirmDialog
         open={confirmOpen}
@@ -1807,7 +1825,17 @@ function phaseContent(
         />
       );
     case "deckbuilding":
-      return <PodDeckBuilder responsiveLayout={responsiveLayout} mode={{ kind: "deckbuilding" }} />;
+      return (
+        <>
+          {/* A desktop build reserves a strip above the Deck rail for a native host's controls. */}
+          {responsiveLayout === "desktop" && <NativeHostStrip />}
+          <PodDeckBuilder
+            responsiveLayout={responsiveLayout}
+            mode={{ kind: "deckbuilding" }}
+            fillDesktopHeight={fillEmbeddedHeight && responsiveLayout === "desktop"}
+          />
+        </>
+      );
     case "betweenGames":
       return <BetweenGamesView responsiveLayout={responsiveLayout} fillEmbeddedHeight={fillEmbeddedHeight} onDismiss={onDismissOverlay} />;
     case "pairing":
@@ -1958,8 +1986,9 @@ function DraftPodPageContent() {
     && !sideboardSubmitted
     && playDrawPrompt === null;
   const tabletDeckbuilding = tabletLayout && (phase === "deckbuilding" || betweenGamesEditorActive);
+  const desktopDeckbuilding = screen === "deckbuilding" && responsiveLayout === "desktop";
   const fillEmbeddedHeight = useInShell()
-    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding);
+    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || desktopDeckbuilding);
 
   useEffect(() => {
     const refreshViewport = () => setResponsiveViewport({
@@ -2006,9 +2035,11 @@ function DraftPodPageContent() {
         ? "phone-deckbuilding"
         : tabletDeckbuilding
           ? "tablet-deckbuilding"
-        : tabletLayout && workspacePhase
-          ? "tablet-drafting"
-          : "default",
+          : desktopDeckbuilding
+            ? "desktop-deckbuilding"
+            : tabletLayout && workspacePhase
+              ? "tablet-drafting"
+              : "default",
     phoneAction,
     "pod",
     !phoneLayout,
@@ -2157,9 +2188,12 @@ function DraftPodPageContent() {
   // `draftPodScreen` returns verbatim — and it is a session-level affordance,
   // not a screen-level one.
   const showBack = phase === "idle" || phase === "connecting";
+  // The screens whose desktop layout carries a native host's controls inline.
+  const desktopNativeHostStrip = nativeTransport && responsiveLayout === "desktop"
+    && (visibleScreen === "deckbuilding" || visibleScreen === "roundComplete");
 
   return (
-    <div className={`menu-scene relative flex flex-col overflow-hidden ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneDrafting ? "h-dvh min-h-0 overscroll-none" : tabletLayout && workspacePhase ? "h-full min-h-0" : "min-h-screen"}`}>
+    <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneDrafting ? "h-dvh min-h-0 overscroll-none" : tabletLayout && workspacePhase ? "h-full min-h-0" : "min-h-screen"}`}>
       <ScreenChrome onBack={showBack ? handleExit : undefined} />
 
       {/* Centered MenuShell column — same responsive framing as every other
@@ -2173,8 +2207,10 @@ function DraftPodPageContent() {
           || tabletDeckbuilding
         }
         fillEmbeddedHeight={fillEmbeddedHeight}
+        embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
       >
-        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : ""}`}>
+        {/* The desktop builder page scrolls, so this column grows with the builder. */}
+        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? desktopDeckbuilding ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
           {screen === "betweenGames" && overlayDismissed && (
             <div
               role="status"
@@ -2217,17 +2253,27 @@ function DraftPodPageContent() {
         </div>
       </MenuShell>
 
-      {podStatusOpen && (
-        <DialogShell
-          title={t("landing.podInProgress")}
-          onClose={() => setPodStatusOpen(false)}
-          size="sm"
-        >
-          <SeatStatusRing />
-        </DialogShell>
-      )}
+      <AnimatePresence>
+        {podStatusOpen && (
+          <DialogShell
+            key="pod-status-dialog"
+            title={t("landing.podInProgress")}
+            onClose={() => setPodStatusOpen(false)}
+            size="sm"
+          >
+            <SeatStatusRing />
+          </DialogShell>
+        )}
+      </AnimatePresence>
 
-      {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) ? (
+      {/* The floating panel would cover the desktop Deck rail's Submit footer.
+          A desktop build in the shell moves a P2P host's actions to the top
+          row; a native host's controls sit in the strip a desktop deck build
+          and the round-complete screen (its standings and between-rounds
+          editor) reserve for them (`NativeHostStrip`), so neither mounts here. */}
+      {desktopNativeHostStrip ? null
+        : !(desktopDeckbuilding && fillEmbeddedHeight)
+        && !((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) ? (
         <HostControls
           draftTopActions={hostDraftTopActions}
           endDraftAction={endDraftAction}

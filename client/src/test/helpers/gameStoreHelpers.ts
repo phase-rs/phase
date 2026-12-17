@@ -2,7 +2,7 @@ import { act } from "react";
 import { vi } from "vitest";
 
 import type { GameAction, GameState, WaitingFor } from "../../adapter/types";
-import { blockOfferKey, type BlockOffer, type BlockRooms } from "../../game/choiceDraft";
+import { combatDecisionKey, type BlockOffer, type BlockRooms } from "../../game/choiceDraft";
 import { useGameStore, type GameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 import { buildGameState } from "../factories/gameStateFactory";
@@ -48,7 +48,7 @@ export function seedBlockRooms(rooms: BlockRooms): BlockOffer {
     throw new Error("seedBlockRooms needs the DeclareBlockers prompt in the game store");
   }
   const offer: BlockOffer = {
-    key: blockOfferKey(prompt, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount),
+    key: combatDecisionKey(prompt, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount),
     prompt,
     rooms,
   };

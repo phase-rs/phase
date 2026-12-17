@@ -1,5 +1,6 @@
 //! Legend-rule scope regressions, including Hall of Echoes's resolved exemption.
 
+use engine::game::object_reads::Reader;
 use engine::game::sba::{check_state_based_actions, legend_rule_exempt};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ContinuousModification, Duration, TargetRef};
@@ -170,11 +171,19 @@ fn hall_of_echoes_exempts_live_permanents_for_its_activator() {
     let copy = &state.objects[&hall];
     let original = &state.objects[&donor];
     assert_eq!(copy.card_types, original.card_types);
-    assert_eq!((copy.power, copy.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
     assert!(original.tapped);
-    assert_eq!(original.counters.get(&CounterType::Plus1Plus1), Some(&1));
+    assert_eq!(
+        original
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
     assert!(!copy.tapped);
-    assert!(copy.counters.is_empty());
+    assert!(copy.counters(Reader::Outside).is_empty());
 
     // CR 611.2c + CR 613.11: the live rule reaches a legendary artifact that
     // enters after resolution, through the SBA query independently of abilities.

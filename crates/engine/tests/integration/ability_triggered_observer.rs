@@ -40,6 +40,7 @@
 //! pre-existing direct-push placement and is not ordered with earlier triggers.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::game::triggers::{PendingTriggerContext, PLACEMENT_PROCESS_FIELD};
@@ -337,7 +338,7 @@ fn order_identity(runner: &mut GameRunner) {
 
 fn quest_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("quest".to_string()))
         .copied()
         .unwrap_or(0)
@@ -411,7 +412,7 @@ fn v1_firebending_push_is_observed_once_and_combat_damage_is_not() {
     // forward from the declare-attackers priority in this scenario).
     for _ in 0..12 {
         let counters = runner.state().objects[&zuko]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -425,7 +426,7 @@ fn v1_firebending_push_is_observed_once_and_combat_damage_is_not() {
     // so the negative below cannot pass merely because the trigger never fired.
     assert_eq!(
         runner.state().objects[&zuko]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1849,7 +1850,7 @@ fn v13_ravenous_draw_trigger_is_observed_and_its_counters_are_not() {
         assert_eq!(runner.state().objects[&aberrant].zone, Zone::Battlefield);
         assert_eq!(
             runner.state().objects[&aberrant]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2758,7 +2759,7 @@ fn saga_on_battlefield(
 
 fn lore(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)

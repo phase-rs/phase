@@ -6,6 +6,7 @@
 //! the shared normalizer makes both parser shape and gameplay fail.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -231,7 +232,7 @@ fn janeway_other_creature_entry_explores_that_creature() {
     assert_eq!(runner.state().objects[&nonland].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&explorer]
-            .counters
+            .counters(Reader::Outside)
             .values()
             .copied()
             .sum::<u32>(),
@@ -240,7 +241,7 @@ fn janeway_other_creature_entry_explores_that_creature() {
     );
     assert_eq!(
         runner.state().objects[&janeway]
-            .counters
+            .counters(Reader::Outside)
             .values()
             .copied()
             .sum::<u32>(),
@@ -377,7 +378,7 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
 
 fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -387,7 +388,7 @@ fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
 fn assert_all_plus1_zero(runner: &GameRunner, why: &str) {
     for (id, object) in runner.state().objects.iter() {
         let count = object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
