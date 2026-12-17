@@ -391,6 +391,10 @@ pub(crate) fn settle_dig_choice_after_departure(
         .filter(in_library)
         .collect();
     let emptied = live_cards.is_empty();
+    // CR 800.4a: the original pile no longer exists.
+    if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        frame.pending.pending_look = Default::default();
+    }
     state.edit_waiting_for(|waiting| {
         if let WaitingFor::DigChoice {
             cards,
@@ -413,7 +417,7 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// Is this node free of independent execution owners? The effect and the
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
-fn is_direct_optional_sacrifice_node(node: &ResolvedAbility) -> bool {
+pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -451,7 +455,7 @@ fn saved_optional_decline_bindings_are_complete(
     let mut node = decline;
     loop {
         let first = std::ptr::eq(node, decline);
-        if !is_direct_optional_sacrifice_node(node)
+        if !has_direct_execution(node)
             || node.source_id != root.source_id
             || node.controller != root.controller
             || node.optional
@@ -525,7 +529,7 @@ fn parked_optional_sacrifice_tail_matches(
             || parked.source_id != saved.source_id
             || parked.controller != saved.controller
             || parked.optional
-            || !is_direct_optional_sacrifice_node(parked)
+            || !has_direct_execution(parked)
             || !parked.context.optional_effect_performed
         {
             return false;
@@ -560,7 +564,7 @@ fn admitted_direct_optional_sacrifice_root(state: &GameState) -> Option<&Resolve
     if !effects::sacrifice::direct_optional_sacrifice_is_admitted(state, root)
         || root.source_id != entry.source_id
         || root.controller != entry.controller
-        || !is_direct_optional_sacrifice_node(root)
+        || !has_direct_execution(root)
         || !state
             .player_actions_this_way
             .contains(&(root.controller, PlayerActionKind::AcceptedOptionalEffect))
@@ -709,6 +713,7 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         damage_total,
         return_result_occurrence,
         replacement_action,
+        completed_look: Default::default(),
         parked_poll: None,
         prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
@@ -6238,6 +6243,9 @@ pub(super) fn handle_resolution_choice(
                 // information boundary as the shared reorder helper. Advance
                 // product knowledge before any unkept cards leave the library.
                 state.advance_library_knowledge_epoch(library_owner);
+                if kept.len() >= 2 {
+                    state.arranged_libraries_this_resolution.insert(holder);
+                }
                 if !rest_remainder.is_route() {
                     // CR 701.20a + CR 701.20e: the unchosen looked-at cards stay
                     // in the library, so their reveal ends with the instruction
@@ -6326,6 +6334,17 @@ pub(super) fn handle_resolution_choice(
                 // being revealed). Close the window for the whole pile before
                 // the continuation resumes.
                 hide_dig_reveal_markers(state, player, &cards);
+                // CR 701.20e + CR 608.2c: only returning the entire original
+                // private pile to the top completes this simple look and reorder.
+                if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                    let look = std::mem::take(&mut frame.pending.pending_look).into_inner();
+                    frame.pending.predecessor_look =
+                        crate::types::display_only::DisplayOnly::new(look.filter(|look| {
+                            look.library == library_owner
+                                && look.count as usize == cards.len()
+                                && kept.len() == cards.len()
+                        }));
+                }
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),
                 ));
@@ -7922,9 +7941,11 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 effect_kind,
                 up_to,
+                min_count,
                 unless_filter,
                 discard_frame,
                 occurrence_owner,
+                noun,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7945,6 +7966,17 @@ pub(super) fn handle_resolution_choice(
                     return Err(EngineError::InvalidAction(format!(
                         "Must discard at most {} card(s), got {}",
                         count,
+                        chosen.len()
+                    )));
+                }
+                // "Discard one or more" (card text) requires at least
+                // `min_count` cards. A floor is only emitted by the quantifier
+                // arm, which never carries an `unless_filter`, so the two never
+                // co-occur.
+                if up_to && chosen.len() < min_count {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Must discard at least {} card(s), got {}",
+                        min_count,
                         chosen.len()
                     )));
                 }
@@ -8074,6 +8106,9 @@ pub(super) fn handle_resolution_choice(
                             // and any later pause, and its completion queues
                             // every selected card as one occurrence.
                             occurrence_owner,
+                            // CR 701.9c: the noun latched when the prompt
+                            // was raised; the batch's completion counts by it.
+                            noun,
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(
@@ -8090,9 +8125,13 @@ pub(super) fn handle_resolution_choice(
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
                 };
-            effects::finalize_discard_choice_completion(
+            // The synchronous answer has no later count install, so the
+            // completion's own count write stands; its return is only for the
+            // parked drain (`drain_pending_discard_batch`).
+            let _ = effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                noun.as_ref(),
                 source_id,
                 discard_frame,
                 &events[events_before_effect..],
@@ -13760,6 +13799,7 @@ fn propagate_targets_through_search_shuffle(ability: &mut ResolvedAbility, targe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
@@ -14245,7 +14285,10 @@ mod tests {
                     let QuantityExpr::Fixed { value } = quantity else {
                         unreachable!("fixture counters are fixed");
                     };
-                    assert_eq!(entered.counters.get(counter).copied(), Some(*value as u32));
+                    assert_eq!(
+                        entered.counters(Reader::Outside).get(counter).copied(),
+                        Some(*value as u32)
+                    );
                 }
             }
             let shuffles: Vec<_> = events
@@ -15388,10 +15431,10 @@ mod tests {
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
         object.mana_cost = crate::types::mana::ManaCost::zero();
-        object.power = Some(2);
-        object.toughness = Some(2);
-        object.base_power = object.power;
-        object.base_toughness = object.toughness;
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_power(object.power(Reader::Outside));
+        object.set_copiable_base_toughness(object.toughness(Reader::Outside));
         id
     }
 

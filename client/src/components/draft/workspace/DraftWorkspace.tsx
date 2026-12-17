@@ -1,12 +1,12 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
@@ -16,7 +16,13 @@ import { PoolPanel } from "../PoolPanel";
 import { CardPoolBoard } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
-import type { DraftWorkspaceDragController, WorkspaceDragSource } from "./useDraftWorkspaceDrag";
+import { LiftedDragCard } from "./LiftedDragCard";
+import type {
+  DraftWorkspaceDragController,
+  DraftWorkspaceLiftedDrag,
+  TargetResolution,
+} from "./useDraftWorkspaceDrag";
+import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
 import { normalizeWorkspaceForBoardGeometry, resolveWorkspaceRow } from "./workspacePlacement";
 import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone } from "./types";
 import type {
@@ -33,11 +39,6 @@ import {
   resolveDraftWorkspaceView,
 } from "./workspacePreferences";
 
-const DRAG_PREVIEW_SCALE = 0.55;
-const DESKTOP_DRAFT_PACK_DRAG_PREVIEW_SCALE = DRAG_PREVIEW_SCALE * 1.5;
-const COMPACT_WORKSPACE_DRAG_PREVIEW_SCALE = 0.4;
-const DRAG_PREVIEW_GAP = 4;
-const DRAG_PREVIEW_OFFSET = 12;
 const DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE = 0.8;
 
 type VisualColumnCapOrientation = "portrait" | "landscape";
@@ -50,23 +51,6 @@ interface VisualColumnCapDescriptor {
   target: VisualColumnCapPreferenceTarget;
 }
 
-interface DragProjectionRect {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-interface DragProjectionMeasurement extends DragProjectionRect {
-  readonly token: number;
-  readonly source: WorkspaceDragSource;
-  readonly sourceInstanceId: string;
-  readonly zone: DraftZone;
-  readonly column: number;
-  readonly row: number;
-  readonly geometryRevision: number;
-}
-
 export function shouldShowDraftWorkspaceDeck(
   deckCollapsed: boolean,
   builderCompact: boolean,
@@ -74,102 +58,42 @@ export function shouldShowDraftWorkspaceDeck(
   return !deckCollapsed || builderCompact;
 }
 
-function dragPreviewPosition(
-  clientX: number,
-  clientY: number,
-  cardCount: number,
-  cardWidth: number,
-  cardHeight: number,
-  maximumScale = DRAG_PREVIEW_SCALE,
-) {
-  const viewport = window.visualViewport;
-  const finiteOrZero = (value: number) => Number.isFinite(value) ? value : 0;
-  const nonNegative = (value: number) => Math.max(0, finiteOrZero(value));
-  const viewportLeft = finiteOrZero(viewport?.offsetLeft ?? 0);
-  const viewportTop = finiteOrZero(viewport?.offsetTop ?? 0);
-  const viewportWidth = nonNegative(viewport?.width ?? window.innerWidth);
-  const viewportHeight = nonNegative(viewport?.height ?? window.innerHeight);
-  const safeCardCount = nonNegative(cardCount);
-  const safeCardWidth = nonNegative(cardWidth);
-  const safeCardHeight = nonNegative(cardHeight);
-  const gapWidth = Math.min(
-    Math.max(0, safeCardCount - 1) * DRAG_PREVIEW_GAP,
-    viewportWidth,
-  );
-  const widthScale = safeCardCount * safeCardWidth > 0
-    ? (viewportWidth - gapWidth) / (safeCardCount * safeCardWidth)
-    : maximumScale;
-  const heightScale = safeCardHeight > 0
-    ? viewportHeight / safeCardHeight
-    : maximumScale;
-  const scale = Math.max(0, Math.min(maximumScale, widthScale, heightScale));
-  const overlayWidth = safeCardCount * safeCardWidth * scale + gapWidth;
-  const overlayHeight = safeCardHeight * scale;
-  const maximumLeft = viewportLeft + viewportWidth - overlayWidth;
-  const maximumTop = viewportTop + viewportHeight - overlayHeight;
-
+/**
+ * Where the lifted card will land, while it is dragged over a target that moves it.
+ *
+ * A workspace card's row comes from its own classification when the pointer is
+ * between rows. A pack card has no workspace row yet, so a two-row board shows
+ * a placeholder only under a concrete row.
+ */
+function dropPlaceholderFor(
+  lifted: DraftWorkspaceLiftedDrag | null,
+  target: TargetResolution | null,
+  workspace: DraftWorkspaceState,
+  preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
+  poolGroups: DraftPoolGroups,
+): (WorkspaceDropPlaceholderTarget & { readonly zone: DraftZone }) | undefined {
+  if (lifted === null || lifted.phase !== "dragging" || target === null) return undefined;
+  const { source } = lifted;
+  if (source.kind === "workspace") {
+    const sourceInstanceId = source.instanceIds[0];
+    // An update that removed the card leaves nothing to place.
+    if (workspace.placements[sourceInstanceId] === undefined) return undefined;
+    const row = target.row ?? resolveWorkspaceRow(sourceInstanceId, preferences[target.zone], poolGroups);
+    const canonical = source.canonicalTarget;
+    // Over its own slot the faded card already marks where it stays.
+    if (canonical.zone === target.zone && canonical.column === target.column && canonical.row === row) {
+      return undefined;
+    }
+    return { sourceInstanceId, zone: target.zone, column: target.column, row, token: lifted.token, target };
+  }
   return {
-    left: Math.min(Math.max(finiteOrZero(clientX) + DRAG_PREVIEW_OFFSET, viewportLeft), maximumLeft),
-    top: Math.min(Math.max(finiteOrZero(clientY) + DRAG_PREVIEW_OFFSET, viewportTop), maximumTop),
-    cardWidth: safeCardWidth * scale,
-    cardHeight: safeCardHeight * scale,
-    gap: safeCardCount > 1 ? gapWidth / (safeCardCount - 1) : 0,
+    sourceInstanceId: source.sourceInstanceId,
+    zone: target.zone,
+    column: target.column,
+    row: target.row ?? (preferences[target.zone].rows === "one" ? 0 : null),
+    token: lifted.token,
+    target,
   };
-}
-
-function DragPreviewCard({ image, instanceId, width, height }: {
-  image: { readonly src: string | null; readonly alt: string };
-  instanceId: string;
-  width: number;
-  height: number;
-}) {
-  return image.src === null
-    ? <span aria-hidden="true" data-drag-instance-id={instanceId} className="block rounded bg-neutral-900" style={{ width, height }} />
-    : <img data-drag-instance-id={instanceId} src={image.src} alt="" draggable={false} className="rounded object-contain" style={{ width, height }} />;
-}
-
-function WorkspaceDragProjectionOverlay({
-  projection,
-  rect,
-  onSettled,
-}: {
-  projection: import("./WorkspaceCard").WorkspaceDragProjection & {
-    readonly zone: DraftZone;
-    readonly geometryRevision: number;
-  };
-  rect: DragProjectionRect;
-  onSettled(): void;
-}) {
-  const shouldReduceMotion = useReducedMotion();
-  const previewImage = projection.previewImage;
-  return (
-    <motion.div
-      aria-hidden="true"
-      data-drag-projection={projection.sourceInstanceId}
-      data-drag-projection-source-instance-id={projection.sourceInstanceId}
-      data-drag-projection-zone={projection.zone}
-      data-drag-projection-column={projection.column}
-      data-drag-projection-row={projection.row}
-      data-drag-projection-geometry-revision={projection.geometryRevision}
-      data-workspace-drag-motion={shouldReduceMotion ? "reduced" : "enabled"}
-      className="pointer-events-none fixed z-50 overflow-hidden rounded-md"
-      initial={{
-        left: projection.origin.left,
-        top: projection.origin.top,
-        width: projection.origin.width,
-        height: projection.origin.height,
-      }}
-      animate={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-      transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.16, ease: "easeOut" }}
-      onAnimationComplete={onSettled}
-    >
-      {previewImage?.src === null || previewImage === undefined ? (
-        <span aria-hidden="true" className="block h-full w-full bg-neutral-900" />
-      ) : (
-        <img src={previewImage.src} alt="" draggable={false} className="h-full w-full object-cover shadow-lg" />
-      )}
-    </motion.div>
-  );
 }
 
 export interface DraftWorkspaceProps {
@@ -181,7 +105,20 @@ export interface DraftWorkspaceProps {
   dragController?: DraftWorkspaceDragController;
   deckControls?: ReactNode;
   compactDeckControls?: ReactNode;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  deckSummary?: ReactNode;
+  tabletDeckBarStatus?: ReactNode;
+  phoneActions?: ReactNode;
+  phoneDeckSection?: ReactNode;
+  phoneAnalysis?: ReactNode;
+  phoneDeckBasicIds?: ReadonlySet<string>;
+  /**
+   * The engine's `virtual_deck_only_ids` for this workspace: copies no move may
+   * send to the Pool. Every caller passes it; a phase that offers no grants
+   * passes an empty set.
+   */
+  deckOnlyIds: ReadonlySet<string>;
+  fixedPool?: boolean;
+  onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftWorkspacePreferences): void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
@@ -200,6 +137,14 @@ export function DraftWorkspace({
   dragController,
   deckControls,
   compactDeckControls,
+  deckSummary,
+  tabletDeckBarStatus,
+  phoneActions,
+  phoneDeckSection,
+  phoneAnalysis,
+  phoneDeckBasicIds,
+  deckOnlyIds,
+  fixedPool = false,
   onWorkspaceChange,
   onPreferencesChange,
   onCardHover,
@@ -210,6 +155,13 @@ export function DraftWorkspace({
   responsiveContext = "draft",
 }: DraftWorkspaceProps) {
   const { t } = useTranslation(["draft", "common"]);
+  const [compactZone, setCompactZone] = useState<DraftZone>("sideboard");
+  const [builderDeckOpen, setBuilderDeckOpen] = useState(false);
+  const deckPanelId = useId();
+  const deckBarLabelId = useId();
+  const deckBarStatusId = useId();
+  const [moveFocus, setMoveFocus] = useState<{ zone: DraftZone; instanceId: string } | null>(null);
+  const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
   const [compactSort, setCompactSort] = useState<DraftBoardSort>(preferences.deck.sort);
   const [deckCollapsed, setDeckCollapsed] = useState(false);
@@ -235,7 +187,9 @@ export function DraftWorkspace({
     viewportWidth,
     responsiveLayout,
   );
-  const renderedView: DraftWorkspaceView = tabletDraftLayout
+  const renderedView: DraftWorkspaceView = editableBuilder
+    ? responsiveLayout.startsWith("phone") ? "compact" : "board"
+    : tabletDraftLayout
     ? "board"
     : phoneDraftOverlay
       ? phoneDraftView
@@ -248,187 +202,50 @@ export function DraftWorkspace({
     preferences.builderPhoneSideboardCollapsed,
   );
   const sideboardDropActive = dragController?.activeTarget?.zone === "sideboard";
-  const dragPreview = dragController?.dragPreview;
   const desktopWorkspace = responsiveLayout === "desktop";
-  const workspaceProjection = desktopWorkspace ? dragController?.workspaceProjection : undefined;
-  const activeDragTarget = workspaceProjection?.target;
-  const geometryRevision = dragController?.geometryRevision;
+  const desktopDeckRail = editableBuilder && desktopWorkspace;
   const workspaceShellRef = useRef<HTMLElement>(null);
-  const [workspaceProjectionRect, setWorkspaceProjectionRect] = useState<DragProjectionMeasurement | undefined>();
   const [deckVisualColumnWidth, setDeckVisualColumnWidth] = useState<number | undefined>();
-  const workspaceDragSource = workspaceProjection === undefined || workspaceProjection === null
-    ? undefined
-    : workspaceProjection.source;
-  const canonicalSource = workspaceDragSource === undefined
-    ? undefined
-    : normalized.placements[workspaceDragSource.instanceIds[0]];
-  const projectionRow = activeDragTarget === null || activeDragTarget === undefined || workspaceDragSource === undefined
-    ? undefined
-    : activeDragTarget.row ?? resolveWorkspaceRow(
-      workspaceDragSource.instanceIds[0],
-      boardPreferences[activeDragTarget.zone],
-      poolGroups,
-    );
-  const workspaceDragProjectionTarget = workspaceDragSource !== undefined
-    && activeDragTarget !== null
-    && activeDragTarget !== undefined
-    && canonicalSource !== undefined
-    && projectionRow !== undefined
-    && geometryRevision !== undefined
+  const liftedDrag = dragController?.liftedDrag ?? null;
+  const dropPlaceholder = dropPlaceholderFor(
+    liftedDrag,
+    dragController?.activeTarget ?? null,
+    normalized,
+    boardPreferences,
+    poolGroups,
+  );
+  const zoneDropPlaceholder = (zone: DraftZone) => dropPlaceholder?.zone === zone ? dropPlaceholder : undefined;
+  // The dragged card stays faded in its slot, then hides while its lifted copy flies onto it.
+  const liftedSource: WorkspaceLiftedSource | undefined = liftedDrag?.source.kind === "workspace"
     ? {
-      source: workspaceDragSource,
-      card: workspaceDragSource.cards[0],
-      sourceInstanceId: workspaceDragSource.instanceIds[0],
-      zone: activeDragTarget.zone,
-      column: activeDragTarget.column,
-      row: projectionRow,
-      geometryRevision,
-      origin: workspaceDragSource.origin,
-      previewImage: workspaceDragSource.previewImage,
+      instanceId: liftedDrag.source.instanceIds[0],
+      presentation: liftedDrag.phase === "dragging" ? "ghost" : "hidden",
     }
     : undefined;
-  const hasTokenLocalWorkspaceProjection = workspaceProjection?.token !== undefined
-    && workspaceProjection.token !== 0;
-  const targetIsDifferent = canonicalSource?.zone !== workspaceDragProjectionTarget?.zone
-    || canonicalSource?.column !== workspaceDragProjectionTarget?.column
-    || canonicalSource?.row !== workspaceDragProjectionTarget?.row;
-  const showWorkspaceProjection = hasTokenLocalWorkspaceProjection
-    && workspaceDragProjectionTarget !== undefined
-    && (workspaceProjection?.hasLeftCanonicalTarget === true || targetIsDifferent || workspaceProjection?.settling === true);
-  const workspaceProjectionSource = workspaceDragProjectionTarget?.source;
-  const workspaceProjectionSourceId = workspaceDragProjectionTarget?.sourceInstanceId;
-  const workspaceProjectionZone = workspaceDragProjectionTarget?.zone;
-  const workspaceProjectionColumn = workspaceDragProjectionTarget?.column;
-  const workspaceProjectionRow = workspaceDragProjectionTarget?.row;
-  const workspaceProjectionGeometryRevision = workspaceDragProjectionTarget?.geometryRevision;
+  const landLiftedDrag = dragController?.landLiftedDrag;
+  const landingToken = liftedDrag?.phase === "dropping" && liftedDrag.source.kind === "workspace"
+    ? liftedDrag.token
+    : undefined;
+  const landingZone = landingToken === undefined ? undefined : liftedDrag?.landing?.zone;
+  const landingInstanceId = landingToken === undefined ? undefined : liftedSource?.instanceId;
 
+  // A workspace drop has placed its card by the time this commits, so the lifted
+  // copy flies to the card's exact new slot.
   useLayoutEffect(() => {
     if (
-      workspaceProjectionSource === undefined
-      || workspaceProjectionSourceId === undefined
-      || workspaceProjectionZone === undefined
-      || workspaceProjectionColumn === undefined
-      || workspaceProjectionRow === undefined
-      || workspaceProjectionGeometryRevision === undefined
-    ) {
-      setWorkspaceProjectionRect(undefined);
-      return;
-    }
-    const slot = workspaceShellRef.current?.querySelector<HTMLElement>(
-      `[data-drag-projection-slot="${workspaceProjectionSourceId}"]`,
-    );
-    if (slot === null || slot === undefined) return;
-    const { left, top, width, height } = slot.getBoundingClientRect();
-    const next = {
-      token: workspaceProjection!.token,
-      source: workspaceProjectionSource,
-      sourceInstanceId: workspaceProjectionSourceId,
-      zone: workspaceProjectionZone,
-      column: workspaceProjectionColumn,
-      row: workspaceProjectionRow,
-      geometryRevision: workspaceProjectionGeometryRevision,
-      left,
-      top,
-      width,
-      height,
-    };
-    setWorkspaceProjectionRect((current) => (
-      current?.token === next.token
-      && current.source === next.source
-      && current.sourceInstanceId === next.sourceInstanceId
-      && current.zone === next.zone
-      && current.column === next.column
-      && current.row === next.row
-      && current.geometryRevision === next.geometryRevision
-      && current.left === next.left
-      && current.top === next.top
-      && current.width === next.width
-      && current.height === next.height
-        ? current
-        : next
-    ));
-  }, [
-    workspaceProjectionColumn,
-    workspaceProjectionGeometryRevision,
-    workspaceProjectionRow,
-    workspaceProjectionSource,
-    workspaceProjectionSourceId,
-    workspaceProjectionZone,
-    workspaceProjection?.token,
-  ]);
-  const projectionMeasurementMatches = workspaceDragProjectionTarget !== undefined
-    && workspaceProjectionRect !== undefined
-    && workspaceProjectionRect.token === workspaceProjection?.token
-    && workspaceProjectionRect.source === workspaceDragSource
-    && workspaceProjectionRect.sourceInstanceId === workspaceDragProjectionTarget.sourceInstanceId
-    && workspaceProjectionRect.zone === workspaceDragProjectionTarget.zone
-    && workspaceProjectionRect.column === workspaceDragProjectionTarget.column
-    && workspaceProjectionRect.row === workspaceDragProjectionTarget.row
-    && workspaceProjectionRect.geometryRevision === workspaceDragProjectionTarget.geometryRevision;
-  const workspaceDragProjection = !showWorkspaceProjection
-    || workspaceProjectionRect === undefined
-    || workspaceProjectionRect.source !== workspaceDragSource
-    ? undefined
-    : projectionMeasurementMatches
-      ? workspaceDragProjectionTarget
-      : {
-        card: workspaceDragSource.cards[0],
-        sourceInstanceId: workspaceProjectionRect.sourceInstanceId,
-        zone: workspaceProjectionRect.zone,
-        column: workspaceProjectionRect.column,
-        row: workspaceProjectionRect.row,
-        geometryRevision: workspaceProjectionRect.geometryRevision,
-        origin: workspaceDragSource.origin,
-        previewImage: workspaceDragSource.previewImage,
-      };
-  const pointerProjectionRect = workspaceProjection === undefined || workspaceProjection === null
-    ? undefined
-    : dragPreviewPosition(
-      workspaceProjection.clientX,
-      workspaceProjection.clientY,
-      1,
-      workspaceDragSource?.previewWidth ?? 0,
-      workspaceDragSource?.previewHeight ?? 0,
-    );
-  const renderedWorkspaceProjectionRect = projectionMeasurementMatches
-    ? workspaceProjectionRect
-    : pointerProjectionRect === undefined
-      ? undefined
-      : {
-        left: pointerProjectionRect.left,
-        top: pointerProjectionRect.top,
-        width: pointerProjectionRect.cardWidth,
-        height: pointerProjectionRect.cardHeight,
-      };
-  const workspaceProjectionDestinationReady = workspaceProjection?.settling === true
-    && projectionMeasurementMatches
-    && canonicalSource?.zone === workspaceDragProjectionTarget?.zone
-    && canonicalSource?.column === workspaceDragProjectionTarget?.column
-    && canonicalSource?.row === workspaceDragProjectionTarget?.row;
-  useLayoutEffect(() => {
-    if (!workspaceProjectionDestinationReady || workspaceProjection?.token === undefined || workspaceProjection.token === 0) return;
-    dragController?.markWorkspaceProjectionDestinationReady?.(workspaceProjection.token, workspaceProjectionGeometryRevision!);
-  }, [dragController, workspaceProjection?.token, workspaceProjectionDestinationReady, workspaceProjectionGeometryRevision]);
-  const draggedSourceInstanceId = showWorkspaceProjection
-    ? workspaceDragSource?.instanceIds[0]
-    : undefined;
-  const fixedDragPreview = dragPreview?.source.kind === "workspace" && desktopWorkspace
-    ? undefined
-    : dragPreview;
-  const dragPreviewStyle = fixedDragPreview === null || fixedDragPreview === undefined
-    ? undefined
-    : dragPreviewPosition(
-      fixedDragPreview.clientX,
-      fixedDragPreview.clientY,
-      fixedDragPreview.source.cards.length,
-      fixedDragPreview.source.previewWidth,
-      fixedDragPreview.source.previewHeight,
-      fixedDragPreview.source.kind === "workspace"
-        ? COMPACT_WORKSPACE_DRAG_PREVIEW_SCALE
-        : desktopWorkspace
-          ? DESKTOP_DRAFT_PACK_DRAG_PREVIEW_SCALE
-          : DRAG_PREVIEW_SCALE,
-    );
+      landLiftedDrag === undefined
+      || landingToken === undefined
+      || landingZone === undefined
+      || landingInstanceId === undefined
+    ) return;
+    const landed = [...(workspaceShellRef.current?.querySelectorAll<HTMLElement>(
+      `[data-zone="${landingZone}"] [data-instance-id]`,
+    ) ?? [])].find((element) => element.dataset.instanceId === landingInstanceId);
+    if (landed === undefined) return;
+    const { left, top, width, height } = landed.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    landLiftedDrag(landingToken, { left, top, width, height });
+  }, [landLiftedDrag, landingInstanceId, landingToken, landingZone]);
   const counts = Object.values(normalized.placements).reduce(
     (totals, placement) => ({ ...totals, [placement.zone]: totals[placement.zone] + 1 }),
     { deck: 0, sideboard: 0 },
@@ -576,7 +393,7 @@ export function DraftWorkspace({
       {phoneDraftCloseControl}
     </>
   ) : undefined;
-  const visualBuilderControls = builderPhoneOrTabletLayout ? (
+  const visualBuilderControls = builderPhoneOrTabletLayout && !editableBuilder ? (
     <button
       type="button"
       onClick={() => onPreferencesChange({ ...preferences, explicitView: "compact" })}
@@ -660,11 +477,48 @@ export function DraftWorkspace({
     }
     onPreferencesChange({ ...preferences, sideboardCollapsed: !sideboardCollapsed });
   };
+  const boardFocus = (zone: DraftZone) => ({
+    focusInstanceId: moveFocus?.zone === zone && normalized.placements[moveFocus.instanceId]?.zone === zone
+      ? moveFocus.instanceId
+      : undefined,
+    onCrossZoneFocus: (destination: DraftZone, instanceId: string) => {
+      if (!editableBuilder && destination === "sideboard" && sideboardCollapsed && !desktopWorkspace) {
+        toggleSideboard();
+      }
+      setMoveFocus({ zone: destination, instanceId });
+    },
+    onFocusRestored: () => setMoveFocus(null),
+  });
+  useLayoutEffect(() => {
+    if (moveFocus !== null && normalized.placements[moveFocus.instanceId]?.zone !== moveFocus.zone) {
+      setMoveFocus(null);
+    }
+  }, [moveFocus, normalized]);
+  const portraitBuilder = editableBuilder && tabletPortraitLayout;
+  const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
+  const crossZoneDirection = editableBuilder && (desktopWorkspace || landscapeBuilder)
+    ? "horizontal"
+    : "vertical";
+  const publishEditableBoardChange = (next: DraftWorkspaceState) => {
+    if (onWorkspaceChange(next) === false) return false;
+    if (portraitBuilder && Object.entries(next.placements).some(([id, placement]) => (
+      placement.zone === "deck" && normalized.placements[id]?.zone === "sideboard"
+    ))) {
+      setBuilderDeckOpen(true);
+    }
+    return true;
+  };
   const deck = (
     <section
       aria-label={t("workspace.zone.deck")}
       data-zone="deck"
-      className={builderCompact
+      ref={desktopDeckRail ? dragController?.registerBoard("deck") : undefined}
+      data-builder-deck-scroll={desktopDeckRail ? "" : undefined}
+      className={desktopDeckRail
+        ? "min-h-40 min-w-0 flex-1 overflow-auto overscroll-contain [contain:size]"
+        : editableBuilder && tabletLayout
+        ? "min-w-0 shrink-0"
+        : builderCompact
         ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         : builderPhonePortraitLayout
         ? "min-w-0 shrink-0"
@@ -674,11 +528,14 @@ export function DraftWorkspace({
     >
       {renderedView === "board" ? (
         <CardPoolBoard
-          heading={phoneLayout || (responsiveContext === "builder" && tabletLayout)
+          {...boardFocus("deck")}
+          deckOnlyIds={deckOnlyIds}
+          crossZoneDirection={crossZoneDirection}
+          heading={editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout)
             ? undefined
             : t("workspace.count.deck", { count: counts.deck })}
-          deckTypeCounts={deckTypeCounts}
-          deckControls={deckControls}
+          deckTypeCounts={editableBuilder ? undefined : deckTypeCounts}
+          deckControls={desktopDeckRail ? undefined : deckControls}
           trailingControls={phoneDraftVisualControls ?? visualBuilderControls}
           zone="deck"
           pool={pool}
@@ -688,17 +545,20 @@ export function DraftWorkspace({
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
           oppositeZonePreferences={preferences.sideboard}
-          onWorkspaceChange={onWorkspaceChange}
+          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : onWorkspaceChange}
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
-          registerBoard={dragController?.registerBoard("deck")}
+          registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("deck")}
           registerColumn={dragController?.registerColumn}
           dropState={dragController?.dropState("deck")}
-          visualColumnCap={visualColumnCap}
+          visualColumnCap={editableBuilder && desktopWorkspace ? 3 : visualColumnCap}
           forceShowHeaders={phoneLayout}
           phoneToolbar={phoneLayout || tabletLayout}
           phoneLayoutDialog={phoneLayout || tabletLayout}
+          // The narrow desktop rail keeps its layout controls behind one button,
+          // so the empty Deck's card area stays on screen beneath them.
+          layoutControls={desktopDeckRail ? "popover" : "inline"}
           phonePortraitDeckToolbar={responsiveLayout === "phone-portrait"}
           tabletMode={tabletLayout}
           responsiveDraftGrouping={responsiveContext === "draft" && (phoneLayout || tabletLayout)}
@@ -720,9 +580,9 @@ export function DraftWorkspace({
           }}
           touchDragEnabled={touchDragEnabled}
           touchScrollEnabled={builderPhoneLayout || tabletLayout}
-          desktopCardAreaMinHeight={responsiveLayout === "desktop"}
-          draggedSourceInstanceId={draggedSourceInstanceId}
-          dragProjection={draggedSourceInstanceId !== undefined && workspaceDragProjectionTarget?.zone === "deck" ? workspaceDragProjectionTarget : undefined}
+          desktopCardAreaMinHeight={desktopWorkspace && !desktopDeckRail}
+          liftedSource={liftedSource}
+          dropPlaceholder={zoneDropPlaceholder("deck")}
         />
       ) : (
         responsiveLayout === "desktop" ? (
@@ -793,6 +653,125 @@ export function DraftWorkspace({
       )}
     </section>
   );
+  const editableBoards = (
+    <div
+      data-workspace-composition="pool-first"
+      className={portraitBuilder
+        ? "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+        : `grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 ${desktopDeckRail
+          ? "flex-1 grid-rows-[minmax(min-content,1fr)] overflow-hidden"
+          : landscapeBuilder ? "flex-1 overflow-hidden" : "overflow-y-auto"}`}
+    >
+      {/* The Pool fills the shared row without sizing it from the full card list. */}
+      <section
+        aria-label={t("workspace.zone.sideboard")}
+        data-zone="sideboard"
+        ref={desktopDeckRail ? dragController?.registerBoard("sideboard") : undefined}
+        className={desktopDeckRail
+          ? "min-h-0 min-w-0 overflow-y-auto overscroll-contain [contain:size]"
+          : tabletLayout
+          ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+          : "min-w-0"}
+      >
+        <CardPoolBoard
+          {...boardFocus("sideboard")}
+          deckOnlyIds={deckOnlyIds}
+          crossZoneDirection={crossZoneDirection}
+          heading={t("workspace.count.sideboard", { count: counts.sideboard })}
+          zone="sideboard"
+          pool={pool}
+          poolGroups={poolGroups}
+          workspace={normalized}
+          preferences={preferences.sideboard}
+          oppositeZonePreferences={preferences.deck}
+          cardPreviewMode={cardPreviewMode}
+          cardPreviewHoverDelayMs={0}
+          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : onWorkspaceChange}
+          onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
+          interactionLocked={interactionLocked}
+          dragController={dragController}
+          registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("sideboard")}
+          registerColumn={dragController?.registerColumn}
+          dropState={dragController?.dropState("sideboard")}
+          desktopCardAreaMinHeight={desktopWorkspace}
+          touchScrollEnabled={!desktopWorkspace}
+          touchDragEnabled={!desktopWorkspace}
+          liftedSource={liftedSource}
+          dropPlaceholder={zoneDropPlaceholder("sideboard")}
+        />
+      </section>
+      {portraitBuilder ? (
+        <div data-builder-deck-rail className="flex max-h-[calc(45dvh_+_3.5rem)] min-h-0 shrink-0 flex-col border-t border-jade/30 bg-slate-950">
+          <div id={deckPanelId} hidden={!builderDeckOpen} className="max-h-[45dvh] min-h-0 overflow-y-auto overscroll-contain">
+            {builderDeckOpen && <>{deckSummary}{deck}</>}
+          </div>
+          <button
+            type="button"
+            aria-controls={deckPanelId}
+            aria-expanded={builderDeckOpen}
+            aria-labelledby={deckBarLabelId}
+            aria-describedby={tabletDeckBarStatus ? deckBarStatusId : undefined}
+            className="flex min-h-11 w-full shrink-0 items-center gap-3 bg-jade/10 px-4 py-2 text-left text-fg hover:bg-jade/15 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-jade"
+            onClick={() => setBuilderDeckOpen((open) => !open)}
+          >
+            <span id={deckBarLabelId} className="shrink-0 font-display text-sm font-semibold">
+              {t("workspace.deckBar", { count: counts.deck })}
+            </span>
+            <span id={deckBarStatusId} className="min-w-0 flex-1 text-xs text-fg-muted">
+              {tabletDeckBarStatus}
+            </span>
+            <span aria-hidden="true" className={`size-2 shrink-0 border-b-2 border-r-2 border-jade ${builderDeckOpen ? "rotate-45" : "-rotate-[135deg]"}`} />
+          </button>
+        </div>
+      ) : desktopDeckRail ? (
+        <div data-builder-deck-rail className="flex min-w-0 flex-col gap-2">
+          {/* The shared row's minimum includes the controls and the card scrollport,
+              whose contents are size-contained just like the Pool's. */}
+          <header className="shrink-0 space-y-2 px-2 pt-2">
+            <h2 className="font-display text-sm font-semibold text-fg">
+              {t("workspace.count.deck", { count: counts.deck })}
+            </h2>
+            {deckControls}
+          </header>
+          {deck}
+          <footer data-builder-deck-footer className="shrink-0 space-y-2">
+            {deckSummary}
+          </footer>
+        </div>
+      ) : (
+        <div data-builder-deck-rail className={`flex min-w-0 flex-col gap-2 ${landscapeBuilder ? "min-h-0 overflow-y-auto overscroll-contain" : ""}`}>
+          <h2 className="px-2 pt-2 font-display text-sm font-semibold text-fg">
+            {t("workspace.count.deck", { count: counts.deck })}
+          </h2>
+          {landscapeBuilder && deckSummary}
+          {deck}
+        </div>
+      )}
+    </div>
+  );
+  const editablePhone = (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {phoneActions}
+      <PoolPanel
+        onCardHover={onCardHover}
+        controlledWorkspace={{
+          pool,
+          poolGroups,
+          workspace: normalized,
+          preferences: boardPreferences,
+          filter: compactZone,
+          sort: preferences[compactZone].sort,
+          onFilterChange: (next) => { if (next !== "combined") setCompactZone(next); },
+          onSortChange: (sort) => setBoardPreferences(compactZone, { ...preferences[compactZone], sort }),
+          onWorkspaceChange,
+          builderCompact: true,
+          builderTabs: { basicIds: phoneDeckBasicIds, deckSection: phoneDeckSection },
+        }}
+      />
+      {phoneAnalysis}
+    </div>
+  );
+
   return (
     <>
     {phoneWorkspaceOverlayOpen && (
@@ -812,7 +791,7 @@ export function DraftWorkspace({
           ? "fixed z-[35] flex min-h-0 flex-col overflow-hidden overscroll-contain rounded-card bg-slate-950 text-fg shadow-panel"
           : "hidden"
         : responsiveLayout === "desktop"
-          ? "relative flex min-h-0 w-full flex-col overflow-hidden rounded-card surface-card text-fg shadow-panel"
+          ? `relative flex min-h-0 w-full flex-col overflow-hidden rounded-card surface-card text-fg shadow-panel ${desktopDeckRail ? "flex-1" : ""}`
           : builderPhonePortraitLayout
             ? "relative flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-card surface-card text-fg shadow-panel"
           : "relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-card surface-card text-fg shadow-panel"}
@@ -826,7 +805,8 @@ export function DraftWorkspace({
         {interactionLocked ? t("workspace.locked") : dragController?.announcement ?? ""}
       </div>
       <fieldset disabled={interactionLocked} className="contents">
-        {sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout ? (
+        {editableBuilder ? (phoneLayout ? editablePhone : editableBoards)
+          : sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout ? (
           <div
             data-workspace-composition="collapsed"
             style={{
@@ -849,6 +829,8 @@ export function DraftWorkspace({
                   : "min-w-0"}
             >
               <CompactSideboard
+                deckOnlyIds={deckOnlyIds}
+                {...boardFocus("sideboard")}
                 pool={pool}
                 poolGroups={poolGroups}
                 workspace={normalized}
@@ -859,7 +841,7 @@ export function DraftWorkspace({
                 collapsed={sideboardCollapsed}
                 {...(dragController === undefined ? {} : { dragController })}
                 onToggle={toggleSideboard}
-                onWorkspaceChange={(next) => { if (!interactionLocked) onWorkspaceChange(next); }}
+                onWorkspaceChange={(next) => interactionLocked ? false : onWorkspaceChange(next)}
                 onCardHover={interactionLocked ? undefined : onCardHover}
                 responsiveLayout={responsiveLayout}
                 responsiveContext={responsiveContext}
@@ -870,8 +852,8 @@ export function DraftWorkspace({
                   ? deckVisualColumnWidth
                   : undefined}
                 touchDragEnabled={touchDragEnabled}
-                draggedSourceInstanceId={draggedSourceInstanceId}
-                dragProjection={draggedSourceInstanceId !== undefined && workspaceDragProjectionTarget?.zone === "sideboard" ? workspaceDragProjectionTarget : undefined}
+                liftedSource={liftedSource}
+                dropPlaceholder={zoneDropPlaceholder("sideboard")}
               />
             </section>}
           </div>
@@ -887,6 +869,8 @@ export function DraftWorkspace({
               className="min-w-0"
             >
           <CardPoolBoard
+            {...boardFocus("sideboard")}
+            deckOnlyIds={deckOnlyIds}
             heading={t("workspace.count.sideboard", { count: counts.sideboard })}
             trailingControls={(
               <button
@@ -926,51 +910,19 @@ export function DraftWorkspace({
             touchDragEnabled={touchDragEnabled}
             touchScrollEnabled={builderPhoneLayout}
             desktopCardAreaMinHeight={responsiveLayout === "desktop"}
-            draggedSourceInstanceId={draggedSourceInstanceId}
-            dragProjection={draggedSourceInstanceId !== undefined && workspaceDragProjectionTarget?.zone === "sideboard" ? workspaceDragProjectionTarget : undefined}
+            liftedSource={liftedSource}
+            dropPlaceholder={zoneDropPlaceholder("sideboard")}
           />
             </section>
           </div>
         )}
       </fieldset>
-      {workspaceDragProjection !== undefined && renderedWorkspaceProjectionRect !== undefined && (
-        <WorkspaceDragProjectionOverlay
-          projection={workspaceDragProjection}
-          rect={renderedWorkspaceProjectionRect}
-          onSettled={() => {
-            if (workspaceProjection?.token !== undefined && workspaceProjection.token !== 0) {
-              dragController?.completeWorkspaceProjection?.(
-                workspaceProjection.token,
-                workspaceDragProjection.geometryRevision,
-              );
-            }
-          }}
+      {liftedDrag !== null && dragController !== undefined && (
+        <LiftedDragCard
+          key={liftedDrag.token}
+          lifted={liftedDrag}
+          registerElement={dragController.registerLiftedElement}
         />
-      )}
-      {fixedDragPreview !== null && fixedDragPreview !== undefined && dragPreviewStyle !== undefined && (
-        <div
-          data-testid="draft-drag-preview"
-          aria-hidden="true"
-          className={`fixed z-50 flex gap-1 ${fixedDragPreview.source.kind === "workspace" ? "opacity-60" : "opacity-70"}`}
-          style={{
-            left: dragPreviewStyle.left,
-            top: dragPreviewStyle.top,
-            columnGap: dragPreviewStyle.gap,
-            pointerEvents: "none",
-          }}
-        >
-          {fixedDragPreview.source.cards.map((card, index) => (
-            <DragPreviewCard
-              key={card.instance_id}
-              image={fixedDragPreview.source.kind === "workspace"
-                ? fixedDragPreview.source.previewImage ?? { src: null, alt: card.name }
-                : fixedDragPreview.source.previewImages?.[index] ?? { src: null, alt: card.name }}
-              instanceId={card.instance_id}
-              width={dragPreviewStyle.cardWidth}
-              height={dragPreviewStyle.cardHeight}
-            />
-          ))}
-        </div>
       )}
     </section>
     {mobileOverlayActive && (

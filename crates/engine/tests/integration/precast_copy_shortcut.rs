@@ -1,6 +1,7 @@
 //! Production-path regression coverage for the finite, pre-cast Witherbloom
 //! Apprentice + Chain of Smog shortcut.
 
+use engine::game::object_reads::Reader;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -3461,10 +3462,22 @@ fn precast_shorten_with_only_a_payable_x_morph_requires_the_completed_flip() {
         );
         pass_until(&mut runner, |state| state.stack.len() == 2);
         let object = &runner.state().objects[&bane];
-        assert_eq!((object.power, object.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(2))
+        );
         let apprentice = battlefield_object_named(&runner, P0, "Witherbloom Apprentice");
         let object = &runner.state().objects[&apprentice];
-        assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
     }
 }
 

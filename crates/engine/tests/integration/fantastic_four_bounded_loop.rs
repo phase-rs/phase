@@ -39,6 +39,7 @@ use engine::analysis::decision_template::{
 };
 use engine::analysis::resource::{AnnouncedLead, ChargeBound, PeriodicDelta, ResourceVector};
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, PersistedGameState, StackEntryKind, WaitingFor};
@@ -210,7 +211,7 @@ fn commit_axes(state: &GameState) -> (Vec<i32>, Vec<usize>, u32, usize) {
         .iter()
         .filter_map(|id| state.objects.get(id))
         .find(|o| o.name == THING)
-        .map(|o| o.counters.values().copied().sum::<u32>())
+        .map(|o| o.counters(Reader::Outside).values().copied().sum::<u32>())
         .unwrap_or(u32::MAX);
     let tokens = state
         .battlefield

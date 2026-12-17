@@ -173,27 +173,21 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
           const rect = visibleRect(el);
           currentRects.set(selector, rect);
           const prev = prevRectsRef.current.get(selector);
+          // A fitted row can move by fractions of a pixel for many frames.
+          // Compare against the last painted endpoints, not the previous frame.
           if (
             !prev ||
-            Math.abs(prev.left - rect.left) > 0.5 ||
-            Math.abs(prev.top - rect.top) > 0.5 ||
-            Math.abs(prev.width - rect.width) > 0.5 ||
-            Math.abs(prev.height - rect.height) > 0.5
+            Math.abs((prev.left + prev.width / 2) - (rect.left + rect.width / 2)) > 0.5 ||
+            Math.abs((prev.top + prev.height / 2) - (rect.top + rect.height / 2)) > 0.5
           ) {
             changed = true;
           }
         }
       }
 
-      if (changed) {
+      if (changed || currentRects.size !== prevRectsRef.current.size) {
         stableCountRef.current = 0;
-      } else {
-        stableCountRef.current++;
-      }
-
-      prevRectsRef.current = currentRects;
-
-      if (changed) {
+        prevRectsRef.current = currentRects;
         const next = new Map<string, ArcPosition>();
         for (const arc of arcs) {
           const sourceRect = currentRects.get(arc.sourceSelector);
@@ -211,6 +205,8 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
           });
         }
         setPositions(next);
+      } else {
+        stableCountRef.current++;
       }
 
       // Stop polling after 10 stable frames

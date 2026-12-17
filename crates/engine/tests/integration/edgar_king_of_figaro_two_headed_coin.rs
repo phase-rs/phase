@@ -21,6 +21,7 @@
 //! LOSS that the run reports as a WIN is Edgar's fixed result, which is what
 //! makes each runtime assertion revert-failing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_wins_first_coin_flip_set_each_turn;
 use engine::game::visibility::filter_state_for_viewer;
@@ -210,7 +211,7 @@ fn cast_pinned(
 
 fn luck_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("luck".to_string()))
         .copied()
         .unwrap_or(0)

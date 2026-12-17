@@ -53,6 +53,7 @@ use engine::game::effects::player_counter::{
     preview_player_counter_addition, PlayerCounterAdditionPreview,
 };
 use engine::game::engine::{apply_as_current_for_simulation, apply_for_simulation};
+use engine::game::object_reads::Reader;
 use engine::game::players::{self, PoisonLossMeasure, PoisonLossScope};
 use engine::game::sba::check_state_based_actions;
 use engine::types::ability::{AbilityDefinition, Effect, QuantityExpr, ResolvedAbility, TargetRef};
@@ -387,7 +388,7 @@ fn combat_contribution<'a>(
         let yielded = poison_yield_parts(
             &attacker.card_types.core_types,
             &attacker.keywords,
-            attacker.power.unwrap_or(0),
+            attacker.power(Reader::Outside).unwrap_or(0),
         );
         (yielded > 0).then_some((*defender, yielded))
     });

@@ -15,6 +15,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -1252,7 +1253,7 @@ fn gix_window_reopens_after_a_delivery_tail_counter_order_choice() {
     assert_eq!(state.objects[&arbor].controller, P0);
     assert_eq!(lands_played(state, P0), 1);
     let counters = state.objects[&arbor]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

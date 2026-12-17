@@ -1,8 +1,7 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { HandBadge } from "../hand/HandBadge.tsx";
@@ -11,45 +10,98 @@ import { TurnStatusLine } from "../hud/TurnStatusLine.tsx";
 import { MayTriggerAutoChoiceList } from "./MayTriggerAutoChoiceList.tsx";
 import { PriorityYieldList } from "./PriorityYieldList.tsx";
 
-/** Space kept between the HUD cluster and the row: the row's own chip gap
- *  (`gap-1.5`). */
-const HUD_CLEARANCE_GAP_PX = 6;
-
-interface ActionRailStatusRowProps {
-  /** The local player's HUD root (`PlayerHud`'s `ref`), or null until it mounts. */
-  playerHud: HTMLElement | null;
-}
-
-/**
- * The action rail's status row in landscape and on desktop: phase, priority,
- * hand, day/night, and the standing yield and auto-choice summaries. Portrait docks the same chips on the rail's left instead.
- *
- * On short landscape screens the rail and the player HUD share the bottom edge,
- * and a row with no bound grew left over Undo and the life total. There
- * the chips go compact, the row is bounded to the room right of the HUD cluster,
- * and it wraps upward (`flex-wrap-reverse`) instead of sliding left. The rail and
- * the HUD are both draggable Flex Layout widgets, so the bound is measured from
- * where they are on screen, not from their docked homes.
- */
-export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
+/** Wrap inside the allocated dock. Portrait renders these chips on the left. */
+export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | null }) {
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
   // on the left), so there a compact height is a short landscape screen.
   // Desktop keeps the full row, however short the window.
   const compact = isMobile && isCompactHeight;
-  const [row, setRow] = useState<HTMLDivElement | null>(null);
-  const maxWidth = useHudClearanceWidth(row, playerHud, compact);
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  // The automatic dock is clear of the plate. A custom translation of
+  // either widget can bring them level again on a short landscape screen.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const rail = row?.closest<HTMLElement>('[data-flex-zone="actionRail"]');
+    const hud = playerHud?.closest<HTMLElement>('[data-flex-zone="playerHud"]');
+    if (!compact || !row || !rail || !hud || !playerHud) return;
+    let side: Element | null = null;
+    const measure = () => {
+      const column = playerHud.querySelector("[data-player-hud-side-controls][data-placement='side']");
+      if (column !== side) {
+        if (side) sizes.unobserve(side);
+        if (column) sizes.observe(column);
+        side = column;
+      }
+      const plate = playerHud.getBoundingClientRect();
+      const controls = side?.getBoundingClientRect();
+      // Always begin at the natural size. Reusing the previous wrap can
+      // alternate between clearing the plate and colliding with Undo.
+      row.style.removeProperty("bottom");
+      row.style.removeProperty("max-width");
+      const box = row.getBoundingClientRect();
+      const scale = rail.getBoundingClientRect().width / rail.offsetWidth;
+      if (!(scale > 0)) return;
+      const bounds = controls?.width && controls.height ? [plate, controls] : [plate];
+      const level = bounds.filter((part) => box.bottom > part.top && box.top < part.bottom && box.right > part.left);
+      if (!level.length) return;
+      const room = (box.right - Math.max(...level.map((part) => part.right)) - 6) / scale;
+      const widestChip = Math.max(1, ...Array.from(row.children, (child) => child.getBoundingClientRect().width / scale));
+      if (room >= widestChip) row.style.maxWidth = `min(100%, ${Math.floor(room)}px)`;
+      const wrapped = row.getBoundingClientRect();
+      if (room < widestChip || bounds.some((part) => !level.includes(part) &&
+        wrapped.bottom > part.top && wrapped.top < part.bottom && wrapped.left < part.right && wrapped.right > part.left)) {
+        row.style.removeProperty("max-width");
+        row.style.bottom = `${Math.ceil((box.bottom - Math.min(...bounds.map((part) => part.top)) + 6) / scale)}px`;
+      }
+    };
+    const moves = new MutationObserver(measure);
+    const sizes = new ResizeObserver(measure);
+    for (const el of [rail, hud]) {
+      moves.observe(el, { attributes: true, attributeFilter: ["style"] });
+      sizes.observe(el);
+    }
+    sizes.observe(row);
+    // A chip can outgrow the capped row without resizing the row itself.
+    const chips = new ResizeObserver(measure);
+    const observeChips = () => {
+      chips.disconnect();
+      for (const child of row.children) chips.observe(child);
+      measure();
+    };
+    const children = new MutationObserver(observeChips);
+    children.observe(row, { childList: true });
+    observeChips();
+    // The same column can move between the HUD and a portal in the rail.
+    moves.observe(playerHud, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-placement"] });
+    // The in-flow edit toolbar moves the plate without resizing the widget.
+    const field = hud.closest('[data-flex-zone="battlefield"]');
+    if (field) sizes.observe(field);
+    // A tall dock scrolls past the stationary HUD without moving the
+    // widget's transform or resizing the status row.
+    const dock = rail.closest("[data-action-dock]");
+    dock?.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      dock?.removeEventListener("scroll", measure);
+      moves.disconnect();
+      sizes.disconnect();
+      children.disconnect();
+      chips.disconnect();
+      row.style.removeProperty("max-width");
+      row.style.removeProperty("bottom");
+    };
+  }, [compact, playerHud]);
 
   return (
     <div
-      ref={setRow}
+      ref={rowRef}
       data-testid="action-rail-status-row"
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
-      style={maxWidth === undefined ? undefined : { maxWidth }}
+      className={`relative hidden max-w-full flex-row items-center justify-end gap-1.5 max-lg:landscape:flex lg:flex ${compact ? "flex-wrap-reverse [&>*]:shrink-0" : "flex-wrap"}`}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
           PlayerHud, which are hidden on mobile. On short landscape the phase
@@ -78,141 +130,4 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       <MayTriggerAutoChoiceList />
     </div>
   );
-}
-
-interface HudClusterBounds {
-  top: number;
-  bottom: number;
-  right: number;
-}
-
-/**
- * The widest the row may lay out, in its own unscaled pixels, and still end
- * right of the HUD cluster. Undefined while the row keeps its natural width:
- * disabled, not mounted, not level with the cluster, or with less room right
- * of the cluster than its widest chip needs.
- *
- * Remeasures on every size change, on every chip mounting or unmounting, and on
- * every drag of either widget, so the bound follows a moved rail or plate.
- */
-function useHudClearanceWidth(
-  row: HTMLElement | null,
-  playerHud: HTMLElement | null,
-  enabled: boolean,
-): number | undefined {
-  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
-  const [maxWidth, setMaxWidth] = useState<number>();
-
-  useLayoutEffect(() => {
-    if (!enabled || !row || !playerHud) return;
-
-    const sideControls = playerHud.querySelector<HTMLElement>("[data-player-hud-side-controls]");
-    const rail = row.closest<HTMLElement>("[data-flex-zone]");
-    const hudWidget = playerHud.closest<HTMLElement>("[data-flex-zone]");
-    // PlayerArea centers the HUD's anchor in its middle-row wrapper, in a
-    // column between the creature row and the other-permanent row. The wrapper
-    // resizing, or a row beside it growing, moves the HUD without resizing it.
-    const boardColumn = playerHud.closest("[data-player-hud-anchor]")?.parentElement?.parentElement;
-
-    const measure = () => {
-      let widestChip = 0;
-      for (const chip of row.children) {
-        // A chip's own sheet (the phase-stop sheet) mounts inside the row as a
-        // fixed overlay; it is not a chip, so its width does not count.
-        if (window.getComputedStyle(chip).position === "fixed") continue;
-        widestChip = Math.max(widestChip, chip.getBoundingClientRect().width);
-      }
-      setMaxWidth(
-        hudClearanceWidth(
-          row.getBoundingClientRect(),
-          measureHudCluster(playerHud, sideControls),
-          widestChip,
-          railScale,
-        ),
-      );
-    };
-
-    // Size changes: the chips (they change width with what they say), the
-    // plate's badges, Manual and Undo appearing, the rail's action buttons
-    // (they lift the row), and the board rows around the HUD.
-    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    const boardRows = boardColumn ? Array.from(boardColumn.children) : [];
-    const chips = Array.from(row.children);
-    for (const element of [row, rail, playerHud, sideControls, ...boardRows, ...chips]) {
-      if (element) resizeObserver?.observe(element);
-    }
-    // Chips mount and unmount as the game moves on, sometimes without resizing
-    // the row. Follow them here rather than from inside the resize callback,
-    // which would hand ResizeObserver new targets mid-delivery.
-    const chipObserver = new MutationObserver((records) => {
-      for (const record of records) {
-        for (const added of record.addedNodes) {
-          if (added instanceof Element) resizeObserver?.observe(added);
-        }
-        for (const removed of record.removedNodes) {
-          if (removed instanceof Element) resizeObserver?.unobserve(removed);
-        }
-      }
-      measure();
-    });
-    chipObserver.observe(row, { childList: true });
-    // Moves: DraggableWidget applies drag offsets and box scale as inline
-    // transforms, which move a widget without any resize or scroll event.
-    const styleObserver = new MutationObserver(measure);
-    for (const widget of [rail, hudWidget]) {
-      if (widget) styleObserver.observe(widget, { attributes: true, attributeFilter: ["style"] });
-    }
-    window.addEventListener("resize", measure);
-    measure();
-
-    return () => {
-      resizeObserver?.disconnect();
-      chipObserver.disconnect();
-      styleObserver.disconnect();
-      window.removeEventListener("resize", measure);
-      setMaxWidth(undefined);
-    };
-  }, [enabled, row, playerHud, railScale]);
-
-  return maxWidth;
-}
-
-/** The plate plus the Undo column, which hangs off the plate's right
- *  edge outside the HUD root's own box. */
-function measureHudCluster(
-  playerHud: HTMLElement,
-  sideControls: HTMLElement | null,
-): HudClusterBounds {
-  const plate = playerHud.getBoundingClientRect();
-  if (!sideControls) return plate;
-  const controls = sideControls.getBoundingClientRect();
-  return {
-    top: Math.min(plate.top, controls.top),
-    bottom: Math.max(plate.bottom, controls.bottom),
-    right: Math.max(plate.right, controls.right),
-  };
-}
-
-function hudClearanceWidth(
-  row: DOMRect,
-  cluster: HudClusterBounds,
-  widestChip: number,
-  railScale: number,
-): number | undefined {
-  // Only a cluster level with the row can be overlapped: a plate or rail
-  // dragged apart vertically leaves the row free to grow. This reads the row
-  // as laid out now, so a cluster level with only a wrapped upper line keeps
-  // the bound, while one level with no line leaves the row on one line. Both
-  // keep the row clear of the cluster, and each holds once reached, so the
-  // bound never oscillates.
-  if (cluster.bottom <= row.top || cluster.top >= row.bottom) return undefined;
-  // The row is right-aligned in the rail, so its right edge stays put however
-  // wide it gets. With no room right of the cluster, or less than the widest
-  // chip needs, a bound would only stack chips that still overflow back over
-  // the HUD, so the row keeps its natural width.
-  const clearance = row.right - cluster.right - HUD_CLEARANCE_GAP_PX;
-  if (clearance <= 0 || clearance < widestChip) return undefined;
-  // The rail's Flex Layout box scale scales the row too, so convert screen
-  // pixels back to the row's own. Whole pixels keep remeasures from churning.
-  return Math.floor(clearance / railScale);
 }

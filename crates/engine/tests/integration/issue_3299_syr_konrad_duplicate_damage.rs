@@ -78,7 +78,7 @@ fn syr_konrad_deals_one_damage_when_opponent_creature_dies() {
         .objects
         .get_mut(&fodder)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
 
     let mut sba_events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut sba_events);

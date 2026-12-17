@@ -7,6 +7,7 @@
 //! The trace (`play_trace`) records and names; this module decides whether a named span is a
 //! period a shortcut may repeat.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use crate::game::play_trace::{
     self, AnswerOptionality, CostChoices, CostMove, EntryKind, NamedSpan, PeriodReach, PlayLocus,
     PromptClass, TraceEntry,
 };
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
 use crate::types::events::{GameEvent, LossReason};
@@ -1404,8 +1406,14 @@ impl Written {
                 written.created.insert(*id);
                 continue;
             };
-            for counter in object.counters.keys().chain(prior.counters.keys()) {
-                if object.counters.get(counter) != prior.counters.get(counter) {
+            for counter in object
+                .counters(Reader::Outside)
+                .keys()
+                .chain(prior.counters(Reader::Outside).keys())
+            {
+                if object.counters(Reader::Outside).get(counter)
+                    != prior.counters(Reader::Outside).get(counter)
+                {
                     written.countered.insert((*id, counter.clone()));
                 }
             }
@@ -3930,7 +3938,7 @@ fn normalize_period_frame(state: &GameState, items: &[PeriodItem], written: &Wri
     let mut normalized = normalize_cast_frame(state, &stripped);
     for (id, counter) in &written.countered {
         if let Some(object) = normalized.objects.get_mut(id) {
-            object.counters.remove(counter);
+            object.counters_mut(Reader::Bookkeeping).remove(counter);
         }
     }
     normalized
@@ -5161,7 +5169,11 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::UnspentMana { .. }
         | Q::Speed { .. }
         | Q::DungeonsCompleted => true,
-        Q::LifeLost { window, .. } | Q::SpellsCast { window, .. } => match window {
+        // CR 500.1 + CR 514.2 + CR 603.4: a `ThisTurn` tally steps with each repetition's writes;
+        // a `LastTurn` snapshot is fixed at the prior turn's cleanup and cannot step within a turn.
+        Q::LifeLost { window, .. }
+        | Q::SpellsCast { window, .. }
+        | Q::DamageDealtThisTurn { window, .. } => match window {
             TurnWindow::ThisTurn => true,
             TurnWindow::LastTurn => false,
         },
@@ -5171,7 +5183,9 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         },
         // CR 701.54c + CR 701.54d: each tempt counts.
         Q::RingTemptCount
-        | Q::LifeGainedThisTurn { .. }
+        | Q::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        }
         | Q::EnteredThisTurn { .. }
         | Q::SacrificedThisTurn { .. }
         | Q::CrimesCommittedThisTurn
@@ -5183,7 +5197,6 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::TurnsTaken
         | Q::ZoneChangeCountThisTurn { .. }
         | Q::ZoneChangeAggregateThisTurn { .. }
-        | Q::DamageDealtThisTurn { .. }
         | Q::AttackedThisTurn { .. }
         | Q::DescendedThisTurn
         | Q::LoyaltyAbilitiesActivatedThisTurn { .. }
@@ -5215,6 +5228,9 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::InstructionResultAmount { .. }
         | Q::PreviousEffectCount
         | Q::EventContextAmount
+        | Q::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
         | Q::PreventionDamageAmount { .. }
         | Q::EventContextPlayerCount { .. }
         | Q::AttachmentsOnLeavingObject { .. }
@@ -8891,6 +8907,96 @@ mod tests {
         let five = frame("Scute Swarm", SCUTE, 1, 1, &names[..5]);
         let six = frame("Scute Swarm", SCUTE, 1, 1, &names[..6]);
         assert!(crossing_explains(&[five], &[six]));
+    }
+
+    /// CR 500.1 + CR 514.2 + CR 603.4: `DamageDealtThisTurn` is in-class only for
+    /// `TurnWindow::ThisTurn` (Wall of Resistance on the battlefield), not for
+    /// `TurnWindow::LastTurn` (Command the Stage in the graveyard, whose last-turn snapshot is
+    /// fixed at cleanup and cannot step across within-turn repetitions).
+    #[test]
+    fn in_class_reads_damage_dealt_this_turn_but_excludes_last_turn() {
+        use crate::game::ability_scan::{ComparatorRead, ConditionComparator};
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{QuantityExpr, QuantityRef, TurnWindow};
+
+        const COMMAND_THE_STAGE: &str = "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\nAt the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.";
+        const WALL_OF_RESISTANCE: &str = "Defender (This creature can't attack.)\nFlying\nAt the beginning of each end step, if this creature was dealt damage this turn, put a +0/+1 counter on it.";
+
+        let mut command_scenario = GameScenario::new();
+        command_scenario
+            .add_spell_to_graveyard(P0, "Command the Stage", false)
+            .from_oracle_text(COMMAND_THE_STAGE);
+        let command_state = command_scenario.build().state().clone();
+
+        let command_comparators =
+            crate::analysis::resource::functioning_comparators(&command_state);
+        let last_turn_qty = command_comparators
+            .iter()
+            .find_map(|record| match &record.read {
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: qty @ QuantityRef::DamageDealtThisTurn { window, .. },
+                        },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                }) if *window == TurnWindow::LastTurn => Some(qty),
+                ComparatorRead::Stated(_) | ComparatorRead::Unstated => None,
+            })
+            .expect(
+                "reach: Command the Stage in the graveyard must surface a DamageDealtThisTurn(LastTurn) comparator",
+            );
+        assert!(
+            !in_class(last_turn_qty),
+            "DamageDealtThisTurn with TurnWindow::LastTurn must not be in_class"
+        );
+        assert!(
+            in_class_reads(std::iter::once(&command_state)).is_empty(),
+            "in_class_reads must exclude Command the Stage's LastTurn damage-history comparator"
+        );
+
+        let mut wall_scenario = GameScenario::new();
+        wall_scenario.add_creature_from_oracle(P0, "Wall of Resistance", 0, 3, WALL_OF_RESISTANCE);
+        let wall_state = wall_scenario.build().state().clone();
+
+        let wall_comparators = crate::analysis::resource::functioning_comparators(&wall_state);
+        let this_turn_qty = wall_comparators
+            .iter()
+            .find_map(|record| match &record.read {
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: qty @ QuantityRef::DamageDealtThisTurn { window, .. },
+                        },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                }) if *window == TurnWindow::ThisTurn => Some(qty),
+                ComparatorRead::Stated(_) | ComparatorRead::Unstated => None,
+            })
+            .expect(
+                "reach: Wall of Resistance on the battlefield must surface a DamageDealtThisTurn(ThisTurn) comparator",
+            );
+        assert!(
+            in_class(this_turn_qty),
+            "DamageDealtThisTurn with TurnWindow::ThisTurn must be in_class"
+        );
+        let wall_in_class = in_class_reads(std::iter::once(&wall_state));
+        assert!(
+            wall_in_class.iter().any(|record| matches!(
+                &record.read,
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::DamageDealtThisTurn {
+                            window: TurnWindow::ThisTurn,
+                            ..
+                        }
+                    },
+                    rhs: QuantityExpr::Fixed { .. },
+                    ..
+                })
+            )),
+            "in_class_reads must include Wall of Resistance's ThisTurn damage-history comparator"
+        );
     }
 
     /// CR 608.2c: a spell waiting on the stack reads its own conditions — Dispatch's

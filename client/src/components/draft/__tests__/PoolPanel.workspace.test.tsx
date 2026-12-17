@@ -96,6 +96,8 @@ function ControlledHarness({
   compactCount,
   compactTrailingControls,
   builderCompact = false,
+  builderTabs,
+  initialFilter = "combined",
 }: {
   onCardHover?: (info: CardHoverInfo | null) => void;
   raritySupported?: boolean;
@@ -104,9 +106,11 @@ function ControlledHarness({
   compactCount?: ReactNode;
   compactTrailingControls?: ReactNode;
   builderCompact?: boolean;
+  builderTabs?: { basicIds?: ReadonlySet<string>; deckSection?: ReactNode };
+  initialFilter?: DraftWorkspaceFilter;
 }) {
   const [state, setState] = useState(workspace);
-  const [filter, setFilter] = useState<DraftWorkspaceFilter>("combined");
+  const [filter, setFilter] = useState<DraftWorkspaceFilter>(initialFilter);
   const [sort, setSort] = useState<DraftBoardSort>(initialSort);
   return (
     <PoolPanel
@@ -125,6 +129,7 @@ function ControlledHarness({
         compactCount,
         compactTrailingControls,
         builderCompact,
+        builderTabs,
       }}
     />
   );
@@ -165,9 +170,9 @@ describe("controlled workspace pool panel", () => {
     const first = container.querySelector<HTMLElement>('[data-instance-id="shared-a"]')!;
     fireEvent.click(within(first).getByRole("button", { name: "Shared Name" }));
     expect(screen.getByRole("button", { name: "Deck (1)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sideboard (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pool (2)" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sideboard (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pool (2)" }));
     expect(renderedIds()).toEqual(["shared-b", "shared-a"]);
   });
 
@@ -248,5 +253,59 @@ describe("controlled workspace pool panel", () => {
     expect(screen.getByText("Creature (3)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /3 cards drafted/i }));
     expect(screen.queryByText("Creature (3)")).not.toBeInTheDocument();
+  });
+
+  // R7: the phone builder's Pool/Deck switch is an APG tablist.
+  it("exposes_the_phone_builder_zones_as_tabs_with_roving_focus_and_arrow_keys", () => {
+    const { container } = render(
+      <ControlledHarness builderTabs={{}} builderCompact initialFilter="sideboard" />,
+    );
+    const tablist = screen.getByRole("tablist", { name: "Pool zone filter" });
+    const poolTab = within(tablist).getByRole("tab", { name: "Pool (1)" });
+    const deckTab = within(tablist).getByRole("tab", { name: "Deck (2)" });
+    expect(poolTab).toHaveAttribute("aria-selected", "true");
+    expect(deckTab).toHaveAttribute("aria-selected", "false");
+    expect(poolTab).toHaveAttribute("tabindex", "0");
+    expect(deckTab).toHaveAttribute("tabindex", "-1");
+    const panel = screen.getByRole("tabpanel");
+    expect(poolTab).toHaveAttribute("aria-controls", panel.id);
+    expect(panel).toHaveAttribute("aria-labelledby", poolTab.id);
+    expect(within(panel).getByRole("button", { name: "Shared Name" })).toBeInTheDocument();
+    // The inactive tab controls a hidden panel that mounts no cards.
+    const hidden = container.querySelector<HTMLElement>(`#${CSS.escape(deckTab.getAttribute("aria-controls")!)}`)!;
+    expect(hidden).toHaveAttribute("hidden");
+    expect(hidden).toBeEmptyDOMElement();
+    expect(container.querySelectorAll('[data-instance-id="shared-b"]')).toHaveLength(1);
+
+    poolTab.focus();
+    fireEvent.keyDown(poolTab, { key: "ArrowRight" });
+    const selectedDeck = screen.getByRole("tab", { name: "Deck (2)" });
+    expect(selectedDeck).toHaveAttribute("aria-selected", "true");
+    expect(selectedDeck).toHaveFocus();
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", selectedDeck.id);
+    expect(within(screen.getByRole("tabpanel")).getAllByRole("button", { name: "Other Card" })).toHaveLength(1);
+    // Right wraps from the last tab to the first; Left wraps back.
+    fireEvent.keyDown(selectedDeck, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Pool (1)" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Pool (1)" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Deck (2)" })).toHaveFocus();
+  });
+
+  it("restores_focus_to_the_selected_tab_after_a_card_transfer", () => {
+    render(<ControlledHarness builderTabs={{}} builderCompact initialFilter="sideboard" />);
+    fireEvent.click(screen.getByRole("button", { name: "Move Shared Name to Deck" }));
+    const poolTab = screen.getByRole("tab", { name: "Pool (0)" });
+    expect(poolTab).toHaveAttribute("aria-selected", "true");
+    expect(poolTab).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Deck (3)" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("keeps_the_draft_filter_buttons_as_pressed_controls", () => {
+    render(<ControlledHarness />);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const group = screen.getByRole("group", { name: "Pool zone filter" });
+    expect(within(group).getAllByRole("button")).toHaveLength(3);
+    fireEvent.click(within(group).getByRole("button", { name: "Pool (1)" }));
+    expect(within(group).getByRole("button", { name: "Pool (1)" })).toHaveAttribute("aria-pressed", "true");
   });
 });

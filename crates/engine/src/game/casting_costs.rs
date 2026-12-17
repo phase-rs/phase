@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -8921,7 +8922,7 @@ pub(crate) fn handle_remove_counter_for_cost(
         let removable = state
             .objects
             .get(&object_id)
-            .and_then(|obj| obj.counters.get(&concrete_counter))
+            .and_then(|obj| obj.counters(Reader::Ability).get(&concrete_counter))
             .copied()
             .unwrap_or(0);
         let to_remove = removable.min(remaining);
@@ -9303,7 +9304,7 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.power)
+        .and_then(|obj| obj.power(Reader::Ability))
         .filter(|&p| p > 0)
         .unwrap_or(0)
 }
@@ -9314,10 +9315,12 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
 /// enumerator, and the payment gates: if even the clamped total of every
 /// eligible creature falls short, no subset can satisfy the threshold (any
 /// signed subset total is <= its clamped twin).
+/// CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn tap_creatures_total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .map(|&id| tap_creature_power_contribution(state, id))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        ids.iter()
+            .map(|&id| tap_creature_power_contribution(state, id)),
+    )
 }
 
 /// CR 107.1b + CR 208.1 + CR 601.2f: Sum the CURRENT SIGNED power of a set of
@@ -9326,16 +9329,15 @@ pub(crate) fn tap_creatures_total_power(state: &GameState, ids: &[ObjectId]) -> 
 /// chosen subset — shared by the selection validator, the AI legality probe,
 /// and the collective session's combined check — so every seam agrees on
 /// which submitted subsets are legal.
+/// CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .map(|&id| {
-            state
-                .objects
-                .get(&id)
-                .and_then(|obj| obj.power)
-                .unwrap_or(0)
-        })
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(ids.iter().map(|&id| {
+        state
+            .objects
+            .get(&id)
+            .and_then(|obj| obj.power(Reader::Ability))
+            .unwrap_or(0)
+    }))
 }
 
 /// CR 118.3 + CR 701.26a: Complete the tap-creatures cost after player selection.
@@ -17551,7 +17553,7 @@ pub(super) fn pay_and_push_with_lock(
                             && o.card_types
                                 .core_types
                                 .contains(&crate::types::card_type::CoreType::Creature)
-                            && o.power.is_some_and(|p| p > 0)
+                            && o.power(Reader::Keyword).is_some_and(|p| p > 0)
                             && !crate::game::restrictions::object_cant_tap(state, o.id)
                             && !crate::game::restrictions::payment_tap_reserved(state, o.id)
                     })
@@ -24089,6 +24091,7 @@ fn finalize_mana_payment_with_resume(
                 pending.activation_cost_snapshot.as_deref(),
                 super::casting::ActivationCostGuardSite::ManaResume,
             )?;
+            let pays_mana_leg = !pending.cost.is_without_paying_mana();
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -24190,6 +24193,15 @@ fn finalize_mana_payment_with_resume(
                         return Ok(state.waiting_for.clone());
                     }
                 }
+            }
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
+            // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
+            // after X) has paid nothing and stays cancellable.
+            if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
+                pending.mark_activation_cost_committed();
             }
             pending.cost = ManaCost::NoCost;
             pending.prepaid_actual_mana_spent = Some(0);
@@ -24595,6 +24607,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 pending.activation_cost_snapshot.as_deref(),
                 super::casting::ActivationCostGuardSite::PhyrexianResume,
             )?;
+            let pays_mana_leg = !pending.cost.is_without_paying_mana();
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -24639,6 +24652,15 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                         return Ok(state.waiting_for.clone());
                     }
                 }
+            }
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
+            // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
+            // after X) has paid nothing and stays cancellable.
+            if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
+                pending.mark_activation_cost_committed();
             }
             pending.cost = ManaCost::NoCost;
             pending.prepaid_actual_mana_spent = Some(0);
@@ -26290,8 +26312,14 @@ mod tests {
                         result.assert_hand_drawn(P0, 1);
                         result.assert_zone(&[source], Zone::Graveyard);
                     } else {
-                        assert_eq!(result.state().objects[&source].power, Some(6));
-                        assert_eq!(result.state().objects[&source].toughness, Some(5));
+                        assert_eq!(
+                            result.state().objects[&source].power(Reader::Outside),
+                            Some(6)
+                        );
+                        assert_eq!(
+                            result.state().objects[&source].toughness(Reader::Outside),
+                            Some(5)
+                        );
                     }
                     assert_eq!(result.events().iter().filter(|event| matches!(event,
                         GameEvent::ManaAdded { source_id, mana_type: ManaType::Red, .. } if mountains.contains(source_id))).count(), 1);
@@ -26451,8 +26479,14 @@ mod tests {
             if let Some(mountain) = mountain {
                 assert!(runner.state().objects[&mountain].tapped);
                 runner.activate(weird, 0).resolve();
-                assert_eq!(runner.state().objects[&weird].power, Some(2));
-                assert_eq!(runner.state().objects[&weird].toughness, Some(3));
+                assert_eq!(
+                    runner.state().objects[&weird].power(Reader::Outside),
+                    Some(2)
+                );
+                assert_eq!(
+                    runner.state().objects[&weird].toughness(Reader::Outside),
+                    Some(3)
+                );
             } else {
                 assert!(runner
                     .act(GameAction::ActivateAbility {
@@ -26461,7 +26495,10 @@ mod tests {
                         payment_mode: CastPaymentMode::Auto
                     })
                     .is_err());
-                assert_eq!(runner.state().objects[&weird].power, Some(1));
+                assert_eq!(
+                    runner.state().objects[&weird].power(Reader::Outside),
+                    Some(1)
+                );
             }
             assert!(runner.state().players[0]
                 .mana_pool
@@ -27484,6 +27521,7 @@ mod tests {
             paused_at_index,
             completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                 frame: Box::new(OptionalEffectFrame {
+                    completed_look: Default::default(),
                     parked_poll: None,
                     ability: Box::new(ability),
                     trigger_event: None,
@@ -28067,8 +28105,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Free-cast spell carrying the rider, targeting the bear.
@@ -28569,7 +28607,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
 
         let cost = AbilityCost::RemoveCounter {
@@ -28671,8 +28709,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&plain).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         // Build the pending spell cast (NOT an activated ability: index None so
@@ -28945,8 +28983,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&plain).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         // TWO legal damage targets so deferred target selection is AMBIGUOUS and
@@ -28966,10 +29004,10 @@ mod tests {
             );
             let obj = state.objects.get_mut(&victim).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let mut pending = make_pending(spell);
@@ -29682,7 +29720,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&sacrifice).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
 
         let mut events = Vec::new();
@@ -30135,10 +30173,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&host).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         let glamdring = create_object(
@@ -30232,7 +30270,7 @@ mod tests {
         // CR 601.2f + CR 107.1b: a reduction can never take a cost below 0 —
         // an oversized equipped creature (power 9 against a {6} spell) floors
         // the generic cost at 0, it does not go negative or panic.
-        state.objects.get_mut(&host).unwrap().power = Some(9);
+        state.objects.get_mut(&host).unwrap().set_power(Some(9));
         assert_eq!(
             cost(&state, caster, instant),
             Some(ManaCost::generic(0)),
@@ -30330,7 +30368,12 @@ mod tests {
         // raw field poke) — power becomes 4 + 3 = 7.
         let outcome = runner.cast(pump).target_object(host).resolve();
         assert_eq!(
-            outcome.state().objects.get(&host).unwrap().power,
+            outcome
+                .state()
+                .objects
+                .get(&host)
+                .unwrap()
+                .power(Reader::Outside),
             Some(7),
             "pump must raise the equipped creature's power to 7"
         );
@@ -31252,8 +31295,8 @@ mod tests {
                     "nonland" if eligible => obj.card_types.core_types.push(CoreType::Land),
                     "creature" if eligible => {
                         obj.card_types.core_types = vec![CoreType::Artifact];
-                        obj.base_power = None;
-                        obj.base_toughness = None;
+                        obj.set_copiable_base_power(None);
+                        obj.set_copiable_base_toughness(None);
                     }
                     _ => {}
                 }
@@ -31886,7 +31929,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let token_effect = Effect::Token {
@@ -31972,7 +32016,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1)
@@ -36306,9 +36350,10 @@ it for each time it was kicked.\n{T}: Add {C} for each charge counter on this ar
             .objects
             .get(&object_id)
             .and_then(|o| {
-                o.counters.get(&crate::types::counter::CounterType::Generic(
-                    "charge".to_string(),
-                ))
+                o.counters(Reader::Outside)
+                    .get(&crate::types::counter::CounterType::Generic(
+                        "charge".to_string(),
+                    ))
             })
             .copied()
             .unwrap_or(0)
@@ -36836,7 +36881,8 @@ many tokens that are copies of it.)";
         assert!(
             offspring_bears
                 .iter()
-                .any(|obj| obj.power == Some(1) && obj.toughness == Some(1)),
+                .any(|obj| obj.power(Reader::Outside) == Some(1)
+                    && obj.toughness(Reader::Outside) == Some(1)),
             "the granted-Offspring copy must be 1/1"
         );
     }
@@ -37316,7 +37362,7 @@ its replicate cost was paid.)\nDraw a card.";
             .objects
             .get(&id)
             .and_then(|o| {
-                o.counters
+                o.counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Minus1Minus1)
             })
             .copied()
@@ -39355,8 +39401,16 @@ its replicate cost was paid.)\nDraw a card.";
                 .card_types
                 .core_types
                 .push(CoreType::Creature);
-            state.objects.get_mut(&id).unwrap().base_power = Some(2);
-            state.objects.get_mut(&id).unwrap().base_toughness = Some(2);
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .set_copiable_base_power(Some(2));
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .set_copiable_base_toughness(Some(2));
         }
         let targets: Vec<_> = (0..target_count)
             .map(|index| {
@@ -39374,8 +39428,16 @@ its replicate cost was paid.)\nDraw a card.";
                     .card_types
                     .core_types
                     .push(CoreType::Creature);
-                state.objects.get_mut(&id).unwrap().base_power = Some(2);
-                state.objects.get_mut(&id).unwrap().base_toughness = Some(1);
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_copiable_base_power(Some(2));
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_copiable_base_toughness(Some(1));
                 id
             })
             .collect();
@@ -41622,7 +41684,7 @@ its replicate cost was paid.)\nDraw a card.";
                 board("{T}: Target creature gets +2/+0 until a player casts a noncreature spell.");
             activate(&mut board);
             let bird = board.bird;
-            let power = |runner: &GameRunner| runner.state().objects[&bird].power;
+            let power = |runner: &GameRunner| runner.state().objects[&bird].power(Reader::Outside);
             assert_eq!(power(&board.runner), Some(3), "reach: the pump applies");
 
             board.runner.cast(board.bear).resolve();
@@ -41845,7 +41907,7 @@ its replicate cost was paid.)\nDraw a card.";
             let mut runner: GameRunner = scenario.build();
             let counters = |runner: &GameRunner| {
                 runner.state().objects[&bearer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)

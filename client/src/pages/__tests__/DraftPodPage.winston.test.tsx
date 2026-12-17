@@ -334,7 +334,7 @@ describe("DraftPodPage drafting-phase surface dispatch", () => {
   it("publishes the stored board columns on mount", () => {
     localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
       ...createDefaultDraftWorkspacePreferences(),
-      deck: { sort: "color", columnCount: 5, rows: "one", showHeaders: true },
+      sideboard: { sort: "color", columnCount: 5, rows: "one", showHeaders: true },
     }));
     arrivingPreferences.mockClear();
 
@@ -353,7 +353,7 @@ describe("DraftPodPage drafting-phase surface dispatch", () => {
 
     const next = {
       deck: { sort: "color", columnCount: 7, rows: "one", showHeaders: true },
-      pool: { sort: "color", columnCount: 7, rows: "one", showHeaders: true },
+      sideboard: { sort: "color", columnCount: 4, rows: "one", showHeaders: true },
       packScale: 1,
       pileScale: 1.35,
     };
@@ -362,6 +362,6 @@ describe("DraftPodPage drafting-phase surface dispatch", () => {
     workspaceProps.onPreferencesChange!(next);
 
     expect(arrivingPreferences).toHaveBeenCalledTimes(1);
-    expect(arrivingPreferences).toHaveBeenCalledWith(next.deck);
+    expect(arrivingPreferences).toHaveBeenCalledWith(next.sideboard);
   });
 });

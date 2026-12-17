@@ -1,0 +1,60 @@
+{
+  "default_answer": {
+    "type": "Decline"
+  },
+  "done_steps": [
+    {
+      "count": 3,
+      "library": {
+        "type": "You"
+      },
+      "type": "LookAtTop"
+    }
+  ],
+  "interaction_id": "ponder.0.1",
+  "later_steps": [
+    {
+      "count": 1,
+      "player": {
+        "type": "You"
+      },
+      "type": "Draw"
+    }
+  ],
+  "outcomes": [
+    {
+      "answer": {
+        "type": "Decline"
+      },
+      "label": {
+        "type": "KeepLibraryOrder"
+      },
+      "remembered_label": null,
+      "tone": "safe"
+    },
+    {
+      "answer": {
+        "type": "Accept"
+      },
+      "label": {
+        "library": {
+          "type": "You"
+        },
+        "type": "ShuffleLibrary"
+      },
+      "remembered_label": null,
+      "tone": "discards"
+    }
+  ],
+  "question": {
+    "library": {
+      "type": "You"
+    },
+    "type": "ShuffleLibrary"
+  },
+  "source": {
+    "name": "Ponder",
+    "object_id": 1
+  },
+  "trigger_events": []
+}

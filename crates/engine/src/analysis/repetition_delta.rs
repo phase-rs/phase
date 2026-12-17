@@ -9,6 +9,7 @@
 //!
 //! A repetition's delta is the journal slice it appended ([`slice_between`]).
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::rc::Rc;
@@ -59,8 +60,9 @@ use crate::types::game_state::{
 use crate::types::game_state::{
     CostResume, DamageOption, DamageRow, DistributionScope, GameRng, GameState,
     InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    PendingCast, PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
-    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    PendingCast, PendingCounterPostAction, PendingManaAbility, PendingTriggerSummary,
+    ReplacementCandidateSummary, ResolvingTriggerContext, TargetSelectionProgress,
+    TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -75,7 +77,7 @@ use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{
     CapturedDeclarationPayload, OptionalEffectFrame, ParkedOpponentMayPoll, PendingDieRoll,
-    ResolutionFrame,
+    PendingProliferateActions, ResolutionFrame,
 };
 use crate::types::resolved_commands::{
     CastStamp, DrawnResult, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit,
@@ -782,6 +784,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired,
         battlefield_entries_this_turn,
         damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn,
         assassin_or_commander_dealt_combat_damage_this_turn,
@@ -847,6 +850,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         named_card_name_this_resolution,
         placed_sticker_this_resolution,
         noted_numbers_this_resolution,
+        // DisplayOnly: evidence of a chosen library order affects prompt wording only.
+        arranged_libraries_this_resolution: _,
         last_chosen_damage_source,
         all_creature_types,
         all_card_names,
@@ -955,6 +960,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_cast,
         legacy_unrouted_pending_casts,
         legacy_unmarked_placement_queue,
+        legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
@@ -1028,6 +1034,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attacker_declarations_this_turn, created_tokens_this_turn, counter_added_this_turn,
         sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
         instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
         pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
@@ -1118,7 +1125,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_damage_delivery_owner_id, next_attach_operation_id, pending_player_scope_reveal,
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
-        legacy_unmarked_placement_queue,
+        legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
     );
     compare!(by_render:
@@ -1750,7 +1757,14 @@ impl Balance {
                 .objects
                 .get(id)
                 .filter(|obj| incarnation.is_none_or(|incarnation| obj.incarnation == incarnation))
-                .map(|obj| i128::from(obj.counters.get(kind).copied().unwrap_or(0))),
+                .map(|obj| {
+                    i128::from(
+                        obj.counters(Reader::Outside)
+                            .get(kind)
+                            .copied()
+                            .unwrap_or(0),
+                    )
+                }),
         }
     }
 }
@@ -1902,12 +1916,18 @@ impl Count {
             Self::Characteristic(id, characteristic) => {
                 let obj = state.objects.get(id)?;
                 match characteristic {
-                    Characteristic::Power => obj.power.map(i128::from),
-                    Characteristic::Toughness => obj.toughness.map(i128::from),
-                    Characteristic::BasePower => obj.base_power.map(i128::from),
-                    Characteristic::BaseToughness => obj.base_toughness.map(i128::from),
+                    Characteristic::Power => obj.power(Reader::Outside).map(i128::from),
+                    Characteristic::Toughness => obj.toughness(Reader::Outside).map(i128::from),
+                    Characteristic::BasePower => {
+                        obj.copiable_base_power(Reader::Outside).map(i128::from)
+                    }
+                    Characteristic::BaseToughness => {
+                        obj.copiable_base_toughness(Reader::Outside).map(i128::from)
+                    }
                     Characteristic::Intensity => Some(i128::from(obj.intensity)),
-                    Characteristic::MarkedDamage => Some(i128::from(obj.damage_marked)),
+                    Characteristic::MarkedDamage => {
+                        Some(i128::from(obj.damage_marked(Reader::Outside)))
+                    }
                     Characteristic::Transformations => Some(i128::from(obj.transformation_count)),
                 }
             }
@@ -3149,13 +3169,22 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         f,
         object,
         [
-            (power, Characteristic::Power),
-            (toughness, Characteristic::Toughness),
-            (base_power, Characteristic::BasePower),
-            (base_toughness, Characteristic::BaseToughness),
+            (power.read_mut(Reader::Outside), Characteristic::Power),
+            (
+                toughness.read_mut(Reader::Outside),
+                Characteristic::Toughness,
+            ),
+            (
+                base_power.read_mut(Reader::Outside),
+                Characteristic::BasePower,
+            ),
+            (
+                base_toughness.read_mut(Reader::Outside),
+                Characteristic::BaseToughness,
+            ),
         ],
     );
-    let mut counters: Vec<_> = counters.iter_mut().collect();
+    let mut counters: Vec<_> = counters.read_mut(Reader::Outside).iter_mut().collect();
     counters.sort_by(|a, b| a.0.cmp(b.0));
     for (kind, count) in counters {
         f(Operand::Reading(
@@ -3246,8 +3275,14 @@ impl AdvanceOperands for DamageRecord {
             f,
             *source_id,
             [
-                (source_power, Characteristic::Power),
-                (source_toughness, Characteristic::Toughness),
+                (
+                    source_power.read_mut(Reader::Outside),
+                    Characteristic::Power,
+                ),
+                (
+                    source_toughness.read_mut(Reader::Outside),
+                    Characteristic::Toughness,
+                ),
             ],
         );
         // CR 120.10: excess damage is the part of the amount past lethal damage, loyalty or
@@ -3692,6 +3727,18 @@ impl AdvanceOperands for ResolutionFrame {
             // CR 706.3b + CR 608.2h: a parked roll keeps its source and the resolving trigger's
             // context, which name the repetition's objects.
             Self::DieRoll(frame) => frame.operands(f),
+            Self::Proliferate(frame) => frame.operands(f),
+            Self::CounterAdditions(queue) => {
+                if let Some(completion) = &mut queue.completion {
+                    for action in &mut completion.post_actions {
+                        if let PendingCounterPostAction::ContinueProliferateActions { pending } =
+                            action
+                        {
+                            pending.operands(f);
+                        }
+                    }
+                }
+            }
             Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
@@ -3700,7 +3747,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::BatchDelivery(_)
             | Self::CounterMoves(_)
             | Self::CounterRemovals(_)
-            | Self::CounterAdditions(_)
             | Self::CopyToken(_)
             | Self::DebugCardEntries(_)
             | Self::EachPlayerCopyChosen(_)
@@ -3709,7 +3755,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::PerPlayerZoneChoice(_)
             | Self::PerCategoryZoneChoice(_)
             | Self::CoinFlip(_)
-            | Self::Proliferate(_)
             | Self::MultiDraw(_)
             | Self::Discard(_)
             | Self::ConniveReentry(_)
@@ -3721,6 +3766,19 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::PostReplacement(_)
             | Self::UnlessCompletion(_) => {}
         }
+    }
+}
+
+impl AdvanceOperands for PendingProliferateActions {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            actor: _,
+            source_id,
+            referent_set,
+            remaining: _,
+        } = self;
+        source_id.operands(f);
+        referent_set.operands(f);
     }
 }
 
@@ -3796,6 +3854,7 @@ impl AdvanceOperands for CapturedDeclarationPayload {
 impl AdvanceOperands for OptionalEffectFrame {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            completed_look: _,
             ability,
             trigger_event,
             trigger_events,
@@ -4159,10 +4218,19 @@ impl AdvanceOperands for ZoneChangeRecord {
             f,
             *object_id,
             [
-                (power, Characteristic::Power),
-                (toughness, Characteristic::Toughness),
-                (base_power, Characteristic::BasePower),
-                (base_toughness, Characteristic::BaseToughness),
+                (power.read_mut(Reader::Outside), Characteristic::Power),
+                (
+                    toughness.read_mut(Reader::Outside),
+                    Characteristic::Toughness,
+                ),
+                (
+                    base_power.read_mut(Reader::Outside),
+                    Characteristic::BasePower,
+                ),
+                (
+                    base_toughness.read_mut(Reader::Outside),
+                    Characteristic::BaseToughness,
+                ),
             ],
         );
         attached_to.operands(f);
@@ -4525,7 +4593,7 @@ impl AdvanceOperands for KeywordAction {
                         *paid_creature_id,
                         Characteristic::Power,
                     )),
-                    ReadingRef::I32(snapshot_power),
+                    ReadingRef::U32(snapshot_power),
                 );
             }
         }
@@ -12203,10 +12271,14 @@ impl Watch {
                 .sides(state)
                 .map(|(lhs, rhs)| i64::from(lhs) - i64::from(rhs)),
             WatchKey::Survival(id) => survival_margin(state, *id),
-            WatchKey::Pool(Pool::Counters(id, kind)) => state
-                .objects
-                .get(id)
-                .map(|obj| i64::from(obj.counters.get(kind).copied().unwrap_or(0))),
+            WatchKey::Pool(Pool::Counters(id, kind)) => state.objects.get(id).map(|obj| {
+                i64::from(
+                    obj.counters(Reader::Outside)
+                        .get(kind)
+                        .copied()
+                        .unwrap_or(0),
+                )
+            }),
             WatchKey::Pool(Pool::Energy(player)) => state
                 .players
                 .iter()
@@ -12234,7 +12306,7 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
     let is = |kind: CoreType| obj.card_types.core_types.contains(&kind);
     [
         is(CoreType::Creature)
-            .then_some(obj.toughness)
+            .then_some(obj.toughness(Reader::Outside))
             .flatten()
             .map(|t| {
                 // CR 704.5g + CR 702.12b: lethal damage by its authority's threshold (power under Zilortha), at least 1 marked; indestructible ignores it.
@@ -12243,15 +12315,15 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
                     t
                 } else {
                     let lethal = lethal_damage::lethal_damage_threshold(state, obj).max(1);
-                    t.min(i64::from(lethal) - i64::from(obj.damage_marked))
+                    t.min(i64::from(lethal) - i64::from(obj.damage_marked(Reader::Outside)))
                 }
             }),
         is(CoreType::Planeswalker)
-            .then_some(obj.loyalty)
+            .then_some(obj.loyalty(Reader::Outside))
             .flatten()
             .map(i64::from),
         is(CoreType::Battle)
-            .then_some(obj.defense)
+            .then_some(obj.defense(Reader::Outside))
             .flatten()
             .map(i64::from),
     ]
@@ -16157,7 +16229,10 @@ mod tests {
             .collect();
         let mut a = base.clone();
         a.object_tap_count_this_turn = keys.iter().map(|&id| (id, 1)).collect();
-        a.objects.get_mut(&bear).unwrap().counters =
+        *a.objects
+            .get_mut(&bear)
+            .unwrap()
+            .counters_mut(Reader::Outside) =
             counter_types.iter().cloned().map(|c| (c, 1)).collect();
         let mut b = a.clone();
         let rebuilt = (0..64).find_map(|_| {
@@ -16168,20 +16243,23 @@ mod tests {
                 .cloned()
                 .map(|c| (c, 1))
                 .collect();
-            let a_counters = &a.objects.get(&bear).unwrap().counters;
+            let a_counters = a.objects.get(&bear).unwrap().counters(Reader::Outside);
             (format!("{taps:?}") != format!("{:?}", a.object_tap_count_this_turn)
                 && format!("{counters:?}") != format!("{a_counters:?}"))
             .then_some((taps, counters))
         });
         let (taps, counters) = rebuilt.expect("separately built maps render in a different order");
         b.object_tap_count_this_turn = taps;
-        b.objects.get_mut(&bear).unwrap().counters = counters;
+        *b.objects
+            .get_mut(&bear)
+            .unwrap()
+            .counters_mut(Reader::Outside) = counters;
         assert_eq!(reported(&a, &b), Vec::<String>::new());
 
         b.objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(counter_types[0].clone(), 2);
         assert_eq!(reported(&a, &b), ["objects.*.counters"]);
     }
@@ -17856,7 +17934,7 @@ mod breakpoint_tests {
                 .objects
                 .get_mut(&source)
                 .expect("the source")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, counters);
         }
         let index = runner.state().objects[&source]
@@ -18058,7 +18136,11 @@ mod breakpoint_tests {
     fn marked(state: &GameState, ids: &[ObjectId], damage: u32) -> GameState {
         let mut state = state.clone();
         for id in ids {
-            state.objects.get_mut(id).expect("a creature").damage_marked = damage;
+            state
+                .objects
+                .get_mut(id)
+                .expect("a creature")
+                .set_damage_marked(damage);
         }
         state
     }
@@ -18121,10 +18203,10 @@ mod breakpoint_tests {
             .objects
             .get_mut(&myr)
             .expect("the Myr")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 1);
         layers::evaluate_layers(&mut shrunk);
-        assert_eq!(shrunk.objects[&myr].toughness, Some(0));
+        assert_eq!(shrunk.objects[&myr].toughness(Reader::Outside), Some(0));
         assert_eq!(
             survival_crossing([&with, &with, &shrunk]),
             Some(MeasuredRepetition::Second)
@@ -18166,13 +18248,13 @@ mod breakpoint_tests {
                     lethal_damage::is_destroyed_by_lethal_damage(
                         &state,
                         obj,
-                        obj.damage_marked,
+                        obj.damage_marked(Reader::Outside),
                         false,
                         &[]
                     ),
                     "{} at {} damage",
                     obj.name,
-                    obj.damage_marked
+                    obj.damage_marked(Reader::Outside)
                 );
             }
         }

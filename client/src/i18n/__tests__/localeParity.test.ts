@@ -315,12 +315,13 @@ describe("locale parity", () => {
     expect(header(1.5)).toBe("Kolumna 3: Niebieskie, 1.5 karty");
     const families = [
       ["workspace.count.deck", ["Talia (1 karta)", "Talia (2 karty)", "Talia (5 kart)", "Talia (12 kart)", "Talia (1.5 karty)"]],
-      ["workspace.count.sideboard", ["Sideboard (1 karta)", "Sideboard (2 karty)", "Sideboard (5 kart)", "Sideboard (12 kart)", "Sideboard (1.5 karty)"]],
-      ["workspace.sideboard.expand", ["Pokaż sideboard (1 karta)", "Pokaż sideboard (2 karty)", "Pokaż sideboard (5 kart)", "Pokaż sideboard (12 kart)", "Pokaż sideboard (1.5 karty)"]],
+      ["workspace.count.sideboard", ["Pula (1 karta)", "Pula (2 karty)", "Pula (5 kart)", "Pula (12 kart)", "Pula (1.5 karty)"]],
+      ["workspace.sideboard.expand", ["Pokaż pulę (1 karta)", "Pokaż pulę (2 karty)", "Pokaż pulę (5 kart)", "Pokaż pulę (12 kart)", "Pokaż pulę (1.5 karty)"]],
       ["workspace.pool.filter.combined", ["Wszystkie (1)", "Wszystkie (2)", "Wszystkie (5)", "Wszystkie (12)", "Wszystkie (1.5)"]],
       ["workspace.pool.filter.deck", ["Talia (1)", "Talia (2)", "Talia (5)", "Talia (12)", "Talia (1.5)"]],
-      ["workspace.pool.filter.sideboard", ["Sideboard (1)", "Sideboard (2)", "Sideboard (5)", "Sideboard (12)", "Sideboard (1.5)"]],
+      ["workspace.pool.filter.sideboard", ["Pula (1)", "Pula (2)", "Pula (5)", "Pula (12)", "Pula (1.5)"]],
       ["limitedDeck.spellCount", ["1 czar", "2 czary", "5 czarów", "12 czarów", "1.5 czaru"]],
+      ["limitedDeck.returnedToPool", ["1 karta wróciła do puli", "2 karty wróciły do puli", "5 kart wróciło do puli", "12 kart wróciło do puli", "1.5 karty wróciło do puli"]],
       ["limitedDeck.landCount", ["1 ziemia", "2 ziemie", "5 ziem", "12 ziem", "1.5 ziemi"]],
     ] as const;
     for (const [key, expected] of families) {
