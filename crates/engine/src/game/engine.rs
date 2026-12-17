@@ -7492,6 +7492,7 @@ pub(crate) fn clear_frame_bookkeeping(s: &mut GameState) {
     s.last_created_token_ids.clear();
     s.last_revealed_ids.clear();
     s.last_zone_changed_ids.clear();
+    s.settled_discards_this_way = None;
     s.exile_rider_countered_ids.clear();
     // apply() resets these at the start of every player action, so a frame is compared as the
     // next player action starts from it.
@@ -10549,25 +10550,80 @@ pub(super) fn run_spell_final_part_if_due(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> bool {
+    matches!(
+        run_spell_final_part_if_due_inner(state, events, SpellFinalPartCarrierPolicy::SettleNow),
+        SpellFinalPartRun::Completed(_)
+    )
+}
+
+/// CR 117.5 + CR 603.3d: the priority-pass boundary keeps a just-finished
+/// carrier installed through the pass's deferred-trigger placement when that
+/// queue carries an explicit targeted-reflexive prompt, so state-based actions
+/// run and the prompt surfaces with the carrier still lagging exactly as direct
+/// reflexive construction did. The caller settles the exact carrier after
+/// placement only if the pass stays at `Priority`.
+pub(super) fn run_spell_final_part_if_due_for_priority_boundary(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> SpellFinalPartRun {
+    run_spell_final_part_if_due_inner(
+        state,
+        events,
+        SpellFinalPartCarrierPolicy::HoldForExplicitTargetPrompt,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SpellFinalPartCarrierPolicy {
+    SettleNow,
+    HoldForExplicitTargetPrompt,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CarrierSettlement {
+    Settled,
+    DeferredUntilAfterPlacement,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SpellFinalPartRun {
+    NotRun,
+    Completed(CarrierSettlement),
+}
+
+fn run_spell_final_part_if_due_inner(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    carrier_policy: SpellFinalPartCarrierPolicy,
+) -> SpellFinalPartRun {
     if state.game_end.is_some()
         || !matches!(state.waiting_for, WaitingFor::Priority { .. })
         || !super::stack::resolving_spell_owes_completion(state)
         || !resolution_instructions_are_done(state)
     {
-        return false;
+        return SpellFinalPartRun::NotRun;
     }
     if state.resolving_stack_outcome.is_some() {
         if !super::stack::complete_parked_instructions(state, events) {
-            return false;
+            return SpellFinalPartRun::NotRun;
         }
         // A trigger-construction handoff retains the carrier and its own
         // priority recipient. A completed copy batch settles its exact
         // carrier at its continuation handback.
         if triggers::ability_resolution_has_put_an_ability_on_the_stack(state) {
-            return false;
+            return SpellFinalPartRun::NotRun;
+        }
+        let defer_settlement = matches!(
+            carrier_policy,
+            SpellFinalPartCarrierPolicy::HoldForExplicitTargetPrompt
+        ) && state.deferred_triggers.iter().any(|context| {
+            context.target_prompt_policy == triggers::TriggerTargetPromptPolicy::Explicit
+        });
+        if defer_settlement {
+            return SpellFinalPartRun::Completed(CarrierSettlement::DeferredUntilAfterPlacement);
         }
         settle_resolving_stack_entry_after_continuation_resume(state);
-        return true;
+        return SpellFinalPartRun::Completed(CarrierSettlement::Settled);
     }
     let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let owed = state.resolving_spell_final_part;
@@ -10605,7 +10661,7 @@ pub(super) fn run_spell_final_part_if_due(
         .collect();
     triggers::collect_triggers_into_deferred(state, &final_part_events);
     triggers::claim_events_for_ordinary_collection(state, events, final_part_start);
-    true
+    SpellFinalPartRun::Completed(CarrierSettlement::Settled)
 }
 
 /// CR 118.3b + CR 119.4 + CR 616.1: Resume the exact outer cost action after
