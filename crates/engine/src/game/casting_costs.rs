@@ -15750,7 +15750,7 @@ fn pay_additional_cost_with_source(
                     pending.ability.context.granting_object,
                     &cost,
                     filter,
-                    *direction,
+                    direction,
                 )
                 .into_iter()
                 .filter(|id| !pending.holds_tap_reservation(*id))
@@ -15768,7 +15768,7 @@ fn pay_additional_cost_with_source(
                     (
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Fixed,
-                            direction: *direction,
+                            direction,
                         },
                         count,
                         count,
@@ -15804,7 +15804,7 @@ fn pay_additional_cost_with_source(
                     (
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Aggregate(aggregate),
-                            direction: *direction,
+                            direction,
                         },
                         eligible.len(),
                         0,
