@@ -472,11 +472,14 @@ fn menace_attackers_that_must_be_blocked_take_the_most_requirements() {
             .collect();
         let mut short = vec![(guard, first[0]), (own[0], first[0])];
         short.extend(best[2..].iter().copied());
-        let refused = assert_small_work("judging the short block", || declare(&runner, P1, &short));
-        assert!(
-            refused.is_err(),
-            "{protectors} Protectors, {elves} Elves, {bears} Bears"
-        );
+        // The verdict is checked before the work it took.
+        assert_small_work("judging the short block", || {
+            let verdict = declare(&runner, P1, &short);
+            assert!(
+                verdict.is_err(),
+                "{protectors} Protectors, {elves} Elves, {bears} Bears: the short block was accepted"
+            );
+        });
         assert_small_work("judging the best block", || declare(&runner, P1, &best))
             .expect("the best block is legal");
     }
