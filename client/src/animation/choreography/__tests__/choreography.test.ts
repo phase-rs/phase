@@ -615,6 +615,12 @@ describe("a combat pair's returning hit", () => {
     expect(calls).toContain("float:-3:#ef4444");
   });
 
+  it("shows the full hit on a player when the attacker is off screen", () => {
+    const { calls, scheduled } = present(() => null, [slamAtPlayer]);
+    expect(scheduled).toEqual([]);
+    expect(calls).toEqual(["particles.playerDamage", "landDamageHit:3:true"]);
+  });
+
   it("shows both numbers at once when no card can slam", () => {
     const { calls, scheduled } = present(() => null);
 

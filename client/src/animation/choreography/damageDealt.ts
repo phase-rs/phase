@@ -43,8 +43,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   }
   // Creature-on-creature: slam the actual card element (Arena-style)
   if ("Object" in target && vfxQuality !== "minimal") {
-    // Resolve via the group representative when this attacker is a
-    // non-rendered member of a collapsed swarm (findCardElement).
+    // A non-rendered member of a collapsed swarm resolves to its group
+    // representative. In combat a card that is not visible resolves to null.
     const sourceEl = classic.cardElement(source_id, event.data.is_combat);
     const sourceAt = sourceEl && classic.center(sourceEl.getBoundingClientRect());
     // Under the New style the struck card rocks back from the blow.
@@ -107,7 +107,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       // without inventing a flight from a card that is not on the board.
       land();
     } else if (!slammed) {
-      // Missing source element, or a representative already mid-slam.
+      // No source card for a noncombat hit, or a representative already mid-slam.
       landings.registerHit(effect, () => {
         audioManager.playSfx("DamageDealt");
         classic.spawnFloat(pos, -amount, "#ef4444");
@@ -153,7 +153,10 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       );
     }
 
-    if (!slammed) {
+    if (!sourceEl && event.data.is_combat && vfxQuality !== "minimal") {
+      // The attacker is out of view; its hit on the player still shows.
+      land();
+    } else if (!slammed) {
       landings.registerHit(effect, () => {
         audioManager.playSfx("DamageDealt");
         if (showNumber()) classic.spawnFloat(pos, -amount, "#ef4444");

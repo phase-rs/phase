@@ -667,7 +667,8 @@ class CardVfxController {
       ((origin: DOMRectReadOnly) => {
         const sprite = paintedSwing(attacker);
         const pose = measureCardPose(sprite, origin);
-        return { pose, radius: (attackerRadius * pose.w) / (sprite.offsetWidth || pose.w) };
+        // The radius is in the card's layout pixels; a lifted copy is sized in screen pixels.
+        return { pose, radius: (attackerRadius * pose.w) / (attacker.offsetWidth || pose.w) };
       });
     this.withBoardSurface(
       el,
