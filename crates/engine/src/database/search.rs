@@ -120,19 +120,26 @@ impl CardDatabase {
                 continue;
             }
             if !requested_colors.is_empty() {
-                // CR 105.2 + CR 202.3d + CR 709.4b: off-stack a split card's colors
-                // are the combined colors of both halves.
+                // CR 105.2 + CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split
+                // card's colors are the combined colors of both halves, a
+                // double-faced card's its front face's.
                 let colors = self.off_stack_colors(header);
                 if !requested_colors.iter().all(|c| colors.contains(c)) {
                     continue;
                 }
             }
-            if !type_needle.is_empty() && !type_matches(header.card_type, &type_needle) {
+            // CR 712.8a + CR 709.4c: the type filter reads the whole card's
+            // off-stack type line, as the color and mana-value filters read its
+            // off-stack colors and mana value, so every filter sees one card.
+            if !type_needle.is_empty()
+                && !type_matches(&self.off_stack_card_type(header), &type_needle)
+            {
                 continue;
             }
             if let Some(max) = query.cmc_max {
-                // CR 202.3d + CR 709.4b: off-stack a split card's mana value is the
-                // combined value of both halves.
+                // CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split card's mana
+                // value is the combined value of both halves, a double-faced
+                // card's its front face's.
                 if self.off_stack_mana_value(header) > max {
                     continue;
                 }
@@ -391,8 +398,13 @@ impl CardDatabase {
     /// layout and face order are read from the database, never inferred from a
     /// `//` in a name.
     pub(crate) fn off_stack_card_type_for_face(&self, face: &CardFace) -> CardType {
+        self.off_stack_card_type(FaceHeaderView::of_face(face))
+    }
+
+    /// `off_stack_card_type_for_face` for a header a search scan holds.
+    fn off_stack_card_type(&self, header: FaceHeaderView<'_>) -> CardType {
         let mut card_type = CardType::default();
-        for header in self.off_stack_headers(FaceHeaderView::of_face(face)) {
+        for header in self.off_stack_headers(header) {
             push_missing(&mut card_type.supertypes, &header.card_type.supertypes);
             push_missing(&mut card_type.core_types, &header.card_type.core_types);
             push_missing(&mut card_type.subtypes, &header.card_type.subtypes);
@@ -1009,14 +1021,12 @@ mod tests {
         face
     }
 
-    /// CR 712.8a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
-    /// "modal_dfc"; front Bala Ged Recovery, a {2}{G} Sorcery; back Bala Ged
-    /// Sanctuary, a Land) has only its front face's characteristics off the
-    /// battlefield and stack, whichever face's name selected it: one
-    /// mana-value-3 sorcery, never a land.
-    #[test]
-    fn a_double_faced_card_is_its_front_face_off_the_stack_whichever_face_names_it() {
-        let db = db_from(&[
+    /// Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout "modal_dfc"):
+    /// front Bala Ged Recovery, a {2}{G} Sorcery; back Bala Ged Sanctuary, a
+    /// Land ("This land enters tapped. {T}: Add {G}." -- a mana ability, so
+    /// the back face has no color, CR 105.2).
+    fn bala_ged_db() -> CardDatabase {
+        db_from(&[
             (
                 "bala ged recovery",
                 ordered_face(
@@ -1045,7 +1055,50 @@ mod tests {
                     1,
                 ),
             ),
-        ]);
+        ])
+    }
+
+    /// CR 712.8a + CR 105.2: every search filter reads the whole card's
+    /// off-stack characteristics, so Bala Ged is a green sorcery to the color,
+    /// type and mana-value filters together -- never a green land -- and either
+    /// face's name still finds it.
+    #[test]
+    fn search_filters_read_a_double_faced_cards_front_face_together() {
+        let db = bala_ged_db();
+        let search = |text: &str, type_line: &str, cmc_max: Option<u32>| {
+            result_names(&db.search(&CardSearchQuery {
+                text: text.into(),
+                colors: vec!["G".into()],
+                type_line: type_line.into(),
+                cmc_max,
+                ..Default::default()
+            }))
+        };
+        assert!(
+            search("bala ged", "land", None).is_empty(),
+            "never a green land"
+        );
+        assert_eq!(
+            search("bala ged", "sorcery", None),
+            vec!["Bala Ged Recovery"]
+        );
+        assert!(
+            search("bala ged", "", Some(0)).is_empty(),
+            "mana value 3, not 0"
+        );
+        for name in ["Bala Ged Recovery", "Bala Ged Sanctuary"] {
+            assert_eq!(search(name, "", None), vec!["Bala Ged Recovery"], "{name}");
+        }
+    }
+
+    /// CR 712.8a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
+    /// "modal_dfc"; front Bala Ged Recovery, a {2}{G} Sorcery; back Bala Ged
+    /// Sanctuary, a Land) has only its front face's characteristics off the
+    /// battlefield and stack, whichever face's name selected it: one
+    /// mana-value-3 sorcery, never a land.
+    #[test]
+    fn a_double_faced_card_is_its_front_face_off_the_stack_whichever_face_names_it() {
+        let db = bala_ged_db();
         let front_cost = db
             .get_face_by_name("Bala Ged Recovery")
             .expect("the front face resolves")
