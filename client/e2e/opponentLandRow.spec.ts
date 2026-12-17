@@ -338,7 +338,15 @@ for (const scenario of process.env.PHASE_E2E_FULL ? cases : cases.filter((entry)
     if (inline.landsSummary && !split) {
       await expect(opponent.getByRole("button", { name: inline.landsSummary })).toBeVisible();
     }
-    if (scenario.setup.scene.command) await expect(opponent.locator("[data-command-dock]")).toBeVisible();
+    if (scenario.setup.scene.command) {
+      // A split pane draws its own dock. The focused opponent's is drawn exactly once: under their
+      // piles, or on a phone or a short window still in their area.
+      if (split) await expect(opponent.locator("[data-command-dock]")).toBeVisible();
+      else {
+        await expect(page.locator('[data-command-dock="opponent"]')).toHaveCount(1);
+        await expect(page.locator('[data-command-dock="opponent"]')).toBeVisible();
+      }
+    }
     const selector = split ? "[data-permanent-card]" : rowCards;
     const expectedReadings = opponents * (split ? splitCards : inline.lands + inline.support);
     await expect.poll(async () => {

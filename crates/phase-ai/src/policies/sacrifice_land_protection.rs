@@ -345,8 +345,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&threat).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(14);
-        obj.toughness = Some(14);
+        obj.set_power(Some(14));
+        obj.set_toughness(Some(14));
         assert!(threat_level(&state, AI, opp) >= THREAT_FLOOR);
 
         let id = safekeeper_on_battlefield(&mut state);

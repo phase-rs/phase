@@ -3,6 +3,7 @@
 //! Oracle: "{1}: Draw a card. Gain control of this creature and put a -1/-1 counter
 //! on it. Only your opponents may activate this ability and only as a sorcery."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, ActivationRestriction, PlayerFilter};
 use engine::types::actions::GameAction;
@@ -122,7 +123,7 @@ fn oft_nabbed_goat_opponent_activates_at_sorcery_speed() {
     );
     assert!(
         runner.state().objects.get(&goat).is_some_and(|obj| obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             == Some(1)),

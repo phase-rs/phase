@@ -11051,7 +11051,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -11933,7 +11933,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -13331,8 +13331,9 @@ pub enum DoorLockOp {
 /// reads: the turn in progress, or the turn most recently completed ("last
 /// turn" in Oracle text, e.g. the werewolf transform clause).
 ///
-/// A leaf-level axis shared by every per-player turn-history quantity
-/// (`SpellsCast`, `LifeLost`) instead of a `*LastTurn` sibling per family.
+/// A leaf-level axis shared by every turn-history quantity
+/// (`SpellsCast`, `LifeLost`, `DamageDealtThisTurn`) instead of a `*LastTurn`
+/// sibling per family.
 /// "Last turn" is the immediately preceding turn actually taken: an extra
 /// turn (CR 500.7) is a turn, and a skipped turn (CR 614.10) never begins, so
 /// it is never latched as a zero turn.
@@ -13353,11 +13354,21 @@ impl TurnWindow {
     }
 }
 
-/// Time span of a completed-cycling history read.
+/// Time span of a per-game history read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum CyclingHistoryWindow {
+pub enum HistoryWindow {
     ThisTurn,
     ThisGame,
+}
+
+impl HistoryWindow {
+    pub fn is_this_turn(&self) -> bool {
+        *self == Self::ThisTurn
+    }
+}
+
+fn history_window_this_turn() -> HistoryWindow {
+    HistoryWindow::ThisTurn
 }
 
 /// CR 102 + CR 119 + CR 402: Player axis for player-scoped quantity references.
@@ -14351,6 +14362,9 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         // likewise consult ability-carried records.
         QuantityRef::Variable { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
         | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::CostXPaid => true,
@@ -14374,7 +14388,9 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::LifeLost { player, .. }
         | QuantityRef::PartySize { player }
         | QuantityRef::Speed { player }
-        | QuantityRef::LifeGainedThisTurn { player }
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        }
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
@@ -15296,6 +15312,16 @@ pub enum PreventionDamageBasis {
     Prevented,
 }
 
+/// CR 119.9 + CR 608.2c: a particular gain names its own player. A turn
+/// total instead needs the population whose life-gain history is counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeGainBasis {
+    TriggeringEvent,
+    /// Keep accepting the player object in legacy life-gain quantities.
+    #[serde(untagged)]
+    ThisTurn(PlayerScope),
+}
+
 /// A dynamic game quantity — a runtime lookup into the game state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -15979,14 +16005,14 @@ pub enum QuantityRef {
     /// mirroring the bare `CrimesCommittedThisTurn` / `DescendedThisTurn` per-turn
     /// accumulator siblings.
     BendTypesThisTurn,
-    /// CR 119.4: Amount of life gained this turn, scoped by `player` per the
-    /// workspace "Parameterize, don't proliferate" principle (Round Π-4 — mirrors
-    /// `LifeLost`'s Π-3 lift). `Controller` reads
-    /// `p.life_gained_this_turn` directly; `Opponent { Sum }` totals across
-    /// opponents (Needlebite Trap "if an opponent gained life this turn").
-    LifeGainedThisTurn { player: PlayerScope },
+    /// CR 119.3 + CR 119.9: life gained from the named event or over a turn.
+    #[serde(alias = "LifeGainedThisTurn")]
+    LifeGained {
+        #[serde(alias = "player")]
+        basis: LifeGainBasis,
+    },
     /// CR 121.1: Number of cards drawn this turn, scoped by `player`.
-    /// Mirrors `LifeGainedThisTurn` / `LifeLost` so conditions like
+    /// Mirrors `LifeGained` / `LifeLost` so conditions like
     /// "you've drawn two or more cards this turn" and "an opponent has drawn
     /// four or more cards this turn" reuse the existing per-player aggregate axis.
     CardsDrawnThisTurn { player: PlayerScope },
@@ -16059,8 +16085,11 @@ pub enum QuantityRef {
         function: AggregateFunction,
         property: ObjectProperty,
     },
-    /// CR 120.1 + CR 120.9 + CR 603.4: Damage dealt this turn matching a source
-    /// object filter and a recipient filter, optionally grouped by a key
+    /// CR 120.1 + CR 120.2a + CR 120.2b + CR 120.6 + CR 120.9 + CR 120.10 +
+    /// CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10: Damage dealt during the
+    /// selected `window` (`TurnWindow::ThisTurn` reads `GameState::damage_dealt_this_turn`,
+    /// `TurnWindow::LastTurn` reads `GameState::damage_dealt_last_turn`) matching
+    /// a source object filter and a recipient filter, optionally grouped by a key
     /// (CR 120.9 "specific source") and aggregated.
     ///
     /// `group_by: None` sums every matching record's `amount`.
@@ -16071,7 +16100,8 @@ pub enum QuantityRef {
     ///
     /// Used by intervening-if clauses such as "if this creature dealt damage to
     /// an opponent this turn", "if this creature was dealt damage this turn",
-    /// and "if a source you controlled dealt 5 or more damage this turn".
+    /// "if an opponent was dealt noncombat damage last turn", and "if a source
+    /// you controlled dealt 5 or more damage this turn".
     DamageDealtThisTurn {
         source: Box<TargetFilter>,
         target: Box<TargetFilter>,
@@ -16103,6 +16133,11 @@ pub enum QuantityRef {
             deserialize_with = "deserialize_damage_channel_compat"
         )]
         channel: DamageChannel,
+        /// CR 500.1 + CR 500.7 + CR 614.10: Which turn's damage ledger this
+        /// reference reads (`ThisTurn` = `GameState::damage_dealt_this_turn`,
+        /// `LastTurn` = `GameState::damage_dealt_last_turn`).
+        #[serde(default, skip_serializing_if = "TurnWindow::is_this_turn")]
+        window: TurnWindow,
     },
     /// Digital-only Alchemy (no CR entry): the resolving player's noted
     /// number (`Player::noted_number`) — "where X is the noted number"
@@ -16186,7 +16221,7 @@ pub enum QuantityRef {
     /// including typecycling, optionally restricted to a recorded card name.
     CardsCycled {
         scope: CountScope,
-        window: CyclingHistoryWindow,
+        window: HistoryWindow,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
@@ -16415,7 +16450,9 @@ impl QuantityRef {
             | QuantityRef::PartySize { player }
             | QuantityRef::Speed { player }
             | QuantityRef::SacrificedThisTurn { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::CardsDrawnThisTurn { player }
             | QuantityRef::CardsDrawnLastTurn { player }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
@@ -16473,6 +16510,9 @@ impl QuantityRef {
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::TriggeringEvent,
+            }
             | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
@@ -16650,7 +16690,7 @@ impl QuantityRef {
             | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
-            | QuantityRef::LifeGainedThisTurn { .. }
+            | QuantityRef::LifeGained { .. }
             | QuantityRef::CardsDrawnThisTurn { .. }
             | QuantityRef::LandsPlayedThisTurn { .. }
             | QuantityRef::TurnsTaken
@@ -16697,7 +16737,9 @@ impl QuantityRef {
             | QuantityRef::PartySize { player }
             | QuantityRef::Speed { player }
             | QuantityRef::SacrificedThisTurn { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::CardsDrawnThisTurn { player }
             | QuantityRef::CardsDrawnLastTurn { player }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
@@ -16755,6 +16797,9 @@ impl QuantityRef {
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::TriggeringEvent,
+            }
             | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
@@ -17102,6 +17147,77 @@ pub enum CombatHistoryScope {
     ThisCombat,
 }
 
+/// Returns the damage-time creature name when the predicate can be answered
+/// solely by the canonical lifetime damage facts.
+pub fn lifetime_damage_source_name(
+    source: Option<&TargetFilter>,
+    min_sources: u32,
+) -> Option<&str> {
+    let Some(TargetFilter::Typed(TypedFilter {
+        type_filters,
+        controller: None,
+        properties,
+    })) = source
+    else {
+        return None;
+    };
+    match properties.as_slice() {
+        [FilterProp::Named { name }]
+            if min_sources == 1
+                && type_filters.as_slice() == [TypeFilter::Creature]
+                && name != "~" =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
+type OpponentDealtDamageFields = (
+    HistoryWindow,
+    DamageKindFilter,
+    Option<Box<TargetFilter>>,
+    u32,
+    PlayerRelation,
+);
+
+fn deserialize_opponent_dealt_damage<'de, D>(
+    deserializer: D,
+) -> Result<OpponentDealtDamageFields, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Fields {
+        #[serde(default = "history_window_this_turn")]
+        window: HistoryWindow,
+        #[serde(default = "damage_kind_combat_only")]
+        kind: DamageKindFilter,
+        #[serde(default)]
+        source: Option<Box<TargetFilter>>,
+        #[serde(default = "default_one")]
+        min_sources: u32,
+        #[serde(default = "player_relation_opponent")]
+        relation: PlayerRelation,
+    }
+
+    let Fields {
+        window,
+        kind,
+        source,
+        min_sources,
+        relation,
+    } = Fields::deserialize(deserializer)?;
+    if window == HistoryWindow::ThisGame
+        && lifetime_damage_source_name(source.as_deref(), min_sources).is_none()
+    {
+        return Err(serde::de::Error::custom(
+            "ThisGame damage history requires min_sources = 1 and a named creature source",
+        ));
+    }
+    Ok((window, kind, source, min_sources, relation))
+}
+
 /// A filter matching players by game-state conditions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -17150,28 +17266,31 @@ pub enum PlayerFilter {
     /// was dealt …", Steel Hellkite — CR 608.2c reads the English as written)
     /// emit `All`, so a damaged player who later gains control of the source
     /// still qualifies. The name stays `OpponentDealtDamage` (and the
-    /// historical `player != controller` gate stays for `Opponent`) so existing
-    /// card-data and saves resolve byte-identically; only `All` widens.
-    #[serde(alias = "OpponentDealtCombatDamage")]
+    /// historical `player != controller` gate stays for turn-scoped `Opponent`)
+    /// for compatibility with existing card data and saves.
+    #[serde(
+        alias = "OpponentDealtCombatDamage",
+        deserialize_with = "deserialize_opponent_dealt_damage"
+    )]
     OpponentDealtDamage {
+        /// CR 608.2i: Lifetime Oracle predicates are existential reads of
+        /// damage-time source name and core type.
+        #[serde(skip_serializing_if = "HistoryWindow::is_this_turn")]
+        window: HistoryWindow,
         /// CR 120.2a/120.2b: which damage kind counts. Defaults to `CombatOnly`
         /// on absence for back-compat with the pre-rename combat-only variant.
-        #[serde(default = "damage_kind_combat_only")]
         kind: DamageKindFilter,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<Box<TargetFilter>>,
         /// CR 120.9: minimum number of DISTINCT matching sources (by
         /// `source_id`) that must have dealt the qualifying damage. Defaults to
         /// `1` (any matching source) for back-compat; Beckett sets `3`.
-        #[serde(default = "default_one", skip_serializing_if = "is_one")]
+        #[serde(skip_serializing_if = "is_one")]
         min_sources: u32,
         /// CR 102.2 + CR 608.2c: which players may qualify. Defaults to
         /// `Opponent` on absence (preserving the historical opponents-only
         /// gate for legacy data) and is omitted from serialized output then.
-        #[serde(
-            default = "player_relation_opponent",
-            skip_serializing_if = "is_player_relation_opponent"
-        )]
+        #[serde(skip_serializing_if = "is_player_relation_opponent")]
         relation: PlayerRelation,
     },
     /// CR 508.6: Each opponent that `subject` attacked (declared one or more
@@ -17658,7 +17777,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         // Player-scoped quantities.
         | QuantityRef::HandSize { .. } | QuantityRef::LifeTotal { .. } | QuantityRef::GraveyardSize { .. }
         | QuantityRef::StartingLifeTotal { .. } | QuantityRef::StartingDeckSize { .. } | QuantityRef::LifeLost { .. } | QuantityRef::PartySize { .. }
-        | QuantityRef::Speed { .. } | QuantityRef::LifeGainedThisTurn { .. } | QuantityRef::CardsDrawnThisTurn { .. }
+        | QuantityRef::Speed { .. } | QuantityRef::LifeGained { .. } | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
         | QuantityRef::LandsPlayedThisTurn { .. } | QuantityRef::PlayerChosenNumber { .. }
@@ -20270,9 +20389,9 @@ impl StaticCondition {
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
-    /// Short-circuiting projection of [`Self::walk_leaves`]; combinator nodes
+    /// Short-circuiting projection of `walk_leaves`. Combinator nodes
     /// are never passed to `predicate`.
-    fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
         self.walk_leaves(&mut |leaf| {
             if predicate(leaf) {
                 ControlFlow::Break(())
@@ -23809,6 +23928,11 @@ pub enum EachDamageRecipient {
     /// ("each creature deals 1 damage to its controller"). A per-source recipient
     /// computed at resolution — surfaces no player-selectable target slot.
     EachController,
+    /// CR 120.1 + CR 120.3: each source deals its damage to itself ("each
+    /// creature deals damage to itself equal to its power" — Solar Blaze, Wave
+    /// of Reckoning, The Akroan War chapter III). A per-source recipient
+    /// computed at resolution — surfaces no player-selectable target slot.
+    Itself,
     /// CR 120.1 + CR 608.2c: in an exactly two-object targeted batch, each
     /// source deals to the other source ("each of those creatures ... to the
     /// other"). Zero or one surviving/chosen object has no "other" and deals
@@ -27096,6 +27220,15 @@ pub enum Effect {
         /// discarding player's hand is legal (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<TargetFilter>,
+        /// The fewest cards the chooser may select for a chosen "up to"
+        /// discard (CR 701.9b: the discarding player chooses the cards): 0 for
+        /// "up to N" / "any number of" (CR 107.1c: "any number" includes
+        /// zero), 1 for "one or more" (a minimum set by the card's own text).
+        /// Meaningful only when `count` is `QuantityExpr::UpTo` and
+        /// `selection` is `Chosen`; ignored otherwise (see `discard_floor` in
+        /// the engine's discard resolver).
+        #[serde(default, skip_serializing_if = "is_zero_usize")]
+        min_count: usize,
     },
     Shuffle {
         #[serde(default = "default_target_filter_controller")]
@@ -31482,7 +31615,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::LifeLost { player, .. }
         | QuantityRef::PartySize { player }
         | QuantityRef::Speed { player }
-        | QuantityRef::LifeGainedThisTurn { player }
+        | QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(player) }
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
@@ -31600,6 +31733,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::LifeGained { basis: LifeGainBasis::TriggeringEvent }
         | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -35438,8 +35572,8 @@ impl Effect {
             // CR 115.1 / CR 608.2c: a `Shared` recipient is resolved exactly like
             // `DealDamage::target` — surface it so the same target-slot collection
             // and event-context hydration build / bind the recipient. The
-            // `EachController` carries no slot; `OtherBatchSource` reuses the
-            // two preceding `TargetOnly` slots. Both fall through to `None`.
+            // `EachController` and `Itself` carry no slot; `OtherBatchSource`
+            // reuses the two preceding `TargetOnly` slots. All fall through to `None`.
             Effect::EachSourceDealsDamage {
                 recipient: EachDamageRecipient::Shared(filter),
                 ..
@@ -35827,12 +35961,14 @@ impl Effect {
             // spec, the recipient is one mandatory slot), not by `target_filter()`.
             | Effect::EachDealsDamageEqualToPower { .. }
             // CR 109.4 + CR 120.3a: `EachController` resolves per-source at the
-            // resolver; `OtherBatchSource` reuses the preceding declared object
-            // slots. Neither surfaces another selectable slot. Exhaustive match
-            // ensures future recipient variants are explicitly decided here.
+            // resolver. CR 115.10a: `Itself` affects each source without
+            // targeting it. `OtherBatchSource` reuses the preceding declared
+            // object slots. None surfaces another selectable slot. Exhaustive
+            // match ensures future recipient variants are explicitly decided here.
             | Effect::EachSourceDealsDamage {
                 recipient:
                     EachDamageRecipient::EachController
+                        | EachDamageRecipient::Itself
                         | EachDamageRecipient::OtherBatchSource { .. },
                 ..
             }
@@ -36341,7 +36477,9 @@ impl Effect {
             | Effect::EachDealsDamageEqualToPower { .. }
             | Effect::EachSourceDealsDamage {
                 recipient:
-                    EachDamageRecipient::EachController | EachDamageRecipient::OtherBatchSource { .. },
+                    EachDamageRecipient::EachController
+                    | EachDamageRecipient::Itself
+                    | EachDamageRecipient::OtherBatchSource { .. },
                 ..
             }
             | Effect::ExchangeLifeTotals { .. }
@@ -48048,6 +48186,15 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// A permanent spell also covers the permanent it becomes on resolution.
+    /// Older shields have no recorded incarnation to recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_damage_source: Option<ObjectIncarnationRef>,
+    /// CR 614.9 + CR 400.7: the legal object destination at resolution.
+    /// A player destination is represented entirely by `redirect_target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_destination: Option<ObjectIncarnationRef>,
     /// CR 700.1: how often the prevention's additional effect applies within
     /// a damage event. The source filter independently determines eligibility.
     #[serde(
@@ -48423,6 +48570,8 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            chosen_damage_source: None,
+            redirect_destination: None,
             prevention_application_scope: PreventionApplicationScope::default(),
             damage_target_filter: None,
             target_recipient_incarnation: None,
@@ -49570,6 +49719,43 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn player_damage_history_decode_validates_lifetime_predicate() {
+        let source = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).properties(vec![
+            FilterProp::Named {
+                name: "Gollum, Obsessed Stalker".to_owned(),
+            },
+        ]));
+        let expected = PlayerFilter::OpponentDealtDamage {
+            window: HistoryWindow::ThisGame,
+            kind: DamageKindFilter::CombatOnly,
+            source: Some(Box::new(source)),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        };
+        let valid = serde_json::to_value(&expected).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PlayerFilter>(valid.clone()).unwrap(),
+            expected
+        );
+
+        let unnamed = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        for (field, value) in [
+            ("min_sources", serde_json::json!(2)),
+            ("source", serde_json::to_value(unnamed).unwrap()),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            let error = serde_json::from_value::<PlayerFilter>(invalid.clone()).unwrap_err();
+            assert!(
+                error.to_string().contains("ThisGame damage history"),
+                "{error}"
+            );
+            invalid["window"] = serde_json::json!("ThisTurn");
+            assert!(serde_json::from_value::<PlayerFilter>(invalid).is_ok());
+        }
+    }
 
     #[test]
     fn whenever_event_next_turn_expiry_serde() {
@@ -54675,6 +54861,22 @@ mod tests {
     }
 
     #[test]
+    fn finite_redirect_pins_roundtrip_without_inventing_legacy_identities() {
+        let mut definition = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+        let legacy = serde_json::to_value(&definition).unwrap();
+        assert!(legacy.get("chosen_damage_source").is_none());
+        assert!(legacy.get("redirect_destination").is_none());
+        let restored: ReplacementDefinition = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored, definition);
+
+        definition.chosen_damage_source = Some(ObjectIncarnationRef::of(ObjectId(3), 2));
+        definition.redirect_destination = Some(ObjectIncarnationRef::of(ObjectId(5), 4));
+        let json = serde_json::to_string(&definition).unwrap();
+        let restored: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, definition);
+    }
+
+    #[test]
     fn prevention_formula_keeps_legacy_fixed_json_shape() {
         let legacy = r#"{"type":"PreventionMinus","value":2}"#;
         let formula: DamageModification = serde_json::from_str(legacy).unwrap();
@@ -55986,6 +56188,7 @@ mod tests {
             group_by: None,
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern_total).unwrap()).unwrap();
@@ -56027,11 +56230,56 @@ mod tests {
             group_by: None,
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Excess,
+            window: TurnWindow::ThisTurn,
         };
         let json = serde_json::to_string(&modern_excess).unwrap();
         assert_eq!(
             serde_json::from_str::<QuantityRef>(&json).unwrap(),
             modern_excess
+        );
+    }
+
+    /// CR 120.1 + CR 500.1: `TurnWindow::ThisTurn` is elided during
+    /// serialization so existing JSON keeps its shape, omitted `"window"`
+    /// deserializes to `ThisTurn`, and `LastTurn` serializes and round-trips.
+    #[test]
+    fn damage_dealt_turn_window_serde_defaults_and_round_trips() {
+        let this_turn = QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Any),
+            aggregate: default_sum_aggregate(),
+            group_by: None,
+            damage_kind: default_damage_kind(),
+            channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
+        };
+        let this_turn_json = serde_json::to_string(&this_turn).unwrap();
+        assert!(
+            !this_turn_json.contains("\"window\""),
+            "default TurnWindow::ThisTurn must be elided, got {this_turn_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&this_turn_json).unwrap(),
+            this_turn
+        );
+
+        let last_turn = QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Any),
+            aggregate: default_sum_aggregate(),
+            group_by: None,
+            damage_kind: DamageKindFilter::NoncombatOnly,
+            channel: DamageChannel::Total,
+            window: TurnWindow::LastTurn,
+        };
+        let last_turn_json = serde_json::to_string(&last_turn).unwrap();
+        assert!(
+            last_turn_json.contains("\"window\":\"LastTurn\""),
+            "TurnWindow::LastTurn must serialize explicitly, got {last_turn_json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&last_turn_json).unwrap(),
+            last_turn
         );
     }
 
@@ -58177,6 +58425,25 @@ mod monarch_subject_axis_tests {
     }
 
     #[test]
+    fn life_gain_basis_round_trips_and_reads_legacy_player_scope() {
+        let legacy =
+            serde_json::json!({"type":"LifeGainedThisTurn","player":{"type":"Controller"}});
+        let turn = QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
+        };
+        assert_eq!(serde_json::from_value::<QuantityRef>(legacy).unwrap(), turn);
+        for qty in [
+            turn,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::TriggeringEvent,
+            },
+        ] {
+            let value = serde_json::to_value(&qty).unwrap();
+            assert_eq!(serde_json::from_value::<QuantityRef>(value).unwrap(), qty);
+        }
+    }
+
+    #[test]
     fn quantity_ref_player_scope_borrows_every_actual_axis() {
         let player = PlayerScope::Target;
         for mut reference in [
@@ -58209,8 +58476,8 @@ mod monarch_subject_axis_tests {
                 player: player.clone(),
                 filter: TargetFilter::Any,
             },
-            QuantityRef::LifeGainedThisTurn {
-                player: player.clone(),
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player.clone()),
             },
             QuantityRef::CardsDrawnThisTurn {
                 player: player.clone(),
@@ -59595,10 +59862,7 @@ mod cycling_quantity_serde_tests {
     #[test]
     fn phase3_v6_cycling_quantity_roundtrips_and_legacy_cast_history_decodes() {
         let named = "Yidaro, Wandering Monster".to_owned();
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             for name in [None, Some(named.clone())] {
                 let expected_name = name
                     .as_ref()

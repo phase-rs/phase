@@ -1,6 +1,7 @@
 //! CR 400.7d + CR 702.51c: a permanent spell's abilities read the creatures that convoked it
 //! after it resolves, though the spell itself left the stack.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -41,7 +42,7 @@ fn venerated_loxodon_counters_go_to_its_convokers() {
     assert_eq!(state.objects[&loxodon].zone, Zone::Battlefield);
     let counters = |id| {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -82,7 +83,7 @@ fn ancient_imperiosaur_enters_with_two_counters_per_convoker() {
     assert_eq!(state.objects[&imperiosaur].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&imperiosaur]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2)

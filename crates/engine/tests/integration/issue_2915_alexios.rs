@@ -13,6 +13,7 @@
 //! trigger-untap. CR 608.2k: the bare object pronoun "it" binds to the named
 //! source (`SelfRef`), matching the sibling counter clause.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle_static::parse_static_line_multi;
 use engine::types::ability::TargetFilter;
@@ -133,7 +134,7 @@ fn alexios_upkeep_trigger_untaps_when_control_moves() {
         "the 'untaps it' clause must untap Alexios when control moves to P1"
     );
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

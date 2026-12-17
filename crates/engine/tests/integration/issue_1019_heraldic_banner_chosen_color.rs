@@ -1,5 +1,6 @@
 //! Issue #1019 — Heraldic Banner pumps creatures of the chosen color.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -108,7 +109,12 @@ fn heraldic_banner_pumps_creature_of_chosen_color() {
         .state()
         .objects
         .get(&aetherborn)
-        .map(|o| (o.power.unwrap_or(0), o.toughness.unwrap_or(0)))
+        .map(|o| {
+            (
+                o.power(Reader::Outside).unwrap_or(0),
+                o.toughness(Reader::Outside).unwrap_or(0),
+            )
+        })
         .unwrap_or((0, 0));
     assert_eq!(
         (power, toughness),

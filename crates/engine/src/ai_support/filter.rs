@@ -29,6 +29,7 @@
 //! ("resolve_trigger", "apply_damage") here is out of scope; this is a
 //! structural legality pipeline, not a rules engine.
 
+use crate::game::object_reads::Reader;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -871,18 +872,18 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         mana_cost: obj.mana_cost.clone(),
         cost_x_paid: obj.cost_x_paid,
         zone: obj.zone,
-        counters: obj.counters.clone(),
-        power: obj.power,
-        toughness: obj.toughness,
-        base_power: obj.layer_base_power.or(obj.base_power),
-        base_toughness: obj.layer_base_toughness.or(obj.base_toughness),
+        counters: obj.counters(Reader::Outside).clone(),
+        power: obj.power(Reader::Outside),
+        toughness: obj.toughness(Reader::Outside),
+        base_power: obj.effective_base_power(Reader::Outside),
+        base_toughness: obj.effective_base_toughness(Reader::Outside),
         name: obj.name.clone(),
         foretold: obj.foretold,
         is_saddled: obj.is_saddled,
         is_suspected: obj.is_suspected,
         is_renowned: obj.is_renowned,
         is_commander: obj.is_commander,
-        loyalty: obj.loyalty,
+        loyalty: obj.loyalty(Reader::Outside),
         loyalty_activations_this_turn: obj.loyalty_activations_this_turn,
         extra_loyalty_activations_this_turn: obj.extra_loyalty_activations_this_turn,
         granted_abilities_from: obj.granted_abilities_from,
@@ -899,7 +900,7 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         cast_from_zone: obj.cast_from_zone,
         goaded_by: obj.goaded_by.clone(),
         detained_by: obj.detained_by.clone(),
-        damage_marked: obj.damage_marked,
+        damage_marked: obj.damage_marked(Reader::Outside),
         dealt_deathtouch_damage: obj.dealt_deathtouch_damage,
         summoning_sick: obj.summoning_sick,
         entered_battlefield_turn: obj.entered_battlefield_turn,
@@ -908,7 +909,7 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         flipped: obj.flipped,
         transformed: obj.transformed,
         transformed_permanent: crate::game::transform::is_transformed_permanent(obj),
-        defense: obj.defense,
+        defense: obj.defense(Reader::Outside),
         class_level: obj.class_level,
         room_unlocks: obj.room_unlocks,
         case_solved: obj.case_state.as_ref().map(|c| c.is_solved),

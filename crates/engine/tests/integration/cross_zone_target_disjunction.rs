@@ -9,6 +9,7 @@
 //! Iconoclast's −6 (activation), Taskmaster, Mercenary Mimic's first-main-phase
 //! trigger, and the lowered targets of Kami of Mourning and Savior of Ollenbock.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::database::card_db::CardDatabase;
@@ -75,7 +76,7 @@ fn board_b() -> BoardB {
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -293,7 +294,10 @@ fn taskmaster_trigger_targets_a_graveyard_creature_card_and_copies_it() {
     evaluate_layers(runner.state_mut());
     let copy = &runner.state().objects[&taskmaster];
     assert_eq!(copy.name, "Taskmaster, Mercenary Mimic");
-    assert_eq!((copy.power, copy.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
     assert!(copy.card_types.supertypes.contains(&Supertype::Legendary));
     assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
 }

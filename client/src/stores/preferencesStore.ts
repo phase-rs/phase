@@ -158,6 +158,8 @@ export type BoardBackground = "auto-wubrg" | "random" | "none" | "custom" | (str
 export interface WidgetOffset {
   dx: number;
   dy: number;
+  /** The player dropped the HUD at zero away from its automatic snap guide. */
+  manualHome?: true;
 }
 /** Draggable widgets whose position is shared across all table sizes. The
  *  opponent HUD is intentionally absent here — it's the one element whose

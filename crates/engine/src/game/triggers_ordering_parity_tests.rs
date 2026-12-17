@@ -1738,6 +1738,7 @@ fn n_g_dropped_target_legacy_ref_retains_batch_prompt() {
         unless_filter: None,
         filter: None,
         selection: crate::types::ability::CardSelectionMode::Chosen,
+        min_count: 0,
     };
 
     let legacy_group = vec![
@@ -1926,6 +1927,7 @@ fn discard_hand(count: QuantityExpr, target: TargetFilter) -> Effect {
         unless_filter: None,
         filter: None,
         selection: crate::types::ability::CardSelectionMode::Chosen,
+        min_count: 0,
     }
 }
 fn obj_count_cmp(filter: TargetFilter, cmp: Comparator, rhs: i32) -> TriggerCondition {

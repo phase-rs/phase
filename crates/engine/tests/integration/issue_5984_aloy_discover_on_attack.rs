@@ -41,10 +41,10 @@ fn add_artifact_creature(
         subtypes: vec!["Myr".to_string()],
     };
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
     obj.summoning_sick = false;
     id
 }

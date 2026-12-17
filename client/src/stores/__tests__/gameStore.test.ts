@@ -693,7 +693,9 @@ describe("resuming local match checkpoints", () => {
     expect(useGameStore.getState().turnCheckpoints).toEqual(
       pruned.map((state) => ({ state, scope: mockLocalPosition(next).scope })),
     );
-    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith("match-resume", { state: next }, expect.any(Function), pruned);
+    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith(
+      "match-resume", { state: next }, expect.any(Function), pruned, getLocalGameBinding()!.retirement.signal,
+    );
   });
 });
 
@@ -817,6 +819,40 @@ describe("proved ordinary local delivery", () => {
     adapter.getSnapshot.mockClear();
     return { adapter, mutate, binding, before: binding.position, initial };
   }
+
+  it("saves each delivered position without materializing trusted state", async () => {
+    const { adapter, mutate, before, initial } = await startOwnedDelivery();
+    const legalResult = await adapter.getLegalActions();
+    const saves = vi.mocked(saveOwnedLocalGame).mockClear();
+    const payloads: string[] = [];
+    let reads = 0;
+    let position = before;
+    for (const revision of [1, 2, 3]) {
+      const after = { ...before, position: `ordinary-${revision}` };
+      const state = { ...initial, rng_seed: revision };
+      const json = JSON.stringify({ state });
+      payloads.push(json);
+      const capture = {
+        kind: "captured" as const, context: after, json,
+        get state() { reads++; return { state }; },
+      };
+      adapter.captureLocalCheckpoint.mockResolvedValueOnce(capture);
+      mutate.mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        const receipt: LocalMutationResult = {
+          kind: "completed", before: position, after,
+          outcome: { status: "applied", result: { events: [], log_entries: [] } },
+          pair: { kind: "read", snapshot: { state, localPosition: after, legalResult, seq: nextSnapshotSeq() } },
+        };
+        admission.settled(receipt);
+        return receipt;
+      });
+      await useGameStore.getState().dispatch({ type: "SetPhaseStops", data: { stops: [] } });
+      position = after;
+    }
+    expect(reads).toBe(0);
+    expect(saves.mock.calls.map(([, payload]) => payload)).toEqual(payloads);
+  });
 
   it("refreshes the exact advancing rejection pair without publishing fake sidecars", async () => {
     const { adapter, mutate, before, binding, initial } = await startOwnedDelivery();

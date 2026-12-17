@@ -36,6 +36,7 @@
 //!     cloned state, because a successful one advances the step.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{TargetFilter, TypedFilter};
 use engine::types::game_state::WaitingFor;
@@ -121,7 +122,10 @@ fn cast_burden_of_proof_on(runner: &mut GameRunner, aura: ObjectId, host: Object
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn block_restrictions(runner: &GameRunner, id: ObjectId) -> Vec<StaticMode> {

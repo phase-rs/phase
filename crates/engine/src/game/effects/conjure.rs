@@ -423,6 +423,7 @@ fn place_conjured_in_library(
 mod tests {
     use super::*;
     use crate::database::synthesis::KeywordTriggerInstaller;
+    use crate::game::object_reads::Reader;
     use crate::game::triggers::process_triggers;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ConjureCard, Effect, LibraryPosition, QuantityExpr,
@@ -656,10 +657,10 @@ mod tests {
             let obj = state.objects.get_mut(&referenced).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(
                 crate::types::ability::TriggerDefinition::new(TriggerMode::Attacks),
             );
@@ -704,11 +705,11 @@ mod tests {
             conjured.card_types.core_types
         );
         assert_eq!(
-            conjured.power,
+            conjured.power(Reader::Outside),
             Some(2),
             "conjured duplicate must copy the referenced card's power"
         );
-        assert_eq!(conjured.toughness, Some(2));
+        assert_eq!(conjured.toughness(Reader::Outside), Some(2));
         assert!(
             !conjured.is_token,
             "conjured cards are real cards, not tokens"

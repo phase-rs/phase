@@ -18,6 +18,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::crew_payment::CrewHistoryPair;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ContinuousModification, CrewRelation, Duration, Effect, FilterProp, TargetFilter, TargetRef,
@@ -866,7 +867,7 @@ fn turtle_van_counters_a_turtle_crewer_and_doubles_them() {
     assert!(!legal.contains(&TargetRef::Object(non_crewer)));
     let counters = |id: ObjectId| {
         r.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)

@@ -495,6 +495,7 @@ pub fn is_double_faced_permanent(obj: &crate::game::game_object::GameObject) -> 
 mod tests {
     use super::*;
     use crate::game::game_object::BackFaceData;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::types::card_type::{CardType, CoreType};
@@ -514,10 +515,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(3);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(3));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -597,8 +598,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.transformed);
         assert_eq!(obj.name, "Werewolf Back");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
         assert_eq!(obj.keywords, vec![Keyword::Trample]);
         assert_eq!(
             crate::types::ability::effect_variant_name(&obj.abilities[0].effect),
@@ -666,8 +667,8 @@ mod tests {
             // Stand in for an active continuous effect (+1/+1 and a granted
             // keyword): live fields inflated, `base_*` untouched.
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(4);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(4));
             obj.keywords.push(Keyword::Haste);
         }
         let mut events = Vec::new();
@@ -694,8 +695,17 @@ mod tests {
             obj.name, "Werewolf Front",
             "reach-guard: it transformed back"
         );
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(3)));
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(3)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(3))
+        );
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(3))
+        );
         assert_eq!(obj.keywords, vec![Keyword::Vigilance]);
         assert_eq!(obj.base_keywords, vec![Keyword::Vigilance]);
 
@@ -711,14 +721,14 @@ mod tests {
             let obj = state.objects.get_mut(&fixture).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
             obj.card_types.subtypes.push("Incubator".to_string());
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             let mut back = crate::game::printed_cards::snapshot_object_face(obj);
             back.name = "Unseeded Back".to_string();
             obj.back_face = Some(back);
             assert!(
                 !obj.base_characteristics_initialized
-                    && obj.base_power.is_none()
+                    && obj.copiable_base_power(Reader::Outside).is_none()
                     && obj.base_card_types == CardType::default(),
                 "reach-guard: the fixture's base is unseeded"
             );
@@ -798,8 +808,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.transformed);
         assert_eq!(obj.name, "Werewolf Front");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(3));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(3));
     }
 
     #[test]

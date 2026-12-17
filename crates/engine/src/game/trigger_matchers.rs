@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -1262,14 +1263,20 @@ fn subject_counters_at_event_boundary(
     source_context: &TriggerSourceContext,
 ) -> Option<u32> {
     match departed_subject_record(state, object_id, source_context) {
-        Some(record) => record
-            .trigger_source_context()
-            .map(|context| context.lki.counters.get(counter_type).copied().unwrap_or(0)),
+        Some(record) => record.trigger_source_context().map(|context| {
+            context
+                .lki
+                .counters
+                .read(Reader::Ability)
+                .get(counter_type)
+                .copied()
+                .unwrap_or(0)
+        }),
         None => Some(
             state
                 .objects
                 .get(&object_id)
-                .and_then(|obj| obj.counters.get(counter_type).copied())
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type).copied())
                 .unwrap_or(0),
         ),
     }
@@ -1959,11 +1966,15 @@ fn damage_kind_matches(filter: DamageKindFilter, is_combat: bool) -> bool {
 }
 
 /// CR 120.1 + CR 603.2c: an amount-qualified damage trigger evaluates the
-/// amount carried by the individual triggering damage event.
+/// amount carried by the individual triggering damage event. An amount past
+/// i32::MAX reads as i32::MAX.
 fn damage_amount_matches(trigger: &TriggerDefinition, amount: u32) -> bool {
-    trigger
-        .damage_amount
-        .is_none_or(|t| t.comparator.evaluate(amount as i32, t.threshold as i32))
+    trigger.damage_amount.is_none_or(|t| {
+        t.comparator.evaluate(
+            crate::game::arithmetic::u32_to_i32_saturating(amount),
+            crate::game::arithmetic::u32_to_i32_saturating(t.threshold),
+        )
+    })
 }
 
 pub(super) fn match_damage_done(
@@ -3307,7 +3318,11 @@ pub(super) fn match_counter_added(
                 let current = state
                     .objects
                     .get(object_id)
-                    .and_then(|obj| obj.counters.get(&filter.counter_type).copied())
+                    .and_then(|obj| {
+                        obj.counters(Reader::Ability)
+                            .get(&filter.counter_type)
+                            .copied()
+                    })
                     .unwrap_or(0);
                 let previous = current.saturating_sub(*count);
                 // Fire only when the threshold is crossed: previous < threshold <= current
@@ -3428,7 +3443,7 @@ pub(super) fn match_saga_chapter_ability(
                 return false;
             };
             let current = saga
-                .counters
+                .counters(Reader::Ability)
                 .get(&crate::types::counter::CounterType::Lore)
                 .copied()
                 .unwrap_or(0);
@@ -5572,9 +5587,13 @@ pub(super) fn match_damage_received(
     // this: a `WholeEvent` threshold reaching a single-event consumer is still
     // honored per event. The whole-event relaxation lives solely in
     // `game/triggers.rs`, which is the only seam that has the batch to sum.
-    trigger
-        .damage_amount
-        .is_none_or(|t| t.comparator.evaluate(*amount as i32, t.threshold as i32))
+    // An amount past i32::MAX reads as i32::MAX.
+    trigger.damage_amount.is_none_or(|t| {
+        t.comparator.evaluate(
+            crate::game::arithmetic::u32_to_i32_saturating(*amount),
+            crate::game::arithmetic::u32_to_i32_saturating(t.threshold),
+        )
+    })
 }
 
 /// CR 120.1 + CR 120.2a/b + CR 120.3: the non-threshold half of
@@ -11794,8 +11813,8 @@ mod tests {
                 from,
                 to,
                 record: Box::new(ZoneChangeRecord {
-                    power: Some(5),
-                    toughness: Some(5),
+                    power: (Some(5)).into(),
+                    toughness: (Some(5)).into(),
                     ..*record
                 }),
             },
@@ -11815,8 +11834,8 @@ mod tests {
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
                 core_types: vec![CoreType::Creature],
-                power: Some(2),
-                toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
                 ..ZoneChangeRecord::test_minimal(
                     ObjectId(501),
                     Some(Zone::Battlefield),
@@ -15249,7 +15268,7 @@ mod tests {
             .objects
             .get_mut(&saga_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Lore, 1);
 
         let event = GameEvent::CounterAdded {
@@ -15319,7 +15338,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&saga_id).unwrap();
             obj.keywords.push(Keyword::ReadAhead);
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Lore, 3);
         }
         let event = GameEvent::CounterAdded {
@@ -15369,7 +15388,7 @@ mod tests {
             .objects
             .get_mut(&normal_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Lore, 3);
         let normal_event = GameEvent::CounterAdded {
             object_id: normal_id,
@@ -15396,7 +15415,7 @@ mod tests {
             .objects
             .get_mut(&saga_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
         let p1p1_event = GameEvent::CounterAdded {
             object_id: saga_id,
@@ -15435,7 +15454,7 @@ mod tests {
             .objects
             .get_mut(&saga_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Lore, 2);
 
         let event = GameEvent::CounterAdded {
@@ -15506,7 +15525,7 @@ mod tests {
             .objects
             .get_mut(&saga_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
 
         // +1/+1 counter added, but trigger filters for lore
@@ -15549,7 +15568,7 @@ mod tests {
             .objects
             .get_mut(&saga_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Lore, 1);
 
         let event = GameEvent::CounterAdded {

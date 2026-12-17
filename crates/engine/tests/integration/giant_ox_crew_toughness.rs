@@ -78,10 +78,10 @@ fn giant_ox_crews_vehicle_using_toughness_not_power() {
             power: 3,
             once_per_turn: None,
         });
-        obj.power = Some(6);
-        obj.toughness = Some(5);
-        obj.base_power = Some(6);
-        obj.base_toughness = Some(5);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(5));
+        obj.set_copiable_base_power(Some(6));
+        obj.set_copiable_base_toughness(Some(5));
         obj.summoning_sick = false;
     }
 

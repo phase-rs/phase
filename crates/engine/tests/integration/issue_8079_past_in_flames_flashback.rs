@@ -804,10 +804,10 @@ fn ghost_ark_crew_trigger_grants_unearth_to_the_artifact_creature_cards() {
     library(&mut scenario, P0, 3);
     let mut runner = scenario.build();
     let ark_object = runner.state_mut().objects.get_mut(&ark).expect("the Ark");
-    ark_object.base_power = Some(3);
-    ark_object.base_toughness = Some(3);
-    ark_object.power = Some(3);
-    ark_object.toughness = Some(3);
+    ark_object.set_copiable_base_power(Some(3));
+    ark_object.set_copiable_base_toughness(Some(3));
+    ark_object.set_power(Some(3));
+    ark_object.set_toughness(Some(3));
 
     let unearths = |runner: &GameRunner, card| {
         effective_keyword_instances(runner.state(), card, KeywordKind::Unearth)

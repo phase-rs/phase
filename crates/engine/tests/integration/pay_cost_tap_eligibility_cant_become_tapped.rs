@@ -35,6 +35,7 @@ use engine::database::synthesis::synthesize_planechase;
 use engine::game::combat::AttackTarget;
 use engine::game::functioning_abilities::active_static_definitions;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::planechase::{active_plane, chaos_ensues};
 use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -225,8 +226,8 @@ fn assert_tap_prompt(runner: &GameRunner, expected: &[ObjectId]) {
 /// "If you do": Redcap Raiders got +1/+1 and trample.
 fn assert_raiders_pumped(runner: &GameRunner, raiders: ObjectId) {
     let obj = &runner.state().objects[&raiders];
-    assert_eq!(obj.power, Some(4));
-    assert_eq!(obj.toughness, Some(3));
+    assert_eq!(obj.power(Reader::Outside), Some(4));
+    assert_eq!(obj.toughness(Reader::Outside), Some(3));
     assert!(has_keyword(obj, &Keyword::Trample));
 }
 
@@ -291,8 +292,8 @@ fn redcap_raiders_offers_no_tap_when_only_a_red_eye_defender_is_eligible() {
     assert_priority(&runner, P1);
     assert!(!runner.state().objects[&wall].tapped);
     let raiders_obj = &runner.state().objects[&raiders];
-    assert_eq!(raiders_obj.power, Some(3));
-    assert_eq!(raiders_obj.toughness, Some(2));
+    assert_eq!(raiders_obj.power(Reader::Outside), Some(3));
+    assert_eq!(raiders_obj.toughness(Reader::Outside), Some(2));
     assert!(!has_keyword(raiders_obj, &Keyword::Trample));
 }
 

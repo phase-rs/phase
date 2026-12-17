@@ -5,6 +5,7 @@
 //! "a player other than you" — and deals the damage to that target
 //! (CR 608.2c: "the chosen player" names this ability's own choice).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -194,7 +195,10 @@ fn lives(runner: &GameRunner) -> Vec<i32> {
 
 fn no_creature_damaged(board: &Board) {
     for creature in &board.creatures {
-        assert_eq!(board.runner.state().objects[creature].damage_marked, 0);
+        assert_eq!(
+            board.runner.state().objects[creature].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 
@@ -330,7 +334,10 @@ fn each_stacked_trigger_excludes_its_own_caster_and_reads_its_own_spell() {
     resolve_all(&mut runner);
     assert_eq!(lives(&runner), vec![20, 18, 16]);
     for creature in &creatures {
-        assert_eq!(runner.state().objects[creature].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[creature].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 

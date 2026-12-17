@@ -16,6 +16,7 @@
 //! carries X counters) is what the printed text requires, and what these rows
 //! measure.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, EffectScope, ReplacementDefinition, TapStateChange,
@@ -59,7 +60,7 @@ fn board(library: usize) -> (GameRunner, ObjectId) {
 
 fn p1p1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

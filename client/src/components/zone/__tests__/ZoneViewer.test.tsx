@@ -604,13 +604,15 @@ describe("ZoneViewer", () => {
       arrive(buildPriorityWaitingFor());
       expect(shownNames()).toEqual(["Forest"]);
 
-      // A filter chosen during your own prompt also outlasts it.
+      // So does one chosen during your own prompt about something else: the
+      // viewer is only being browsed, so it stays open when that prompt ends.
+      const players = [{ Player: 0 }, { Player: 1 }];
       arrive(
         buildTriggerTargetSelectionWaitingFor({
           data: {
             player: 0,
-            target_slots: [buildTargetSelectionSlot({ legal_targets: targets(...ids) })],
-            selection: buildTargetSelectionProgress({ current_legal_targets: targets(...ids) }),
+            target_slots: [buildTargetSelectionSlot({ legal_targets: players })],
+            selection: buildTargetSelectionProgress({ current_legal_targets: players }),
           },
         }),
       );

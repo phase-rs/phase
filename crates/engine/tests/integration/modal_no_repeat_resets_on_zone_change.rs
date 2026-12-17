@@ -31,6 +31,7 @@
 //!   Exile two target artifacts, creatures, and/or lands you control, then
 //!   return those cards to the battlefield under your control.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::actions::GameAction;
@@ -599,7 +600,10 @@ fn assert_tokens_with_characteristics(
     for id in tokens {
         let object = &state.objects[id];
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(power), Some(toughness)),
             "{subtype} token has the printed power and toughness"
         );

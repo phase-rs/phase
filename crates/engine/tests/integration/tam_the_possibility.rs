@@ -8,6 +8,7 @@
 //! population).
 
 use engine::game::combat::{AttackTarget, AttackerInfo};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -127,13 +128,15 @@ fn tam_proliferates_once_per_distinct_planeswalker_type() {
     // The double-chosen vessel gains +2 of EACH kind.
     let vessel_obj = &runner.state().objects[&vessel];
     assert_eq!(
-        vessel_obj.counters.get(&CounterType::Plus1Plus1),
+        vessel_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&3),
         "vessel chosen twice → +2/+1 base"
     );
     assert_eq!(
         vessel_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".to_string())),
         Some(&3),
         "vessel chosen twice → +2 charge"
@@ -141,14 +144,14 @@ fn tam_proliferates_once_per_distinct_planeswalker_type() {
     // Each planeswalker chosen once gains +1 loyalty counter.
     assert_eq!(
         runner.state().objects[&jace]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&4),
         "Jace chosen once → +1 loyalty"
     );
     assert_eq!(
         runner.state().objects[&chandra]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&4),
         "Chandra chosen once → +1 loyalty"
@@ -156,7 +159,7 @@ fn tam_proliferates_once_per_distinct_planeswalker_type() {
     // The opponent's planeswalker is untouched (never chosen, never counted).
     assert_eq!(
         runner.state().objects[&teferi]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty),
         Some(&3),
         "opponent's Teferi untouched"
@@ -225,7 +228,7 @@ fn tam_with_no_planeswalkers_proliferates_zero_times() {
     // Counters untouched.
     assert_eq!(
         runner.state().objects[&vessel]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "no proliferation → counters unchanged"
@@ -271,7 +274,7 @@ fn saavik_deals_damage_equal_to_distinct_non_borg_creature_types() {
 
     let outcome = runner.cast(saavik).target_object(victim).resolve();
     assert_eq!(
-        outcome.state().objects[&victim].damage_marked,
+        outcome.state().objects[&victim].damage_marked(Reader::Outside),
         2,
         "2 distinct non-Borg creature types → 2 damage (trigger bound)"
     );
@@ -320,7 +323,7 @@ fn saavik_excludes_changelings_as_borg() {
 
     let outcome = runner.cast(saavik).target_object(victim).resolve();
     assert_eq!(
-        outcome.state().objects[&victim].damage_marked,
+        outcome.state().objects[&victim].damage_marked(Reader::Outside),
         1,
         "changeling is Borg → excluded; Bear alone contributes 1"
     );
