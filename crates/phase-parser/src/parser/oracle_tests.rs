@@ -44724,6 +44724,9 @@ fn printed_shuffle_tracks_only_the_owned_sentence() {
     }
 }
 
+// Synthetic two-trigger face: no printed optional shuffle sits in a second printed slot.
+// The nearest printed card, Pondering Mage, has its shuffle in trigger slot 0, so this
+// face is the only way to show that the binding records the slot it was printed in.
 #[test]
 fn printed_shuffle_requires_a_unique_unchanged_owner_in_its_printed_slot() {
     use crate::types::ability::PrintedProducer;
