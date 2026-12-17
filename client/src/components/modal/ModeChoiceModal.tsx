@@ -6,6 +6,7 @@ import type { ModalChoice } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
 
 export function ModeChoiceModal() {
   const { t } = useTranslation(["game", "common"]);
@@ -168,7 +169,11 @@ export function ModeChoiceModal() {
         footer={footer}
         previewObjectId={sourceObjectId}
       >
-        <div className="px-3 py-3 lg:px-5 lg:py-5">
+        {/* The peek tab beside a touch screen's dialog reaches into its card: it is 2.25rem wide, hangs 12px
+            out and adds 4px of touch area. The mode rows end short of it (28px at the default font). A
+            dialog that fills the screen leaves the tab less room to hang out, so it can reach a few px
+            further in. */}
+        <div className={`px-3 py-3 lg:px-5 lg:py-5 ${PEEK_OPTION_CLEARANCE}`}>
           <div className="flex flex-col gap-2">
             {modal.mode_descriptions.map((desc, index) => {
               const count = selected.filter((value) => value === index).length;

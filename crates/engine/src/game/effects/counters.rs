@@ -26,7 +26,7 @@ use crate::types::game_state::{
     PendingCounterRemovalInFlight, PendingCounterRemovalQueue, PendingEffectResolutionEvent,
     PendingEffectResolved, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     CounterCause, CounterMoveStage, CounterPlacement, LoyaltyCostRoot, ProposedEvent,
@@ -252,8 +252,36 @@ pub(crate) fn place_counter_addition(
     cause: CounterCause,
     events: &mut Vec<GameEvent>,
 ) -> CounterAdditionOutcome {
+    place_counter_addition_with_receipt(state, actor, object_id, counter_type, count, cause, events)
+        .0
+}
+
+// Keep the receipt window strictly inside the replacement boundary. A
+// replacement's own nested instructions may have added unrelated counters.
+pub(crate) fn commit_counter_placement(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    events: &mut Vec<GameEvent>,
+) -> Option<ObjectId> {
+    let start = events.len();
+    apply_counter_addition(state, actor, object_id, counter_type, count, events);
+    events[start..].iter().find_map(super::counter_recipient)
+}
+
+fn place_counter_addition_with_receipt(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    cause: CounterCause,
+    events: &mut Vec<GameEvent>,
+) -> (CounterAdditionOutcome, Option<ObjectId>) {
     if count == 0 {
-        return CounterAdditionOutcome::Settled;
+        return (CounterAdditionOutcome::Settled, None);
     }
     // CR 614.1c + CR 122.6a: an entrant whose entry has been decided but has not
     // yet committed is in `liminal_entries` and in no zone at all, so there is no
@@ -268,7 +296,7 @@ pub(crate) fn place_counter_addition(
     // BEFORE it inserts the object and re-enters this function for those counters,
     // so the second pass takes the ordinary live-object path below.
     if state.schedule_entry_counters(object_id, counter_type.clone(), count) {
-        return CounterAdditionOutcome::Settled;
+        return (CounterAdditionOutcome::Settled, None);
     }
     let proposed = ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
@@ -295,16 +323,18 @@ pub(crate) fn place_counter_addition(
                 ..
             } = event
             {
-                apply_counter_addition(state, actor, object_id, counter_type, count, events);
+                let receipt =
+                    commit_counter_placement(state, actor, object_id, counter_type, count, events);
+                return (CounterAdditionOutcome::Settled, receipt);
             }
-            CounterAdditionOutcome::Settled
+            (CounterAdditionOutcome::Settled, None)
         }
-        ReplacementResult::Prevented => CounterAdditionOutcome::Prevented,
+        ReplacementResult::Prevented => (CounterAdditionOutcome::Prevented, None),
         ReplacementResult::NeedsChoice(player) => {
             state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
                 player, state,
             ));
-            CounterAdditionOutcome::Paused
+            (CounterAdditionOutcome::Paused, None)
         }
     }
 }
@@ -359,6 +389,73 @@ pub(crate) fn add_object_counters_then(
         }
     }
     apply_pending_counter_post_action(state, post_action, events)
+}
+
+/// CR 701.34a + CR 608.2c: re-enter the producing instruction's set before
+/// publishing a placement, even if another instruction published during a pause.
+pub(crate) fn publish_proliferate_receipt(
+    state: &mut GameState,
+    referent_set: Option<TrackedSetId>,
+    receipt: Option<ObjectId>,
+) {
+    if let (Some(set), Some(id)) = (referent_set, receipt) {
+        state.chain_tracked_set_id = Some(set);
+        super::publish_tracked_set(state, vec![id]);
+    }
+}
+
+pub(super) fn apply_counter_addition_plan_item(
+    state: &mut GameState,
+    addition: PendingCounterAddition,
+    referent_set: Option<TrackedSetId>,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    match addition {
+        PendingCounterAddition::Object {
+            actor,
+            object_id,
+            counter_type,
+            count,
+            cause,
+        } => {
+            let (outcome, receipt) = place_counter_addition_with_receipt(
+                state,
+                actor,
+                object_id,
+                counter_type,
+                count,
+                cause,
+                events,
+            );
+            publish_proliferate_receipt(state, referent_set, receipt);
+            !matches!(outcome, CounterAdditionOutcome::Paused)
+        }
+        PendingCounterAddition::Player {
+            actor,
+            player_id,
+            counter_kind,
+            count,
+            cause,
+        } => {
+            super::player_counter::add_player_counter_with_replacement(
+                state,
+                actor,
+                player_id,
+                counter_kind,
+                count,
+                cause,
+                events,
+            ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
+        }
+        PendingCounterAddition::Energy {
+            actor,
+            player_id,
+            count,
+            cause,
+        } => super::energy::add_energy_with_replacement(
+            state, actor, player_id, count, cause, events,
+        ),
+    }
 }
 
 pub(crate) fn stash_pending_counter_additions(
@@ -779,51 +876,14 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
             continue;
         };
         queue.remaining.remove(0);
+        let referent_set = queue
+            .completion
+            .as_ref()
+            .and_then(PendingEffectResolved::proliferate_referent_set);
         state
             .replace_active_counter_additions(queue)
             .expect("re-parked counter-additions queue must own the active frame");
-        let completed = match next {
-            PendingCounterAddition::Object {
-                actor,
-                object_id,
-                counter_type,
-                count,
-                cause,
-            } => add_counter_with_replacement(
-                state,
-                actor,
-                object_id,
-                counter_type,
-                count,
-                cause,
-                events,
-            ),
-            PendingCounterAddition::Player {
-                actor,
-                player_id,
-                counter_kind,
-                count,
-                cause,
-            } => {
-                super::player_counter::add_player_counter_with_replacement(
-                    state,
-                    actor,
-                    player_id,
-                    counter_kind,
-                    count,
-                    cause,
-                    events,
-                ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
-            }
-            PendingCounterAddition::Energy {
-                actor,
-                player_id,
-                count,
-                cause,
-            } => super::energy::add_energy_with_replacement(
-                state, actor, player_id, count, cause, events,
-            ),
-        };
+        let completed = apply_counter_addition_plan_item(state, next, referent_set, events);
         if !completed {
             return;
         }
@@ -10724,6 +10784,7 @@ mod tests {
                     ResolutionFrame::Proliferate(PendingProliferateActions {
                         actor: PlayerId(0),
                         source_id: ObjectId(77),
+                        referent_set: None,
                         remaining: 1,
                     }),
                     WaitingFor::ProliferateChoice {

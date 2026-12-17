@@ -724,6 +724,7 @@ mod tests {
             PlayerId(0),
         )));
         state.push_optional_effect_frame(engine::types::OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(sacrifice),
             trigger_event: None,

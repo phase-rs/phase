@@ -1718,7 +1718,6 @@ face = [
   { key = "rimewall protector", class = "missing_effect", clauses = ["When Rimewall Protector enters the battlefield, each other Giant or Wizard you control and each Giant or Wizard card in your hand perpetually gains ward {1}."] },
   { key = "rip to pieces", class = "wrong_object", clauses = ["At the beginning of combat this turn, each Reveler deals 1 damage to each player and each creature those players control."] },
   { key = "rip, spawn hunter", class = "dropped_qualifier", clauses = ["Put any number of creature and/or Vehicle cards with different powers from among them into your hand."] },
-  { key = "ripples of potential", class = "dropped_qualifier", clauses = ["Proliferate, then choose any number of permanents you control that had a counter put on them this way."] },
   { key = "riptide chronologist", class = "dropped_qualifier", clauses = ["{U}, Sacrifice this creature: Untap all creatures of the creature type of your choice."] },
   { key = "riptide replicator", class = "missing_effect", clauses = ["As this artifact enters, choose a color and a creature type.", "{4}, {T}: Create an X/X creature token of the chosen color and type, where X is the number of charge counters on this artifact."] },
   { key = "rise of the witch-king", class = "condition_wrong", clauses = ["If you sacrificed a creature this way"] },

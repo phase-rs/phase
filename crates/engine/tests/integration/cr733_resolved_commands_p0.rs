@@ -205,6 +205,10 @@ fn authority_matrix() -> Value {
             }],
             "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
         }));
+    // The resolution_stack row owns the rules operands of frame transitions.
+    // The nested pending_look, predecessor_look and completed_look are derived
+    // DisplayOnly values. record_frame_transition omits them from the journal
+    // (see private_look_is_live_only_in_the_frame_that_owns_it).
     matrix
 }
 

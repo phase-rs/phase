@@ -10872,6 +10872,7 @@ mod tests {
         state.push_proliferate_frame(PendingProliferateActions {
             actor: PlayerId(0),
             source_id: ObjectId(9_504),
+            referent_set: None,
             remaining: 1,
         });
         let choice_type = ChoiceType::Labeled {
@@ -15637,6 +15638,7 @@ mod tests {
                 paused_at_index: 0,
                 completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                     frame: Box::new(OptionalEffectFrame {
+                        completed_look: Default::default(),
                         parked_poll: None,
                         ability: Box::new(ResolvedAbility::new(
                             Effect::NoOp,

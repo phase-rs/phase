@@ -280,7 +280,7 @@ export function useKeyboardShortcuts({
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (waitingFor?.type === "ManaPayment") {
+          } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
             dispatch({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {
             dispatch({ type: "CancelCast" });
