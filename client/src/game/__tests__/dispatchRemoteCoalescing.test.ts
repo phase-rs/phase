@@ -572,6 +572,36 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
+  it("animates every update when passes alternate with them", async () => {
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const pass = (): GameEvent[] => [{ type: "PriorityPassed", data: { player_id: 1 } }];
+    const updates = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(snapshot);
+    // One in flight, then pass and change in turn: four animated updates and five passes wait.
+    const calls = updates.map((update, index) =>
+      processRemoteUpdate(update, index % 2 === 0 ? lifeEvent(-index - 1) : pass()));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(enqueue.mock.calls.filter(([steps]) => steps.length > 0).map(([, seq]) => seq))
+      .toEqual(updates.filter((_, index) => index % 2 === 0).map(({ seq }) => seq));
+    expect(lifeAmounts()).toEqual([-1, -3, -5, -7, -9]);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(10);
+  });
+
+  it("stays bounded when passes alternate with a backlog that is already full", async () => {
+    const commits = recordCommits();
+    const calls = Array.from({ length: 40 }, (_, index) => processRemoteUpdate(
+      snapshot(index + 1),
+      index < 5 || index % 2 === 0 ? lifeEvent() : [{ type: "PriorityPassed", data: { player_id: 1 } }],
+    ));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    // The first in flight, the full backlog, and one catch-up entry for all the rest.
+    expect(commits).toEqual([1, 2, 3, 4, 5, 40]);
+    expect(lifeAmounts()).toHaveLength(22);
+  });
+
   it("coalesces eventless and priority updates without swallowing the adjacent coin flip", async () => {
     const flash = vi.spyOn(useUiStore.getState(), "flashDiceRoll");
     const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");

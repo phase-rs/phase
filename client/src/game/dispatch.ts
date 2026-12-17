@@ -252,9 +252,10 @@ let isAnimating = false;
 /**
  * Unified queue for local actions and remote state updates.
  *
- * Adjacent hidden remote updates share one snapshot. Once the queue holds
- * MAX_ANIMATED_BACKLOG entries, a visible remote update merges into a remote
- * tail. Local actions are ordering barriers: a remote update that follows one
+ * Adjacent hidden remote updates share one snapshot, and so do adjacent
+ * priority-only ones, which have nothing to show. Once the queue holds
+ * MAX_ANIMATED_BACKLOG other entries, a visible remote update merges into a
+ * remote tail. Local actions are ordering barriers: a remote update that follows one
  * always gets its own entry, so the queue can exceed that length. The queue is
  * therefore NOT strictly bounded: an alternating remote/local pattern keeps
  * adding entries, each holding its own snapshot.
@@ -1825,8 +1826,9 @@ function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], se
 
 /**
  * Queue a remote update behind the work in flight. Consecutive priority-only
- * updates can merge without using another slot for an animation. Other updates
- * merge when both arrived while hidden or the backlog is full.
+ * updates merge, take no slot from an animation and never join an update that
+ * will still animate. Other updates merge when both arrived while hidden or the
+ * backlog is full.
  *
  * Remote updates are full engine snapshots, so only the newest one matters for
  * state; the older ones contribute history. The merged entry therefore keeps
@@ -1849,9 +1851,13 @@ function enqueueRemoteUpdate(
     const last = pendingQueue[pendingQueue.length - 1];
     const hiddenAtArrival = isDocumentHidden();
     const onlyPriorityPasses = events.every((event) => event.type === "PriorityPassed");
-    if (last?.kind !== "remote"
-      || (!(onlyPriorityPasses && last.onlyPriorityPasses)
-        && !(hiddenAtArrival && last.hiddenAtArrival) && pendingQueue.length < MAX_ANIMATED_BACKLOG)) {
+    const backlog = pendingQueue.filter((entry) => entry.kind !== "remote" || !entry.onlyPriorityPasses).length;
+    const mergesIntoLast = last?.kind === "remote" && (
+      (hiddenAtArrival && last.hiddenAtArrival)
+      || (onlyPriorityPasses && (last.onlyPriorityPasses || last.merged))
+      || (!onlyPriorityPasses && backlog >= MAX_ANIMATED_BACKLOG)
+    );
+    if (!mergesIntoLast) {
       const waiters: RemoteWaiter[] = [{ resolve, reject }];
       pendingQueue.push({
         kind: "remote",
