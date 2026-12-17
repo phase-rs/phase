@@ -59912,7 +59912,9 @@ mod mana_ability_sub_target_tests {
                 grants: vec![],
                 expiry: None,
                 target: Some(ManaTargetRole::Recipient {
-                    recipient: TargetFilter::ChosenPlayer(0),
+                    recipient: TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
+                    ),
                 }),
             },
         ));
