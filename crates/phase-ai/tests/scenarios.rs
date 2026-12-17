@@ -1482,9 +1482,11 @@ fn assert_no_fallback_cancel(run: &phase_ai::auto_play::AiActionsRun, what: &str
 /// V3 sibling (mana-first, formerly the "no-witness" dead-end): board with
 /// exactly 3 artifacts (printed Mox Opal + one plain artifact + printed Claws of
 /// Gix — itself an artifact), so sacrificing ANY artifact drops the artifact
-/// count to 2 → Metalcraft off. CR 601.2g pays {1} from the Mox on the intact
-/// 3-artifact board BEFORE the sacrifice, so the Claws activation is legal and
-/// the AI loop completes it without dead-ending. REVERT-FAILING: reverting the
+/// count to 2 → Metalcraft off. Mox Opal produces mana on the intact 3-artifact
+/// board before the player pays Claws' costs (CR 601.2g + CR 602.2b), and Phase
+/// spends that mana before opening the sacrifice prompt (CR 601.2h + CR 602.2b),
+/// so the Claws activation is legal and the AI loop completes it without
+/// dead-ending. REVERT-FAILING: reverting the
 /// mana-first detour restores sacrifice-before-mana ordering, where the
 /// post-activation sacrifice prompt opens with Mox still untapped (and, if the
 /// remaining {1} became unpayable, `activation_legal_for` drops the activation);
