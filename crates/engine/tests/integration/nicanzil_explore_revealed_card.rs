@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
@@ -165,7 +166,7 @@ fn expect_optional(runner: &mut GameRunner, events: &mut Vec<GameEvent>, nicanzi
 
 fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
