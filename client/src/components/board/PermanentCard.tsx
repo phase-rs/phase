@@ -1353,6 +1353,10 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
+              // There is no remaining inline space at left:100%. An auto
+              // width lets the image's max-width:100% shrink a full-card
+              // attachment to its borders. Give it the row's face width.
+              width: useArtCrop ? undefined : "var(--card-w)",
               transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}
@@ -1832,7 +1836,7 @@ function AttackArrow({ upward, fullCard = false }: { upward: boolean; fullCard?:
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] top-[max(23%,12px)] ${fullCard ? UNDER_FALLBACK_NAME : ""}` : "bottom-0 top-[76%]"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] top-[clamp(23%,12px,36%)] ${fullCard ? UNDER_FALLBACK_NAME : ""}` : "bottom-0 top-[76%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}

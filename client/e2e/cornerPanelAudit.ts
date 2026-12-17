@@ -128,7 +128,28 @@ export function measurePanel() {
     buttons: panel ? (Array.from(panel.querySelectorAll("button")) as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0).map(buttonInfo) : [],
     panelStyle: panel ? (() => { const c = getComputedStyle(panel); return { paddingTop: c.paddingTop, gap: c.rowGap, border: c.borderTopWidth }; })() : null,
     activeInfo: active ? { tag: active.tagName, text: (active as HTMLElement).innerText?.replace(/\s+/g, " ").trim(), fv: active.matches(":focus-visible"), boxShadow: getComputedStyle(active).boxShadow, outline: getComputedStyle(active).outlineStyle, box: rect(active) } : null,
-    others: panel ? Array.from(document.querySelectorAll("[data-stack-entry], [data-object-id], [data-hud-plate], [role=dialog]")).filter((e) => !panel.contains(e) && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden" && getComputedStyle(e).display !== "none").map((e) => ({ tag: e.tagName, id: e.getAttribute("data-object-id") ?? (e.hasAttribute("data-stack-entry") ? "stack-entry" : e.getAttribute("role") ?? e.getAttribute("data-testid")), zone: e.closest("[data-flex-zone]")?.getAttribute("data-flex-zone") ?? (e.hasAttribute("data-stack-entry") ? "stack" : e.hasAttribute("data-hud-plate") ? "hud" : e.getAttribute("role")), box: rect(e) })) : [],
+    // Audit the whole stack panel (including its header). An entry's DOMRect
+    // also includes the part scrolled out of sight below or above the pile.
+    others: panel ? Array.from(document.querySelectorAll('[data-testid="stack-panel"], [data-stack-entry], [data-object-id], [data-hud-plate], [role=dialog]')).flatMap((e) => {
+      if (panel.contains(e)) return [];
+      const box = rect(e)!;
+      if (!box.w || getComputedStyle(e).visibility === "hidden") return [];
+      const pile = e.closest("[data-stack-pile-scroller]");
+      if (pile && getComputedStyle(pile).overflowY !== "visible") {
+        const clip = pile.getBoundingClientRect();
+        const bottom = Math.min(box.y + box.h, clip.bottom);
+        box.y = Math.max(box.y, clip.top);
+        box.h = bottom - box.y;
+        if (box.h <= 0) return [];
+      }
+      const entry = e.hasAttribute("data-stack-entry");
+      return [{
+        tag: e.tagName,
+        id: e.getAttribute("data-object-id") ?? (entry ? "stack-entry" : e.getAttribute("role") ?? e.getAttribute("data-testid")),
+        zone: e.closest("[data-flex-zone]")?.getAttribute("data-flex-zone") ?? (entry ? "stack" : e.hasAttribute("data-hud-plate") ? "hud" : e.getAttribute("role")),
+        box,
+      }];
+    }) : [],
     neighbors: right && panel ? Array.from(right.querySelectorAll("*")).filter((e) => !panel.contains(e) && !e.contains(panel) && e.children.length === 0 && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden").slice(0, 40).map((e) => ({ tag: e.tagName, text: ((e as HTMLElement).innerText ?? "").slice(0, 30), box: rect(e) })) : [],
     logVisible: !!logRegion && (logRegion as HTMLElement).offsetParent !== null,
     // Elements other than the panel's own that sit in the rail column.
