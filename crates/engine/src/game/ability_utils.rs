@@ -36034,9 +36034,12 @@ mod tests {
         assert!(!prefix.is_structurally_valid());
     }
 
-    /// CR 115.7d + CR 115.7e + CR 608.2c: when a spell declares two distinct
-    /// player groups, a dependent filter reading the second group (`G2`) widens
-    /// and validates strictly against `G2`, not the first player target (`G1`).
+    /// CR 115.7d + CR 115.7e + CR 608.2c: synthetic two-group fixture (no
+    /// printed card declares two separate player groups in one spell chain;
+    /// the nearest printed witness is The Fall of Kroog, which declares one
+    /// player group). When a spell declares two distinct player groups, a
+    /// dependent filter reading the second group (`G2`) widens and validates
+    /// strictly against `G2`, not the first player target (`G1`).
     #[test]
     fn retarget_multi_group_declared_player_reads_its_own_group() {
         use crate::game::effects::change_targets::derive_slot_pools;
@@ -36154,12 +36157,16 @@ mod tests {
         .is_ok());
     }
 
-    /// CR 115.7d + CR 115.7e: sibling `ControllerRef::TargetPlayer` and
-    /// `ControllerRef::TargetOpponent` filters widen and validate against the
-    /// edited player target, and live prompts honor their caller-supplied
-    /// `slot_pools` without discarding and re-deriving them.
+    /// CR 115.7d + CR 115.7e: synthetic `AttachedTo { Player }` fixture for the
+    /// `ControllerRef::TargetPlayer` and `ControllerRef::TargetOpponent`
+    /// controller-alias shapes (nearest printed player-dependent multi-target
+    /// witnesses are The Fall of Kroog for `DeclaredPlayer` controller and
+    /// Memory's Journey for `DeclaredPlayer` `Owned` graveyard cards). Verifies
+    /// widening, unchanged-slot rejection, changed-dependent rejection on a
+    /// distinct object, supplied-pool membership enforcement, and outer-empty
+    /// compatibility fallback.
     #[test]
-    fn retarget_target_player_and_target_opponent_controllers_and_live_pool_authority() {
+    fn retarget_target_player_and_target_opponent_controllers_and_pool_membership() {
         use crate::game::effects::change_targets::derive_slot_pools;
         use crate::game::engine::{validate_retarget_submission, RetargetProposal};
         use crate::game::zones::create_object;
@@ -36183,7 +36190,8 @@ mod tests {
                 obj.attached_to = Some(crate::game::game_object::AttachTarget::Player(host));
                 id
             };
-            let p1_c = make_aura(&mut state, p1, "Curse on P1");
+            let p1_c1 = make_aura(&mut state, p1, "Curse 1 on P1");
+            let p1_c2 = make_aura(&mut state, p1, "Curse 2 on P1");
             let p2_c = make_aura(&mut state, p2, "Curse on P2");
 
             let spell_id = create_object(
@@ -36205,7 +36213,7 @@ mod tests {
                     ),
                     cant_regenerate: false,
                 },
-                vec![TargetRef::Object(p1_c)],
+                vec![TargetRef::Object(p1_c1)],
                 spell_id,
                 p0,
             );
@@ -36236,7 +36244,8 @@ mod tests {
 
             let bindings = chain_retarget_slots(&root);
             let slot_pools = derive_slot_pools(&state, &entry, &root, &bindings, None);
-            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c)));
+            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c1)));
+            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c2)));
             assert!(slot_pools[1].contains(&TargetRef::Object(p2_c)));
 
             let slots: Vec<_> = bindings.iter().map(|b| b.address.clone()).collect();
@@ -36257,29 +36266,81 @@ mod tests {
                 )
             };
 
-            // Consistent coordinated change succeeds.
+            // Consistent coordinated change (P2 + P2's aura) succeeds.
             assert!(check(
                 &slot_pools,
                 &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))]
             )
             .is_ok());
-            // Changing player while keeping P1's creature is rejected.
-            assert!(check(&slot_pools, &[Some(TargetRef::Player(p2)), None]).is_err());
-            // Changing both to mismatched targets (P2 + P1's creature) is rejected.
-            assert!(check(
-                &slot_pools,
-                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c))]
-            )
-            .is_err());
+            // Keeping P1 and changing to P1's second aura succeeds.
+            assert!(check(&slot_pools, &[None, Some(TargetRef::Object(p1_c2))]).is_ok());
 
-            // Live prompt authority: non-empty `slot_pools` is consulted directly
-            // without re-deriving fresh pools from game state.
-            let narrowed_pools = vec![vec![TargetRef::Player(p1)], vec![TargetRef::Object(p1_c)]];
-            assert!(check(
+            // Changing player while keeping P1's announced aura hits unchanged-target validation.
+            let keep_err = check(&slot_pools, &[Some(TargetRef::Player(p2)), None])
+                .expect_err("changing player while keeping P1's aura must fail");
+            assert!(
+                keep_err.to_string().contains("unchanged target illegal"),
+                "expected unchanged-target error, got: {keep_err}"
+            );
+
+            // Changing BOTH slots to mismatched targets using a DISTINCT eligible
+            // aura on P1 (`p1_c2 != p1_c1`) must reach `changed_dependent_targets_are_legal`.
+            let both_changed_err = check(
+                &slot_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c2))],
+            )
+            .expect_err("changing both slots to mismatched player and distinct aura must fail");
+            assert!(
+                both_changed_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error, got: {both_changed_err}"
+            );
+
+            // Keeping P1 while changing slot 1 to P2's aura also hits `changed_dependent_targets_are_legal`.
+            let keep_player_mismatch_err =
+                check(&slot_pools, &[None, Some(TargetRef::Object(p2_c))])
+                    .expect_err("keeping P1 while changing to P2's aura must fail");
+            assert!(
+                keep_player_mismatch_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error, got: {keep_player_mismatch_err}"
+            );
+
+            // Supplied-pool membership check: candidates absent from the
+            // caller-supplied `slot_pools` are rejected at slot membership.
+            let narrowed_pools = vec![vec![TargetRef::Player(p1)], vec![TargetRef::Object(p1_c1)]];
+            let membership_err = check(
                 &narrowed_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))],
+            )
+            .expect_err("candidates outside supplied slot_pools must be rejected");
+            assert!(
+                membership_err
+                    .to_string()
+                    .contains("not legal for target slot"),
+                "expected slot membership error, got: {membership_err}"
+            );
+
+            // Outer-empty compatibility fallback (`slot_pools: &[]`) derives
+            // widened pools and enforces the same cross-slot legality rules.
+            assert!(check(
+                &[],
                 &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))]
             )
-            .is_err());
+            .is_ok());
+            let fallback_mismatch_err = check(
+                &[],
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c2))],
+            )
+            .expect_err("outer-empty fallback must still reject mismatched edited selection");
+            assert!(
+                fallback_mismatch_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error under fallback, got: {fallback_mismatch_err}"
+            );
         }
     }
 }

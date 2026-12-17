@@ -32169,42 +32169,91 @@ mod declared_group_binder_tests {
         );
     }
 
+    /// Synthetic nested traversal fixture covering `AttachmentReferent::Host`,
+    /// `PlayerFilter::AnyOf`, `PlayerFilter::AllExcept`, `FilterProp::Owned`,
+    /// and `TargetFilter::DeclaredPlayer` in one shared detection/binding pass
+    /// (no single printed card nests all of these shapes together; the nearest
+    /// printed witnesses are The Fall of Kroog for `Typed.controller(DeclaredPlayer)`
+    /// and Memory's Journey for `FilterProp::Owned(DeclaredPlayer)`).
+    ///
+    /// Each nested branch is checked both for independent detection and against
+    /// the exact rewritten AST so skipping any single traversal arm fails the test.
     #[test]
     fn declared_player_refs_detection_and_binding_agree_across_nested_forms() {
         use crate::types::ability::{Comparator, PlayerFilter, PlayerRelation};
 
-        let host_nested =
+        const G3: ChosenGroupId = ChosenGroupId(2);
+
+        let make_host = |ctrl: ControllerRef| {
             TargetFilter::Typed(
                 TypedFilter::default().properties(vec![FilterProp::AttachedTo {
                     to: AttachmentReferent::Host {
                         filter: Box::new(TargetFilter::Typed(
-                            TypedFilter::creature().controller(declared(G)),
+                            TypedFilter::creature().controller(ctrl),
                         )),
                     },
                 }]),
-            );
-        let player_nested = TargetFilter::PlayerMatching {
-            player: Box::new(PlayerFilter::AnyOf {
-                filters: vec![PlayerFilter::AllExcept {
-                    exclude: Box::new(PlayerFilter::ControlsCount {
-                        relation: PlayerRelation::All,
-                        filter: TargetFilter::Typed(
-                            TypedFilter::land().controller(ControllerRef::TargetOpponent),
-                        ),
-                        comparator: Comparator::GE,
-                        count: Box::new(QuantityExpr::Fixed { value: 1 }),
-                    }),
-                    relation: PlayerRelation::All,
-                }],
-            }),
+            )
         };
+        let make_controls_land = |ctrl: ControllerRef| PlayerFilter::ControlsCount {
+            relation: PlayerRelation::All,
+            filter: TargetFilter::Typed(TypedFilter::land().controller(ctrl)),
+            comparator: Comparator::GE,
+            count: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        let make_all_except = |ctrl: ControllerRef| PlayerFilter::AllExcept {
+            exclude: Box::new(make_controls_land(ctrl)),
+            relation: PlayerRelation::All,
+        };
+        let make_player_nested = |any_of_ctrl: ControllerRef, all_except_ctrl: ControllerRef| {
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::AnyOf {
+                    filters: vec![
+                        make_controls_land(any_of_ctrl),
+                        make_all_except(all_except_ctrl),
+                    ],
+                }),
+            }
+        };
+        let make_owned = |ctrl: ControllerRef| {
+            TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::Owned { controller: ctrl }]),
+            )
+        };
+
+        let host_nested = make_host(declared(G));
+        let all_except_only = TargetFilter::PlayerMatching {
+            player: Box::new(make_all_except(ControllerRef::TargetOpponent)),
+        };
+        let player_nested = make_player_nested(declared(G3), ControllerRef::TargetOpponent);
+        let owned_nested = make_owned(ControllerRef::TargetPlayer);
+
+        // Per-branch detection guards: skipping any arm fails its isolated check.
+        assert_eq!(
+            declared_player_refs(&host_nested),
+            vec![DeclaredPlayerRef::Group(G)]
+        );
+        assert_eq!(
+            declared_player_refs(&all_except_only),
+            vec![DeclaredPlayerRef::TargetPlayer]
+        );
+        assert_eq!(
+            declared_player_refs(&player_nested),
+            vec![
+                DeclaredPlayerRef::Group(G3),
+                DeclaredPlayerRef::TargetPlayer
+            ]
+        );
+        assert_eq!(
+            declared_player_refs(&owned_nested),
+            vec![DeclaredPlayerRef::TargetPlayer]
+        );
+
         let combined = TargetFilter::And {
             filters: vec![
                 host_nested,
                 player_nested,
-                TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Owned {
-                    controller: ControllerRef::TargetPlayer,
-                }])),
+                owned_nested,
                 TargetFilter::DeclaredPlayer { group: G2 },
             ],
         };
@@ -32213,22 +32262,39 @@ mod declared_group_binder_tests {
             declared_player_refs(&combined),
             vec![
                 DeclaredPlayerRef::Group(G),
+                DeclaredPlayerRef::Group(G3),
                 DeclaredPlayerRef::TargetPlayer,
                 DeclaredPlayerRef::Group(G2),
             ]
         );
         // `declared_groups` still sees only named groups and leaves TargetPlayer/TargetOpponent alone.
-        assert_eq!(declared_groups(&combined), vec![G, G2]);
+        assert_eq!(declared_groups(&combined), vec![G, G3, G2]);
 
         let mut bound = combined.clone();
         assert!(bind_declared_player_refs(
             &mut bound,
             &[
                 (DeclaredPlayerRef::Group(G), P1),
+                (DeclaredPlayerRef::Group(G3), P2),
                 (DeclaredPlayerRef::TargetPlayer, P2),
                 (DeclaredPlayerRef::Group(G2), P1),
             ]
         ));
+
+        // Direct structural assertion: every nested controller/node reference must
+        // be rewritten to `SpecificPlayer`, independent of the detector.
+        let expected_bound = TargetFilter::And {
+            filters: vec![
+                make_host(ControllerRef::SpecificPlayer { id: P1 }),
+                make_player_nested(
+                    ControllerRef::SpecificPlayer { id: P2 },
+                    ControllerRef::SpecificPlayer { id: P2 },
+                ),
+                make_owned(ControllerRef::SpecificPlayer { id: P2 }),
+                TargetFilter::SpecificPlayer { id: P1 },
+            ],
+        };
+        assert_eq!(bound, expected_bound);
         assert!(declared_player_refs(&bound).is_empty());
     }
 }

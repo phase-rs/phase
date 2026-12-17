@@ -17,6 +17,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -28,12 +29,18 @@ const FALL_OF_KROOG: &str = "Choose target opponent. Destroy target land that pl
 const REDIRECT: &str = "You may choose new targets for target spell.";
 const TWINCAST: &str =
     "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+const BLOSSOMING_CALM: &str = "You gain hexproof until your next turn. You gain 2 life.
+Rebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)";
+const MEMORY_JOURNEY: &str =
+    "Target player shuffles up to three target cards from their graveyard into their library.
+Flashback {G} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 
 struct KroogBoard {
     runner: GameRunner,
     fall: ObjectId,
     redirect: ObjectId,
     twincast: ObjectId,
+    blossoming_calm: ObjectId,
     p0_land_1: ObjectId,
     p1_land_1: ObjectId,
     p1_land_2: ObjectId,
@@ -98,6 +105,11 @@ fn setup_board() -> KroogBoard {
         .add_spell_to_hand_from_oracle(P0, "Twincast", true, TWINCAST)
         .with_mana_cost(ManaCost::zero())
         .id();
+    let blossoming_calm = scenario
+        .add_spell_to_hand_from_oracle(P1, "Blossoming Calm", true, BLOSSOMING_CALM)
+        .with_mana_cost(ManaCost::zero())
+        .with_keyword(Keyword::Rebound)
+        .id();
 
     let mut runner = scenario.build();
 
@@ -117,6 +129,7 @@ fn setup_board() -> KroogBoard {
         fall,
         redirect,
         twincast,
+        blossoming_calm,
         p0_land_1,
         p1_land_1,
         p1_land_2,
@@ -560,4 +573,315 @@ fn twincast_fall_of_kroog_keep_opponent_change_land_legal() {
     assert_eq!(zone_of(&b.runner, b.p0_land_1), Zone::Battlefield);
     assert_eq!(lives(&b.runner), vec![20, 14, 20]);
     assert_eq!(creature_damages(&b.runner, &b.creatures), [0, 2, 0]);
+}
+
+/// P0 passes priority so P1 casts and resolves Blossoming Calm in response to
+/// The Fall of Kroog, leaving P1 with hexproof and 22 life and returning
+/// priority to P0 with Kroog still on the stack.
+fn resolve_blossoming_calm(b: &mut KroogBoard) {
+    assert_eq!(
+        b.runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    b.runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    assert_eq!(
+        b.runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    b.runner.cast(b.blossoming_calm).commit();
+    for _ in 0..8 {
+        if b.runner.state().stack.len() == 1 {
+            break;
+        }
+        b.runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to resolve Blossoming Calm");
+    }
+    assert_eq!(
+        b.runner.state().stack.len(),
+        1,
+        "only The Fall of Kroog should remain on the stack"
+    );
+    assert_eq!(
+        b.runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        lives(&b.runner),
+        vec![20, 22, 20],
+        "reach guard: Blossoming Calm gained P1 2 life"
+    );
+}
+
+/// CR 115.7d + CR 702.11c + CR 608.2b: when P1 resolves Blossoming Calm in
+/// response to The Fall of Kroog, P1 is no longer in slot 0's replacement pool,
+/// but Redirect still offers P1's second land (widening retains the announced
+/// live player), lets P0 keep P1 while choosing P1's second land, and resolves
+/// Kroog destroying that land while leaving P1's post-Calm life total and
+/// creatures untouched.
+#[test]
+fn redirect_fall_of_kroog_hexproof_opponent_keep_opponent_change_land_legal() {
+    let mut b = setup_board();
+    resolve_blossoming_calm(&mut b);
+
+    b.runner.cast(b.redirect).target_objects(&[b.fall]).commit();
+    drive_to_retarget_prompt(&mut b.runner);
+
+    let WaitingFor::RetargetChoice { slot_pools, .. } = &b.runner.state().waiting_for else {
+        panic!("expected RetargetChoice");
+    };
+    assert_eq!(slot_pools.len(), 2);
+    assert!(
+        !slot_pools[0].contains(&TargetRef::Player(P1)),
+        "hexproof P1 must be absent from slot 0's replacement pool"
+    );
+    assert!(slot_pools[0].contains(&TargetRef::Player(P2)));
+    assert!(
+        slot_pools[1].contains(&TargetRef::Object(b.p1_land_2)),
+        "P1's second land must still be offered when P1 can be kept unchanged"
+    );
+    assert!(slot_pools[1].contains(&TargetRef::Object(b.p2_land_1)));
+
+    // Cross-slot checks still reject inconsistent selections while P1 has hexproof:
+    // changing to P2 while keeping P1's land makes the unchanged land illegal.
+    let keep_err = b
+        .runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Player(P2)), None],
+        })
+        .expect_err("changing to P2 while keeping P1's land must be illegal");
+    assert!(
+        keep_err.to_string().contains("unchanged target illegal"),
+        "expected unchanged-target legality error, got: {keep_err}"
+    );
+    // Keeping hexproof P1 while picking P2's land is illegal for the edited selection.
+    let mismatch_err = b
+        .runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![None, Some(TargetRef::Object(b.p2_land_1))],
+        })
+        .expect_err("keeping P1 while choosing P2's land must be illegal");
+    assert!(
+        mismatch_err
+            .to_string()
+            .contains("illegal for the edited selection"),
+        "expected changed-dependent legality error, got: {mismatch_err}"
+    );
+
+    // Keeping hexproof P1 and switching to P1's second land is legal (CR 115.7d).
+    b.runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![None, Some(TargetRef::Object(b.p1_land_2))],
+        })
+        .expect("keeping hexproof P1 while choosing P1's second land must be legal");
+
+    assert_eq!(
+        stack_targets(&b.runner, b.fall),
+        vec![TargetRef::Player(P1), TargetRef::Object(b.p1_land_2)]
+    );
+
+    resolve_stack(&mut b.runner);
+
+    assert_eq!(zone_of(&b.runner, b.p1_land_2), Zone::Graveyard);
+    assert_eq!(zone_of(&b.runner, b.p1_land_1), Zone::Battlefield);
+    assert_eq!(zone_of(&b.runner, b.p2_land_1), Zone::Battlefield);
+    assert_eq!(zone_of(&b.runner, b.p2_land_2), Zone::Battlefield);
+    assert_eq!(lives(&b.runner), vec![20, 22, 20]);
+    assert_eq!(creature_damages(&b.runner, &b.creatures), [0, 0, 0]);
+}
+
+/// CR 707.10c + CR 115.7d + CR 702.11c + CR 608.2b: Twincast sibling path for
+/// the Blossoming Calm hexproof regression — P1 is absent from slot 0's
+/// replacement alternatives, keeping P1 at slot 0 offers P1's second land at
+/// slot 1 (excluding P2's lands), and both the copy and original Kroog destroy
+/// P1's lands while leaving P1's post-Calm life total and creatures untouched.
+#[test]
+fn twincast_fall_of_kroog_hexproof_opponent_keep_opponent_change_land_legal() {
+    let mut b = setup_board();
+    resolve_blossoming_calm(&mut b);
+
+    b.runner.cast(b.twincast).target_objects(&[b.fall]).commit();
+    drive_to_retarget_prompt(&mut b.runner);
+
+    let WaitingFor::CopyRetarget {
+        current_slot,
+        target_slots,
+        can_keep_rest,
+        ..
+    } = &b.runner.state().waiting_for
+    else {
+        panic!("expected CopyRetarget at slot 0");
+    };
+    assert_eq!(*current_slot, 0);
+    assert!(target_slots[0].can_keep);
+    assert!(*can_keep_rest);
+    assert!(
+        !target_slots[0]
+            .legal_alternatives
+            .contains(&TargetRef::Player(P1)),
+        "hexproof P1 must be absent from slot 0's replacement alternatives"
+    );
+    assert!(target_slots[0]
+        .legal_alternatives
+        .contains(&TargetRef::Player(P2)));
+
+    // Keep hexproof P1 at slot 0.
+    b.runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("keeping hexproof P1 at slot 0 must be legal");
+
+    let WaitingFor::CopyRetarget {
+        current_slot,
+        target_slots,
+        can_keep_rest,
+        ..
+    } = &b.runner.state().waiting_for
+    else {
+        panic!("expected CopyRetarget at slot 1");
+    };
+    assert_eq!(*current_slot, 1);
+    assert!(target_slots[1].can_keep);
+    assert!(*can_keep_rest);
+    assert!(
+        target_slots[1]
+            .legal_alternatives
+            .contains(&TargetRef::Object(b.p1_land_2)),
+        "P1's second land must be offered at slot 1 after keeping hexproof P1"
+    );
+    assert!(!target_slots[1]
+        .legal_alternatives
+        .contains(&TargetRef::Object(b.p2_land_1)));
+
+    b.runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(b.p1_land_2)),
+        })
+        .expect("choosing P1's second land at slot 1 must be legal");
+
+    let copy_id = find_twincast_copy_id(&b.runner, b.fall);
+    assert_eq!(
+        stack_targets(&b.runner, copy_id),
+        vec![TargetRef::Player(P1), TargetRef::Object(b.p1_land_2)]
+    );
+    assert_eq!(
+        stack_targets(&b.runner, b.fall),
+        vec![TargetRef::Player(P1), TargetRef::Object(b.p1_land_1)]
+    );
+
+    resolve_stack(&mut b.runner);
+
+    assert_eq!(zone_of(&b.runner, b.p1_land_1), Zone::Graveyard);
+    assert_eq!(zone_of(&b.runner, b.p1_land_2), Zone::Graveyard);
+    assert_eq!(zone_of(&b.runner, b.p2_land_1), Zone::Battlefield);
+    assert_eq!(zone_of(&b.runner, b.p2_land_2), Zone::Battlefield);
+    assert_eq!(lives(&b.runner), vec![20, 22, 20]);
+    assert_eq!(creature_damages(&b.runner, &b.creatures), [0, 0, 0]);
+}
+
+/// CR 115.7d + CR 115.7e: printed ownership-dependent sibling witness
+/// (Memory's Journey — "Target player shuffles up to three target cards from
+/// their graveyard into their library.", `FilterProp::Owned` with
+/// `ControllerRef::DeclaredPlayer`). Redirect widens the graveyard-card pool to
+/// every candidate player's graveyard, rejects keeping or picking P1's card
+/// after changing the player to P2, and accepts a coordinated retarget to P2 +
+/// P2's graveyard card.
+#[test]
+fn redirect_memorys_journey_owned_graveyard_targets_follow_retargeted_player() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let p1_gy_1 = scenario
+        .add_creature_to_graveyard(P1, "P1 Grave Card 1", 1, 1)
+        .id();
+    let p1_gy_2 = scenario
+        .add_creature_to_graveyard(P1, "P1 Grave Card 2", 1, 1)
+        .id();
+    let p2_gy_1 = scenario
+        .add_creature_to_graveyard(P2, "P2 Grave Card 1", 1, 1)
+        .id();
+    let p2_gy_2 = scenario
+        .add_creature_to_graveyard(P2, "P2 Grave Card 2", 1, 1)
+        .id();
+
+    let journey = scenario
+        .add_spell_to_hand_from_oracle(P0, "Memory's Journey", true, MEMORY_JOURNEY)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let redirect = scenario
+        .add_spell_to_hand_from_oracle(P0, "Redirect", true, REDIRECT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .cast(journey)
+        .target_players(&[P1])
+        .target_objects(&[p1_gy_1])
+        .commit();
+
+    assert_eq!(
+        stack_targets(&runner, journey),
+        vec![TargetRef::Player(P1), TargetRef::Object(p1_gy_1)]
+    );
+
+    runner.cast(redirect).target_objects(&[journey]).commit();
+    drive_to_retarget_prompt(&mut runner);
+
+    let WaitingFor::RetargetChoice { slot_pools, .. } = &runner.state().waiting_for else {
+        panic!("expected RetargetChoice");
+    };
+    assert_eq!(slot_pools.len(), 2);
+    assert!(slot_pools[0].contains(&TargetRef::Player(P2)));
+    assert!(slot_pools[1].contains(&TargetRef::Object(p1_gy_1)));
+    assert!(slot_pools[1].contains(&TargetRef::Object(p1_gy_2)));
+    assert!(slot_pools[1].contains(&TargetRef::Object(p2_gy_1)));
+    assert!(slot_pools[1].contains(&TargetRef::Object(p2_gy_2)));
+
+    let keep_err = runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Player(P2)), None],
+        })
+        .expect_err("changing player to P2 while keeping P1's graveyard card must be illegal");
+    assert!(
+        keep_err.to_string().contains("unchanged target illegal"),
+        "expected unchanged-target legality error, got: {keep_err}"
+    );
+
+    let mismatch_err = runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![
+                Some(TargetRef::Player(P2)),
+                Some(TargetRef::Object(p1_gy_2)),
+            ],
+        })
+        .expect_err("changing to P2 and a distinct P1 graveyard card must be illegal");
+    assert!(
+        mismatch_err
+            .to_string()
+            .contains("illegal for the edited selection"),
+        "expected changed-dependent legality error, got: {mismatch_err}"
+    );
+
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![
+                Some(TargetRef::Player(P2)),
+                Some(TargetRef::Object(p2_gy_1)),
+            ],
+        })
+        .expect("coordinated change to P2 and P2's graveyard card must be legal");
+
+    assert_eq!(
+        stack_targets(&runner, journey),
+        vec![TargetRef::Player(P2), TargetRef::Object(p2_gy_1)]
+    );
+
+    resolve_stack(&mut runner);
+
+    assert_eq!(zone_of(&runner, p2_gy_1), Zone::Library);
+    assert_eq!(zone_of(&runner, p2_gy_2), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, p1_gy_1), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, p1_gy_2), Zone::Graveyard);
 }
