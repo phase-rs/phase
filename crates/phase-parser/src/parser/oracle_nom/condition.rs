@@ -349,6 +349,14 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
         // game-state condition; the effect parser lowers its typed result via
         // `static_condition_to_ability_condition`.
         parse_first_combat_phase_of_turn,
+        // Leave "if it's your <phase>" to the existing intervening-if
+        // trigger routing (All-Out Assault). Require a leading window so
+        // bare activation restrictions keep their own timing grammar.
+        delimited(
+            peek(tag("during ")),
+            parse_current_phase_condition,
+            peek(tag(",")),
+        ),
         // CR 601.2h + CR 608.2c: whole-phrase "it wasn't cast or no mana was spent
         // to cast <self>" gate. MUST precede the event-history arm's
         // `parse_was_cast_condition`, which would otherwise claim the bare "it
@@ -361,6 +369,42 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
         parse_resolution_context_conditions,
     ))
     .parse(input)
+}
+
+/// CR 500.1 + CR 109.5 + CR 102.1: "your" step or phase requires both
+/// live phase membership and the controller's turn. In "it isn't your
+/// <phase>", negation applies to the entire conjunction.
+pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, copula_negated) = alt((
+        value(None, tag("during")),
+        value(Some(true), preceded(tag("it "), parse_isnt)),
+        map(preceded(parse_it_is, opt(tag(" not"))), |negation| {
+            Some(negation.is_some())
+        }),
+    ))
+    .parse(input)?;
+    let (rest, phases) = preceded(
+        tag(" your "),
+        crate::parser::oracle_effect::parse_phase_name_set,
+    )
+    .parse(rest)?;
+    let phase = StaticCondition::CurrentPhaseIs { phases };
+    let turn = StaticCondition::DuringYourTurn;
+    // Preserve the serialized operand order of both existing forms.
+    let condition = StaticCondition::And {
+        conditions: match copula_negated {
+            None => vec![turn, phase],
+            Some(_) => vec![phase, turn],
+        },
+    };
+    let condition = if copula_negated == Some(true) {
+        StaticCondition::Not {
+            condition: Box::new(condition),
+        }
+    } else {
+        condition
+    };
+    Ok((rest, condition))
 }
 
 /// CR 500.8 + CR 506.1 + CR 109.5 + CR 608.2c: the first-combat-phase

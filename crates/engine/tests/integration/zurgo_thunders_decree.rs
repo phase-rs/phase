@@ -1,13 +1,18 @@
 //! CR 702.181a + CR 101.2: Mobilize still triggers when sacrifice is prohibited.
 use engine::game::casting::find_eligible_sacrifice_targets;
 use engine::game::combat::AttackTarget;
+use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{TargetFilter, TypedFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const ZURGO: &str = r#"Mobilize 2 (Whenever this creature attacks, create two tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)
 During your end step, Warrior tokens you control have "This token can't be sacrificed.""#;
@@ -102,6 +107,8 @@ fn only_controlled_warrior_tokens_are_protected_during_your_end_step() {
         )
         .with_mana_cost(parse_mtgjson_mana_cost("{X}{W}"))
         .id();
+    game.add_basic_land(P0, ManaColor::White);
+    game.add_basic_land(P0, ManaColor::White);
     let raise = game
         .add_spell_to_hand_from_oracle(
             P0,
@@ -109,6 +116,7 @@ fn only_controlled_warrior_tokens_are_protected_during_your_end_step() {
             true,
             "Create two 1/1 white Soldier creature tokens.",
         )
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
         .id();
     let mut runner = game.build();
     let warriors = mobilize(&mut runner, zurgo, 2);
@@ -197,6 +205,42 @@ fn only_controlled_warrior_tokens_are_protected_during_your_end_step() {
     assert_eq!(runner.state().active_player, P1);
     let opponent_end = eligible(&runner);
     assert!(warriors.iter().all(|w| opponent_end.contains(w)));
+}
+
+/// CR 609.3 + CR 702.181a: the same delayed trigger sacrifices each token it can.
+#[test]
+fn mobilize_sacrifices_only_the_token_that_lost_its_creature_types() {
+    let db = shared_card_db().expect("integration card data");
+    let mut game = GameScenario::new();
+    game.at_phase(Phase::PreCombatMain);
+    let zurgo = game.add_real_card(P0, "Zurgo, Thunder's Decree", Zone::Battlefield, db);
+    let amoeboid = game.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db);
+    let mut runner = game.build();
+    // CR 205.3m: install the game's creature type vocabulary for type loss.
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    evaluate_layers(runner.state_mut());
+
+    let warriors = mobilize(&mut runner, zurgo, 2);
+    let [warrior, stripped] = warriors[..] else {
+        panic!("expected two Mobilize tokens, got {warriors:?}");
+    };
+    runner
+        .activate(amoeboid, 1)
+        .target_object(stripped)
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().battlefield.contains(&stripped));
+    assert!(runner.state().objects[&stripped]
+        .card_types
+        .subtypes
+        .is_empty());
+    assert_eq!(tokens(&runner, "Warrior"), [warrior]);
+
+    resolve_mobilize_sacrifice(&mut runner);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::End);
+    assert_eq!(tokens(&runner, "Warrior"), [warrior]);
+    assert!(!runner.state().battlefield.contains(&stripped));
 }
 
 #[test]

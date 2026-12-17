@@ -413,21 +413,19 @@ pub(crate) fn parse_typed_you_control(
 /// dispatcher's `parse_compound_turn_counter_animation` still claims it.
 fn parse_leading_condition_peel(tp: &TextPair) -> Option<StaticDefinition> {
     let window = nom_tag_tp(tp, "during your ")?;
-    let (condition, remainder) = if let Some(gate) = nom_tag_tp(&window, "turn, as long as ") {
+    let (leading, remainder) = if let Some(gate) = nom_tag_tp(&window, "turn, as long as ") {
         let (_, (body, remainder)) = nom_primitives::split_once_on(gate.original, ", ").ok()?;
-        (parse_static_condition(body.trim())?, remainder)
+        let condition = parse_static_condition(body.trim())?;
+        (
+            StaticCondition::And {
+                conditions: vec![StaticCondition::DuringYourTurn, condition],
+            },
+            remainder,
+        )
     } else {
-        let (phases, remainder) = nom_on_lower(window.original, window.lower, |input| {
-            terminated(
-                crate::parser::oracle_effect::parse_phase_name_set,
-                tag(", "),
-            )
-            .parse(input)
-        })?;
-        (StaticCondition::CurrentPhaseIs { phases }, remainder)
-    };
-    let leading = StaticCondition::And {
-        conditions: vec![StaticCondition::DuringYourTurn, condition],
+        nom_on_lower(tp.original, tp.lower, |input| {
+            terminated(nom_condition::parse_inner_condition, tag(", ")).parse(input)
+        })?
     };
     let mut def = parse_subject_continuous_static(remainder.trim())?;
     // CR 611.3a: compose with any condition the remainder itself carried rather
