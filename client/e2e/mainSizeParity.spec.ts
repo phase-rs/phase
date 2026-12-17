@@ -22,7 +22,19 @@ const { state: saved } = JSON.parse(readFileSync(new URL("./fixtures/gameChromeD
 const { data: { state: defaults } } = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")) as {
   data: { state: { players: object[] } };
 };
-const cards = [saved.objects[1], saved.objects[102], saved.objects[121], saved.objects[195], saved.objects[197]];
+// A printed name with an accented capital and letters with tails, on the saved
+// Grizzly Bears' object: only the card's printed face is drawn here.
+const eowynFace = {
+  name: "\u00c9owyn, Fearless Knight",
+  card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Knight"] },
+  mana_cost: { type: "Cost", generic: 2, shards: ["Red", "White"] },
+  color: ["Red", "White"], power: 3, toughness: 4, keywords: ["Haste"],
+};
+const eowyn = {
+  ...saved.objects[102], card_id: 900, ...eowynFace, layer_base_power: 3, layer_base_toughness: 4,
+  ...Object.fromEntries(Object.entries(eowynFace).map(([key, value]) => [`base_${key}`, value])),
+};
+const cards = [saved.objects[1], saved.objects[102], saved.objects[121], saved.objects[195], saved.objects[197], eowyn];
 const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: card.power === null ? null : String(card.power),
@@ -31,7 +43,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number, handSize = 10, multicolor = false) {
+function boardState(seats: number, handSize = 10, accented = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -46,9 +58,10 @@ function boardState(seats: number, handSize = 10, multicolor = false) {
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     if (seat === 0) add(sorin, seat, "Battlefield");
-    if (multicolor) {
+    if (accented) {
       add(commander, seat, "Battlefield");
-      add({ ...commander, tapped: true }, seat, "Battlefield");
+      add(eowyn, seat, "Battlefield");
+      add({ ...eowyn, tapped: true }, seat, "Battlefield");
     }
     add(commander, seat, "Command");
     return {
@@ -68,7 +81,7 @@ function boardState(seats: number, handSize = 10, multicolor = false) {
   };
 }
 
-async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop", handSize = 10, multicolor = false) {
+async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop", handSize = 10, accented = false) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -88,7 +101,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, handSize, multicolor)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, handSize, accented)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -177,36 +190,88 @@ for (const [width, height, scale] of [[1920, 1080, 1], [2560, 1440, 4 / 3], [384
   });
 }
 
-// How far a capital's accent and a letter's tail reach past each name's clip
-// edges, from the font's own metrics in layout pixels, so a tapped card's turn
-// does not change the reading. The sample covers accented Latin capitals and the descenders in g, y and p.
-const nameClips = (page: Page) => page.evaluate(() => {
-  const context = document.createElement("canvas").getContext("2d")!;
-  return Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card] div.shrink-0.z-10 > span")).map((name) => {
-    const style = getComputedStyle(name);
-    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-    const text = context.measureText("\u00c9\u00c4\u00d1gyp");
-    const lineHeight = Number.parseFloat(style.lineHeight);
-    const baseline = (lineHeight - text.fontBoundingBoxAscent - text.fontBoundingBoxDescent) / 2 + text.fontBoundingBoxAscent;
-    return {
-      name: name.textContent,
-      accentCut: text.actualBoundingBoxAscent - baseline - Number.parseFloat(style.paddingTop),
-      tailCut: baseline + text.actualBoundingBoxDescent - lineHeight - Number.parseFloat(style.paddingBottom),
-    };
-  });
-});
+// What each name bar paints, read from screenshots of the board. The names are
+// drawn in a flat colour and then not at all, so the difference is their ink
+// alone. Doing it again with the name's and the card frame's own clips lifted
+// gives the whole glyphs: ink found only there was cut by one of the two boxes.
+const BAR = "[data-permanent-card] div.shrink-0.z-10";
+async function paintedNames(page: Page) {
+  const shot = async (css: string) => {
+    const style = await page.addStyleTag({ content: css });
+    const image = await page.screenshot({ animations: "disabled" });
+    await style.evaluate((node) => (node as Element).remove());
+    return image.toString("base64");
+  };
+  const lifted = `${BAR} > span { overflow-x: clip !important; overflow-y: visible !important; min-width: 0 !important }
+    [data-permanent-card] :has(> div.shrink-0.z-10) { overflow: visible !important; clip-path: none !important }`;
+  const ink = (color: string) => `${BAR} > span { color: ${color} !important; filter: none !important }`;
+  const shots = [await shot(ink("#f0f")), await shot(ink("transparent")), await shot(lifted + ink("#f0f")), await shot(lifted + ink("transparent"))];
+  return page.evaluate(async ({ shots, bar }) => {
+    const [drawn, drawnBlank, whole, wholeBlank] = await Promise.all(shots.map(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const context = canvas.getContext("2d", { willReadFrequently: true })!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    }));
+    const magenta = ({ data }: ImageData, at: number) => data[at] + data[at + 2] - 2 * data[at + 1];
+    return Array.from(document.querySelectorAll<HTMLElement>(bar)).map((header) => {
+      const name = header.querySelector("span")!;
+      const style = getComputedStyle(name);
+      const [box, barBox] = [name.getBoundingClientRect(), header.getBoundingClientRect()];
+      const zoom = barBox.width / Number.parseFloat(getComputedStyle(header).width);
+      const upright = Math.abs(barBox.height / zoom / Number.parseFloat(getComputedStyle(header).height) - 1) < 0.02;
+      // The one-line box the name is set in, without the room around it.
+      const lineTop = Math.round(box.top + Number.parseFloat(style.paddingTop) * zoom);
+      const lineBottom = Math.round(box.bottom - Number.parseFloat(style.paddingBottom) * zoom);
+      const result = { name: name.textContent!, upright, accentInk: 0, tailInk: 0, cutAbove: 0, cutBelow: 0 };
+      for (let y = Math.max(0, Math.floor(barBox.top) - 4); y < Math.min(drawn.height, barBox.bottom + 4); y++) {
+        for (let x = Math.max(0, Math.floor(box.left)); x < Math.min(drawn.width, box.right); x++) {
+          const at = (y * drawn.width + x) * 4;
+          const seen = magenta(drawn, at) - magenta(drawnBlank, at);
+          const full = magenta(whole, at) - magenta(wholeBlank, at);
+          if (seen > 64 && y < lineTop) result.accentInk++;
+          if (seen > 64 && y >= lineBottom) result.tailInk++;
+          if (full - seen > 64) result[y < (lineTop + lineBottom) / 2 ? "cutAbove" : "cutBelow"]++;
+        }
+      }
+      return result;
+    });
+  }, { shots, bar: BAR });
+}
+const accentedName = (page: Page) => page.getByTestId("player-area-0").locator(BAR).filter({ hasText: eowyn.name });
 
-// The rows at 568x320 hold the smallest names the board draws (6.5px).
-for (const [width, height, seats] of [[568, 320, 2], [1920, 1080, 2], [1920, 1080, 6], [3840, 2160, 2]] as const) {
-  test(`${width}x${height} ${seats} seats: art-crop names keep their accents and the tails of g, y and p`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await loadBoard(page, seats, "art_crop", 3, true);
-    await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
-    // One colour, colourless and multicolour bars.
-    await expect.poll(async () => (await nameClips(page)).map(({ name }) => name))
-      .toEqual(expect.arrayContaining(["Grizzly Bears", "Pithing Needle", "Progenitus"]));
-    const names = await nameClips(page);
-    expect(names.filter(({ tailCut }) => !(tailCut <= 0))).toEqual([]);
-    expect(names.filter(({ accentCut }) => !(accentCut <= 0))).toEqual([]);
+async function loadAccentedNames(page: Page, width: number, height: number, seats: number) {
+  await page.setViewportSize({ width, height });
+  await loadBoard(page, seats, "art_crop", 3, true);
+  await expect(accentedName(page).first()).toBeVisible({ timeout: 30_000 });
+}
+
+// Every bar is read, tapped cards' too. The ink outside the one-line box is what
+// a tight clip would take, so the accented name must show some there.
+for (const [width, height, seats] of [[1920, 1080, 2], [1920, 1080, 6], [3840, 2160, 2]] as const) {
+  test(`${width}x${height} ${seats} seats: art-crop names are painted whole, with their accents and tails`, async ({ page }) => {
+    await loadAccentedNames(page, width, height, seats);
+    await expect(async () => {
+      const names = await paintedNames(page);
+      const accented = names.filter(({ name, upright }) => upright && name === eowyn.name);
+      expect(accented.some(({ accentInk }) => accentInk > 0), "an accent is painted").toBe(true);
+      expect(accented.some(({ tailInk }) => tailInk > 0), "a tail is painted").toBe(true);
+      expect(names.filter(({ cutAbove, cutBelow }) => cutAbove + cutBelow > 0)).toEqual([]);
+    }).toPass({ timeout: 20_000 });
   });
 }
+
+// The bar is about 8px tall here, too short for a 6.5px name's accent as well as
+// its tails: the card frame cuts the accent, and only the tails are whole.
+test("568x320 2 seats: art-crop names are painted with whole tails", async ({ page }) => {
+  await loadAccentedNames(page, 568, 320, 2);
+  await expect(async () => {
+    const names = await paintedNames(page);
+    const accented = names.filter(({ name, upright }) => upright && name === eowyn.name);
+    expect(accented.some(({ tailInk }) => tailInk > 0), "a tail is painted").toBe(true);
+    expect(names.filter(({ cutBelow }) => cutBelow > 0)).toEqual([]);
+  }).toPass({ timeout: 20_000 });
+});
