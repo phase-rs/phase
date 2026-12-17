@@ -188,8 +188,11 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     handWidth - fanRight - MIN_FAN_WIDTH - FAN_GUTTER)) : pileWidth;
   const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft + growth, handWidth - centreMinimum)) : pileWidth;
   const barRight = bar && !railDocked ? Math.min(preferredRight + 8, handWidth - barLeft - centreMinimum + 8) : 0;
+  // A peeking hand's larger cards reach this budget, so it has to be the room
+  // the row really has between both side reservations, or flex squeezes them.
+  const insideReservations = railScale > 1 || growth > 0 || hand.peekHeight !== undefined;
   const fanWidth = Math.max(MIN_FAN_WIDTH, Math.min(freeWidth - fanInset,
-    railScale > 1 || growth > 0 ? handWidth - fanLeft - fanRight - FAN_GUTTER : Infinity));
+    insideReservations ? handWidth - fanLeft - fanRight - FAN_GUTTER : Infinity));
   const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   // Keep the combat line and the opponents on their saved tracks. Spend
