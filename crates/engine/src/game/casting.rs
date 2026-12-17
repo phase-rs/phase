@@ -1000,6 +1000,20 @@ enum InstanceElection<'a> {
     BaseDefault,
 }
 
+/// CR 601.2b + CR 702.33g: which optional-additional-cost declaration's target
+/// requirements a castability target check evaluates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SpellTargetDeclaration {
+    /// Legacy "some declaration has legal targets" reading: base targets or the
+    /// paid-instead override for queue-synthesized additional costs.
+    Any,
+    /// The optional additional cost is declined: base targets only.
+    Unpaid,
+    /// The optional additional cost is paid: the paid-instead override replaces
+    /// the base target set (CR 702.33g).
+    Paid,
+}
+
 pub struct PriorityCastProbe {
     player: PlayerId,
     state: GameState,
@@ -1010,8 +1024,13 @@ pub struct PriorityCastProbe {
     /// own cost against the routes found so far.
     filter_land_routes: RefCell<FilterLandRouteCache>,
     // These answers depend only on this probe's immutable state and caster.
-    spell_target_verdicts: RefCell<HashMap<ObjectId, bool>>,
+    spell_target_verdicts: RefCell<HashMap<(ObjectId, SpellTargetDeclaration), bool>>,
     choosable_spell_modes: RefCell<HashMap<ObjectId, Option<Vec<usize>>>>,
+    /// One reusable state copy for the optional-kicker mana probe, cloned
+    /// lazily only if an unaffordable Kicker spell needs it. Reusing it across
+    /// spells in one legal-action sweep avoids cloning the whole GameState per
+    /// Kicker card.
+    kicker_probe_scratch: RefCell<Option<Box<GameState>>>,
 }
 
 /// Incremental memo behind [`PriorityCastProbe::any_filter_land_route`]: a
@@ -1055,6 +1074,7 @@ impl PriorityCastProbe {
             filter_land_routes: RefCell::default(),
             spell_target_verdicts: RefCell::default(),
             choosable_spell_modes: RefCell::default(),
+            kicker_probe_scratch: RefCell::default(),
         }
     }
 
@@ -24853,6 +24873,22 @@ pub fn spell_has_legal_targets_with_probe(
     player: PlayerId,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
+    spell_has_legal_targets_for_declaration_with_probe(
+        state,
+        object_id,
+        player,
+        SpellTargetDeclaration::Any,
+        probe,
+    )
+}
+
+fn spell_has_legal_targets_for_declaration_with_probe(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    declaration: SpellTargetDeclaration,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
     if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
     {
         if state.objects.get(&object_id).is_some_and(|obj| {
@@ -24864,11 +24900,13 @@ pub fn spell_has_legal_targets_with_probe(
         return *probe
             .spell_target_verdicts
             .borrow_mut()
-            .entry(object_id)
-            .or_insert_with(|| spell_has_legal_targets_in_flushed_state(state, object_id, player));
+            .entry((object_id, declaration))
+            .or_insert_with(|| {
+                spell_has_legal_targets_in_flushed_state_for(state, object_id, player, declaration)
+            });
     }
     with_flushed_cast_state(state, player, None, |flushed| {
-        spell_has_legal_targets_in_flushed_state(flushed, object_id, player)
+        spell_has_legal_targets_in_flushed_state_for(flushed, object_id, player, declaration)
     })
 }
 
@@ -25349,6 +25387,20 @@ fn spell_has_legal_targets_in_flushed_state(
     object_id: ObjectId,
     player: PlayerId,
 ) -> bool {
+    spell_has_legal_targets_in_flushed_state_for(
+        state,
+        object_id,
+        player,
+        SpellTargetDeclaration::Any,
+    )
+}
+
+fn spell_has_legal_targets_in_flushed_state_for(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    declaration: SpellTargetDeclaration,
+) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
     };
@@ -25417,26 +25469,67 @@ fn spell_has_legal_targets_in_flushed_state(
         None => return true, // Permanent with no spell abilities needs no targets
     };
 
-    let resolved = build_resolved_from_def(&ability_def, obj.id, player);
-    let base_ok = match build_target_slots(state, &resolved) {
-        Ok(target_slots) if target_slots.is_empty() => true,
-        Ok(target_slots) => has_legal_target_assignment_for_ability(
-            state,
-            &resolved,
-            &target_slots,
-            &ability_def.target_constraints,
-        ),
-        Err(_) => false,
+    let build_resolved = |paid: bool| {
+        let mut resolved = build_resolved_from_def(&ability_def, obj.id, player);
+        if paid {
+            resolved.context.additional_cost_paid = true;
+            resolved.set_context_recursive(resolved.context.clone());
+        }
+        resolved
     };
-    if base_ok {
-        return true;
+    let has_legal_assignment =
+        |resolved: &ResolvedAbility,
+         constraints: &[crate::types::game_state::TargetSelectionConstraint]| {
+            match build_target_slots(state, resolved) {
+                Ok(target_slots) if target_slots.is_empty() => true,
+                Ok(target_slots) => has_legal_target_assignment_for_ability(
+                    state,
+                    resolved,
+                    &target_slots,
+                    constraints,
+                ),
+                Err(_) => false,
+            }
+        };
+    let chosen_x_fallback = |resolved: &ResolvedAbility| {
+        ability_target_legality_needs_chosen_x(resolved, ability_def.distribute.as_ref())
+            && (casting_costs::required_additional_cost_can_declare_x(state, player, obj.id)
+                .is_some()
+                || casting_costs::cost_has_x(&obj.mana_cost))
+    };
+    match declaration {
+        SpellTargetDeclaration::Unpaid => {
+            let resolved = build_resolved(false);
+            has_legal_assignment(&resolved, &ability_def.target_constraints)
+                || chosen_x_fallback(&resolved)
+        }
+        SpellTargetDeclaration::Paid => {
+            let resolved = build_resolved(true);
+            let constraints = resolved
+                .sub_ability
+                .as_deref()
+                .filter(|sub| {
+                    matches!(
+                        sub.condition,
+                        Some(AbilityCondition::AdditionalCostPaidInstead)
+                    )
+                })
+                .map(|sub| &sub.target_constraints)
+                .unwrap_or(&ability_def.target_constraints);
+            has_legal_assignment(&resolved, constraints) || chosen_x_fallback(&resolved)
+        }
+        SpellTargetDeclaration::Any => {
+            let resolved = build_resolved(false);
+            if has_legal_assignment(&resolved, &ability_def.target_constraints) {
+                return true;
+            }
+            if additional_cost_instead_spell_has_legal_targets(state, &ability_def, obj.id, player)
+            {
+                return true;
+            }
+            chosen_x_fallback(&resolved)
+        }
     }
-    if additional_cost_instead_spell_has_legal_targets(state, &ability_def, obj.id, player) {
-        return true;
-    }
-    ability_target_legality_needs_chosen_x(&resolved, ability_def.distribute.as_ref())
-        && (casting_costs::required_additional_cost_can_declare_x(state, player, obj.id).is_some()
-            || casting_costs::cost_has_x(&obj.mana_cost))
 }
 
 /// The mode choice a modal spell's `ModeChoice` prompt presents, with what it
@@ -26267,6 +26360,7 @@ fn optional_kicker_declaration_is_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
 ) -> bool {
     let Some(additional_cost) = state
         .objects
@@ -26280,6 +26374,15 @@ fn optional_kicker_declaration_is_payable(
     }
     let mut pending = prepared_declaration_pending(prepared, player);
     pending.additional_cost_flow = Some(additional_cost);
+    if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
+    {
+        let mut scratch = probe.kicker_probe_scratch.borrow_mut();
+        let scratch = scratch.get_or_insert_with(|| Box::new(state.clone()));
+        return casting_costs::next_offerable_kicker_option(scratch, player, &mut pending)
+            .ok()
+            .flatten()
+            .is_some();
+    }
     let mut scratch = state.clone();
     casting_costs::next_offerable_kicker_option(&mut scratch, player, &mut pending)
         .ok()
@@ -26705,43 +26808,77 @@ fn can_cast_prepared_now_with_probe(
     // CR 601.2c + CR 700.2a: the spell needs a legal target for each target it
     // requires — for a modal spell, a legal mode selection (see
     // `spell_has_legal_targets_in_flushed_state`).
-    let targets_ok = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
-    let mana_payable = can_feasibly_pay_harmonize_mana_cost_with_probe(
+    let optional_kicker = obj
+        .additional_cost
+        .as_ref()
+        .is_some_and(|additional| matches!(additional, AdditionalCost::Kicker { .. }));
+    // CR 601.2b + CR 702.33g: for a Kicker spell the target requirements and
+    // payment must be judged under the same declaration. A kicked-only cast
+    // (restricted mana, or a kicked "instead" target set) is castable only when
+    // both its kicked target legality and its kicked payment hold; declining
+    // the kicker independently needs unkicked targets and base payment.
+    let (targets_ok, unpaid_targets_ok, kicked_targets_ok) = if optional_kicker {
+        let unpaid = spell_has_legal_targets_for_declaration_with_probe(
+            state,
+            obj.id,
+            player,
+            SpellTargetDeclaration::Unpaid,
+            probe,
+        );
+        let kicked = spell_has_legal_targets_for_declaration_with_probe(
+            state,
+            obj.id,
+            player,
+            SpellTargetDeclaration::Paid,
+            probe,
+        );
+        (unpaid || kicked, unpaid, kicked)
+    } else {
+        let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
+        (any, any, false)
+    };
+    let base_mana_payable = can_feasibly_pay_harmonize_mana_cost_with_probe(
         state,
         player,
         prepared.object_id,
         prepared.casting_variant,
         &prepared.mana_cost,
         probe,
-    ) || optional_kicker_declaration_is_payable(state, player, prepared)
-        || target_dependent_reduction_makes_payable(state, player, prepared, probe)
-        || cast_mana_totals(
-            state,
+    ) || target_dependent_reduction_makes_payable(
+        state, player, prepared, probe,
+    ) || cast_mana_totals(
+        state,
+        player,
+        prepared.object_id,
+        CastBase::Announced(&prepared.base_mana_cost),
+        &CastPricing {
+            variant: Some(prepared.casting_variant),
+            permission: prepared.casting_permission_index,
+            ..CastPricing::OFFER
+        },
+    )
+    .with_defiler
+    .is_some_and(|reduced| {
+        // CR 119.4 + CR 601.2h: the Defiler's life is paid before the mana, so
+        // a life-for-mana budget can't count it again.
+        let scratch =
+            reserved_payment_state(state, player, &PaymentReservation::life(reduced.life));
+        can_feasibly_pay_harmonize_mana_cost_with_probe(
+            scratch.as_ref().unwrap_or(state),
             player,
             prepared.object_id,
-            CastBase::Announced(&prepared.base_mana_cost),
-            &CastPricing {
-                variant: Some(prepared.casting_variant),
-                permission: prepared.casting_permission_index,
-                ..CastPricing::OFFER
-            },
+            prepared.casting_variant,
+            &reduced.cost,
+            probe,
         )
-        .with_defiler
-        .is_some_and(|reduced| {
-            // CR 119.4 + CR 601.2h: the Defiler's life is paid before the mana, so
-            // a life-for-mana budget can't count it again.
-            let scratch =
-                reserved_payment_state(state, player, &PaymentReservation::life(reduced.life));
-            can_feasibly_pay_harmonize_mana_cost_with_probe(
-                scratch.as_ref().unwrap_or(state),
-                player,
-                prepared.object_id,
-                prepared.casting_variant,
-                &reduced.cost,
-                probe,
-            )
-        });
-    let creature_face_ok = targets_ok && mana_payable;
+    });
+    let creature_face_ok = if optional_kicker {
+        (unpaid_targets_ok && base_mana_payable)
+            || (kicked_targets_ok
+                && optional_kicker_declaration_is_payable(state, player, prepared, probe))
+    } else {
+        targets_ok && base_mana_payable
+    };
 
     if creature_face_ok {
         return true;

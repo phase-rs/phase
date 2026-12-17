@@ -21670,6 +21670,30 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
     Ok(())
 }
 
+/// CR 400.7 + CR 702.33d: a kicker declaration belongs to the spell object
+/// currently being cast (or the permanent that spell became). The released
+/// v0.145.0 writer left `kickers_paid` on a permanent that had left the
+/// battlefield (for example, a kicked Kavu Titan bounced to its owner's hand),
+/// and a restored game then offered an unkicked recast on kicked-only mana if
+/// that hand card's stamp was read at priority. Clear any stamp outside Stack
+/// or Battlefield unless it belongs to the live cast announcement, whose
+/// provisional declaration is legitimately stamped on the card in its origin
+/// zone.
+pub(crate) fn normalize_stale_kicker_stamps(state: &mut GameState) {
+    let active_cast_object = state
+        .active_cast_announcement()
+        .map(|pending| pending.object_id);
+    for (_, object) in state.objects.iter_mut() {
+        if object.kickers_paid.is_empty()
+            || matches!(object.zone, Zone::Stack | Zone::Battlefield)
+            || active_cast_object == Some(object.id)
+        {
+            continue;
+        }
+        object.kickers_paid.clear();
+    }
+}
+
 /// CR 732.2a: an offer restored from a predecessor save that carries unmeasured headroom and
 /// no proved crossing or confirmed period can take no positive count and proves no predictable
 /// outcome. Retire it to ordinary priority rather than prompting the player with an undeclarable
@@ -41577,6 +41601,7 @@ impl GameStateDecode {
         migrate_legacy_replacement_library_placement(&mut value, &[])?;
         migrate_legacy_shortcut_repetition_bound(&mut value)?;
         let mut state = Self::materialize_prepared(value)?;
+        normalize_stale_kicker_stamps(&mut state);
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;

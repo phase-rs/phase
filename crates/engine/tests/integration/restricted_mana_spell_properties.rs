@@ -38,15 +38,17 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AdditionalCost, CardPlayMode, CastingPermission, Duration, Effect, ManaSpendRestriction,
-    PlayFromExileProvenance, TargetRef,
+    AdditionalCost, CardPlayMode, CastingPermission, Duration, Effect, KickerVariant,
+    ManaSpendRestriction, PlayFromExileProvenance, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, ManaChoice, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
-use engine::types::mana::{ManaRestriction, ManaType, ManaUnit, SpellProperty};
+use engine::types::mana::{
+    ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType, ManaUnit, SpellProperty,
+};
 use engine::types::phase::Phase;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
@@ -1565,5 +1567,193 @@ fn restored_v0_145_save_keeps_chandra_mana_payable_on_opt() {
     assert!(
         spent_sources(&runner, opt).contains(&chandra),
         "Opt's payment must name the restored Chandra"
+    );
+}
+
+const THRONE_OF_MAKINDI_ORACLE: &str = "{T}: Add {C}.\n\
+{1}, {T}: Put a charge counter on this land.\n\
+{T}, Remove a charge counter from this land: Add two mana of any one color. Spend this mana only to cast kicked spells.";
+
+const BLOOD_BECKONING_ORACLE: &str = "Kicker {3} (You may pay an additional {3} as you cast this spell.)\n\
+Return target creature card from your graveyard to your hand. If this spell was kicked, instead return two target creature cards from your graveyard to your hand.";
+
+/// Throne of Makindi with one charge counter, Blood Beckoning in hand, the
+/// requested number of creature cards in the graveyard, two Forests, and two
+/// black mana from Throne floating on a priority window.
+fn blood_beckoning_throne_board(
+    graveyard_creatures: usize,
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = main_phase();
+    let throne = scenario
+        .add_land_from_oracle(P0, "Throne of Makindi", THRONE_OF_MAKINDI_ORACLE)
+        .id();
+    scenario.with_counter(throne, CounterType::Generic("charge".to_string()), 1);
+    let blood = scenario
+        .add_spell_to_hand_from_oracle(P0, "Blood Beckoning", false, BLOOD_BECKONING_ORACLE)
+        .from_oracle_text_with_keywords(&["Kicker"], BLOOD_BECKONING_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let graveyard: Vec<ObjectId> = (0..graveyard_creatures)
+        .map(|index| {
+            scenario
+                .add_creature_to_graveyard(P0, &format!("Graveyard Creature {index}"), 2, 2)
+                .id()
+        })
+        .collect();
+    let forests: Vec<ObjectId> = (0..2)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
+        .collect();
+    let mut runner = scenario.build();
+
+    activate_and_choose(&mut runner, throne, 2, ManaType::Black);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    for forest in forests {
+        activate_fixed(&mut runner, forest, 0);
+    }
+    (runner, throne, blood, graveyard)
+}
+
+/// CR 702.33g + CR 601.2b: a Kicker spell's target legality and payment must
+/// be judged under the same declaration. With one eligible graveyard creature
+/// the unkicked cast has no unrestricted black mana and the kicked cast lacks
+/// its second target, so Blood Beckoning must not be offered even though
+/// Throne's kicked-only mana can pay the kicker.
+#[test]
+fn kicked_only_mana_does_not_offer_blood_beckoning_with_one_graveyard_target() {
+    let (runner, _throne, blood, graveyard) = blood_beckoning_throne_board(1);
+    assert_eq!(graveyard.len(), 1);
+    assert!(matches!(
+        runner.state().objects[&blood].additional_cost,
+        Some(AdditionalCost::Kicker { .. })
+    ));
+    assert!(
+        !can_cast_object_now(runner.state(), P0, blood),
+        "with one graveyard creature the unkicked cast cannot pay and the kicked cast lacks a second target"
+    );
+}
+
+/// CR 702.33g + CR 702.33d: adding the second eligible graveyard creature
+/// makes the kicked cast legal, and its {3}{B} cost completes using Throne of
+/// Makindi's kicked-only mana.
+#[test]
+fn kicked_only_mana_casts_blood_beckoning_with_two_graveyard_targets() {
+    let (mut runner, throne, blood, graveyard) = blood_beckoning_throne_board(2);
+    assert_eq!(graveyard.len(), 2);
+    assert!(
+        can_cast_object_now(runner.state(), P0, blood),
+        "two graveyard creatures satisfy the kicked cast's two-target requirement and Throne's mana pays the kicker"
+    );
+
+    runner
+        .cast(blood)
+        .accept_optional()
+        .target_objects(&graveyard)
+        .commit();
+    assert_eq!(
+        runner.state().objects[&blood].zone,
+        Zone::Stack,
+        "the kicked Blood Beckoning completes its cast and reaches the stack"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "the kicked {{3}}{{B}} cost consumed the whole four-mana pool"
+    );
+    assert!(
+        spent_sources(&runner, blood).contains(&throne),
+        "the kicked cast's payment must name Throne of Makindi"
+    );
+    assert!(
+        !runner.state().objects[&blood].kickers_paid.is_empty(),
+        "reach guard: the cast actually declared its kicker"
+    );
+
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&blood].zone, Zone::Graveyard);
+    for card in graveyard {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Hand,
+            "the kicked spell returned both chosen creature cards to hand"
+        );
+    }
+}
+
+/// CR 400.7 + CR 702.33d: a released v0.145.0 save taken after a kicked Kavu
+/// Titan was bounced to hand kept its stale `kickers_paid` stamp. Restore must
+/// clear that stamp because the bounced card is a new object, so Elfhame
+/// Druid's kicked-only green mana cannot offer or pay for an unkicked recast.
+#[test]
+fn restored_v0_145_save_clears_bounced_kickers_paid_stamp() {
+    let mut scenario = main_phase();
+    let druid = scenario.add_real_card(P0, "Elfhame Druid", Zone::Battlefield, db());
+    let kavu = scenario.add_real_card(P0, "Kavu Titan", Zone::Hand, db());
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let forests: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Forest", Zone::Battlefield, db()))
+        .collect();
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, druid, 1);
+    for forest in &forests {
+        activate_fixed(&mut runner, *forest, 0);
+    }
+    runner.cast(kavu).accept_optional().commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&kavu].zone, Zone::Battlefield);
+
+    activate_fixed(&mut runner, island, 0);
+    runner.cast(unsummon).target_object(kavu).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&kavu].zone, Zone::Hand);
+    assert!(
+        runner.state().objects[&kavu].kickers_paid.is_empty(),
+        "reach guard: the current writer clears the bounced card's kicker stamp on battlefield exit"
+    );
+
+    runner.state_mut().objects.get_mut(&druid).unwrap().tapped = false;
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+
+    let mut save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("capture the paused game");
+    let kavu_json = save["state"]["objects"][kavu.0.to_string()]
+        .as_object_mut()
+        .expect("captured Kavu Titan object");
+    kavu_json.insert(
+        "kickers_paid".to_string(),
+        serde_json::to_value(vec![KickerVariant::First]).expect("kicker stamp serializes"),
+    );
+
+    let saved: PersistedGameState =
+        serde_json::from_value(save).expect("the released v0.145.0-shaped save decodes");
+    let restored = saved
+        .into_game_state()
+        .expect("the released v0.145.0-shaped save restores");
+    let mut runner = GameRunner::from_state(restored);
+
+    assert_eq!(runner.state().objects[&kavu].zone, Zone::Hand);
+    assert!(
+        runner.state().objects[&kavu].kickers_paid.is_empty(),
+        "CR 400.7: restore must clear a stale kicker stamp from a card outside Stack and Battlefield"
+    );
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    assert!(
+        !can_cast_object_now(runner.state(), P0, kavu),
+        "the restored bounced card must not be offered an unkicked recast on kicked-only mana"
+    );
+    let rejected = runner.cast(kavu).decline_optional().try_resolve();
+    assert!(
+        rejected.is_err(),
+        "the restored game must not let the bounced Kavu Titan spend kicked-only mana"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "the rejected unkicked recast leaves both kicked-only green units unspent"
     );
 }
