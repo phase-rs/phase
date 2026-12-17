@@ -138,19 +138,14 @@ pub(crate) fn parse_it_is(input: &str) -> OracleResult<'_, &str> {
     alt((recognize((tag("it"), parse_apostrophe_s)), tag("it is"))).parse(input)
 }
 
-/// Matches the copula following "it" (e.g. "it's blue", "it is blue", "it isn't blue", "it is not blue").
-/// Returns `(rest, negated: bool)`.
+/// Consumes the copula after the subject, including its trailing space.
+/// Returns whether it was negated ("isn't", "is not", or "'s not").
 pub(crate) fn parse_it_copula(input: &str) -> OracleResult<'_, bool> {
-    // Negated copulae (" isn't ", " is not ") MUST be tried before affirmative
-    // ("'s ", " is ") so " is not " is not greedily split into " is " + "not …".
     alt((
-        value(
-            true,
-            alt((recognize((tag(" "), parse_isnt, tag(" "))), tag(" is not "))),
-        ),
-        value(
-            false,
-            alt((recognize((parse_apostrophe_s, tag(" "))), tag(" is "))),
+        preceded(tag(" "), parse_copula_is_or_isnt),
+        map(
+            preceded((parse_apostrophe_s, tag(" ")), opt(tag("not "))),
+            |negation| negation.is_some(),
         ),
     ))
     .parse(input)
@@ -376,15 +371,12 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
 /// <phase>", negation applies to the entire conjunction.
 pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, copula_negated) = alt((
-        value(None, tag("during")),
-        value(Some(true), preceded(tag("it "), parse_isnt)),
-        map(preceded(parse_it_is, opt(tag(" not"))), |negation| {
-            Some(negation.is_some())
-        }),
+        value(None, tag("during ")),
+        map(preceded(tag("it"), parse_it_copula), Some),
     ))
     .parse(input)?;
     let (rest, phases) = preceded(
-        tag(" your "),
+        tag("your "),
         crate::parser::oracle_effect::parse_phase_name_set,
     )
     .parse(rest)?;
@@ -20986,6 +20978,23 @@ mod tests {
     }
 
     #[test]
+    fn it_copula_consumes_negation_only_at_a_word_boundary() {
+        let mut parse = preceded(tag("it"), parse_it_copula);
+        for (text, rest, negated) in [
+            ("it is blue", "blue", false),
+            ("it's blue", "blue", false),
+            ("it isn't blue", "blue", true),
+            ("it's not blue", "blue", true),
+            ("it’s not blue", "blue", true),
+            ("it is not blue", "blue", true),
+            ("it's notable", "notable", false),
+        ] {
+            assert_eq!(parse.parse(text).unwrap(), (rest, negated), "{text}");
+        }
+        assert!(parse.parse("it island").is_err());
+    }
+
+    #[test]
     fn test_recipient_is_subtype_apostrophe_s() {
         let (rest, c) = parse_inner_condition("it's a Zombie").unwrap();
         assert_eq!(rest, "");
@@ -21025,6 +21034,15 @@ mod tests {
         assert_has_color(tf, ManaColor::White);
         assert!(tf.type_filters.is_empty(), "bare color has no type: {tf:?}");
         assert_no_attachment_or_presence(&c);
+
+        let negated = StaticCondition::Not {
+            condition: Box::new(c),
+        };
+        for text in ["it's not white", "that creature's not white"] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(condition, negated, "{text}");
+        }
     }
 
     #[test]
