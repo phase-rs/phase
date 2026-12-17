@@ -34,7 +34,8 @@ use super::super::oracle_target::{
     parse_bare_was_dealt_damage_suffix, parse_block_history_clause,
     parse_controller_predicate_leaves, parse_except_for_qualified_subset, parse_target,
     parse_target_with_ctx, parse_target_with_syntax, parse_that_clause_suffix,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, TargetSyntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
+    TargetSyntax,
 };
 use super::super::oracle_util::{
     parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
@@ -11309,6 +11310,19 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
+/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// back face up. The older mana-value term is not an entry instruction.
+pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        |i| parse_word_bounded(i, "transformed"),
+        terminated(
+            |i| parse_word_bounded(i, "converted"),
+            not(tag(" mana cost")),
+        ),
+    ))
+    .parse(input)
+}
+
 /// Match a single battlefield-entry rider, preceded by an optional connector
 /// (" and" / ","). The connector + rider are matched atomically: if no rider
 /// follows the connector the `preceded` fails and consumes nothing (including
@@ -11328,7 +11342,10 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
                 BattlefieldRider::Tapped,
                 terminated(tag(" tapped"), not(satisfy(|c: char| c.is_alphanumeric()))),
             ),
-            value(BattlefieldRider::Transformed, tag(" transformed")),
+            value(
+                BattlefieldRider::Transformed,
+                preceded(tag(" "), parse_back_face_entry_adverb),
+            ),
             value(BattlefieldRider::Attacking, tag(" attacking")),
         )),
     )
@@ -11372,7 +11389,6 @@ pub(super) fn strip_return_destination_ext(text: &str) -> (&str, Option<ReturnDe
 type ReturnDestinationPattern = (
     &'static str,
     Zone,
-    bool,
     Option<ControlClausePossessor>,
     bool,
     bool,
@@ -11382,9 +11398,8 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // Ordered longest-first to avoid partial matches. "transformed" variants must
-    // come before their non-transformed counterparts. Tuples: (phrase, zone,
-    // transformed, control, enter_tapped, enters_attacking) CR 110.2a: the `control`
+    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // shared rider grammar below, never by table rows. Tuples: (phrase, zone, control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
     // already spells out — `Some(You)` for "under your control", `Some(Owner)` for
     // every "under <its|their|his|her> owner('s|s') control" spelling (CR 110.2,
@@ -11395,70 +11410,10 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     // forms the table never enumerated. Ordered longest-first; compound patterns must
     // precede their shorter substrings.
     let patterns: &[ReturnDestinationPattern] = &[
-        // Tapped + transformed + owner's control (compound, longest)
-        (
-            " to the battlefield tapped and transformed under its owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            true,
-            false,
-        ),
-        // Transformed + your control
-        (
-            " to the battlefield transformed under your control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::You),
-            false,
-            false,
-        ),
-        // Transformed + owner's control variants
-        (
-            " to the battlefield transformed under their owners' control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under its owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under his owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under her owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed",
-            Zone::Battlefield,
-            true,
-            None,
-            false,
-            false,
-        ),
         // CR 508.4: Tapped and attacking (must precede shorter "tapped" variants)
         (
             " to the battlefield tapped and attacking",
             Zone::Battlefield,
-            false,
             None,
             true,
             true,
@@ -11466,7 +11421,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield tapped and attacking",
             Zone::Battlefield,
-            false,
             None,
             true,
             true,
@@ -11475,7 +11429,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield attacking",
             Zone::Battlefield,
-            false,
             None,
             false,
             true,
@@ -11483,7 +11436,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield attacking",
             Zone::Battlefield,
-            false,
             None,
             false,
             true,
@@ -11492,7 +11444,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under their owners' control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             true,
             false,
@@ -11500,7 +11451,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under its owner's control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             true,
             false,
@@ -11508,7 +11458,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             true,
             false,
@@ -11517,7 +11466,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under their owners' control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             false,
             false,
@@ -11525,7 +11473,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under its owner's control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             false,
             false,
@@ -11534,7 +11481,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             false,
             false,
@@ -11543,24 +11489,15 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped",
             Zone::Battlefield,
-            false,
             None,
             true,
             false,
         ),
-        (
-            " to the battlefield",
-            Zone::Battlefield,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to the battlefield", Zone::Battlefield, None, false, false),
         // "onto" variants
         (
             " onto the battlefield under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             false,
             false,
@@ -11568,7 +11505,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield tapped",
             Zone::Battlefield,
-            false,
             None,
             true,
             false,
@@ -11576,43 +11512,20 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield",
             Zone::Battlefield,
-            false,
             None,
             false,
             false,
         ),
         // Hand destinations
-        (
-            " to its owner's hand",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (
-            " to their owner's hand",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (
-            " to their owners' hands",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (" to their hand", Zone::Hand, false, None, false, false),
-        (" to your hand", Zone::Hand, false, None, false, false),
+        (" to its owner's hand", Zone::Hand, None, false, false),
+        (" to their owner's hand", Zone::Hand, None, false, false),
+        (" to their owners' hands", Zone::Hand, None, false, false),
+        (" to their hand", Zone::Hand, None, false, false),
+        (" to your hand", Zone::Hand, None, false, false),
         // Graveyard destinations
         (
             " to its owner's graveyard",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
@@ -11620,7 +11533,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to their owner's graveyard",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
@@ -11628,32 +11540,43 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to their owners' graveyards",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
         ),
-        (
-            " to your graveyard",
-            Zone::Graveyard,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to your graveyard", Zone::Graveyard, None, false, false),
         // Command-zone destinations
-        (
-            " to the command zone",
-            Zone::Command,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to the command zone", Zone::Command, None, false, false),
         // NOTE: Library destinations ("to the top/bottom of owner's library") are
         // intentionally NOT handled here. They require PutAtLibraryPosition (positional
         // placement without shuffling), not ChangeZone (which auto-shuffles).
     ];
+    // The former back-face rows outranked even a later tapped or controlled
+    // destination. Locate that destination first, then continue parsing the
+    // remaining clauses just as for an ordinary return.
+    let preferred = nom_primitives::scan_last_valid_at_word_boundaries_with_offset(
+        &lower,
+        |i| {
+            let (tail, _) = tag("to the battlefield").parse(i)?;
+            let (rest, riders) = strip_trailing_battlefield_riders(tail);
+            if riders.transformed {
+                Ok((rest, riders))
+            } else {
+                Err(oracle_err(i))
+            }
+        },
+        |offset| offset > 0 && lower.as_bytes()[offset - 1] == b' ',
+    )
+    .map(|(pos, riders, rest)| {
+        (
+            pos,
+            lower.len() - rest.len(),
+            Zone::Battlefield,
+            None,
+            riders,
+        )
+    });
+
     // CR 708.3: "face down" is turned on before the permanent enters the
     // battlefield, so the word sits immediately after "the battlefield" (and
     // before any control clause): "... to the battlefield face down under its
@@ -11662,122 +11585,116 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     // " face down" present and recording the rider. Rather than cross-product
     // every control/tapped row with a face-down twin, we try each row a second
     // time with " face down" spliced in right after "the battlefield".
-    for (phrase, zone, transformed, row_control, enter_tapped, enters_attacking) in patterns {
-        // Prefer the face-down variant (" to the battlefield face down ...") when
-        // the text carries it; otherwise fall back to the plain destination row.
-        let face_down_phrase = phrase
-            // allow-noncombinator: structural construction of a face-down table-key variant from a static phrase, not parsing dispatch of input text (dispatch is the lower.rfind below, matching this existing rfind-table parser)
-            .strip_prefix(" to the battlefield")
-            .map(|rest| format!(" to the battlefield face down{rest}"));
-        let (phrase_len, face_down, pos) = match face_down_phrase
-            .as_deref()
-            // allow-noncombinator: positional table scan in this pre-existing rfind-keyed destination parser; mirrors the existing `lower.rfind(phrase)` row dispatch, extended for the face-down variant
-            .and_then(|fd| lower.rfind(fd).map(|p| (fd.len(), p)))
-        {
-            Some((len, pos)) => (len, true, Some(pos)),
-            None => (phrase.len(), false, lower.rfind(phrase)),
-        };
-        if let Some(pos) = pos {
-            // Local, OR-able copies of this row's battlefield-entry flags. The
-            // legacy table only encodes a fixed set of contiguous rider
-            // permutations; `strip_trailing_battlefield_riders` picks up any
-            // order-independent riders the table left behind (Missy's "... under
-            // your control face down and tapped").
-            let mut face_down = face_down;
-            let mut transformed = *transformed;
-            let mut enter_tapped = *enter_tapped;
-            let mut enters_attacking = *enters_attacking;
-            // Byte offset (into both `lower` and `text`) just past the consumed
-            // destination phrase and any trailing riders. Riders are pure-ASCII
-            // and case-invariant, so the lowercase advance is valid into `text`
-            // exactly as the pre-existing `pos + phrase_len` indexing already
-            // assumes.
-            let mut entry_offset = pos + phrase_len;
-            // CR 110.2a: one control-clause authority, two possible positions —
-            // inside the matched table phrase, or trailing it. Declared OUTSIDE
-            // the battlefield block because it is read at the
-            // `ReturnDestination` construction below, which EVERY row reaches
-            // (including the hand/graveyard/command rows, whose `control` is
-            // always `None` per CR 110.1). `*row_control` is a `Copy` read out
-            // of the `&'static` table row.
-            let mut control: Option<ControlClausePossessor> = *row_control;
-            // CR 122.6: putting counters on an object includes giving
-            // counters to it as it enters the battlefield. Battlefield-entry
-            // riders, the control
-            // clause and the "with … counter(s)" clause are INDEPENDENT entry
-            // conditions printed in any order ("under your control face down and
-            // tapped", "tapped and with two stun counters on it"). Consume them
-            // as one order-independent run to a fixpoint rather than as a fixed
-            // riders → control → riders pass sequence.
-            //
-            // CONSUMING (advancing `entry_offset`) rather than excising a span
-            // out of the middle is what keeps the remainder a true SUFFIX, so an
-            // instruction printed AFTER the entry clauses stays reachable by
-            // normal clause processing. The previous code truncated the
-            // remainder at the counter clause's start offset and so discarded
-            // everything past it — Heart-Shaped Herb's "…with three +1/+1
-            // counters on it and you become the monarch" lost the monarch
-            // instruction outright, and any trailing control clause vanished
-            // with it.
-            let mut enter_with_counters: Vec<(CounterType, QuantityExpr)> = Vec::new();
-            loop {
-                let before = entry_offset;
-                if *zone == Zone::Battlefield {
-                    let (rider_rest, riders) =
-                        strip_trailing_battlefield_riders(&lower[entry_offset..]);
-                    face_down |= riders.face_down;
-                    transformed |= riders.transformed;
-                    enter_tapped |= riders.enter_tapped;
-                    enters_attacking |= riders.enters_attacking;
-                    entry_offset = lower.len() - rider_rest.len();
-                    // CR 110.2a: the table enumerates only the first- and
-                    // owner-person spellings, so a third-person clause ("under
-                    // their control", "under that player's control") survives on
-                    // the tail. Consume it here so it is neither dropped from
-                    // the destination NOR re-emitted as a dangling remainder.
-                    if control.is_none() {
-                        if let Ok((rest, p)) = parse_leading_control_clause(&lower[entry_offset..])
-                        {
-                            control = Some(p);
-                            entry_offset = lower.len() - rest.len();
-                        }
-                    }
-                }
-                // CR 122.1: the counter rider is zone-agnostic here — the
-                // pre-loop scan it replaces ran for every destination row, not
-                // just the battlefield ones, so it stays outside the gate above.
-                if enter_with_counters.is_empty() {
-                    if let Ok((rest, counters)) =
-                        parse_leading_enter_counters_clause(&lower[entry_offset..])
-                    {
-                        enter_with_counters = counters;
+    let matched = preferred.or_else(|| {
+        patterns
+            .iter()
+            .find_map(|&(phrase, zone, control, tapped, attacking)| {
+                // Prefer the face-down variant (" to the battlefield face down ...") when
+                // the text carries it; otherwise fall back to the plain destination row.
+                let face_down_phrase = phrase
+                    // allow-noncombinator: structural construction of a face-down table-key variant from a static phrase, not parsing dispatch of input text (dispatch is the lower.rfind below, matching this existing rfind-table parser)
+                    .strip_prefix(" to the battlefield")
+                    .map(|rest| format!(" to the battlefield face down{rest}"));
+                let (phrase_len, face_down, pos) = match face_down_phrase
+                    .as_deref()
+                    // allow-noncombinator: positional table scan in this pre-existing rfind-keyed destination parser; mirrors the existing `lower.rfind(phrase)` row dispatch, extended for the face-down variant
+                    .and_then(|fd| lower.rfind(fd).map(|p| (fd.len(), p)))
+                {
+                    Some((len, pos)) => (len, true, Some(pos)),
+                    None => (phrase.len(), false, lower.rfind(phrase)),
+                };
+                let riders = BattlefieldRiders {
+                    face_down,
+                    enter_tapped: tapped,
+                    enters_attacking: attacking,
+                    ..Default::default()
+                };
+                let pos = pos?;
+                Some((pos, pos + phrase_len, zone, control, riders))
+            })
+    });
+    if let Some((pos, mut entry_offset, zone, mut control, initial)) = matched {
+        let BattlefieldRiders {
+            mut face_down,
+            mut transformed,
+            mut enter_tapped,
+            mut enters_attacking,
+        } = initial;
+        // CR 122.6: putting counters on an object includes giving
+        // counters to it as it enters the battlefield. Battlefield-entry
+        // riders, the control
+        // clause and the "with … counter(s)" clause are INDEPENDENT entry
+        // conditions printed in any order ("under your control face down and
+        // tapped", "tapped and with two stun counters on it"). Consume them
+        // as one order-independent run to a fixpoint rather than as a fixed
+        // riders → control → riders pass sequence.
+        //
+        // CONSUMING (advancing `entry_offset`) rather than excising a span
+        // out of the middle is what keeps the remainder a true SUFFIX, so an
+        // instruction printed AFTER the entry clauses stays reachable by
+        // normal clause processing. The previous code truncated the
+        // remainder at the counter clause's start offset and so discarded
+        // everything past it — Heart-Shaped Herb's "…with three +1/+1
+        // counters on it and you become the monarch" lost the monarch
+        // instruction outright, and any trailing control clause vanished
+        // with it.
+        let mut enter_with_counters: Vec<(CounterType, QuantityExpr)> = Vec::new();
+        loop {
+            let before = entry_offset;
+            if zone == Zone::Battlefield {
+                let (rider_rest, riders) =
+                    strip_trailing_battlefield_riders(&lower[entry_offset..]);
+                face_down |= riders.face_down;
+                transformed |= riders.transformed;
+                enter_tapped |= riders.enter_tapped;
+                enters_attacking |= riders.enters_attacking;
+                entry_offset = lower.len() - rider_rest.len();
+                // CR 110.2a: the table enumerates only the first- and
+                // owner-person spellings, so a third-person clause ("under
+                // their control", "under that player's control") survives on
+                // the tail. Consume it here so it is neither dropped from
+                // the destination NOR re-emitted as a dangling remainder.
+                if control.is_none() {
+                    if let Ok((rest, p)) = parse_leading_control_clause(&lower[entry_offset..]) {
+                        control = Some(p);
                         entry_offset = lower.len() - rest.len();
                     }
                 }
-                if entry_offset == before {
-                    break;
+            }
+            // CR 122.1: the counter rider is zone-agnostic here — the
+            // pre-loop scan it replaces ran for every destination row, not
+            // just the battlefield ones, so it stays outside the gate above.
+            if enter_with_counters.is_empty() {
+                if let Ok((rest, counters)) =
+                    parse_leading_enter_counters_clause(&lower[entry_offset..])
+                {
+                    enter_with_counters = counters;
+                    entry_offset = lower.len() - rest.len();
                 }
             }
-            // A true suffix of the ORIGINAL-case `text`: everything the entry
-            // clauses did not consume, in printed order. Riders, control clauses
-            // and counter types are pure ASCII and case-invariant, so advancing
-            // the offset on `lower` indexes `text` identically — the same
-            // invariant the pre-existing `pos + phrase_len` indexing assumes.
-            let original_after_destination = &text[entry_offset..];
-            return (
-                text[..pos].trim(),
-                Some(ReturnDestination {
-                    zone: *zone,
-                    transformed,
-                    control,
-                    enter_tapped,
-                    enters_attacking,
-                    enter_with_counters,
-                    face_down,
-                }),
-                original_after_destination,
-            );
+            if entry_offset == before {
+                break;
+            }
         }
+        // A true suffix of the ORIGINAL-case `text`: everything the entry
+        // clauses did not consume, in printed order. Riders, control clauses
+        // and counter types are pure ASCII and case-invariant, so advancing
+        // the offset on `lower` indexes `text` identically — the same
+        // invariant the pre-existing `pos + phrase_len` indexing assumes.
+        let original_after_destination = &text[entry_offset..];
+        return (
+            text[..pos].trim(),
+            Some(ReturnDestination {
+                zone,
+                transformed,
+                control,
+                enter_tapped,
+                enters_attacking,
+                enter_with_counters,
+                face_down,
+            }),
+            original_after_destination,
+        );
     }
     (text, None, "")
 }
@@ -11851,8 +11768,13 @@ fn parse_leading_battlefield_return_destination(
     .parse(input)?;
     // (transformed, enter_tapped, enters_attacking)
     let (input, modifier) = alt((
-        value((true, true, false), tag(" tapped and transformed")),
-        value((true, false, false), tag(" transformed")),
+        map(
+            preceded(
+                tag(" "),
+                terminated(opt(tag("tapped and ")), parse_back_face_entry_adverb),
+            ),
+            |tapped| (true, tapped.is_some(), false),
+        ),
         value((false, true, true), tag(" tapped and attacking")),
         value((false, true, false), tag(" tapped")),
         value((false, false, false), tag("")),
