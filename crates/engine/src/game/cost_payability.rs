@@ -26,7 +26,7 @@ use crate::types::ability::{
     CostObjectCount, CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant,
     PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost,
     SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat, TapCreaturesRequirement,
-    TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    TapStateChange, TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -1139,7 +1139,7 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
 ) -> bool {
     fn collect_tap_legs<'a>(
         cost: &'a AbilityCost,
-        tap_legs: &mut Vec<(&'a AbilityCost, usize, &'a TargetFilter)>,
+        tap_legs: &mut Vec<(&'a AbilityCost, usize, &'a TargetFilter, TapStateChange)>,
     ) {
         match cost {
             AbilityCost::Composite { costs } => {
@@ -1150,7 +1150,8 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::Count { count },
                 filter,
-            } if *count > 0 => tap_legs.push((cost, *count as usize, filter)),
+                direction,
+            } if *count > 0 => tap_legs.push((cost, *count as usize, filter, *direction)),
             _ => {}
         }
     }
@@ -1167,8 +1168,8 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
     );
     let mut tap_legs = Vec::new();
     collect_tap_legs(residual, &mut tap_legs);
-    let source_reserved = super::casting::requires_untapped(residual);
-    if source_reserved
+    let tap_source_reserved = super::casting::requires_untapped(residual);
+    if tap_source_reserved
         && !state.objects.get(&source).is_some_and(|object| {
             object.zone == Zone::Battlefield
                 && object.controller == player
@@ -1178,7 +1179,20 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
     {
         return false;
     }
-    for (leaf, count, filter) in tap_legs {
+    let untap_source_reserved = super::casting::requires_untap_symbol(residual);
+    if untap_source_reserved
+        && !state.objects.get(&source).is_some_and(|object| {
+            object.zone == Zone::Battlefield
+                && object.controller == player
+                && object.tapped
+                && !super::replacement::untap_would_be_prevented(state, source)
+        })
+    {
+        return false;
+    }
+    for (leaf, count, filter, direction) in tap_legs {
+        let exclude_source =
+            super::casting::tap_creatures_cost_excludes_source(residual, direction);
         legs.push(ObjectCostLeg {
             leaf,
             demand: ObjectLegDemand::Exactly(count),
@@ -1189,7 +1203,8 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
                 source,
                 granting_object,
                 filter,
-                source_reserved,
+                direction,
+                exclude_source,
                 ManaActivationPurpose::Planning,
             )
             .collect(),
@@ -1500,19 +1515,20 @@ impl AbilityCostPayability for AbilityCost {
                 false
             }
             AbilityCost::Composite { costs } => {
-                let has_tap = costs.iter().any(|c| matches!(c, AbilityCost::Tap));
                 costs.iter().all(|c| match c {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
-                    } if has_tap => has_enough_tap_creatures(
+                        direction,
+                    } => has_enough_tap_creatures(
                         state,
                         player,
                         source,
                         granter,
                         requirement,
                         filter,
-                        true,
+                        *direction,
+                        super::casting::tap_creatures_cost_excludes_source(self, *direction),
                         purpose,
                     ),
                     other => other.is_payable_for_mana_ability(
@@ -1586,19 +1602,20 @@ impl AbilityCostPayability for AbilityCost {
                     >= *count as usize
             }
             AbilityCost::Composite { costs } => {
-                let has_tap = costs.iter().any(|cost| matches!(cost, AbilityCost::Tap));
                 costs.iter().all(|cost| match cost {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
-                    } if has_tap => has_enough_tap_creatures(
+                        direction,
+                    } => has_enough_tap_creatures(
                         state,
                         player,
                         source,
                         None,
                         requirement,
                         filter,
-                        true,
+                        *direction,
+                        super::casting::tap_creatures_cost_excludes_source(self, *direction),
                         ManaActivationPurpose::Planning,
                     ),
                     other => other.is_payable_for_replacement(state, player, source),
@@ -1897,6 +1914,7 @@ impl AbilityCostLegPayability for AbilityCost {
             AbilityCost::TapCreatures {
                 requirement,
                 filter,
+                direction,
             } => has_enough_tap_creatures(
                 state,
                 player,
@@ -1904,6 +1922,7 @@ impl AbilityCostLegPayability for AbilityCost {
                 granting_object,
                 requirement,
                 filter,
+                *direction,
                 false,
                 purpose,
             ),
@@ -2109,19 +2128,20 @@ impl AbilityCostLegPayability for AbilityCost {
             // that use up chosen objects must also be payable together, each
             // with its own objects.
             AbilityCost::Composite { costs } => {
-                let has_tap = costs.iter().any(|c| matches!(c, AbilityCost::Tap));
                 costs.iter().all(|c| match c {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
-                    } if has_tap => has_enough_tap_creatures(
+                        direction,
+                    } => has_enough_tap_creatures(
                         state,
                         player,
                         source,
                         granting_object,
                         requirement,
                         filter,
-                        true,
+                        *direction,
+                        super::casting::tap_creatures_cost_excludes_source(self, *direction),
                         purpose,
                     ),
                     other => other.is_payable_in(
@@ -2338,6 +2358,7 @@ fn has_enough_tap_creatures(
     granting_object: Option<ObjectIncarnationRef>,
     requirement: &TapCreaturesRequirement,
     filter: &TargetFilter,
+    direction: TapStateChange,
     exclude_source: bool,
     purpose: ManaActivationPurpose,
 ) -> bool {
@@ -2347,6 +2368,7 @@ fn has_enough_tap_creatures(
         source,
         granting_object,
         filter,
+        direction,
         exclude_source,
         purpose,
     );
@@ -2374,14 +2396,19 @@ fn has_enough_tap_creatures(
     }
 }
 
-/// CR 601.2b: the untapped, filter-matching permanents `player` controls that a
-/// `TapCreatures` cost can tap. "You" in a cost is the cost's payer (CR 109.5).
+/// CR 601.2b + CR 701.26a + CR 701.26b: the permanents a `TapCreatures` cost
+/// can act on in `direction`. `Tap` requires untapped, payer-controlled,
+/// filter-matching permanents that can become tapped (CR 701.26a); `Untap`
+/// requires tapped, filter-matching permanents whose untap isn't prevented
+/// (CR 701.26b + CR 614.17b) without imposing payer control beyond the filter.
+/// "You" in a cost is the cost's payer (CR 109.5).
 pub(super) fn tap_creature_candidates<'a>(
     state: &'a GameState,
     player: PlayerId,
     source: ObjectId,
     granting_object: Option<ObjectIncarnationRef>,
     filter: &'a TargetFilter,
+    direction: TapStateChange,
     exclude_source: bool,
     purpose: ManaActivationPurpose,
 ) -> impl Iterator<Item = ObjectId> + 'a {
@@ -2393,12 +2420,10 @@ pub(super) fn tap_creature_candidates<'a>(
         if exclude_source && id == source {
             return false;
         }
-        state.objects.get(&id).is_some_and(|o| {
-            o.controller == player
-                && !o.tapped
-                && !purpose.excludes_held(state, id)
-                && matches_target_filter(state, id, filter, &ctx)
-        })
+        !purpose.excludes_held(state, id)
+            && super::casting::tap_state_change_cost_eligible(
+                state, id, player, filter, &ctx, direction,
+            )
     })
 }
 
@@ -2431,10 +2456,18 @@ pub(super) fn reservable_battlefield_legs(
         if let AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::Count { count },
             filter,
+            direction,
         } = leg
         {
+            let reserved_use = if direction.is_tap() {
+                super::casting::ReservedUse::Untapped
+            } else {
+                // CR 701.26b: an untap-cost candidate is already tapped, so the
+                // reservation only keeps it present for the selected set.
+                super::casting::ReservedUse::Present
+            };
             reservable.push(ReservableLeg {
-                reserved_use: super::casting::ReservedUse::Untapped,
+                reserved_use,
                 count: *count as usize,
                 candidates: tap_creature_candidates(
                     state,
@@ -2442,6 +2475,7 @@ pub(super) fn reservable_battlefield_legs(
                     source,
                     None,
                     filter,
+                    *direction,
                     false,
                     ManaActivationPurpose::Planning,
                 )
@@ -3211,6 +3245,7 @@ mod tests {
         let cost = AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(3),
             filter: elf_filter(),
+            direction: TapStateChange::Tap,
         };
         // Place exactly 3 Elves controlled by P0 — including the source.
         let src = scenario.add_creature(P0, "Morcant", 4, 4).id();
@@ -3245,6 +3280,7 @@ mod tests {
                 AbilityCost::TapCreatures {
                     requirement: TapCreaturesRequirement::count(2),
                     filter: elf_filter(),
+                    direction: TapStateChange::Tap,
                 },
             ],
         };

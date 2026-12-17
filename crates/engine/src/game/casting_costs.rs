@@ -13,8 +13,9 @@ use crate::types::ability::{
     KickerVariant, ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost,
     QuantityExpr, QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility,
     SacrificeCost, SacrificeRequirement, SpellCastingOptionKind, SpellContext,
-    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TargetFilter,
-    TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TapStateChange,
+    TargetFilter, TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER,
+    EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -3620,6 +3621,7 @@ fn replicate_tap_choices(
         pending.ability.context.granting_object,
         cost,
         filter,
+        TapStateChange::Tap,
     );
     candidates.retain(|id| {
         let object = &state.objects[id];
@@ -3940,7 +3942,11 @@ pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(
     {
         if let WaitingFor::PayCost {
             player: offered_player,
-            kind: PayCostKind::TapCreatures { mode },
+            kind:
+                PayCostKind::TapCreatures {
+                    mode,
+                    direction: TapStateChange::Tap,
+                },
             choices,
             count,
             min_count,
@@ -6800,11 +6806,22 @@ fn commit_deferred_spell_taps_and_energy(
     validate_deferred_spell_energy(state, player, pending)?;
     validate_deferred_spell_tap_reservations(state, player, pending)?;
     // CR 118.3 + CR 601.2g-h: mana abilities can change tap status before payment.
-    if pending
-        .deferred_tap_ids()
-        .any(|id| state.objects[&id].tapped || super::restrictions::object_cant_tap(state, id))
-    {
-        return Err(invalid_deferred_spell_tap());
+    for tap in &pending.deferred_tapped_permanents {
+        let direction = super::casting::find_tap_creatures_cost(&tap.cost)
+            .map_or(TapStateChange::Tap, |(_, _, direction)| direction);
+        let still_legal = tap.object_ids.iter().all(|id| {
+            state.objects.get(id).is_some_and(|object| match direction {
+                TapStateChange::Tap => {
+                    !object.tapped && !super::restrictions::object_cant_tap(state, *id)
+                }
+                TapStateChange::Untap => {
+                    object.tapped && !super::replacement::untap_would_be_prevented(state, *id)
+                }
+            })
+        });
+        if !still_legal {
+            return Err(invalid_deferred_spell_tap());
+        }
     }
     let selected = std::mem::take(&mut pending.deferred_tapped_permanents);
     debug_assert!(
@@ -6814,8 +6831,19 @@ fn commit_deferred_spell_taps_and_energy(
             .all(|id| !super::restrictions::payment_tap_reserved(state, *id)),
         "the payment commit must not see its own reservation"
     );
-    for id in selected.into_iter().flat_map(|tap| tap.object_ids) {
-        super::restrictions::tap_permanent_for_cost(state, id, events)?;
+    for tap in selected {
+        let direction = super::casting::find_tap_creatures_cost(&tap.cost)
+            .map_or(TapStateChange::Tap, |(_, _, direction)| direction);
+        for id in tap.object_ids {
+            match direction {
+                TapStateChange::Tap => {
+                    super::restrictions::tap_permanent_for_cost(state, id, events)?;
+                }
+                TapStateChange::Untap => {
+                    super::restrictions::untap_permanent_for_cost(state, id, events)?;
+                }
+            }
+        }
     }
     // CR 107.14 + CR 118.3 + CR 601.2h: Successful payment removes the reserved amount.
     let mut energy = std::mem::take(&mut pending.unpaid_replicate_energy);
@@ -6852,7 +6880,7 @@ fn validate_deferred_spell_tap_reservations(
         // CR 601.2h: each creature must still pay its selected cost and may
         // only be tapped once; aggregate costs must still meet their threshold (CR 208.1).
         let still_payable = super::casting::find_tap_creatures_cost(&tap.cost).is_some_and(
-            |(requirement, filter)| {
+            |(requirement, filter, direction)| {
                 let candidates = super::casting::tap_creature_cost_candidates(
                     state,
                     player,
@@ -6860,6 +6888,7 @@ fn validate_deferred_spell_tap_reservations(
                     pending.ability.context.granting_object,
                     &tap.cost,
                     filter,
+                    direction,
                 );
                 let n = tap.object_ids.len();
                 let Some(mode) = requirement.selection_mode() else {
@@ -6879,6 +6908,7 @@ fn validate_deferred_spell_tap_reservations(
                     count,
                     count,
                     mode,
+                    direction,
                     &candidates,
                     &tap.object_ids,
                 )
@@ -6898,15 +6928,16 @@ fn validate_deferred_spell_tap_structure(pending: &PendingCast) -> Result<(), En
     let mut seen = std::collections::BTreeSet::new();
     for tap in &pending.deferred_tapped_permanents {
         let valid_count = match super::casting::find_tap_creatures_cost(&tap.cost) {
-            Some((TapCreaturesRequirement::Count { count }, _)) => {
+            Some((TapCreaturesRequirement::Count { count }, _, _)) => {
                 tap.object_ids.len() == *count as usize
             }
             Some((
                 TapCreaturesRequirement::ResolutionX | TapCreaturesRequirement::Aggregate { .. },
                 _,
+                _,
             )) => true,
             // CR 107.3a: an unannounced tap X never holds a reservation.
-            Some((TapCreaturesRequirement::AnnouncedX, _)) | None => false,
+            Some((TapCreaturesRequirement::AnnouncedX, _, _)) | None => false,
         };
         if !valid_count || tap.object_ids.iter().any(|id| !seen.insert(*id)) {
             return Err(invalid_deferred_spell_tap());
@@ -9340,39 +9371,64 @@ pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectI
     }))
 }
 
-/// CR 118.3 + CR 701.26a: Complete the tap-creatures cost after player selection.
+/// CR 118.3 + CR 701.26a + CR 701.26b: Complete the tap/untap creatures cost
+/// after player selection. `direction` selects the single cost action
+/// (`tap_permanent_for_cost` vs `untap_permanent_for_cost`) and the matching
+/// diagnostic copy; validation runs first so a refused selection mutates nothing
+/// (CR 601.2h).
 pub(crate) fn pay_tap_creatures_selection(
     state: &mut GameState,
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    validate_tap_creatures_selection(state, min_count, count, mode, legal_creatures, chosen)?;
-    // CR 701.26a + CR 508.1f: Tap each chosen creature, routed through the single
-    // authority so a "can't become tapped" creature is refused.
+    validate_tap_creatures_selection(
+        state,
+        min_count,
+        count,
+        mode,
+        direction,
+        legal_creatures,
+        chosen,
+    )?;
     for &id in chosen {
-        crate::game::restrictions::tap_permanent_for_cost(state, id, events)?;
+        match direction {
+            TapStateChange::Tap => {
+                crate::game::restrictions::tap_permanent_for_cost(state, id, events)?;
+            }
+            TapStateChange::Untap => {
+                crate::game::restrictions::untap_permanent_for_cost(state, id, events)?;
+            }
+        }
     }
     Ok(())
 }
 
-/// CR 601.2b + CR 118.3: Validate a tap-creatures selection against the cost's
-/// requirement shape and the offered creatures, without tapping anything.
+/// CR 601.2b + CR 118.3: Validate a tap/untap-creatures selection against the
+/// cost's requirement shape and the offered creatures, without mutating anything.
 pub(super) fn validate_tap_creatures_selection(
     state: &GameState,
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
 ) -> Result<(), EngineError> {
+    let verb = if direction.is_untap() { "untap" } else { "tap" };
+    let past = if direction.is_untap() {
+        "untapped"
+    } else {
+        "tapped"
+    };
     match mode {
         TapCreaturesSelectionMode::Fixed if chosen.len() != count => {
             return Err(EngineError::InvalidAction(format!(
-                "Must tap exactly {count} creature(s), got {}",
+                "Must {verb} exactly {count} creature(s), got {}",
                 chosen.len()
             )));
         }
@@ -9380,7 +9436,7 @@ pub(super) fn validate_tap_creatures_selection(
             if chosen.len() < min_count || chosen.len() > count =>
         {
             return Err(EngineError::InvalidAction(format!(
-                "Must tap between {min_count} and {count} creature(s), got {}",
+                "Must {verb} between {min_count} and {count} creature(s), got {}",
                 chosen.len()
             )));
         }
@@ -9389,7 +9445,7 @@ pub(super) fn validate_tap_creatures_selection(
             let total_power = tap_creatures_signed_total_power(state, chosen);
             if !aggregate.satisfied_by(total_power) {
                 return Err(EngineError::InvalidAction(format!(
-                    "Tapped creatures' total power {total_power} does not satisfy the \
+                    "{past} creatures' total power {total_power} does not satisfy the \
                      required {:?} {}",
                     aggregate.comparator, aggregate.value
                 )));
@@ -9399,24 +9455,18 @@ pub(super) fn validate_tap_creatures_selection(
 
     // CR 118.3 + CR 601.2h: one creature can only pay for itself once — a
     // creature already spent on this payment can't be spent again within the
-    // same payment. Checked unconditionally, for every `mode`, BEFORE the tap
-    // loop: the `Aggregate` arm above sums `chosen` with no dedup
-    // (`tap_creatures_signed_total_power` — a duplicated id would double-count
-    // its power, letting `[a, a]` on a power-2 creature satisfy a "total power
-    // >= 4" requirement with only one real creature), so this loop is what
-    // actually protects the aggregate case, not the match arm's own check.
-    // Combined into a single pass with the membership check, mirroring
-    // `handle_tap_creatures_for_mana_ability`.
+    // same payment. Checked unconditionally, for every `mode`, BEFORE the
+    // payment loop, since the `Aggregate` arm sums `chosen` with no dedup.
     for (index, id) in chosen.iter().enumerate() {
         if !legal_creatures.contains(id) {
-            return Err(EngineError::InvalidAction(
-                "Selected creature not eligible for tapping".to_string(),
-            ));
+            return Err(EngineError::InvalidAction(format!(
+                "Selected creature not eligible for this {verb} cost"
+            )));
         }
         if chosen[..index].contains(id) {
-            return Err(EngineError::InvalidAction(
-                "Cannot tap the same creature twice for a tap-creatures cost".to_string(),
-            ));
+            return Err(EngineError::InvalidAction(format!(
+                "Cannot {verb} the same creature twice for a tap-creatures cost"
+            )));
         }
     }
 
@@ -9445,6 +9495,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
     paid_cost: Option<SpellCostPayment<'_>>,
@@ -9458,13 +9509,31 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
     if pending.activation_ability_index.is_some()
         && !chosen.iter().all(|id| {
             state.objects.get(id).is_some_and(|object| {
-                object.zone == Zone::Battlefield && object.controller == player && !object.tapped
+                object.zone == Zone::Battlefield
+                    && match direction {
+                        // CR 701.26a: a selected permanent must still be an
+                        // untapped, payer-controlled permanent that can tap.
+                        TapStateChange::Tap => {
+                            object.controller == player
+                                && !object.tapped
+                                && !super::restrictions::object_cant_tap(state, *id)
+                        }
+                        // CR 701.26b + CR 614.17b: a selected permanent must
+                        // still be tapped and its untap not prevented (the
+                        // filter already carried controller scope).
+                        TapStateChange::Untap => {
+                            object.tapped
+                                && !super::replacement::untap_would_be_prevented(state, *id)
+                        }
+                    }
             })
         })
     {
-        return Err(EngineError::InvalidAction(
-            "A selected permanent can no longer tap for this cost".into(),
-        ));
+        return Err(EngineError::InvalidAction(if direction.is_untap() {
+            "A selected permanent can no longer untap for this cost".into()
+        } else {
+            "A selected permanent can no longer tap for this cost".into()
+        }));
     }
     if pending.activation_ability_index.is_some()
         && pending.ability.chosen_x.is_some()
@@ -9489,7 +9558,15 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
             .ok_or_else(|| {
                 EngineError::InvalidAction("A deferred tap cost must name its cost".to_string())
             })?;
-        validate_tap_creatures_selection(state, min_count, count, mode, legal_creatures, chosen)?;
+        validate_tap_creatures_selection(
+            state,
+            min_count,
+            count,
+            mode,
+            direction,
+            legal_creatures,
+            chosen,
+        )?;
         if let AbilityCost::TapCreatures { filter, .. } = &cost {
             if queued_replicate_ordinal(&pending, &cost).is_some() {
                 let live_choices =
@@ -9499,6 +9576,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
                     min_count,
                     count,
                     mode,
+                    direction,
                     &live_choices,
                     chosen,
                 )?;
@@ -9518,6 +9596,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
             min_count,
             count,
             mode,
+            direction,
             legal_creatures,
             chosen,
             events,
@@ -10244,7 +10323,8 @@ pub(crate) fn target_first_activation_defers_interactive_costs_to_payment_bounda
         // non-mana component (CR 601.2g: mana abilities are activated before
         // costs are paid).
         && (super::casting::find_non_self_battlefield_removal_cost(cost).is_some()
-            || super::casting::activation_pays_mana_manually(pending)))
+            || super::casting::activation_pays_mana_manually(pending)
+            || super::casting::has_untap_direction_tap_creatures_cost(cost)))
         || (matches!(pending.activation_residual, ActivationResidual::XMana)
             && super::casting::find_non_self_sacrifice_cost(cost).is_some())
         || (pending.ability.chosen_x.is_some() && cost_has_targeted_symbolic_counter_removal(cost))
@@ -10957,7 +11037,7 @@ fn surface_next_interactive_activation_cost_leg(
         }));
     }
 
-    if let Some((requirement, filter)) = super::casting::find_tap_creatures_cost(cost) {
+    if let Some((requirement, filter, direction)) = super::casting::find_tap_creatures_cost(cost) {
         let mode = TapCreaturesSelectionMode::Fixed;
         let count = requirement.fixed_count().ok_or_else(|| {
             EngineError::ActionNotAllowed("Activation tap cost must have a bound count".into())
@@ -10968,7 +11048,13 @@ fn surface_next_interactive_activation_cost_leg(
                     .activation_cost
                     .take()
                     .expect("checked activation cost is present"),
-                |cost| matches!(cost, AbilityCost::TapCreatures { .. }),
+                |cost| {
+                    matches!(
+                        cost,
+                        AbilityCost::TapCreatures { direction: leg_direction, .. }
+                            if *leg_direction == direction
+                    )
+                },
             );
             return surface_next_unpaid_interactive_activation_cost(state, player, pending, events);
         }
@@ -10979,11 +11065,14 @@ fn surface_next_interactive_activation_cost_leg(
             granting_object,
             cost,
             filter,
+            direction,
         );
         if eligible.len() < count {
-            return Err(EngineError::ActionNotAllowed(
-                "Not enough eligible creatures to tap".into(),
-            ));
+            return Err(EngineError::ActionNotAllowed(if direction.is_untap() {
+                "Not enough eligible creatures to untap".into()
+            } else {
+                "Not enough eligible creatures to tap".into()
+            }));
         }
         let mut pending = pending.clone();
         pending.activation_cost = remove_first_activation_cost_matching(
@@ -10995,7 +11084,7 @@ fn surface_next_interactive_activation_cost_leg(
         );
         return Ok(Some(WaitingFor::PayCost {
             player,
-            kind: PayCostKind::TapCreatures { mode },
+            kind: PayCostKind::TapCreatures { mode, direction },
             choices: eligible,
             count,
             min_count: count,
@@ -11840,9 +11929,11 @@ pub(super) fn bind_activation_tap_count(cost: &AbilityCost, chosen_x: u32) -> Ab
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            direction,
         } => AbilityCost::TapCreatures {
             requirement: requirement.bind_announced_x(chosen_x),
             filter: filter.clone(),
+            direction: *direction,
         },
         AbilityCost::Composite { costs } => AbilityCost::Composite {
             costs: costs
@@ -15641,11 +15732,11 @@ fn pay_additional_cost_with_source(
         AbilityCost::TapCreatures {
             ref requirement,
             ref filter,
+            direction,
         } => {
-            // CR 601.2b: Tap untapped creatures matching filter as a cost. The
-            // source is eligible unless a {T} cost is also present in the
-            // activation cost (in which case the source was already tapped, so
-            // !obj.tapped naturally excludes it).
+            // CR 601.2b: Tap/untap permanents matching filter as a cost. The
+            // source is eligible unless a matching source symbol ({T} for Tap,
+            // {Q} for Untap) is also present in the activation cost.
             // CR 601.2h: creatures already selected for another of this
             // spell's deferred tap costs are held for that payment. Before
             // payment the in-hand pending is the reservation's carrier.
@@ -15659,31 +15750,25 @@ fn pay_additional_cost_with_source(
                     pending.ability.context.granting_object,
                     &cost,
                     filter,
+                    *direction,
                 )
                 .into_iter()
                 .filter(|id| !pending.holds_tap_reservation(*id))
                 .collect()
             };
-            // CR 601.2b: The requirement shapes drive different prompts.
-            // Fixed-count taps exactly `count`; the X-sentinel form (CR 107.3a)
-            // taps freely within [0, eligible]; aggregate (Crew/Saddle/Teamwork)
-            // taps any number whose total positive power (CR 208.1) satisfies the
-            // advertised comparator, so the player may select up to every
-            // eligible creature.
-            //
-            // CR 107.3a: compute the selection semantics once from the
-            // requirement and carry them verbatim to the completion handler.
+            let verb = if direction.is_untap() { "untap" } else { "tap" };
             let (kind, count, min_count) = match requirement {
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
                     let count = *count as usize;
                     if eligible.len() < count {
-                        return Err(EngineError::ActionNotAllowed(
-                            "Not enough eligible creatures to tap".into(),
-                        ));
+                        return Err(EngineError::ActionNotAllowed(format!(
+                            "Not enough eligible creatures to {verb}"
+                        )));
                     }
                     (
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Fixed,
+                            direction: *direction,
                         },
                         count,
                         count,
@@ -15704,9 +15789,7 @@ fn pay_additional_cost_with_source(
                     ..
                 } => {
                     // CR 601.2f + CR 208.1: Snapshot the full constraint so the
-                    // payment validator honors the advertised comparator. The
-                    // precheck below uses the same `satisfied_by` evaluation as
-                    // the candidate enumerator and selection validator.
+                    // payment validator honors the advertised comparator.
                     let aggregate = crate::types::ability::TapCreaturesAggregate {
                         stat: *stat,
                         comparator: *comparator,
@@ -15718,13 +15801,10 @@ fn pay_additional_cost_with_source(
                             "Eligible creatures' total power does not satisfy this cost".into(),
                         ));
                     }
-                    // CR 208.1: the aggregate form legitimately has a zero floor
-                    // — any subset satisfying the power threshold is a complete
-                    // payment — which is precisely why `min_count == 0` is not a
-                    // usable X signal downstream; `mode` carries that distinction.
                     (
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                            direction: *direction,
                         },
                         eligible.len(),
                         0,
@@ -16152,12 +16232,16 @@ pub(super) fn activation_tap_x_max(
     cost: &AbilityCost,
     eligibility: TapCountEligibility<'_>,
 ) -> Option<u32> {
-    fn bound(cost: &AbilityCost, count: &impl Fn(&TargetFilter) -> u32) -> Option<u32> {
+    fn bound(
+        cost: &AbilityCost,
+        count: &impl Fn(&TargetFilter, TapStateChange) -> u32,
+    ) -> Option<u32> {
         match cost {
             AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
                 filter,
-            } => Some(count(filter)),
+                direction,
+            } => Some(count(filter, *direction)),
             #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
             AbilityCost::Composite { costs } => {
                 costs.iter().filter_map(|leg| bound(leg, count)).min()
@@ -16165,10 +16249,10 @@ pub(super) fn activation_tap_x_max(
             _ => None,
         }
     }
-    let exclude_source = super::casting::requires_untapped(cost);
     let filter_context = super::filter::FilterContext::from_source_with_controller(source, player)
         .with_granting_object(granting_object);
-    bound(cost, &|filter| {
+    bound(cost, &|filter, direction| {
+        let exclude_source = super::casting::tap_creatures_cost_excludes_source(cost, direction);
         state
             .battlefield
             .iter()
@@ -16178,8 +16262,17 @@ pub(super) fn activation_tap_x_max(
                     && !eligibility.excluded.contains(id)
                     && !super::restrictions::payment_tap_reserved(state, *id)
                     && state.objects.get(id).is_some_and(|object| {
-                        object.controller == player
-                            && (!object.tapped || eligibility.mana_can_change_taps)
+                        let state_matches = match direction {
+                            TapStateChange::Tap => {
+                                object.controller == player
+                                    && (!object.tapped || eligibility.mana_can_change_taps)
+                            }
+                            TapStateChange::Untap => {
+                                (object.tapped || eligibility.mana_can_change_taps)
+                                    && !super::replacement::untap_would_be_prevented(state, *id)
+                            }
+                        };
+                        state_matches
                             && super::filter::matches_target_filter(
                                 state,
                                 *id,
@@ -16777,6 +16870,7 @@ pub(super) fn effective_conspire_additional_cost(
             cost: AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: crate::database::synthesis::conspire_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -16828,6 +16922,7 @@ pub(super) fn effective_teamwork_additional_cost_instances(
                                 n as i32,
                             ),
                         filter: crate::database::synthesis::teamwork_tap_filter(),
+                        direction: TapStateChange::Tap,
                     },
                     printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -26987,6 +27082,7 @@ mod tests {
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::ResolutionX,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                direction: TapStateChange::Tap,
             },
             AbilityCost::PayLife {
                 amount: x_sentinel.clone(),
@@ -29876,6 +29972,7 @@ mod tests {
                         AbilityCost::TapCreatures {
                             requirement,
                             filter,
+                            ..
                         },
                     printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -38915,6 +39012,7 @@ its replicate cost was paid.)\nDraw a card.";
                 AbilityCost::TapCreatures {
                     requirement: TapCreaturesRequirement::Count { count: 1 },
                     filter: creature.clone(),
+                    direction: TapStateChange::Tap,
                 },
             ),
             (
@@ -39452,6 +39550,7 @@ its replicate cost was paid.)\nDraw a card.";
                     AbilityCost::TapCreatures {
                         requirement: TapCreaturesRequirement::Count { count: 1 },
                         filter: creature,
+                        direction: TapStateChange::Tap,
                     },
                 ],
             }

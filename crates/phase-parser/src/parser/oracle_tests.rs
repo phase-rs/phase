@@ -42160,7 +42160,7 @@ fn descriptor_head_keeps_fallback_name_word() {
 
 #[test]
 fn printed_activated_tap_x_is_bound_before_payment() {
-    use crate::types::ability::{TapCreaturesRequirement, TypeFilter};
+    use crate::types::ability::{TapCreaturesRequirement, TapStateChange, TypeFilter};
 
     type Case<'a> = (
         &'a str,
@@ -42294,6 +42294,7 @@ fn printed_activated_tap_x_is_bound_before_payment() {
                     controller: Some(ControllerRef::You),
                     properties,
                 }),
+                direction: TapStateChange::Tap,
             }),
             "{name}"
         );
@@ -42329,7 +42330,7 @@ fn printed_activated_tap_x_is_bound_before_payment() {
 
 #[test]
 fn printed_attack_tap_x_is_bound_by_resolution_payment() {
-    use crate::types::ability::{TapCreaturesRequirement, TypeFilter};
+    use crate::types::ability::{TapCreaturesRequirement, TapStateChange, TypeFilter};
 
     type Case<'a> = (
         &'a str,
@@ -42387,6 +42388,7 @@ fn printed_attack_tap_x_is_bound_by_resolution_payment() {
                     controller: Some(ControllerRef::You),
                     properties: vec![],
                 }),
+                direction: TapStateChange::Tap,
             },
             "{name}"
         );
@@ -42460,6 +42462,7 @@ fn malformed_symbolic_tap_cost_keeps_the_failed_leg_and_parses_its_sibling() {
     let AbilityCost::TapCreatures {
         requirement: TapCreaturesRequirement::AnnouncedX,
         filter: TargetFilter::Typed(filter),
+        ..
     } = parse_activation_cost("Tap X other untapped artifacts you control")
     else {
         panic!("expected source-excluding symbolic tap requirement");

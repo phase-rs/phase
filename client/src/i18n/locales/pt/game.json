@@ -2209,6 +2209,7 @@
     "additionalCollectEvidence": "+ Coletar evidências {{amount}}",
     "additionalDiscard": "+ Descarte uma carta",
     "additionalTapCreatures": "+ Vire criaturas",
+    "additionalUntapCreatures": "+ Desvirar criaturas",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2252,7 +2253,9 @@
       "again": "Pagar o custo de replicar novamente? (Pago {{times}} vezes)",
       "decline": "Concluir",
       "tapSubtype": "Vire um {{subtype}} desvirado que você controla",
+      "untapSubtype": "Desvire um {{subtype}} virado que você controla",
       "tapCreature": "Vire uma criatura desvirada",
+      "untapCreature": "Desvire uma criatura virada",
       "payEnergy": "Pague {{amount}} de energia"
     },
     "gift": {

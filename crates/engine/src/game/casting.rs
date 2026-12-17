@@ -12,8 +12,8 @@ use crate::types::ability::{
     ModalSelectionCondition, NameStickerSet, ObjectScope, ParsedCondition, PlayFromExileProvenance,
     PlayWindow, PlayerFilter, PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef,
     ResolvedAbility, RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition,
-    StaticDefinition, SubAbilityLink, TapCreaturesRequirement, TargetFilter, TargetRef, TypeFilter,
-    TypedFilter,
+    StaticDefinition, SubAbilityLink, TapCreaturesRequirement, TapStateChange, TargetFilter,
+    TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
@@ -29584,6 +29584,33 @@ pub(super) fn requires_untapped(cost: &AbilityCost) -> bool {
     }
 }
 
+/// CR 107.6: whether the cost contains the `{Q}` untap symbol (mirrors
+/// [`requires_untapped`] for `{T}`), used to exclude the ability's source from
+/// an `Untap`-direction creature-set cost leg it is already committed to.
+pub(super) fn requires_untap_symbol(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Untap => true,
+        AbilityCost::Composite { costs } => costs.iter().any(requires_untap_symbol),
+        AbilityCost::OneOf { costs } => {
+            !costs.is_empty() && costs.iter().all(requires_untap_symbol)
+        }
+        _ => false,
+    }
+}
+
+/// CR 107.5 / CR 107.6: whether the cost's source is already committed to the
+/// source's own `{T}` (Tap direction) or `{Q}` (Untap direction) symbol leg and
+/// so must be excluded from a `TapCreatures` leg of that direction.
+pub(super) fn tap_creatures_cost_excludes_source(
+    cost: &AbilityCost,
+    direction: TapStateChange,
+) -> bool {
+    match direction {
+        TapStateChange::Tap => requires_untapped(cost),
+        TapStateChange::Untap => requires_untap_symbol(cost),
+    }
+}
+
 pub(super) fn ability_mana_payment_excluded_sources(
     cost: &AbilityCost,
     source_id: ObjectId,
@@ -32057,12 +32084,13 @@ pub(super) fn find_craft_materials_cost(
 
 pub(super) fn find_tap_creatures_cost(
     cost: &AbilityCost,
-) -> Option<(&TapCreaturesRequirement, &TargetFilter)> {
+) -> Option<(&TapCreaturesRequirement, &TargetFilter, TapStateChange)> {
     match cost {
         AbilityCost::TapCreatures {
             requirement,
             filter,
-        } => Some((requirement, filter)),
+            direction,
+        } => Some((requirement, filter, *direction)),
         AbilityCost::Composite { costs } => costs.iter().find_map(find_tap_creatures_cost),
         _ => None,
     }
@@ -32747,7 +32775,14 @@ fn activation_cost_passes_early_affordability_gate(
             |state, cost| {
                 cost.is_payable_for_activation(state, player, source_id, Some(ability_index))
             },
-        )
+        ) || (matches!(life, ActivationLifeWindow::ManaAbilityWindow { .. })
+            && manual_activation_untap_retry_for_cost(
+                state,
+                player,
+                source_id,
+                Some(ability_index),
+                cost,
+            ))
     }
 }
 
@@ -33028,6 +33063,35 @@ pub(crate) fn tap_payment_eligible(
     shape && !super::restrictions::payment_tap_reserved(state, obj.id)
 }
 
+/// CR 701.26a + CR 701.26b + CR 118.3 + CR 614.17b: the single direction-aware
+/// eligibility predicate for a `TapCreatures` cost leg. `Tap` needs an untapped,
+/// payer-controlled permanent that can become tapped and matches `filter`;
+/// `Untap` needs a tapped permanent matching `filter` whose untap is not
+/// prevented (the filter itself carries "you control" vs "an opponent
+/// controls", so no implicit payer-controller check is added).
+pub(super) fn tap_state_change_cost_eligible(
+    state: &GameState,
+    id: ObjectId,
+    player: PlayerId,
+    filter: &TargetFilter,
+    ctx: &super::filter::FilterContext,
+    direction: TapStateChange,
+) -> bool {
+    state.objects.get(&id).is_some_and(|obj| match direction {
+        TapStateChange::Tap => {
+            obj.controller == player
+                && !obj.tapped
+                && !super::restrictions::object_cant_tap(state, id)
+                && super::filter::matches_target_filter(state, id, filter, ctx)
+        }
+        TapStateChange::Untap => {
+            obj.tapped
+                && !super::replacement::untap_would_be_prevented(state, id)
+                && super::filter::matches_target_filter(state, id, filter, ctx)
+        }
+    })
+}
+
 pub(super) fn find_eligible_tap_creatures_for_cost(
     state: &GameState,
     player: PlayerId,
@@ -33035,11 +33099,17 @@ pub(super) fn find_eligible_tap_creatures_for_cost(
     granting_object: Option<ObjectIncarnationRef>,
     cost: &AbilityCost,
     filter: &TargetFilter,
+    direction: TapStateChange,
 ) -> Vec<ObjectId> {
-    tap_creature_cost_candidates(state, player, source, granting_object, cost, filter)
-        .into_iter()
-        .filter(|id| !state.objects[id].tapped)
-        .collect()
+    tap_creature_cost_candidates(
+        state,
+        player,
+        source,
+        granting_object,
+        cost,
+        filter,
+        direction,
+    )
 }
 
 pub(super) fn tap_creature_cost_candidates(
@@ -33049,12 +33119,13 @@ pub(super) fn tap_creature_cost_candidates(
     granting_object: Option<ObjectIncarnationRef>,
     cost: &AbilityCost,
     filter: &TargetFilter,
+    direction: TapStateChange,
 ) -> Vec<ObjectId> {
     // "You" in a cost is the cost's payer (CR 109.5 when paying for a spell or an
     // activated ability).
     let ctx = super::filter::FilterContext::from_source_with_controller(source, player)
         .with_granting_object(granting_object);
-    let exclude_source = requires_untapped(cost);
+    let exclude_source = tap_creatures_cost_excludes_source(cost, direction);
     state
         .battlefield
         .iter()
@@ -33063,10 +33134,7 @@ pub(super) fn tap_creature_cost_candidates(
             if exclude_source && id == source {
                 return false;
             }
-            state.objects.get(&id).is_some_and(|obj| {
-                obj.controller == player
-                    && super::filter::matches_target_filter(state, id, filter, &ctx)
-            })
+            tap_state_change_cost_eligible(state, id, player, filter, &ctx, direction)
         })
         .collect()
 }
@@ -33888,19 +33956,35 @@ pub(crate) fn can_pay_ability_cost_now(
         }
     }
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
-    payable_with_mana_ability_window_life(state, player, source_id, cost, life, |state, cost| {
-        super::costs::can_pay(
-            state,
-            player,
-            source_id,
-            cost,
-            &super::costs::PaymentScope::Activation {
-                excluded_sources: &excluded_sources,
+    let payable = payable_with_mana_ability_window_life(
+        state,
+        player,
+        source_id,
+        cost,
+        life,
+        |state, cost| {
+            super::costs::can_pay(
+                state,
+                player,
+                source_id,
+                cost,
+                &super::costs::PaymentScope::Activation {
+                    excluded_sources: &excluded_sources,
+                    ability_index,
+                    grant_payment: None,
+                },
+            )
+        },
+    );
+    payable
+        || (matches!(life, ActivationLifeWindow::ManaAbilityWindow { .. })
+            && manual_activation_untap_retry_for_cost(
+                state,
+                player,
+                source_id,
                 ability_index,
-                grant_payment: None,
-            },
-        )
-    })
+                cost,
+            ))
 }
 
 /// CR 107.4f + CR 119.4 + CR 601.2h: whether an automatic payment of `cost`'s
@@ -34597,7 +34681,8 @@ pub(crate) fn activation_offer_payment_mode(
         return Some(CastPaymentMode::Auto);
     }
     ((activation_payment_context(state, source_id, Some(ability_index)).is_suspend()
-        || manual_activation_life_retry_possible(state, player, source_id, ability_index))
+        || manual_activation_life_retry_possible(state, player, source_id, ability_index)
+        || manual_activation_untap_window_retry_possible(state, player, source_id, ability_index))
         && matches!(
             activation_verdict(
                 state,
@@ -34649,6 +34734,224 @@ fn manual_activation_life_retry_possible(
     mana_ability_window_routes(&cost)
         .iter()
         .any(|route| activation_cost_pays_life(route, life_colors))
+}
+
+/// CR 701.26b + CR 601.2g: whether `cost` includes an Untap-direction
+/// `TapCreatures` leg (requires a typed direction check, never a tap-state
+/// inference).
+pub(super) fn has_untap_direction_tap_creatures_cost(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::TapCreatures { direction, .. } => direction.is_untap(),
+        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+            costs.iter().any(has_untap_direction_tap_creatures_cost)
+        }
+        _ => false,
+    }
+}
+
+fn ability_cost_has_tap_leaf(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Tap => true,
+        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+            costs.iter().any(ability_cost_has_tap_leaf)
+        }
+        _ => false,
+    }
+}
+
+fn collect_tap_creature_tap_legs<'a>(
+    cost: &'a AbilityCost,
+    out: &mut Vec<(&'a TapCreaturesRequirement, &'a TargetFilter)>,
+) {
+    match cost {
+        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+            for cost in costs {
+                collect_tap_creature_tap_legs(cost, out);
+            }
+        }
+        AbilityCost::TapCreatures {
+            requirement,
+            filter,
+            direction,
+        } if direction.is_tap() => out.push((requirement, filter)),
+        _ => {}
+    }
+}
+
+fn untap_leg_eligible_count(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+    filter: &TargetFilter,
+) -> usize {
+    let granting_object = activated_ability_granting_object(state, source_id, ability_index);
+    find_eligible_tap_creatures_for_cost(
+        state,
+        player,
+        source_id,
+        granting_object,
+        cost,
+        filter,
+        TapStateChange::Untap,
+    )
+    .len()
+}
+
+/// CR 601.2g + CR 701.26b: build a witness board on which enough currently
+/// untapped permanents matching an Untap-direction `TapCreatures` leg's filter
+/// become tapped through legal controlled mana abilities' costs during the
+/// CR 601.2g mana-ability window (the candidate's own `{T}`, or a
+/// `TapCreatures { direction: Tap, .. }`/composite cost such as Springleaf
+/// Drum), then confirm the activation's structural payability on that board.
+/// Only used when the current board already cannot cover the leg's count, so
+/// a pure mana shortfall keeps its normal verdict.
+fn manual_activation_untap_window_witness(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+) -> Option<GameState> {
+    let (requirement, filter, direction) = find_tap_creatures_cost(cost)?;
+    if !direction.is_untap() {
+        return None;
+    }
+    let count = requirement.fixed_count()? as usize;
+    if count == 0 || activation_mana_component(cost).is_without_paying_mana() {
+        return None;
+    }
+    if untap_leg_eligible_count(state, player, source_id, ability_index, cost, filter) >= count {
+        // The shortfall is not tap-state; do not bypass the normal window verdict.
+        return None;
+    }
+    let mut witness = state.clone();
+    let attempts = witness.battlefield.len().saturating_add(2);
+    for _ in 0..attempts {
+        if untap_leg_eligible_count(&witness, player, source_id, ability_index, cost, filter)
+            >= count
+        {
+            break;
+        }
+        let mut advanced = false;
+        let mut next = witness.clone();
+        'mana_abilities: for &src in &witness.battlefield {
+            let Some(obj) = witness.objects.get(&src) else {
+                continue;
+            };
+            if obj.controller != player || obj.zone != Zone::Battlefield {
+                continue;
+            }
+            let abilities = obj.abilities.clone();
+            for (index, def) in abilities.iter().enumerate() {
+                if !super::mana_abilities::is_mana_ability(def) {
+                    continue;
+                }
+                let Some(ability_cost) = def.cost.as_ref() else {
+                    continue;
+                };
+                let mut tap_targets = Vec::new();
+                if ability_cost_has_tap_leaf(ability_cost) {
+                    let source_can_tap = witness.objects.get(&src).is_some_and(|object| {
+                        !object.tapped && !super::restrictions::object_cant_tap(&witness, src)
+                    });
+                    if source_can_tap {
+                        tap_targets.push(src);
+                    }
+                }
+                let mut tap_legs = Vec::new();
+                collect_tap_creature_tap_legs(ability_cost, &mut tap_legs);
+                for (leg_requirement, leg_filter) in tap_legs {
+                    let Some(leg_count) = leg_requirement.fixed_count() else {
+                        continue;
+                    };
+                    tap_targets.extend(
+                        find_eligible_tap_creatures_for_cost(
+                            &witness,
+                            player,
+                            src,
+                            def.granting_object,
+                            ability_cost,
+                            leg_filter,
+                            TapStateChange::Tap,
+                        )
+                        .into_iter()
+                        .take(leg_count as usize),
+                    );
+                }
+                if tap_targets.is_empty() {
+                    continue;
+                }
+                if !super::mana_abilities::can_activate_mana_ability_now(
+                    &witness, player, src, index, def,
+                ) {
+                    continue;
+                }
+                let mut changed = false;
+                for id in tap_targets {
+                    if let Some(object) = next.objects.get_mut(&id) {
+                        if !object.tapped {
+                            object.tapped = true;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    advanced = true;
+                    break 'mana_abilities;
+                }
+            }
+        }
+        if !advanced {
+            witness = next;
+            break;
+        }
+        witness = next;
+    }
+    if untap_leg_eligible_count(&witness, player, source_id, ability_index, cost, filter) < count {
+        return None;
+    }
+    cost.is_payable_for_activation(&witness, player, source_id, ability_index)
+        .then_some(witness)
+}
+
+/// CR 601.2g + CR 701.26b: whether a manual activation's verdict can defer to
+/// its CR 601.2g mana-ability window because that window can tap enough
+/// matching permanents to pay an Untap-direction `TapCreatures` leg.
+fn manual_activation_untap_retry_for_cost(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+) -> bool {
+    manual_activation_untap_window_witness(state, player, source_id, ability_index, cost).is_some()
+}
+
+/// Public helper shared by the offer fallback and the activation gates:
+/// whether the manual verdict can differ from the automatic one through the
+/// Untap-direction tap-state deferral (a legal CR 601.2g mana-ability window
+/// route can tap enough matching permanents).
+fn manual_activation_untap_window_retry_possible(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+) -> bool {
+    let Some(def) = activation_ability_definition(state, source_id, ability_index) else {
+        return false;
+    };
+    if super::mana_abilities::is_mana_ability(&def) {
+        return false;
+    }
+    let Some(cost) = def
+        .cost
+        .map(|cost| activation_cost_for_affordability(cost, def.ability_tag))
+    else {
+        return false;
+    };
+    manual_activation_untap_retry_for_cost(state, player, source_id, Some(ability_index), &cost)
 }
 
 /// CR 702.61a: split second bars non-mana activations while the spell is on the stack.
@@ -37302,7 +37605,9 @@ fn activate_with_cost_carrier(
         // suffix, so its opportunity follows its selected total.
         if !has_effect_targets
             && !payment_mode_pays_mana_manually(payment_mode)
-            && (find_non_self_battlefield_removal_cost(cost).is_some() || loyalty_no_targets)
+            && (find_non_self_battlefield_removal_cost(cost).is_some()
+                || loyalty_no_targets
+                || has_untap_direction_tap_creatures_cost(cost))
         {
             if let Some((mana_cost, remaining)) = casting_costs::extract_mana_leg(cost) {
                 let mut pending_leg = PendingCast::for_activation(
@@ -37752,7 +38057,7 @@ fn activate_with_cost_carrier(
             // `Err`) whenever a `TapCreatures` leg exists anywhere in the cost, so
             // every such cost is intercepted there before this branch can run —
             // structurally, for every card, not just for the X-sentinel ones.
-            if let Some((requirement, filter)) = find_tap_creatures_cost(cost) {
+            if let Some((requirement, filter, direction)) = find_tap_creatures_cost(cost) {
                 // CR 602.1a: Activated-ability tap costs are fixed-count today
                 // (Convoke-style). The aggregate "total power N" form is reserved for
                 // Crew/Saddle/Teamwork, which are not dispatched through this path.
@@ -37769,11 +38074,14 @@ fn activate_with_cost_carrier(
                     ability_def.granting_object,
                     cost,
                     filter,
+                    direction,
                 );
                 if eligible.len() < count as usize {
-                    return Err(EngineError::ActionNotAllowed(
-                        "Not enough eligible creatures to tap".into(),
-                    ));
+                    return Err(EngineError::ActionNotAllowed(if direction.is_untap() {
+                        "Not enough eligible creatures to untap".into()
+                    } else {
+                        "Not enough eligible creatures to tap".into()
+                    }));
                 }
                 let mut pending_tap = PendingCast::for_activation(
                     source_id,
@@ -37787,7 +38095,7 @@ fn activate_with_cost_carrier(
                 pending_tap.activation_cost = Some(cost.clone());
                 return Ok(WaitingFor::PayCost {
                     player,
-                    kind: PayCostKind::TapCreatures { mode },
+                    kind: PayCostKind::TapCreatures { mode, direction },
                     choices: eligible,
                     count: count as usize,
                     min_count: count as usize,

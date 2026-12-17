@@ -2250,6 +2250,7 @@
     "additionalCollectEvidence": "+ 証拠収集{{amount}}",
     "additionalDiscard": "+ カード1枚を捨てる",
     "additionalTapCreatures": "+ クリーチャーをタップ",
+    "additionalUntapCreatures": "+ クリーチャーをアンタップ",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2293,7 +2294,9 @@
       "again": "複製コストをもう一度支払いますか？（支払い済み：{{times}}回）",
       "decline": "完了",
       "tapSubtype": "あなたがコントロールするアンタップ状態の{{subtype}}１体をタップする",
+      "untapSubtype": "あなたがコントロールするタップ状態の{{subtype}}１体をアンタップする",
       "tapCreature": "アンタップ状態のクリーチャー１体をタップする",
+      "untapCreature": "タップ状態のクリーチャー１体をアンタップする",
       "payEnergy": "エネルギーを{{amount}}点支払う"
     },
     "gift": {

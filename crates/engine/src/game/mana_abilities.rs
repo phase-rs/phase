@@ -10,8 +10,8 @@ use crate::types::ability::{
     AbilityCost, AbilityDefinition, CardSelectionMode, ChoiceType, ChoiceValue, ChosenAttribute,
     ContinuousModification, CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction,
     ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility,
-    TapCreaturesSelectionMode, TargetFilter, TriggerDefinition, REMOVE_COUNTER_COST_ALL,
-    REMOVE_COUNTER_COST_X,
+    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TriggerDefinition,
+    REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_X,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, ManaTapState};
@@ -2263,6 +2263,7 @@ pub fn handle_tap_creatures_for_mana_ability(
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     pending: &PendingManaAbility,
     chosen: &[ObjectId],
@@ -2278,6 +2279,7 @@ pub fn handle_tap_creatures_for_mana_ability(
         min_count,
         count,
         mode,
+        direction,
         legal_creatures,
         chosen,
     )?;
@@ -3173,7 +3175,7 @@ pub(super) fn advance_mana_ability_activation(
         } else {
             Vec::new()
         };
-        if let Some((min_count, max_count, creatures, mode)) = tap_creature_cost_choice(
+        if let Some((min_count, max_count, creatures, mode, direction)) = tap_creature_cost_choice(
             state,
             pending.player,
             pending.source_id,
@@ -3182,13 +3184,15 @@ pub(super) fn advance_mana_ability_activation(
             &suspended_sources,
         ) {
             if creatures.len() < min_count {
-                return Err(EngineError::ActionNotAllowed(
-                    "Not enough untapped creatures to pay mana ability cost".to_string(),
-                ));
+                return Err(EngineError::ActionNotAllowed(if direction.is_untap() {
+                    "Not enough eligible permanents to untap for mana ability cost".to_string()
+                } else {
+                    "Not enough untapped creatures to pay mana ability cost".to_string()
+                }));
             }
             return Ok(WaitingFor::PayCost {
                 player: pending.player,
-                kind: PayCostKind::TapCreatures { mode },
+                kind: PayCostKind::TapCreatures { mode, direction },
                 choices: creatures,
                 count: max_count,
                 min_count,
@@ -5734,14 +5738,17 @@ where
         Some(AbilityCost::TapCreatures {
             requirement,
             filter,
+            direction,
         }) => {
-            // CR 605.1a: the aggregate "total power N" form is reserved for
-            // Crew/Saddle/Teamwork, which are never mana abilities; fixed-count
-            // and X-sentinel forms both are valid mana-ability tap costs.
-            //
+            // CR 605.1a + CR 701.26a + CR 701.26b: fixed-count and X-sentinel
+            // forms are valid mana-ability tap/untap costs; the direction
+            // selects which cost action pays each selected object.
             let count = requirement.fixed_count().ok_or_else(|| {
                 EngineError::InvalidAction("Mana ability tap cost must have a bound count".into())
             })?;
+            let exclude_source = cost.as_ref().is_some_and(|whole| {
+                super::casting::tap_creatures_cost_excludes_source(whole, *direction)
+            });
             for _ in 0..count {
                 let chosen_id = chosen_tappers.next().ok_or_else(|| {
                     EngineError::InvalidAction(
@@ -5755,7 +5762,8 @@ where
                     chosen_id,
                     filter,
                     granter,
-                    cost_has_source_tap_component(cost),
+                    exclude_source,
+                    *direction,
                     events,
                 )?;
             }
@@ -6845,40 +6853,42 @@ fn tap_creature_cost_choice(
     granting_object: Option<ObjectIncarnationRef>,
     cost: &Option<AbilityCost>,
     suspended_sources: &[ObjectId],
-) -> Option<(usize, usize, Vec<ObjectId>, TapCreaturesSelectionMode)> {
-    let (requirement, filter) = super::casting::find_tap_creatures_cost(cost.as_ref()?)?;
+) -> Option<(
+    usize,
+    usize,
+    Vec<ObjectId>,
+    TapCreaturesSelectionMode,
+    TapStateChange,
+)> {
+    let cost = cost.as_ref()?;
+    let (requirement, filter, direction) = super::casting::find_tap_creatures_cost(cost)?;
     let count = requirement.fixed_count()? as usize;
     if count == 0 {
         return None;
     }
-    let creatures: Vec<ObjectId> = state
-        .battlefield
-        .iter()
-        .copied()
-        .filter(|&id| {
-            if (cost_has_source_tap_component(cost) && id == source_id)
-                || suspended_sources.contains(&id)
-            {
-                return false;
-            }
-            let Some(obj) = state.objects.get(&id) else {
-                return false;
-            };
-            if obj.zone != Zone::Battlefield || obj.controller != player || obj.tapped {
-                return false;
-            }
-            matches_target_filter(
-                state,
-                id,
-                filter,
-                // "You" in a cost is the cost's payer (CR 109.5 when paying for a spell or an
-                // activated ability).
-                &FilterContext::from_source_with_controller(source_id, player)
-                    .with_granting_object(granting_object),
-            )
-        })
-        .collect();
-    Some((count, count, creatures, TapCreaturesSelectionMode::Fixed))
+    // CR 701.26a/b + CR 118.3 + CR 614.17b: delegate candidate eligibility to
+    // the shared casting authority (Tap: untapped/controller/can-tap/source-{T}
+    // exclusion; Untap: tapped/not-prevented/source-{Q} exclusion, filter-
+    // carried controller scope).
+    let creatures: Vec<ObjectId> = super::casting::find_eligible_tap_creatures_for_cost(
+        state,
+        player,
+        source_id,
+        granting_object,
+        cost,
+        filter,
+        direction,
+    )
+    .into_iter()
+    .filter(|id| !suspended_sources.contains(id))
+    .collect();
+    Some((
+        count,
+        count,
+        creatures,
+        TapCreaturesSelectionMode::Fixed,
+        direction,
+    ))
 }
 
 fn discard_cost_choice(
@@ -7059,7 +7069,7 @@ pub(crate) fn cost_requires_object_choice(
             .cost
             .as_ref()
             .and_then(super::casting::find_tap_creatures_cost)
-            .is_some_and(|(requirement, _)| {
+            .is_some_and(|(requirement, _, _)| {
                 requirement.fixed_count().is_some_and(|count| count > 0)
             })
         || ability
@@ -7102,22 +7112,36 @@ fn tap_selected_creature_for_mana_cost(
     filter: &TargetFilter,
     granter: Option<ObjectIncarnationRef>,
     exclude_source: bool,
+    direction: TapStateChange,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
     if exclude_source && chosen_id == source_id {
-        return Err(EngineError::ActionNotAllowed(
-            "Source cannot satisfy both tap costs".to_string(),
-        ));
+        return Err(EngineError::ActionNotAllowed(if direction.is_untap() {
+            "Source cannot satisfy both untap costs".to_string()
+        } else {
+            "Source cannot satisfy both tap costs".to_string()
+        }));
     }
 
     let obj = state
         .objects
         .get(&chosen_id)
         .ok_or_else(|| EngineError::InvalidAction("Selected creature not found".to_string()))?;
-    if obj.zone != Zone::Battlefield || obj.controller != player || obj.tapped {
-        return Err(EngineError::ActionNotAllowed(
-            "Selected creature is not an untapped creature you control".to_string(),
-        ));
+    if obj.zone != Zone::Battlefield
+        || match direction {
+            TapStateChange::Tap => obj.controller != player || obj.tapped,
+            // CR 701.26b + CR 614.17b: untap cost needs a tapped permanent and
+            // must respect prevention; controller comes from the filter.
+            TapStateChange::Untap => {
+                !obj.tapped || crate::game::replacement::untap_would_be_prevented(state, chosen_id)
+            }
+        }
+    {
+        return Err(EngineError::ActionNotAllowed(if direction.is_untap() {
+            "Selected permanent is not a tapped permanent that can untap".to_string()
+        } else {
+            "Selected creature is not an untapped creature you control".to_string()
+        }));
     }
     if !matches_target_filter(
         state,
@@ -7133,9 +7157,14 @@ fn tap_selected_creature_for_mana_cost(
         ));
     }
 
-    // CR 701.26a + CR 508.1f: route the tap-another-creature mana cost through the
-    // single authority so a "can't become tapped" creature is refused.
-    crate::game::restrictions::tap_permanent_for_cost(state, chosen_id, events)?;
+    match direction {
+        TapStateChange::Tap => {
+            crate::game::restrictions::tap_permanent_for_cost(state, chosen_id, events)?;
+        }
+        TapStateChange::Untap => {
+            crate::game::restrictions::untap_permanent_for_cost(state, chosen_id, events)?;
+        }
+    }
     Ok(())
 }
 
@@ -19160,6 +19189,7 @@ mod tests {
             let cost = Some(AbilityCost::TapCreatures {
                 requirement,
                 filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
+                direction: TapStateChange::Tap,
             });
             let cost = announced_mana_ability_cost(&cost, chosen_x);
             let mut tap_iter = tappers.iter().copied();
@@ -19342,6 +19372,7 @@ mod tests {
             let aggregate = AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::total_power_at_least(5),
                 filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
+                direction: TapStateChange::Tap,
             };
             // Positive reach guard: the fixture really is the aggregate mode, so
             // this cannot silently assert against the `Fixed` or `VariableX` arm.
@@ -19494,5 +19525,82 @@ mod tests {
                 "CR 616.1: P1's ordering prompt is P1's to answer, not the projection's"
             );
         }
+    }
+
+    /// R10 Phase-1 building block: a mana-ability TapCreatures cost in the
+    /// Untap direction delegates candidate selection to the shared casting
+    /// authority — a tapped opponent land is eligible, an untapped opponent
+    /// land and an own tapped land are not — and its payment untaps through the
+    /// shared untap action. Benthic Explorers' cost shape is parsed verbatim
+    /// at the parser layer; its effect lowering is DEFERRED(phase 2), so this
+    /// unit pins only the cost transport/payment authority.
+    #[test]
+    fn mana_ability_untap_cost_choice_selects_tapped_opponent_land_and_untaps() {
+        use crate::types::ability::{
+            ControllerRef, TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter,
+            TypedFilter,
+        };
+        use crate::types::mana::ManaColor;
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_creature(P0, "Benthic Fixture", 1, 1).id();
+        let opp_land = scenario.add_basic_land(crate::game::scenario::P1, ManaColor::Blue);
+        let opp_land_untapped = scenario.add_basic_land(crate::game::scenario::P1, ManaColor::Blue);
+        let own_land = scenario.add_basic_land(P0, ManaColor::Green);
+        let mut runner = scenario.build();
+        for id in [opp_land, own_land] {
+            runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        let filter: TargetFilter = TypedFilter::new(TypeFilter::Land)
+            .controller(ControllerRef::Opponent)
+            .into();
+        let cost = Some(AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: filter.clone(),
+            direction: TapStateChange::Untap,
+        });
+        let (min, max, choices, mode, direction) =
+            tap_creature_cost_choice(runner.state(), P0, source, None, &cost, &[])
+                .expect("Untap mana-ability cost has a fixed selection choice");
+        assert_eq!((min, max), (1, 1));
+        assert_eq!(mode, TapCreaturesSelectionMode::Fixed);
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!(choices, vec![opp_land]);
+        assert!(!choices.contains(&opp_land_untapped));
+        assert!(!choices.contains(&own_land));
+
+        let mut events = Vec::new();
+        tap_selected_creature_for_mana_cost(
+            runner.state_mut(),
+            source,
+            P0,
+            opp_land,
+            &filter,
+            None,
+            false,
+            TapStateChange::Untap,
+            &mut events,
+        )
+        .expect("the selected tapped opponent land untaps as the mana cost");
+        assert!(!runner.state().objects[&opp_land].tapped);
+        assert!(events.iter().any(
+            |event| matches!(event, crate::types::events::GameEvent::PermanentUntapped { object_id } if *object_id == opp_land)
+        ));
+        // Negative paired against the same positive payment: the untapped
+        // opponent land is not a legal tapped cost resource.
+        assert!(tap_selected_creature_for_mana_cost(
+            runner.state_mut(),
+            source,
+            P0,
+            opp_land_untapped,
+            &filter,
+            None,
+            false,
+            TapStateChange::Untap,
+            &mut Vec::new(),
+        )
+        .is_err());
     }
 }

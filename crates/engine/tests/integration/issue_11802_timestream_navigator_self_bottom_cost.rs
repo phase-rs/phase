@@ -75,8 +75,9 @@ use engine::game::{
     CardDbRehydrationFinalization,
 };
 use engine::types::ability::{
-    AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind, Effect,
-    TapStateChange, TargetRef,
+    AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind,
+    ControllerRef, Effect, FilterProp, TapCreaturesRequirement, TapStateChange, TargetFilter,
+    TargetRef, TypeFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
@@ -430,13 +431,17 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
     assert!(
         costs.iter().any(|leg| matches!(
             leg,
-            AbilityCost::EffectCost { effect }
-                if matches!(
-                    effect.as_ref(),
-                    Effect::SetTapState { state: TapStateChange::Untap, .. }
-                )
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::Count { count: 2 },
+                filter: TargetFilter::Typed(typed),
+                direction: TapStateChange::Untap,
+            } if typed.type_filters.contains(&TypeFilter::Creature)
+                && typed.controller == Some(ControllerRef::You)
+                && typed.properties.contains(&FilterProp::HasColor {
+                    color: engine::types::mana::ManaColor::Blue,
+                })
         )),
-        "the untap-two-creatures effect cost leg is present; got {costs:?}"
+        "the typed Untap two tapped blue creatures cost leg is present; got {costs:?}"
     );
     assert!(
         !read_out(&map, crackleburr).iter().any(|(i, _)| *i == 1),

@@ -211,7 +211,8 @@ fn assert_tap_prompt(runner: &GameRunner, expected: &[ObjectId]) {
     assert_eq!(
         *kind,
         PayCostKind::TapCreatures {
-            mode: TapCreaturesSelectionMode::Fixed
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: engine::types::ability::TapStateChange::Tap,
         }
     );
     assert_eq!((*count, *min_count), (1, 1));

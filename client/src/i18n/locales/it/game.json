@@ -2209,6 +2209,7 @@
     "additionalCollectEvidence": "+ Raccogli prove {{amount}}",
     "additionalDiscard": "+ Scarta una carta",
     "additionalTapCreatures": "+ TAPpa creature",
+    "additionalUntapCreatures": "+ STAPpa creature",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2252,7 +2253,9 @@
       "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",
       "decline": "Fatto",
       "tapSubtype": "Tappa un {{subtype}} STAPpato che controlli",
+      "untapSubtype": "STAPpa un {{subtype}} TAPpato che controlli",
       "tapCreature": "Tappa una creatura STAPpata",
+      "untapCreature": "STAPpa una creatura TAPpata",
       "payEnergy": "Paga {{amount}} energia"
     },
     "gift": {

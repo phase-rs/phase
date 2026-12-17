@@ -69,7 +69,7 @@ impl From<ReplicateEnergy> for i32 {
 }
 
 mod replicate_tap_one {
-    use crate::types::ability::TapOneDisplay;
+    use crate::types::ability::{TapOneDisplay, TapStateChange};
 
     use super::{Deserialize, Serialize, TargetFilter};
 
@@ -78,7 +78,8 @@ mod replicate_tap_one {
     enum DisplayPayload<'a> {
         TapOne {
             filter: &'a TargetFilter,
-            tap_display: TapOneDisplay<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tap_display: Option<TapOneDisplay<'a>>,
         },
     }
 
@@ -94,7 +95,8 @@ mod replicate_tap_one {
     ) -> Result<S::Ok, S::Error> {
         DisplayPayload::TapOne {
             filter,
-            tap_display: TapOneDisplay::from_filter(filter),
+            // CR 701.26a: Replicate's TapOne cost is tap-direction only.
+            tap_display: TapOneDisplay::from_filter(TapStateChange::Tap, filter),
         }
         .serialize(serializer)
     }
@@ -222,6 +224,20 @@ mod replicate_codec_tests {
         ] {
             assert!(serde_json::from_value::<Keyword>(json!({"Replicate": payload})).is_err());
         }
+    }
+
+    #[test]
+    fn replicate_tap_one_non_creature_filter_omits_tap_display() {
+        let artifact_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+        );
+        let keyword = Keyword::Replicate(ReplicateCost::TapOne(Box::new(artifact_filter.clone())));
+        let wire = serde_json::to_value(&keyword).unwrap();
+        assert_eq!(
+            wire,
+            json!({"Replicate": {"type": "TapOne", "filter": artifact_filter}})
+        );
+        assert_eq!(serde_json::from_value::<Keyword>(wire).unwrap(), keyword);
     }
 
     #[test]

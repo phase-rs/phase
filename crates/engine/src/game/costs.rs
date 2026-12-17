@@ -47,8 +47,8 @@ use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     is_direct_resolution_optional_payment_branch, supported_at_resolution, AbilityCost, Effect,
-    EffectKind, PlayerScope, QuantityExpr, QuantityRef, TargetFilter, TurnUpCostSource,
-    TypedFilter, EXILE_COST_ANY_NUMBER, REMOVE_COUNTER_COST_ALL,
+    EffectKind, PlayerScope, QuantityExpr, QuantityRef, TapStateChange, TargetFilter,
+    TurnUpCostSource, TypedFilter, EXILE_COST_ANY_NUMBER, REMOVE_COUNTER_COST_ALL,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -288,13 +288,21 @@ fn resolution_tap_cost_eligible(
     payer: PlayerId,
     filter: &TargetFilter,
     ctx: &FilterContext,
+    direction: TapStateChange,
 ) -> bool {
-    state
-        .objects
-        .get(&id)
-        .is_some_and(|obj| obj.controller == payer && !obj.tapped)
-        && !super::restrictions::object_cant_tap(state, id)
-        && super::filter::matches_target_filter(state, id, filter, ctx)
+    state.objects.get(&id).is_some_and(|obj| match direction {
+        TapStateChange::Tap => {
+            obj.controller == payer
+                && !obj.tapped
+                && !super::restrictions::object_cant_tap(state, id)
+                && super::filter::matches_target_filter(state, id, filter, ctx)
+        }
+        TapStateChange::Untap => {
+            obj.tapped
+                && !super::replacement::untap_would_be_prevented(state, id)
+                && super::filter::matches_target_filter(state, id, filter, ctx)
+        }
+    })
 }
 
 fn find_eligible_tap_creatures_targets(
@@ -302,13 +310,14 @@ fn find_eligible_tap_creatures_targets(
     player: PlayerId,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
+    direction: TapStateChange,
 ) -> Vec<ObjectId> {
     let ctx = FilterContext::from_ability(ability);
     state
         .battlefield
         .iter()
         .copied()
-        .filter(|&id| resolution_tap_cost_eligible(state, id, player, filter, &ctx))
+        .filter(|&id| resolution_tap_cost_eligible(state, id, player, filter, &ctx, direction))
         .collect()
 }
 
@@ -328,13 +337,9 @@ fn find_eligible_team_tap_creatures_targets(
     let mut eligible = Vec::new();
     for &member in members {
         let ctx = FilterContext::from_ability_with_controller(ability, member);
-        eligible.extend(
-            state
-                .battlefield
-                .iter()
-                .copied()
-                .filter(|&id| resolution_tap_cost_eligible(state, id, member, filter, &ctx)),
-        );
+        eligible.extend(state.battlefield.iter().copied().filter(|&id| {
+            resolution_tap_cost_eligible(state, id, member, filter, &ctx, TapStateChange::Tap)
+        }));
     }
     eligible
 }
@@ -400,6 +405,7 @@ fn pay_collective_tap_creatures_cost(
         player: hero,
         kind: PayCostKind::TapCreatures {
             mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
+            direction: crate::types::ability::TapStateChange::Tap,
         },
         count: choices.len(),
         min_count: 0,
@@ -452,6 +458,7 @@ pub(crate) fn handle_team_tap_payment_selection(
         kind,
         PayCostKind::TapCreatures {
             mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
+            direction: crate::types::ability::TapStateChange::Tap,
         }
     ) {
         return Err(EngineError::InvalidAction(
@@ -496,6 +503,7 @@ pub(crate) fn handle_team_tap_payment_selection(
             player: next_hero,
             kind: PayCostKind::TapCreatures {
                 mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             count: choices.len(),
             min_count: 0,
@@ -583,6 +591,7 @@ pub(crate) fn reconcile_team_tap_payment_after_departure(
         kind:
             PayCostKind::TapCreatures {
                 mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
         resume:
             CostResume::TeamTapPayment {
@@ -651,6 +660,7 @@ pub(crate) fn reconcile_team_tap_payment_after_departure(
             player: next_hero,
             kind: PayCostKind::TapCreatures {
                 mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             count: choices.len(),
             min_count: 0,
@@ -1796,17 +1806,10 @@ fn pay_ability_cost_inner(
                     "Cannot pay untap cost: permanent is already untapped".to_string(),
                 ));
             }
-            let untapped = crate::game::object_state::resolve_and_apply_object_edit(
-                state,
-                source_id,
-                crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-                false,
-            )
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
-            debug_assert!(untapped, "preflighted untap cost must transition status");
-            events.push(GameEvent::PermanentUntapped {
-                object_id: source_id,
-            });
+            // CR 122.1d + CR 614.17b: the untap transition routes through the
+            // shared cost action so stun-counter replacement and prevention are
+            // single-authority with selected-set untap costs.
+            crate::game::restrictions::untap_permanent_for_cost(state, source_id, events)?;
         }
         AbilityCost::Mana { cost } => match scope {
             // CR 601.2g: Activation pays through the mana-ability window. CR
@@ -2397,11 +2400,13 @@ fn pay_ability_cost_inner(
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            direction,
         } if matches!(scope, PaymentScope::Resolution { .. }) => {
             let PaymentScope::Resolution { ability, .. } = scope else {
                 unreachable!("guarded above");
             };
-            let eligible = find_eligible_tap_creatures_targets(state, player, ability, filter);
+            let eligible =
+                find_eligible_tap_creatures_targets(state, player, ability, filter, *direction);
             // CR 107.3a + CR 118.3 + CR 601.2h: Resolution-time TapCreatures costs
             // use the same `u32::MAX` X-sentinel encoding as activation-time costs,
             // so the payable range must come from the single bounds authority
@@ -2424,12 +2429,26 @@ fn pay_ability_cost_inner(
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
                     let count = *count as usize;
                     if eligible.len() < count {
-                        return Ok(payment_failed("not enough permanents to tap"));
+                        return Ok(payment_failed(if direction.is_untap() {
+                            "not enough permanents to untap"
+                        } else {
+                            "not enough permanents to tap"
+                        }));
                     }
-                    (PayCostKind::TapCreatures { mode }, count, count)
+                    (
+                        PayCostKind::TapCreatures {
+                            mode,
+                            direction: *direction,
+                        },
+                        count,
+                        count,
+                    )
                 }
                 crate::types::ability::TapCreaturesRequirement::ResolutionX => (
-                    PayCostKind::TapCreatures { mode },
+                    PayCostKind::TapCreatures {
+                        mode,
+                        direction: *direction,
+                    },
                     eligible.len(),
                     0,
                 ),
@@ -2442,6 +2461,11 @@ fn pay_ability_cost_inner(
                     value,
                     collective,
                 } => {
+                    if !direction.is_tap() {
+                        return Ok(payment_failed(
+                            "untap cost does not support aggregate selection",
+                        ));
+                    }
                     let aggregate = crate::types::ability::TapCreaturesAggregate {
                         stat: *stat,
                         comparator: *comparator,
@@ -2473,7 +2497,14 @@ fn pay_ability_cost_inner(
                     // stays 0. `pay_tap_creatures_selection`'s `Aggregate(_)`
                     // branch validates the comparator instead of the
                     // `[min_count, count]` range.
-                    (PayCostKind::TapCreatures { mode }, eligible.len(), 0)
+                    (
+                        PayCostKind::TapCreatures {
+                            mode,
+                            direction: *direction,
+                        },
+                        eligible.len(),
+                        0,
+                    )
                 }
             };
             if count == 0 {
@@ -4684,6 +4715,7 @@ fn can_pay_resolution(
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            direction,
         } => {
             // CR 805.6: a collective cost is payable when the TEAM-wide
             // eligible set meets the threshold — the same population the
@@ -4697,7 +4729,7 @@ fn can_pay_resolution(
                 let members = super::topology::team_members(state, payer);
                 find_eligible_team_tap_creatures_targets(state, &members, ability, filter)
             } else {
-                find_eligible_tap_creatures_targets(state, payer, ability, filter)
+                find_eligible_tap_creatures_targets(state, payer, ability, filter, *direction)
             };
             match requirement {
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
@@ -5397,6 +5429,7 @@ mod tests {
             AbilityCost::TapCreatures { .. } => AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::count(1),
                 filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
             },
             AbilityCost::RemoveCounter { .. } => AbilityCost::RemoveCounter {
                 count: 1,
@@ -5524,6 +5557,7 @@ mod tests {
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::count(0),
                 filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
             },
             AbilityCost::RemoveCounter {
                 count: 0,
@@ -6124,6 +6158,7 @@ mod tests {
         let cost = AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(2),
             filter: TargetFilter::Typed(TypedFilter::creature()),
+            direction: TapStateChange::Tap,
         };
         // Only the source creature is present (1 < 2).
         assert!(
@@ -7597,6 +7632,7 @@ mod tests {
         let cost = AbilityCost::TapCreatures {
             requirement,
             filter: TargetFilter::Typed(TypedFilter::creature()),
+            direction: TapStateChange::Tap,
         };
         pay_ability_cost_inner(
             state,
@@ -7688,6 +7724,7 @@ mod tests {
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
+            TapStateChange::Tap,
             &choices,
             &partial,
             &mut Vec::new(),
@@ -7738,6 +7775,7 @@ mod tests {
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
+            TapStateChange::Tap,
             &choices,
             &choices,
             &mut Vec::new(),
@@ -7782,6 +7820,7 @@ mod tests {
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
+            TapStateChange::Tap,
             &choices,
             &[],
             &mut Vec::new(),
@@ -7811,6 +7850,7 @@ mod tests {
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
+            TapStateChange::Tap,
             &choices,
             &choices[..1],
             &mut Vec::new(),
@@ -7851,6 +7891,7 @@ mod tests {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 count,
                 min_count,
@@ -7894,7 +7935,7 @@ mod tests {
         let (min_count, count, choices) = emitted_tap_cost_window(&scenario.state);
         let mode = match &scenario.state.waiting_for {
             WaitingFor::PayCost {
-                kind: PayCostKind::TapCreatures { mode },
+                kind: PayCostKind::TapCreatures { mode, .. },
                 ..
             } => *mode,
             other => panic!("expected a TapCreatures PayCost prompt, got {other:?}"),
@@ -7934,6 +7975,7 @@ mod tests {
             min_count,
             count,
             mode,
+            TapStateChange::Tap,
             &choices,
             &duplicated,
             &mut Vec::new(),
@@ -8006,6 +8048,7 @@ mod tests {
         let x_sentinel = AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::ResolutionX,
             filter: TargetFilter::Typed(TypedFilter::creature()),
+            direction: TapStateChange::Tap,
         };
 
         // Positive reach guard: prove the eligible set really is empty, so the
@@ -8016,6 +8059,7 @@ mod tests {
                 P0,
                 &ability,
                 &TargetFilter::Typed(TypedFilter::creature()),
+                TapStateChange::Tap,
             )
             .is_empty(),
             "reach guard: the fixture must have zero eligible creatures"
@@ -8036,6 +8080,7 @@ mod tests {
                 &AbilityCost::TapCreatures {
                     requirement: TapCreaturesRequirement::count(1),
                     filter: TargetFilter::Typed(TypedFilter::creature()),
+                    direction: TapStateChange::Tap,
                 },
                 &ability,
             ),
@@ -8080,6 +8125,7 @@ mod tests {
         let tap_cost = |count| AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(count),
             filter: filter.clone(),
+            direction: TapStateChange::Tap,
         };
 
         // Reach guards: the wall is an untapped creature the filter admits and
@@ -8091,7 +8137,7 @@ mod tests {
         assert!(!matches_target_filter(state, src, &filter, &ctx));
 
         assert_eq!(
-            find_eligible_tap_creatures_targets(state, P0, &ability, &filter),
+            find_eligible_tap_creatures_targets(state, P0, &ability, &filter, TapStateChange::Tap),
             vec![a],
             "CR 101.2: a permanent that can't become tapped is never offered"
         );

@@ -2592,6 +2592,7 @@ pub fn candidate_actions_broad_with_probe(
             kind:
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                    ..
                 },
             choices,
             ..
@@ -2614,6 +2615,7 @@ pub fn candidate_actions_broad_with_probe(
             kind:
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    ..
                 },
             choices,
             count,
@@ -9765,6 +9767,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -9797,6 +9800,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 3,
@@ -9816,6 +9820,38 @@ mod tests {
             sizes,
             vec![3],
             "CR 601.2h: a fixed count: 3 cost admits exactly one selection size"
+        );
+    }
+
+    /// CR 701.26b + CR 601.2h: the Untap-direction fixed-count legitimation
+    /// prompt enumerates the same exact-count subsets (the AI candidate mode
+    /// logic is direction-neutral and reads the engine-provided bounds).
+    #[test]
+    fn candidate_actions_broad_keeps_fixed_untap_creatures_exact() {
+        let mut state = GameState::new_two_player(42);
+        let choices = vec![ObjectId(1), ObjectId(2), ObjectId(3)];
+        state.waiting_for = WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Untap,
+            },
+            choices: choices.clone(),
+            count: 2,
+            min_count: 2,
+            resume: CostResume::Resolution,
+        };
+        let sizes: Vec<usize> = candidate_actions_broad(&state)
+            .iter()
+            .filter_map(|candidate| match &candidate.action {
+                GameAction::SelectCards { cards } => Some(cards.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![2],
+            "Untap fixed-count offers exact-count subsets"
         );
     }
 

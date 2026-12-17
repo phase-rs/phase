@@ -2209,6 +2209,7 @@
     "additionalCollectEvidence": "+ Reunir pruebas {{amount}}",
     "additionalDiscard": "+ Descartar una carta",
     "additionalTapCreatures": "+ Girar criaturas",
+    "additionalUntapCreatures": "+ Enderezar criaturas",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2252,7 +2253,9 @@
       "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
       "decline": "Listo",
       "tapSubtype": "Gira un {{subtype}} enderezado que controlas",
+      "untapSubtype": "Endereza un {{subtype}} girado que controlas",
       "tapCreature": "Gira una criatura enderezada",
+      "untapCreature": "Endereza una criatura girada",
       "payEnergy": "Paga {{amount}} de energía"
     },
     "gift": {

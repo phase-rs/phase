@@ -461,6 +461,8 @@ fn payment_cost(
             }
         },
         PayCostKind::RemoveCounter { .. } => permanent_board_value(state, obj_id, penalties) * 0.5,
+        // CR 701.26a/b: both tap and untap directions scale by board value —
+        // untapping is not destruction.
         PayCostKind::TapCreatures { .. } => permanent_board_value(state, obj_id, penalties) * 0.35,
         // CR 117.1 + CR 601.2b: "exile any number" aggregate-threshold cost
         // (Baron Helmut Zemo's Boast). `AbilityCost::ExileWithAggregate` is a
@@ -1389,7 +1391,17 @@ mod tests {
         );
         assert_eq!(
             delta(PayCostKind::TapCreatures {
-                mode: TapCreaturesSelectionMode::Fixed
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Tap,
+            }),
+            0.0
+        );
+        // CR 701.26b: untap-direction payment keeps the same board-value
+        // scaling (untapping is not destruction).
+        assert_eq!(
+            delta(PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Untap,
             }),
             0.0
         );
