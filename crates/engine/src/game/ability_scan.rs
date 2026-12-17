@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
@@ -3866,16 +3867,18 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_player_scope(player));
             acc
         }
-        QuantityRef::EventContextAmount | QuantityRef::PreventionDamageAmount { basis: _ } => {
-            Axes {
-                event: true,
-                sibling: SiblingReads::None,
-                projected: false,
-                source_counters: false,
-                history: HistoryReads::NONE,
-                that_player: false,
-            }
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
         }
+        | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ } => Axes {
+            event: true,
+            sibling: SiblingReads::None,
+            projected: false,
+            source_counters: false,
+            history: HistoryReads::NONE,
+            that_player: false,
+        },
         QuantityRef::AttachmentsOnLeavingObject { controller, .. } => {
             let mut acc = Axes::NONE;
             if let Some(x) = controller {
@@ -3993,7 +3996,9 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
         QuantityRef::BendTypesThisTurn => {
             Axes::history_of(HistoryMember::PlayerBendingTypesThisTurn)
         }
-        QuantityRef::LifeGainedThisTurn { player } => {
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        } => {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
@@ -13186,9 +13191,9 @@ mod tests {
         .detached();
         let refs = [
             (
-                "LifeGainedThisTurn",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                "LifeGained",
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
             ),
             (
@@ -14800,8 +14805,8 @@ mod tests {
         )));
         // Per-turn life-gained journal.
         assert!(ability_reads_projected_resource(&ability_with_amount(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         )));
         // Energy paid/lost journal (CR 107.14) — Blaster Hulk's cost multiplier.
