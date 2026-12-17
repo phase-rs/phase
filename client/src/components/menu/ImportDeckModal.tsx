@@ -11,13 +11,11 @@ import {
   assignOathbreakerSlots,
   commanderNames,
   deriveImportedDeckName,
-  detectAndParseDeck,
   expandParsedDeck,
   parsedDeckHasCards,
   type ParsedDeck,
 } from "../../services/deckParser";
-import { resolveCommander } from "../../services/commanderResolution";
-import { canonicalizeDeckNames } from "../../services/canonicalCardNames";
+import { parseImportedDeck } from "../../services/deckImport";
 import { fetchDeckFromUrl, IMPORT_ERROR_KEYS } from "../../services/deckUrlImport";
 import {
   isCardCommanderEligibleForFormat,
@@ -49,7 +47,7 @@ const GENERIC_IMPORTED_NAMES = new Set(["Imported Deck", "Untitled Deck"]);
 function resolveImportDeckName(
   manualName: string,
   content: string,
-  deck: Awaited<ReturnType<typeof resolveCommander>>,
+  deck: ParsedDeck,
   fallbackName?: string,
 ): string {
   const trimmedManual = manualName.trim();
@@ -97,7 +95,11 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
     });
   };
 
-  const persistImport = async (started: number, baseName: string, deck: ParsedDeck, format?: "Oathbreaker") => {
+  const persistImport = async (
+    baseName: string,
+    deck: ParsedDeck,
+    format?: "Oathbreaker",
+  ): Promise<string | null> => {
     const saved = await attemptSavedDeckWrite("import", () =>
       withSavedDeckLibrary((txn) => {
         const name = freeDeckName(txn, baseName);
@@ -106,7 +108,7 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
         return name;
       }),
     );
-    if (saved.ok) finishImport(saved.value, started);
+    return saved.ok ? saved.value : null;
   };
 
   const signatureCandidatesFor = async (deck: ParsedDeck, oathbreaker: string): Promise<string[]> => {
@@ -164,12 +166,13 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
   };
 
   const stageImport = async (started: number, content: string, fallbackName?: string): Promise<boolean> => {
-    const deck = await resolveCommander(await canonicalizeDeckNames(detectAndParseDeck(content)));
+    const deck = await parseImportedDeck(content);
     if (!parsedDeckHasCards(deck)) return false;
 
     const name = resolveImportDeckName(deckName, content, deck, fallbackName);
     if (!importAsOathbreaker) {
-      await persistImport(started, name, deck);
+      const saved = await persistImport(name, deck);
+      if (saved !== null) finishImport(saved, started);
       return true;
     }
 
@@ -203,12 +206,13 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
   const confirmOathbreakerImport = async () => {
     const pending = pendingOathbreakerImport;
     if (!pending?.oathbreaker || !pending.signatureSpell) return;
-    await persistImport(
-      importSession.begin(),
+    const started = importSession.begin();
+    const saved = await persistImport(
       pending.name,
       assignOathbreakerSlots(pending.deck, pending.oathbreaker, pending.signatureSpell),
       "Oathbreaker",
     );
+    if (saved !== null) finishImport(saved, started);
   };
 
   const handlePasteImport = async () => {
