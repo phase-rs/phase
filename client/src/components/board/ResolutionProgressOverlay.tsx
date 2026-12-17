@@ -16,12 +16,12 @@ export function ResolutionProgressOverlay() {
   const dismiss = useGameStore((s) => s.dismissRestoredStackAutomation);
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center">
+    <div className="pointer-events-none game-board-x fixed inset-y-0 z-50 flex items-start justify-center">
       <AnimatePresence>
         {presentation && (
           <motion.section
             key="restored-stack-automation"
-            className="pointer-events-auto mt-24 w-[min(28rem,calc(100vw-2rem))] rounded-lg border border-cyan-300/20 bg-black/80 px-4 py-3 text-cyan-100 shadow-2xl backdrop-blur-sm"
+            className="pointer-events-auto mt-24 w-[min(28rem,calc(100%-2rem))] rounded-lg border border-cyan-300/20 bg-black/80 px-4 py-3 text-cyan-100 shadow-2xl backdrop-blur-sm"
             initial={{ opacity: 0, y: -10, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.95 }}

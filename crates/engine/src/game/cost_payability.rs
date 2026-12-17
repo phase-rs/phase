@@ -200,11 +200,13 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
                 .collect(),
         },
         PlayerFilter::OpponentDealtDamage {
+            window,
             source,
             kind,
             min_sources,
             relation,
         } => PlayerFilter::OpponentDealtDamage {
+            window: *window,
             source: source
                 .as_deref()
                 .map(|s| Box::new(relax_x_mana_value_constraint(s))),
@@ -1742,12 +1744,15 @@ impl AbilityCostLegPayability for AbilityCost {
                         &cost.target,
                     );
                     let total_positive_power: i32 = match stat {
-                        crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
-                            .iter()
-                            .filter_map(|id| state.objects.get(id))
-                            .map(|obj| obj.power.unwrap_or(0))
-                            .filter(|&p| p > 0)
-                            .sum(),
+                        crate::types::ability::SacrificeAggregateStat::TotalPower => {
+                            crate::game::arithmetic::sum_saturating_i32(
+                                eligible
+                                    .iter()
+                                    .filter_map(|id| state.objects.get(id))
+                                    .map(|obj| obj.power.unwrap_or(0))
+                                    .filter(|&p| p > 0),
+                            )
+                        }
                     };
                     comparator.evaluate(total_positive_power, *value)
                 }
@@ -2285,7 +2290,7 @@ pub(crate) fn largest_shared_quality_group(
             *tally.entry(value).or_default() += 1;
         }
     }
-    tally.into_values().max().unwrap_or(0)
+    super::extremum::greatest(tally.into_values()).unwrap_or(0)
 }
 
 /// CR 601.2b + CR 701.20a: Whether a reveal cost has a legal selection —
@@ -2357,11 +2362,12 @@ fn has_enough_tap_creatures(
             // flag the parser never stamps on activatable costs.
             ..
         } => {
-            let total_positive_power: i32 = eligible
-                .filter_map(|id| state.objects.get(&id))
-                .map(|obj| obj.power.unwrap_or(0))
-                .filter(|&p| p > 0)
-                .sum();
+            let total_positive_power = crate::game::arithmetic::sum_saturating_i32(
+                eligible
+                    .filter_map(|id| state.objects.get(&id))
+                    .map(|obj| obj.power.unwrap_or(0))
+                    .filter(|&p| p > 0),
+            );
             comparator.evaluate(total_positive_power, *value)
         }
     }
@@ -2746,6 +2752,7 @@ fn counter_on_object_for_selection(
     selection: CounterCostSelection,
 ) -> u32 {
     match (kind, selection) {
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         (crate::types::counter::CounterMatch::Any, CounterCostSelection::SingleObject) => state
             .objects
             .get(&id)
@@ -3017,6 +3024,7 @@ mod tests {
             comparator: Comparator::GE,
         });
         let dealt_damage = wrap(PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisTurn,
             source: Some(Box::new(cmc_x())),
             kind: DamageKindFilter::Any,
             min_sources: 1,

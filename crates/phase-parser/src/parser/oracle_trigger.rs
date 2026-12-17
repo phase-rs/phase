@@ -874,7 +874,7 @@ fn cost_x_sibling_slot_still_unbound(def: &crate::types::ability::AbilityDefinit
     }
     for constraint in &def.target_constraints {
         match constraint {
-            TargetSelectionConstraint::TotalManaValue { value, .. } => {
+            TargetSelectionConstraint::Total { value, .. } => {
                 if value.contains_x() {
                     return true;
                 }
@@ -934,7 +934,7 @@ fn rewrite_cost_x_in_ability(def: &mut crate::types::ability::AbilityDefinition)
         });
     }
     for constraint in def.target_constraints.iter_mut() {
-        if let TargetSelectionConstraint::TotalManaValue { value, .. } = constraint {
+        if let TargetSelectionConstraint::Total { value, .. } = constraint {
             rewrite_variable_x_to_cost_x_paid(value);
         }
     }
@@ -4701,7 +4701,7 @@ fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -4890,7 +4890,7 @@ fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -5188,7 +5188,7 @@ fn effect_contains_event_target(effect: &Effect) -> bool {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -8317,9 +8317,7 @@ fn rebind_attack_anaphor_in_quantity(expr: &mut QuantityExpr) {
     }
 }
 
-// pub so phase-engine's runtime gate tests in game/triggers.rs can drive the
-// production bridge directly (discriminating against this function rather than a
-// hand-built filter). Sole non-test caller remains parse_trigger_line below.
+// Shared by trigger parsing and the delayed trigger path in game/triggers.rs.
 pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<TriggerCondition> {
     match sc {
         StaticCondition::DuringYourTurn => Some(TriggerCondition::DuringPlayersTurn {
@@ -8533,6 +8531,13 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         StaticCondition::IsMonarch { player } => Some(TriggerCondition::IsMonarch {
             player: player.clone(),
         }),
+        // CR 603.4 + CR 608.2a: check the same opponent threshold at the
+        // triggering event and again at resolution.
+        StaticCondition::OpponentPoisonAtLeast { count } => {
+            static_condition_to_trigger_condition(
+                &crate::parser::oracle_effect::conditions::opponent_poison_at_least_comparison(*count),
+            )
+        }
         // CR 122.1f + CR 109.5 + CR 603.4: "player is poisoned" bridges
         // directly, carrying its subject scope (Controller, Opponent,
         // ScopedPlayer, DefendingPlayer). Mirrors IsMonarch axis.
@@ -8630,7 +8635,6 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         // `TriggerCondition` equivalent — lowering returns `None`.
         | StaticCondition::IsTapped { .. }
         | StaticCondition::SourceAttachedToCreature
-        | StaticCondition::OpponentPoisonAtLeast { .. }
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::EnchantedIsFaceDown
@@ -10229,15 +10233,10 @@ fn extract_if_condition_with_card_name(
     // downstream re-homer (`strip_suffix_conditional`) can attach it as a
     // clause-level `AbilityCondition`, hoisted only when it cannot be re-homed.
     //
-    // CR 608.2c: A trailing `unless` is NOT a CR 603.4 intervening predicate —
-    // it is resolution-checked, not trigger-gated. When it binds to the
-    // trigger's first instruction we hoist it via
-    // `PostEffectPolicy::DeferIfLaterInstruction` as a pragmatic engine
-    // simplification; one bound to a later instruction (CR 608.2c) stays in the
-    // effect text for `strip_unless_entered_suffix` to attach to that clause.
-    // `unless` is the negation of `if`, so wrap the parsed predicate in `Not`. Cost-form `unless` ("unless you pay {2}",
-    // "unless you sacrifice a creature") is already stripped upstream by
-    // `extract_unless_pay_modifier`.
+    // CR 603.5 + CR 608.2c: `strip_unless_entered_suffix` handles an
+    // opponent poison threshold or a later instruction's `unless` at
+    // resolution. Other first-instruction predicates retain the existing
+    // trigger-level negation. `extract_unless_pay_modifier` handles costs.
     if let Some((stripped, cond)) = try_extract_spell_targets_intervening_if(&tp, &lower, text) {
         return IfExtraction {
             text: stripped,
@@ -11652,11 +11651,22 @@ enum PostEffectPolicy {
     /// `strip_suffix_conditional` to re-home onto a clause-level
     /// `AbilityCondition`; hoist only non-re-homeable (source-referential) ones.
     DeferIfRehomeable,
-    /// `unless`: hoist when the "unless" binds to the trigger's first
-    /// instruction; defer when it binds to a later one (CR 608.2c), leaving it
-    /// in the effect text for the clause-level re-homer
-    /// (`strip_unless_entered_suffix`) to attach to its own instruction.
+    /// CR 608.2c: leave a later instruction's `unless` on that instruction.
+    /// The first instruction still needs the typed check in `defer_to_effect`.
     DeferIfLaterInstruction,
+}
+
+impl PostEffectPolicy {
+    // CR 603.5: an opponent poison threshold in an "unless" clause is
+    // checked at resolution. Keep the whole clause on its instruction.
+    fn defer_to_effect(&self, sc: &StaticCondition) -> bool {
+        match self {
+            Self::DeferIfRehomeable => false,
+            Self::DeferIfLaterInstruction => {
+                sc.any_leaf(|leaf| matches!(leaf, StaticCondition::OpponentPoisonAtLeast { .. }))
+            }
+        }
+    }
 }
 
 /// Try to extract an intervening predicate introduced by `keyword`.
@@ -11683,11 +11693,9 @@ enum PostEffectPolicy {
 ///   Wilds' "if its power is greater than each other creature's power") has no
 ///   `AbilityCondition` form, so it is hoisted to the trigger-level condition
 ///   instead. Re-homeability is decided by `condition_text_is_rehomeable`.
-/// - `PostEffectPolicy::DeferIfLaterInstruction` (the `unless` path): hoist
-///   only when the "unless" binds to the first instruction. One bound to a
-///   later instruction (Seven of Nine, Unassimilated: "draw a card. Then
-///   discard a card unless ...") is left for the clause-level re-homer so the
-///   earlier instructions stay unconditional (CR 608.2c).
+/// - `PostEffectPolicy::DeferIfLaterInstruction` keeps a later instruction's
+///   `unless` on that instruction (CR 608.2c). An opponent poison threshold
+///   stays on the effect even in the first instruction (CR 603.5).
 fn try_extract_spell_targets_intervening_if(
     _tp: &TextPair<'_>,
     lower: &str,
@@ -11834,7 +11842,7 @@ fn try_extract_intervening(
                 }
             }
         }
-        // Non-re-homeable, or bound to the first instruction: hoist.
+        // The remaining clauses still need the typed policy check below.
     }
     let cond_fragment = &lower[pos + keyword.len()..];
     // CR 113.6b: the source-bound contraction in a leading intervening-if
@@ -11884,6 +11892,9 @@ fn try_extract_intervening(
     let at_boundary =
         rest_trimmed.is_empty() || rest_trimmed.starts_with(',') || rest_trimmed.starts_with('.');
     if has_otherwise || !at_boundary {
+        return InterveningExtraction::Absent;
+    }
+    if policy.defer_to_effect(&sc) {
         return InterveningExtraction::Absent;
     }
     let Some(inner) = static_condition_to_trigger_condition(&sc).map(wrap) else {
@@ -19469,7 +19480,7 @@ fn try_parse_event(
         }
         match filter {
             TargetFilter::Typed(mut typed) => {
-                typed.properties.push(FilterProp::IsChosenColor);
+                typed.properties.push(FilterProp::CHOSEN_COLOR);
                 Some(TargetFilter::Typed(typed))
             }
             _ => None,
@@ -22844,7 +22855,7 @@ fn try_parse_controlled_chosen_type_enters(
     }
 
     // Build the valid_card filter with IsChosenCreatureType + controller + optional Another.
-    let mut props = vec![FilterProp::IsChosenCreatureType];
+    let mut props = vec![FilterProp::CHOSEN_CREATURE_TYPE];
     if another {
         props.push(FilterProp::Another);
     }
@@ -23450,6 +23461,21 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         def.mode = TriggerMode::Cycled;
         def.valid_target = Some(TargetFilter::Controller);
         return Some((TriggerMode::Cycled, def));
+    }
+
+    // CR 702.143a + CR 603.2: The controller's foretell special action is the
+    // triggering event. The cast from exile happens separately on a later turn.
+    if all_consuming(preceded(
+        parse_trigger_keyword_prefix,
+        tag("you foretell a card"),
+    ))
+    .parse(lower)
+    .is_ok()
+    {
+        let mut def = make_base();
+        def.mode = TriggerMode::Foretell;
+        def.valid_target = Some(TargetFilter::Controller);
+        return Some((TriggerMode::Foretell, def));
     }
 
     // CR 601.1a + CR 701.18b: "whenever you play a card" — playing a card means
@@ -29765,6 +29791,46 @@ mod structural_marker_tests {
         ] {
             assert!(parse(declined).is_none(), "{declined:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod post_effect_policy_tests {
+    use super::{static_condition_to_trigger_condition, PostEffectPolicy};
+    use crate::parser::oracle_effect::conditions::opponent_poison_at_least_comparison;
+    use crate::types::ability::StaticCondition;
+
+    // SHAPE: CR 603.4 + CR 603.5 distinguish a leading "if" from an "unless"
+    // even when the poison threshold is nested inside a compound condition.
+    #[test]
+    fn corrupted_unless_defers_nested_poison() {
+        let nested = |leaf| StaticCondition::And {
+            conditions: vec![
+                StaticCondition::DuringYourTurn,
+                StaticCondition::Or {
+                    conditions: vec![
+                        StaticCondition::DuringYourTurn,
+                        StaticCondition::Not {
+                            condition: Box::new(leaf),
+                        },
+                    ],
+                },
+            ],
+        };
+        let poison = StaticCondition::OpponentPoisonAtLeast { count: 3 };
+        let guard = static_condition_to_trigger_condition(&opponent_poison_at_least_comparison(3))
+            .expect("opponent count comparison");
+        for sc in [poison.clone(), nested(poison)] {
+            let mapped = static_condition_to_trigger_condition(&sc).expect("bridgeable condition");
+            assert!(mapped.any_leaf(|leaf| leaf == &guard));
+            assert!(PostEffectPolicy::DeferIfLaterInstruction.defer_to_effect(&sc));
+            assert!(!PostEffectPolicy::DeferIfRehomeable.defer_to_effect(&sc));
+        }
+
+        let control = nested(StaticCondition::DuringOpponentsTurn);
+        let mapped = static_condition_to_trigger_condition(&control).expect("bridgeable control");
+        assert!(!mapped.any_leaf(|leaf| leaf == &guard));
+        assert!(!PostEffectPolicy::DeferIfLaterInstruction.defer_to_effect(&control));
     }
 }
 

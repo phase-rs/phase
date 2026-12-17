@@ -1091,7 +1091,6 @@ fn activate_chest_twenty(
         GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. } if *object_id == source
     )), "sacrifice must be an actual paid activation cost");
     runner.state_mut().rng_seed = 19;
-    runner.state_mut().rng_word_pos = 0;
     runner.state_mut().rng = GameRng::seed_from_u64(19);
     let last = pass_to_pause(runner, &mut events);
     // CR 706.2: the emitted final result is the table-selection authority.

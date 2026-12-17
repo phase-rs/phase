@@ -1010,6 +1010,7 @@ fn definition_is_componentwise_known_zero(
             filter: None,
             selection,
             unless_filter: None,
+            min_count: _,
         } if accepted_zero_recipient(target, root, parent_target_bound)
             && selection.is_chosen()
             && quantity_is_cast_stable_for_pre_cast(count) =>
@@ -4292,6 +4293,7 @@ mod tests {
                     }),
                     without_paying_mana_cost: false,
                     land_enter_tapped: engine::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         }
 
@@ -6297,7 +6299,8 @@ mod tests {
             let mut definition = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
             match case {
                 MetadataCase::TargetCap => definition.target_constraints.push(
-                    engine::types::game_state::TargetSelectionConstraint::TotalManaValue {
+                    engine::types::game_state::TargetSelectionConstraint::Total {
+                        property: engine::types::ability::ObjectProperty::ManaValue,
                         comparator: Comparator::LE,
                         value: count,
                     },
@@ -10920,6 +10923,7 @@ mod tests {
                     penalty: engine::types::mana::ManaSourcePenalty::None,
                     taps_for_mana: Vec::new(),
                 },
+                payment_mode: CastPaymentMode::Auto,
             },
             metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Mana),
         }

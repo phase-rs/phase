@@ -281,6 +281,30 @@ describe("ZoneViewer", () => {
     expect(document.body).not.toHaveFocus();
   });
 
+  it("closes a held-back preview request with the viewer and does not bring it back when the refusal ends", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ActionCloseFocusHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Graveyard pile" }));
+      // Another surface's refusal holds previews back; the pointer rests on the viewer's card.
+      act(() => {
+        useUiStore.getState().suppressCardReturnPreview("other-surface-refusal");
+        useUiStore.getState().requestInspect(7, 0, "hover", "cursor");
+      });
+      expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: 7 });
+
+      fireEvent.click(screen.getByTestId("card-image"));
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument();
+
+      act(() => useUiStore.getState().releaseCardReturnPreview("other-surface-refusal"));
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().deliberateInspection).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("identifies visible zone cards for contextual errors", () => {
     render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
 
@@ -516,6 +540,75 @@ describe("ZoneViewer", () => {
     fireEvent.click(screen.getByTitle("Activate from Graveyard: Flame Jab"));
 
     expect(dispatch).toHaveBeenCalledWith(unearth);
+  });
+
+  it.each([
+    { wait: "Priority", waitingFor: buildPriorityWaitingFor() },
+    {
+      wait: "Delve",
+      waitingFor: buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
+    },
+    { wait: "ordinary ManaPayment", waitingFor: buildManaPaymentWaitingFor() },
+  ])("uses the graveyard action surface appropriate for $wait", ({ wait, waitingFor }) => {
+    const object = buildGameObjectWithCoreTypes(["Artifact"], {
+      id: 7,
+      zone: "Graveyard",
+      name: "Jack-o'-Lantern",
+      abilities: [
+        {
+          kind: "Activated",
+          description: "{1}, {T}, Sacrifice this artifact: Exile up to one target card from a graveyard. Draw a card.",
+        },
+        {
+          kind: "Activated",
+          description: "{1}, Exile this card from your graveyard: Add one mana of any color.",
+          is_mana_ability: true,
+          activation_zone: "Graveyard",
+          effect: {
+            type: "Mana",
+            produced: {
+              type: "AnyOneColor",
+              count: { type: "Fixed", value: 1 },
+              color_options: ["White", "Blue", "Black", "Red", "Green"],
+            },
+          },
+        },
+      ],
+    });
+    const mana: GameAction = {
+      type: "ActivateAbility",
+      data: { source_id: object.id, ability_index: 1 },
+    };
+    const delve: GameAction = {
+      type: "TapForConvoke",
+      data: { object_id: object.id, mana_type: "Colorless" },
+    };
+    useGameStore.setState({
+      gameState: { ...makeState(object), waiting_for: waitingFor },
+      waitingFor,
+      legalActions: [],
+      legalActionsByObject: { [object.id]: [wait === "Delve" ? delve : mana] },
+    });
+    const onClose = vi.fn();
+    render(<ZoneViewer zone="graveyard" playerId={0} onClose={onClose} />);
+
+    const title = "Activate from Graveyard: Jack-o'-Lantern";
+    if (wait === "Priority") {
+      fireEvent.click(screen.getByTitle(title));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(mana);
+      expect(targetDispatch).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(screen.queryByTitle(title)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Jack-o'-Lantern"));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    if (wait === "Delve") {
+      expect(targetDispatch).toHaveBeenCalledExactlyOnceWith(delve);
+    } else {
+      expect(targetDispatch).not.toHaveBeenCalled();
+    }
   });
 
   it("shows the owner's own top under a continuous look (Future Sight) and keeps it castable", () => {

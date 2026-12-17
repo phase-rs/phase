@@ -91,7 +91,11 @@ fn offer_line(state: &GameState) -> Option<String> {
     };
     Some(format!(
         "bounded={} bound={:?} unbounded={:?} winner={predicted_winner:?}",
-        certificate.per_cycle.is_some(),
+        certificate
+            .per_cycle
+            .as_ref()
+            .and_then(engine::analysis::resource::PeriodSignature::bounding)
+            .is_some(),
         schema.repetition_bound,
         certificate.unbounded
     ))
@@ -332,8 +336,10 @@ const EXPECTED: &[(&str, &str)] = &[
     ("engine/tests/fixtures/lethal_lifegain_loss_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
     ("engine/tests/fixtures/magda_treasure_turn21_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
     ("engine/tests/fixtures/mass_library_order_turn15.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
+    ("engine/tests/fixtures/mill_loop_sprout_altar_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/niv_parun_curiosity_turn44_4p.json.gz", "BUDGET CommanderZoneChoice"),
     ("engine/tests/fixtures/smaug_devil_bats_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
+    ("engine/tests/fixtures/sprout_swarm_upkeep_turn20_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/sprout_witherbloom_realistic_lands_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/tenacity_exquisite_blood_4p.json.gz", "OFFER@restore bounded=true bound=Measured unbounded=[Life(PlayerId(0)), Life(PlayerId(3))] winner=Some(PlayerId(0))"),
     ("engine/tests/fixtures/vanquish_the_horde_manapayment_4p.json.gz", "BUDGET Priority"),

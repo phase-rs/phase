@@ -40,6 +40,28 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
 }
 
 /**
+ * CR 702.66a: the engine-published actions that exile a graveyard card to pay
+ * for a spell with delve. The single authority for whether a graveyard offers
+ * delve payment: the pile's glow, the zone viewer's clickable cards and the
+ * viewer staying open all read it.
+ *
+ * Reads the actions, not `convoke_mode`: a spell that also has convoke (Unmake
+ * the Graves cast with Teval, Arbiter of Virtue) is paid for in `Convoke` mode
+ * with its delve actions still published. Only permanents are tapped for
+ * convoke (CR 702.51a), so this action on a graveyard card is always delve.
+ */
+export function delveActionsForObject(
+  waitingFor: WaitingFor | null | undefined,
+  legalActionsByObject: Record<string, ObjectAction[]> | undefined,
+  object: GameObject,
+): ObjectAction[] {
+  if (waitingFor?.type !== "ManaPayment" || object.zone !== "Graveyard") return [];
+  return collectObjectActions(legalActionsByObject, object.id).filter(
+    (action) => action.type === "TapForConvoke",
+  );
+}
+
+/**
  * An action with meaningful one-shot consequences that must NOT be
  * auto-dispatched on a single tap — the player must confirm via the choice
  * modal even when it is the only legal action.
@@ -154,9 +176,9 @@ export function playOrCastActionsForObject(
 }
 
 /**
- * The actions a zone surface (library pile, zone viewer, hand-fan graveyard /
- * exile wings) offers for a card: every engine-reported action except mana
- * payments (CR 605.1a), which the delve/convoke flow handles instead.
+ * The actions offered by zone piles and hand-fan graveyard/exile wings.
+ * These surfaces exclude mana actions (CR 605.1a); the zone viewer can
+ * surface them directly from the engine bucket.
  *
  * Engine authority — includes the play-or-cast family and activated abilities
  * that function from the card's zone, such as Unearth / Scavenge / Encore from

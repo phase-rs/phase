@@ -1217,7 +1217,13 @@ fn control_change_evidence_never_reaches_a_viewer() {
     );
     let held = {
         let mut held = Vec::new();
-        serialized_evidence(&serde_json::to_value(runner.state()).unwrap(), &mut held);
+        let mut authoritative = serde_json::to_value(runner.state()).unwrap();
+        // Every viewer projection resets the resolved-rules journal, so no viewer copy carries it.
+        authoritative
+            .as_object_mut()
+            .expect("the state serializes to an object")
+            .remove("resolved_rules_journal");
+        serialized_evidence(&authoritative, &mut held);
         held
     };
     assert!(

@@ -1,0 +1,941 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+// One release contract for a card dragged from the hand: past the play line it
+// is played, inside the fan it is reordered, without an engine offer it is
+// refused and comes home, and a double-click does what the flick does.
+// Real WASM adapter and the shipped Load Game State UI; printed card text only.
+
+const contract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
+const native = (contract as { data: { state: { players: Record<string, unknown>[] } & Record<string, unknown> } }).data.state;
+const playerDefaults = native.players[0];
+
+const printed = (name: string, mana_cost: unknown, core_types: string[], subtypes: string[], supertypes: string[], oracle_text: string) => ({
+  name, mana_cost, card_type: { supertypes, core_types, subtypes }, power: null, toughness: null,
+  loyalty: null, defense: null, oracle_text, abilities: [] as unknown[], triggers: [], static_abilities: [], replacements: [],
+  keywords: [] as unknown[],
+});
+const database: Record<string, ReturnType<typeof printed>> = {
+  forest: printed("Forest", { type: "NoCost" }, ["Land"], ["Forest"], ["Basic"], "({T}: Add {G}.)"),
+  counterspell: printed("Counterspell", { type: "Cost", generic: 0, shards: ["Blue", "Blue"] }, ["Instant"], [], [], "Counter target spell."),
+  island: printed("Island", { type: "NoCost" }, ["Land"], ["Island"], ["Basic"], "({T}: Add {U}.)"),
+  "street wraith": {
+    ...printed("Street Wraith", { type: "Cost", generic: 3, shards: ["Black", "Black"] }, ["Creature"], ["Wraith"], [],
+      "Swampwalk (This creature can't be blocked as long as defending player controls a Swamp.)\nCycling\u2014Pay 2 life. (Pay 2 life, Discard this card: Draw a card.)"),
+    keywords: [{ Landwalk: "Swamp" }, { Cycling: { type: "NonMana", data: { type: "PayLife", amount: { type: "Fixed", value: 2 } } } }],
+    abilities: [{
+      kind: "Activated", effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } },
+      cost: { type: "Composite", costs: [
+        { type: "PayLife", amount: { type: "Fixed", value: 2 } },
+        { type: "Discard", count: { type: "Fixed", value: 1 }, filter: null, random: false, self_ref: true },
+      ] },
+      sub_ability: null, duration: null, description: null, target_prompt: null, activation_zone: "Hand",
+      ability_tag: { type: "Cycling" }, condition: null, optional_targeting: false, optional: false,
+      forward_result: false, consumes_source: true,
+    }],
+  },
+};
+// With no mana and an empty stack the engine offers the lands and not Counterspell.
+const HAND = ["counterspell", "forest", "counterspell", "island", "counterspell"];
+
+function handObject(id: number, owner: number, key: string) {
+  const c = database[key];
+  return {
+    id, card_id: id, owner, controller: owner, zone: "Hand", tapped: false, face_down: false, flipped: false, transformed: false,
+    damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: {},
+    name: c.name, base_name: c.name, power: null, toughness: null, base_power: null, base_toughness: null, loyalty: null,
+    card_types: c.card_type, base_card_types: c.card_type, mana_cost: c.mana_cost, base_mana_cost: c.mana_cost,
+    keywords: c.keywords, abilities: c.abilities, trigger_definitions: [], replacement_definitions: [], static_definitions: [], color: [],
+    base_keywords: c.keywords, base_color: [], base_abilities: c.abilities, base_trigger_definitions: [], base_replacement_definitions: [],
+    base_static_definitions: [], timestamp: id, entered_battlefield_turn: null,
+  };
+}
+
+function handState(seats: number, localHand: readonly string[], opponentGraveyard = false) {
+  const objects: Record<number, ReturnType<typeof handObject>> = {};
+  const hands: number[][] = [];
+  let next = 1;
+  for (let seat = 0; seat < seats; seat++) {
+    hands[seat] = [];
+    for (const key of seat === 0 ? localHand : ["island", "forest", "island"]) {
+      objects[next] = handObject(next, seat, key);
+      hands[seat].push(next++);
+    }
+  }
+  const graveyards: number[][] = hands.map(() => []);
+  if (opponentGraveyard) {
+    objects[next] = { ...handObject(next, 1, "forest"), zone: "Graveyard" };
+    graveyards[1].push(next++);
+  }
+  const ffa = seats > 2;
+  return {
+    ...native, rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    format_config: { ...(native.format_config as object), format: ffa ? "FreeForAll" : "Standard", starting_life: ffa ? 40 : 20,
+      min_players: 2, max_players: Math.max(seats, 2), team_based: false },
+    players: Array.from({ length: seats }, (_, id) => ({ ...playerDefaults, id, life: ffa ? 40 : 20, library: [], hand: hands[id], graveyard: graveyards[id] })),
+    seat_order: Array.from({ length: seats }, (_, id) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
+    next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
+  };
+}
+
+async function loadHand(page: Page, seats: number, localHand = HAND, opponentGraveyard = false) {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
+        animationSpeedMultiplier: 1,
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand, opponentGraveyard)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(localHand.length);
+}
+
+/** Hand object ids, left to right, as shown. */
+const shownHand = (page: Page) =>
+  page.locator("[data-hand-card]").evaluateAll((cards) => cards.map((c) => Number(c.getAttribute("data-object-id"))));
+
+/** A point that really lands on the given card (the fan overlaps and bars cover its lower edge). */
+async function pointOn(page: Page, id: number, from = 0.15) {
+  const at = () => page.evaluate(({ objectId, from }) => {
+    const card = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`);
+    if (!card) return null;
+    const r = card.getBoundingClientRect();
+    for (let fy = from; fy <= 0.9; fy += 0.05) for (let fx = 0.1; fx <= 0.9; fx += 0.05) {
+      const x = r.left + r.width * fx, y = r.top + r.height * fy;
+      if (x < 0 || y < 0 || x > innerWidth - 1 || y > innerHeight - 1) continue;
+      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
+    }
+    return null;
+  }, { objectId: id, from });
+  await expect.poll(at).not.toBeNull();
+  return (await at())!;
+}
+
+async function mouseDrag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 16 });
+  await page.mouse.up();
+}
+
+/** The card's box once its return has stopped moving. */
+async function restingBox(page: Page, id: number) {
+  const card = page.locator(`[data-hand-card][data-object-id="${id}"]`);
+  let last = "";
+  await expect.poll(async () => {
+    const box = JSON.stringify(await card.boundingBox());
+    const still = box === last;
+    last = box;
+    return still;
+  }, { intervals: [250] }).toBe(true);
+  return (await card.boundingBox())!;
+}
+
+/** The size of the square, centred on the control, in which every probed point
+ *  still hits it: what a finger can actually press, pseudo-elements included. */
+const pressable = (page: Page, selector: string) =>
+  page.locator(selector).first().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const hits = (x: number, y: number) => {
+      const at = document.elementFromPoint(x, y);
+      return at !== null && el.contains(at);
+    };
+    const span = (dx: number, dy: number) => {
+      let n = 0;
+      while (n < 60 && hits(cx + dx * (n + 0.5), cy + dy * (n + 0.5))) n++;
+      return n;
+    };
+    return { width: span(-1, 0) + span(1, 0), height: span(0, -1) + span(0, 1) };
+  });
+
+async function expectTouchSized(page: Page, selector: string) {
+  const size = await pressable(page, selector);
+  expect(size.width).toBeGreaterThanOrEqual(44);
+  expect(size.height).toBeGreaterThanOrEqual(44);
+}
+
+test.describe("iPad landscape, touch targets", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+
+  test("the hand organizer and its selects are 44px to a finger", async ({ page }) => {
+    await loadHand(page, 2);
+    const trigger = 'button[aria-label="Organize hand"]';
+    await expectTouchSized(page, trigger);
+    await page.locator(trigger).tap();
+    await expectTouchSized(page, "select >> nth=0");
+    await expectTouchSized(page, "select >> nth=1");
+  });
+});
+
+test.describe("iPad portrait, touch targets", () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+
+  test("the drawer's close button and selects are 44px to a finger", async ({ page }) => {
+    await loadHand(page, 2);
+    await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+    const dialog = '[role="dialog"]';
+    await expect(page.locator(dialog)).toBeVisible();
+    await expectTouchSized(page, `${dialog} button:text-is("Close")`);
+    await expectTouchSized(page, `${dialog} select >> nth=0`);
+    await expectTouchSized(page, `${dialog} select >> nth=1`);
+  });
+
+  test("a tap on the drawer reorder controls moves the card without a drag", async ({ page }) => {
+    await loadHand(page, 2);
+    const before = await shownHand(page);
+    await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+    const dialog = '[role="dialog"]';
+    // The drawer slides up: measure the controls once they have stopped moving.
+    const earlier = page.locator(`${dialog} button[aria-label="Move Forest earlier"]`);
+    await expect(earlier).toBeVisible();
+    let last = "";
+    await expect.poll(async () => {
+      const box = JSON.stringify(await earlier.boundingBox());
+      const still = box === last;
+      last = box;
+      return still;
+    }, { intervals: [250] }).toBe(true);
+    for (const label of ["Move Forest earlier", "Drag Forest to reorder", "Move Forest later"]) {
+      await expectTouchSized(page, `${dialog} button[aria-label="${label}"]`);
+    }
+    await page.getByRole("button", { name: "Move Forest later" }).tap();
+    await expect.poll(() => shownHand(page)).toEqual([before[0], before[2], before[1], ...before.slice(3)]);
+  });
+});
+
+test.describe("short phone, touch targets", () => {
+  test.use({ viewport: { width: 390, height: 600 }, hasTouch: true, isMobile: true });
+
+  test("the drawer's close button and both selects hit at least 44 by 44", async ({ page }) => {
+    await loadHand(page, 2);
+    await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+    const dialog = '[role="dialog"]';
+    await expect(page.locator(dialog)).toBeVisible();
+    for (const selector of [`${dialog} button:text-is("Close")`, `${dialog} select >> nth=0`, `${dialog} select >> nth=1`]) {
+      // A visible drawer can still be sliding into the viewport.
+      await expect.poll(async () => {
+        const { width, height } = await pressable(page, selector);
+        return width >= 44 && height >= 44;
+      }).toBe(true);
+    }
+  });
+});
+
+test.describe("desktop card return while the pointer stays at the drop point", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("returns an unoffered card without waiting for another mouse movement", async ({ page }) => {
+    await loadHand(page, 2);
+    const [spell] = await shownHand(page);
+    const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
+    const before = await restingBox(page, spell);
+    const from = await pointOn(page, spell);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 250, { steps: 12 });
+    await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(120);
+    await page.mouse.up();
+    await expect.poll(async () => Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(3);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+  });
+
+  test("the primary pointer cannot move the card again after a second contact cancels", async ({ page }) => {
+    await loadHand(page, 2);
+    const [, forest] = await shownHand(page);
+    const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
+    const before = await restingBox(page, forest);
+    const from = await pointOn(page, forest);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 220, { steps: 12 });
+    await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(120);
+    await page.locator("body").dispatchEvent("pointerdown", {
+      bubbles: true, pointerId: 17, pointerType: "touch", isPrimary: false,
+    });
+    // Keep the primary held and moving. A still-live Motion session overwrites
+    // the return on this move, even when the app's release handler is disabled.
+    await page.mouse.move(from.x + 120, from.y - 290, { steps: 12 });
+    await expect.poll(async () => {
+      const box = (await card.boundingBox())!;
+      return Math.hypot(box.x - before.x, box.y - before.y);
+    }).toBeLessThan(3);
+    await page.mouse.up();
+    await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+  });
+});
+
+test("short desktop: the carried hand card paints above a selected higher-index card", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 490 });
+  await loadHand(page, 2, new Array<string>(12).fill("forest"));
+  await expect(page.locator("[data-player-bar-slot]")).toHaveCount(0);
+  const ids = await shownHand(page);
+  const [leftId, rightId] = [ids[4], ids[7]];
+  const left = page.locator(`[data-hand-card][data-object-id="${leftId}"]`);
+  const right = page.locator(`[data-hand-card][data-object-id="${rightId}"]`);
+  const pick = await pointOn(page, rightId);
+  await page.mouse.click(pick.x, pick.y);
+  const from = await pointOn(page, leftId);
+  await page.mouse.move(from.x, from.y);
+  const home = await restingBox(page, leftId);
+  const destination = (await right.boundingBox())!;
+  await page.mouse.down();
+  await page.mouse.move(destination.x + destination.width * 0.45, from.y - 12, { steps: 12 });
+  await expect.poll(() => left.evaluate((el, { rightId, x }) => {
+    const other = document.querySelector(`[data-hand-card][data-object-id="${rightId}"]`)!;
+    const a = el.getBoundingClientRect(), b = other.getBoundingClientRect();
+    if (a.x - x < 15) return false;
+    const liftedFace = el.querySelector("[data-hand-card-face]")!;
+    const selectedFace = other.querySelector("[data-hand-card-face]")!;
+    const start = Math.max(a.left, b.left, 0);
+    const end = Math.min(a.right, b.right, innerWidth);
+    const bottom = Math.min(a.bottom, b.bottom, innerHeight);
+    for (let y = Math.max(a.top, b.top, 0) + 4; y < bottom - 4; y += 8) {
+      for (let x = start + 4; x < end - 4; x += 8) {
+        const layers = document.elementsFromPoint(x, y);
+        const carried = layers.findIndex((node) => liftedFace.contains(node));
+        const selected = layers.findIndex((node) => selectedFace.contains(node));
+        if (carried >= 0 && selected >= 0) return carried < selected;
+      }
+    }
+    return false;
+  }, { rightId, x: home.x })).toBe(true);
+  await page.mouse.up();
+});
+
+test("4-player 4K: the moving return paints above the fan but below the overlapping slim bar", async ({ page }) => {
+  // Motion captures requestAnimationFrame on load. Run the real return one
+  // frame at a time so a busy 4K runner cannot skip the overlap with the bar.
+  await page.clock.install();
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadHand(page, 4);
+  const [, , spell] = await shownHand(page);
+  const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
+  await expect(page.locator("[data-player-bar-slot] [data-player-bar-layout]")).toBeVisible();
+  const before = await restingBox(page, spell);
+  const from = await pointOn(page, spell);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  // Held back over the bar, the carried card paints above it.
+  await page.mouse.move(from.x, from.y - 40, { steps: 4 });
+  await expect.poll(() => card.evaluate((el) => {
+    const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
+    const face = el.querySelector("[data-hand-card-face]")!;
+    const rect = face.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const left = Math.max(rect.left, barRect.left);
+    const top = Math.max(rect.top, barRect.top);
+    const width = Math.min(rect.right, barRect.right, innerWidth) - left;
+    const height = Math.min(rect.bottom, barRect.bottom, innerHeight) - top;
+    for (let fy = 0.1; fy < 1; fy += 0.2) {
+      for (let fx = 0.1; fx < 1; fx += 0.2) {
+        const layers = document.elementsFromPoint(left + width * fx, top + height * fy);
+        const carried = layers.findIndex((node) => face.contains(node));
+        const under = layers.findIndex((node) => bar.contains(node));
+        if (carried >= 0 && under >= 0) return carried < under ? "card" : "bar";
+      }
+    }
+    return "no overlap";
+  })).toBe("card");
+  await page.mouse.move(from.x, from.y - 900, { steps: 12 });
+  await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(500);
+
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const frames = await card.evaluateHandle((el, homeY) => {
+    const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
+    const face = el.querySelector("[data-hand-card-face]")!;
+    const seen = { overlappingBar: false, overlappingFan: false, wrongOrder: false };
+    document.addEventListener("pointerup", () => {
+      let lastY = el.getBoundingClientRect().y;
+      const deadline = performance.now() + 3000;
+      const sample = () => {
+        const y = el.getBoundingClientRect().y;
+        if (!el.isConnected || performance.now() > deadline) return;
+        // The arrival frame is read for the bar too, while the card still has its returning layer: a
+        // slow machine can step straight past the overlap, and a resting card proves nothing. The fan
+        // is judged only on the way, since later neighbours cover a card that has arrived.
+        const home = y >= homeY - 1;
+        if (home ? getComputedStyle(el).zIndex === "39" : y > lastY + 0.25) {
+          const rect = face.getBoundingClientRect();
+          const right = Math.min(rect.right, innerWidth);
+          const bottom = Math.min(rect.bottom, innerHeight);
+          for (let fy = 0.1; fy < 1; fy += 0.15) {
+            for (let fx = 0.1; fx < 1; fx += 0.15) {
+              const layers = document.elementsFromPoint(
+                rect.left + (right - rect.left) * fx, rect.top + (bottom - rect.top) * fy,
+              );
+              const moving = layers.findIndex((node) => face.contains(node));
+              if (moving < 0) continue;
+              const barIndex = layers.findIndex((node) => bar.contains(node));
+              if (barIndex >= 0) {
+                seen.overlappingBar = true;
+                if (barIndex > moving) seen.wrongOrder = true;
+              }
+              const neighbor = layers.findIndex((node) => {
+                const handFace = node.closest("[data-hand-card-face]");
+                return handFace !== null && handFace !== face;
+              });
+              if (neighbor >= 0 && !home) {
+                seen.overlappingFan = true;
+                if (neighbor < moving) seen.wrongOrder = true;
+              }
+            }
+          }
+        }
+        lastY = y;
+        if (!home) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }, { capture: true, once: true });
+    return seen;
+  }, before.y);
+
+  await page.mouse.up();
+  // Motion handles drag end on its next frame. The refusal shake uses the
+  // browser's native timeline, so let it finish before advancing the glide.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return card.evaluate(el => getComputedStyle(el).zIndex);
+  }).not.toBe("45");
+  await card.evaluate(async el => {
+    const shake = el.getAnimations().find(({ effect }) =>
+      effect instanceof KeyframeEffect && effect.getKeyframes().some(frame => "translate" in frame));
+    await shake?.finished;
+  });
+  await page.clock.runFor(1200);
+  expect(Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
+  expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, wrongOrder: false });
+});
+
+test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {
+  await loadHand(page, 2);
+  await page.setViewportSize({ width: 3440, height: 178 });
+  const [, forest] = await shownHand(page);
+  const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
+  const face = card.locator("[data-hand-card-face]");
+  const detail = page.locator("[data-card-preview]");
+  // Reach the short-fit fallback, not the regular hand zoom.
+  await expect.poll(() => card.evaluate((el) =>
+    (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
+  )).toBe(true);
+  // At 178px the board scrolls to keep both rows usable. Bring the hand
+  // into view before finding a real hit on the resting card.
+  await card.scrollIntoViewIfNeeded();
+  await restingBox(page, forest);
+  const at = await pointOn(page, forest);
+  await page.mouse.move(at.x, at.y);
+  await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+  // Leave the cursor stationary past the second (first effective) dismiss poll.
+  await page.waitForTimeout(700);
+  await expect(detail).toBeVisible();
+  await expect(face).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+  expect(await card.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), at)).toBe(true);
+  await page.mouse.dblclick(at.x, at.y);
+  await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+});
+
+test("short desktop: Alt replaces an open detail at full opacity in reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await loadHand(page, 2);
+  await page.setViewportSize({ width: 3440, height: 178 });
+  const [, forest] = await shownHand(page);
+  const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
+  const face = card.locator("[data-hand-card-face]");
+  const preview = page.locator("[data-card-preview]");
+  await expect.poll(() => card.evaluate((el) =>
+    (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
+  )).toBe(true);
+  await card.scrollIntoViewIfNeeded();
+  await restingBox(page, forest);
+
+  const at = await pointOn(page, forest);
+  await page.mouse.move(at.x, at.y);
+  await expect(preview.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+
+  await page.keyboard.press("Alt");
+  const panel = preview.filter({ hasText: "Engine Parse" });
+  await expect(panel).toHaveCSS("opacity", "1");
+  await expect(face).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+});
+
+for (const seats of [2, 4]) {
+  for (const [name, width, height, hasTouch] of [
+    ["desktop 1440", 1440, 900, false],
+    ["desktop 4K", 3840, 2160, false],
+    ["iPad landscape", 1024, 768, true],
+  ] as const) {
+    test.describe(`${seats} players, ${name}, drag`, () => {
+      test.use({ viewport: { width, height }, hasTouch });
+
+      test("a flick past the line plays the land, an unoffered card comes home, and a sideways drag reorders", async ({ page }) => {
+        await loadHand(page, seats);
+        const [spell, forest, , island] = await shownHand(page);
+        const area = page.getByTestId("player-area-0");
+
+        // No engine offer: the card is refused and returns to where it rested.
+        const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
+        const rose = card.locator('[style*="232, 160, 168"]');
+        const before = await restingBox(page, spell);
+        const from = await pointOn(page, spell);
+        await mouseDrag(page, from, { x: from.x, y: from.y - height * 0.45 });
+        await expect(rose).toHaveCount(1);
+        await page.mouse.move(width / 2, 8);
+        await expect.poll(async () => {
+          const box = (await card.boundingBox())!;
+          return Math.hypot(box.x - before.x, box.y - before.y);
+        }).toBeLessThan(3);
+        // The faded rose edge leaves no inline shadow behind to override the card's own rings.
+        await expect(rose).toHaveCount(0);
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+
+        // The flick plays the offered land.
+        const land = await pointOn(page, forest);
+        await mouseDrag(page, land, { x: land.x, y: land.y - height * 0.45 });
+        await expect(area.locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+
+        // A drag that stays in the fan reorders and plays nothing. The fan
+        // re-spreads after a play, so wait for it before aiming.
+        await page.mouse.move(width / 2, 8);
+        const order = await shownHand(page);
+        await restingBox(page, order[0]);
+        await restingBox(page, island);
+        const left = await pointOn(page, order[0]);
+        const right = await pointOn(page, island);
+        await mouseDrag(page, left, { x: right.x + 20, y: left.y });
+        await expect.poll(async () => (await shownHand(page))[0]).not.toBe(order[0]);
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+      });
+
+      test("a double-click plays the same land the flick would", async ({ page }) => {
+        await loadHand(page, seats);
+        const [, forest] = await shownHand(page);
+        const land = await pointOn(page, forest);
+        await page.mouse.dblclick(land.x, land.y);
+        await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+      });
+    });
+  }
+}
+
+for (const seats of [2, 4]) {
+  test.describe(`${seats} players, iPad portrait, touch hold`, () => {
+    test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+
+    test("holding a card and lifting it past the hand plays an offered land and refuses the rest", async ({ page }) => {
+      await loadHand(page, seats);
+      const [spell, forest] = await shownHand(page);
+      const cdp = await page.context().newCDPSession(page);
+      // Below 1024px the fan cards take no pointer events: the hand itself is
+      // the touch surface and picks the card under the finger.
+      const handPointFor = async (id: number) => {
+        await restingBox(page, id);
+        const at = () => page.evaluate((objectId) => {
+          const r = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`)!.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          for (let y = r.top + 4; y < Math.min(r.bottom, innerHeight - 1); y += 4) {
+            if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
+          }
+          return null;
+        }, id);
+        await expect.poll(at).not.toBeNull();
+        return (await at())!;
+      };
+      const holdAndLift = async (id: number) => {
+        const from = await handPointFor(id);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+        await expect(page.locator("[data-card-preview]")).toBeVisible();
+        for (let step = 1; step <= 10; step++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 40 }] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+
+      await holdAndLift(spell);
+      await expect(page.locator('[data-mobile-held-card-state="refused"]')).toBeVisible();
+      await expect(page.locator("[data-mobile-held-card]")).toHaveCount(0);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+
+      await holdAndLift(forest);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+      await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+    });
+  });
+}
+
+test("desktop: the chooser a flicked card opens takes pointer hits while the card settles", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadHand(page, 2, ["island", "street wraith", "island"]);
+  const [, wraith] = await shownHand(page);
+  await restingBox(page, wraith);
+  const from = await pointOn(page, wraith);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y - 420, { steps: 12 });
+  // Held or settling, the board is not raised: DialogHost and the game log stay above it.
+  await expect(page.locator("[data-game-board-column]")).toHaveCSS("z-index", "auto");
+
+  const hits = await page.evaluateHandle(() => {
+    const seen = { sampledWhileCarried: false, blocked: false };
+    document.addEventListener("pointerup", () => {
+      const deadline = performance.now() + 2000;
+      const sample = () => {
+        if (performance.now() > deadline) return;
+        const buttons = document.querySelectorAll("[role=dialog] button");
+        if (buttons.length > 0 && document.querySelector("[data-card-carried]")) {
+          seen.sampledWhileCarried = true;
+          // Every control of the chooser owns the hit at its own centre.
+          for (const button of Array.from(buttons)) {
+            const r = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (!button.contains(hit)) seen.blocked = true;
+          }
+        }
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }, { capture: true, once: true });
+    return seen;
+  });
+
+  await page.mouse.up();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.locator("[data-card-carried]")).toHaveCount(0);
+  expect(await hits.jsonValue()).toEqual({ sampledWhileCarried: true, blocked: false });
+});
+
+test.describe("short landscape with the game log stacked under the board", () => {
+  // A large hand on a short screen overhangs the board's lower edge, where the log begins.
+  test.use({ viewport: { width: 1000, height: 500 }, hasTouch: true });
+
+  test("the log stays above the board while a touched card returns", async ({ page }) => {
+    await loadHand(page, 2, Array<string>(12).fill("counterspell"));
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+    // Counterspell has no offer here, so lifting it past the hand sends it home.
+    const spell = (await shownHand(page))[5];
+    await restingBox(page, spell);
+    const at = () => page.evaluate((objectId) => {
+      const r = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`)!.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      for (let y = r.top + 4; y < Math.min(r.bottom, innerHeight - 1); y += 4) {
+        if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
+      }
+      return null;
+    }, spell);
+    await expect.poll(at).not.toBeNull();
+    const from = (await at())!;
+
+    const seen = await page.evaluateHandle(() => {
+      const result = { overhanging: 0, stolen: 0, seen: 0, painted: 0 };
+      document.addEventListener("touchend", () => {
+        const sample = () => {
+          if (document.querySelector("[data-card-carried]")) {
+            // Where a resting card's bounds pass the board's lower edge, the board clips
+            // its face there and the log owns the hit. The held card is a page-level
+            // layer above the log by design, so it is not among these.
+            const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
+            const top = panel.getBoundingClientRect().top;
+            for (const face of Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]:not([data-hand-held-source]) [data-card-carry]"))) {
+              const box = face.getBoundingClientRect();
+              if (box.width === 0 || box.bottom <= top + 8) continue;
+              result.overhanging++;
+              const x = box.x + box.width / 2;
+              if (!panel.contains(document.elementFromPoint(x, top + 6))) result.stolen++;
+              // Every layer under the point, so a face painted beneath the log still counts.
+              const under = (y: number) => document.elementsFromPoint(x, y).some((el) => face.contains(el));
+              if (under(top - 6)) result.seen++;
+              if (under(top + 6)) result.painted++;
+            }
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, { capture: true, once: true });
+      return result;
+    });
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+    await expect(page.locator("[data-card-preview]")).toBeVisible();
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: Math.max(4, from.y - step * 30) }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(page.locator('[data-mobile-held-card-state="refused"]')).toBeVisible();
+    await expect(page.locator("[data-mobile-held-card]")).toHaveCount(0);
+    await expect(page.locator("[data-card-carried]")).toHaveCount(0);
+    const result = await seen.jsonValue();
+    expect(result.overhanging).toBeGreaterThan(0);
+    expect(result.seen).toBeGreaterThan(0);
+    expect(result.painted).toBe(0);
+    expect(result.stolen).toBe(0);
+  });
+});
+
+test.describe("desktop with the game log docked beside the board", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a carried card passes behind the log, which keeps its own pointer hits", async ({ page }) => {
+    await loadHand(page, 2);
+    // A desktop table this wide docks the log by itself.
+    const panel = page.getByRole("region", { name: "Game log panel", exact: true });
+    await expect(panel).toBeVisible();
+    const card = (await shownHand(page))[2];
+    await restingBox(page, card);
+    const from = await pointOn(page, card);
+    const to = (await panel.boundingBox())!;
+    const resting = (await page.locator(`[data-hand-card][data-object-id="${card}"]`).boundingBox())!;
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    // Carry the card's middle to the log's edge, wherever on the card the press landed.
+    await page.mouse.move(to.x + from.x - (resting.x + resting.width / 2), to.y + to.height / 2, { steps: 12 });
+    await expect(page.locator("[data-card-carried]")).toHaveCount(1);
+    // The dragged face straddles the edge: it shows on the board side, the log on the other.
+    await expect.poll(() => page.evaluate(({ id, edge }) => {
+      const face = document.querySelector(`[data-hand-card][data-object-id="${id}"] [data-card-carry]`)!;
+      const box = face.getBoundingClientRect();
+      const y = box.top + box.height / 2;
+      const log = document.querySelector('[role="region"][aria-label="Game log panel"]')!;
+      return {
+        straddles: box.left < edge - 8 && box.right > edge + 8,
+        faceOnBoard: face.contains(document.elementFromPoint(edge - 6, y)),
+        logOnLog: log.contains(document.elementFromPoint(edge + 6, y)),
+      };
+    }, { id: card, edge: to.x })).toEqual({ straddles: true, faceOnBoard: true, logOnLog: true });
+    await page.mouse.up();
+  });
+});
+
+test.describe("desktop with a pile widget moved over the docked log", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("the log keeps its pointer hits from a board widget during a carry", async ({ page }) => {
+    await loadHand(page, 2, HAND, true);
+    const panel = page.getByRole("region", { name: "Game log panel", exact: true });
+    await expect(panel).toBeVisible();
+    const log = (await panel.boundingBox())!;
+    // A player can drag the pile widgets past the board's edge; nothing bounds their offset to it.
+    const piles = page.locator('[data-flex-zone="opponentPiles"]');
+    // The graveyard pile is the widget's last button: an empty pile draws nothing.
+    const pile = piles.getByRole("button").last();
+    const at = (await pile.boundingBox())!;
+    await piles.evaluate((el, dx) => { (el as HTMLElement).style.translate = `${dx}px 0`; }, log.x + 16 - at.x);
+    const moved = (await pile.boundingBox())!;
+    const probe = { x: moved.x + moved.width / 2, y: moved.y + moved.height / 2 };
+    expect(probe.x).toBeGreaterThan(log.x);
+    const logOwnsProbe = () => page.evaluate(({ x, y }) =>
+      document.querySelector('[role="region"][aria-label="Game log panel"]')!.contains(document.elementFromPoint(x, y)), probe);
+    expect(await logOwnsProbe()).toBe(true);
+
+    const card = (await shownHand(page))[2];
+    await restingBox(page, card);
+    const from = await pointOn(page, card);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 200, { steps: 8 });
+    await expect(page.locator("[data-card-carried]")).toHaveCount(1);
+    expect(await logOwnsProbe()).toBe(true);
+    await page.mouse.up();
+  });
+});
+
+test.describe("desktop armed drag", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("an armed card carries the cue and the board draws none", async ({ page }) => {
+    await loadHand(page, 2);
+    const forest = (await shownHand(page))[1];
+    await restingBox(page, forest);
+    const from = await pointOn(page, forest);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 420, { steps: 12 });
+    const surface = page.locator("[data-play-surface][data-play-drag-over]");
+    await expect(surface).toHaveCount(1);
+    await expect(surface).toHaveCSS("outline-style", "none");
+    await expect(surface).toHaveCSS("box-shadow", "none");
+    await expect(page.locator("[data-play-drag-over]:not([data-play-surface])")).toHaveCSS("filter", /drop-shadow/);
+    await page.mouse.up();
+  });
+});
+
+test.describe("desktop fan hit areas", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a tilted card's empty corner belongs to the card showing there", async ({ page }) => {
+    await loadHand(page, 2, Array<string>(7).fill("counterspell"));
+    const shown = await shownHand(page);
+    await restingBox(page, shown[6]);
+    // The rightmost card leans clockwise, so this point of its layout slot lies outside its face.
+    const hit = await page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`).evaluate((slot) => {
+      const box = slot.getBoundingClientRect();
+      const under = document.elementFromPoint(box.left + box.width * 0.04, box.top + box.height * 0.12);
+      return under?.closest("[data-hand-card]")?.getAttribute("data-object-id");
+    });
+    expect(hit).toBe(String(shown[5]));
+    // Its painted face still takes the pointer.
+    const face = await page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`).evaluate((slot) => {
+      const box = slot.getBoundingClientRect();
+      const under = document.elementFromPoint(box.left + box.width / 2, box.top + box.height * 0.12);
+      return under?.closest("[data-hand-card]")?.getAttribute("data-object-id");
+    });
+    expect(face).toBe(String(shown[6]));
+  });
+
+  test("a lifted card keeps its hover over its bare corner and leaves the press to what shows there", async ({ page }) => {
+    await loadHand(page, 2, Array<string>(7).fill("counterspell"));
+    const shown = await shownHand(page);
+    const slot = page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`);
+    const skirt = slot.locator("[data-hover-skirt]");
+    await restingBox(page, shown[6]);
+    const face = await pointOn(page, shown[6]);
+    await page.mouse.move(face.x, face.y);
+    await page.mouse.move(face.x + 1, face.y);
+    await expect(skirt).toHaveCount(1);
+    const lifted = await restingBox(page, shown[6]);
+    // The raised lower corner of a clockwise-tilted card: inside its slot, below its face.
+    const corner = { x: lifted.x + lifted.width * 0.04, y: lifted.y + lifted.height - lifted.width * 0.04 };
+    // Whatever shows at the corner is outside the lifted card and takes the press.
+    const under = () => page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y)!;
+      return { card: hit.closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none", tag: hit.tagName };
+    }, corner);
+    await page.mouse.move(corner.x, corner.y);
+    const shows = await under();
+    expect(shows.card).not.toBe(String(shown[6]));
+    // Every frame of a dwell longer than the preview's dismissal poll keeps the lift.
+    expect(await slot.evaluate((el) => new Promise<number>((done) => {
+      let dropped = 0;
+      const until = performance.now() + 800;
+      const sample = () => {
+        if (!el.querySelector("[data-hover-skirt]")) dropped++;
+        if (performance.now() < until) requestAnimationFrame(sample);
+        else done(dropped);
+      };
+      requestAnimationFrame(sample);
+    }))).toBe(0);
+    // Back on the face, its preview is open.
+    await page.mouse.move(face.x, lifted.y + lifted.height * 0.4);
+    await expect(page.locator("[data-card-preview]")).toBeVisible();
+    // Coming back does not stretch the strip over the player bar.
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    const strip = (await skirt.boundingBox())!;
+    expect(strip.y + strip.height).toBeLessThanOrEqual(bar.y + 1);
+    await page.mouse.move(corner.x, corner.y);
+    await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
+      document.body.dataset.pressed = (event.target as Element).closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";
+    }, { capture: true, once: true }));
+    await page.mouse.down();
+    await page.mouse.up();
+    expect(await page.evaluate(() => document.body.dataset.pressed)).toBe(shows.card);
+
+    // Slowly on to the neighbour's face: it takes the hover and this card gives it up.
+    const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
+    const near = (await neighbour.boundingBox())!;
+    await page.mouse.move(corner.x, corner.y);
+    await page.mouse.move(near.x + near.width * 0.3, near.y + near.height * 0.5, { steps: 40 });
+    await expect(neighbour.locator("[data-hover-skirt]")).toHaveCount(1);
+    await expect(skirt).toHaveCount(0);
+
+    // Away from the card altogether, it lets go.
+    await page.mouse.move(720, 200);
+    await expect(skirt).toHaveCount(0);
+
+    // A press on the face still grabs the lifted card.
+    await restingBox(page, shown[6]);
+    const again = await pointOn(page, shown[6]);
+    await page.mouse.move(again.x, again.y);
+    await page.mouse.move(again.x + 1, again.y);
+    await expect(skirt).toHaveCount(1);
+    const from = await restingBox(page, shown[6]);
+    const grab = await pointOn(page, shown[6]);
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    await page.mouse.move(grab.x, grab.y - 200, { steps: 8 });
+    await expect(page.locator("[data-card-carried]")).toHaveCount(1);
+    await expect.poll(async () => (await slot.boundingBox())!.y).toBeLessThan(from.y - 100);
+    await page.mouse.up();
+  });
+});
+
+test("desktop: a zoom remounted in reduced motion leaves the fan card painted until it is opaque", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadHand(page, 2);
+  const [, forest] = await shownHand(page);
+  const face = page.locator(`[data-hand-card][data-object-id="${forest}"] [data-hand-card-face]`);
+  const preview = page.locator("[data-card-preview]");
+  await restingBox(page, forest);
+  const at = await pointOn(page, forest);
+  await page.mouse.move(at.x, at.y);
+  await expect(preview).toHaveCSS("opacity", "1");
+  await expect(face).toHaveCSS("opacity", "0");
+
+  // Hold this one inspection open: a short height also moves the hand, which would end it as the card
+  // slid from under the pointer. Hover changes stop reaching the page and the dismiss poll keeps
+  // finding a hovered card.
+  await page.evaluate(() => {
+    for (const type of ["mouseover", "mouseout", "pointerover", "pointerout"]) {
+      window.addEventListener(type, (event) => event.stopImmediatePropagation(), true);
+    }
+    document.body.setAttribute("data-card-hover", "");
+  });
+  // Report a height below the fit threshold: the passive detail replaces the zoom.
+  const setHeight = (height: number) => page.evaluate((value) => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, get: () => value });
+    window.dispatchEvent(new Event("resize"));
+  }, height);
+  const zoomFrame = page.locator("[data-hand-preview-frame]");
+  await expect(zoomFrame).toHaveCount(1);
+  await setHeight(178);
+  await expect(zoomFrame).toHaveCount(0);
+  await expect(face).toHaveCSS("opacity", "1");
+  // Past the dismiss poll: the inspection is still open.
+  await page.waitForTimeout(700);
+  await expect(preview).toBeVisible();
+
+  const frames = await face.evaluateHandle((el) => {
+    const seen = { sourceHidden: false, hiddenTooEarly: false };
+    const deadline = performance.now() + 3000;
+    const sample = () => {
+      if (performance.now() > deadline) return;
+      if (getComputedStyle(el).opacity === "0") {
+        seen.sourceHidden = true;
+        const zoom = document.querySelector("[data-card-preview]");
+        if (!zoom || Number(getComputedStyle(zoom).opacity) < 0.99) seen.hiddenTooEarly = true;
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return seen;
+  });
+  await setHeight(900);
+  await expect(face).toHaveCSS("opacity", "0");
+  await expect(zoomFrame).toHaveCount(1);
+  await expect(preview).toHaveCSS("opacity", "1");
+  await expect.poll(async () => (await frames.jsonValue()).sourceHidden).toBe(true);
+  expect(await frames.jsonValue()).toEqual({ sourceHidden: true, hiddenTooEarly: false });
+});

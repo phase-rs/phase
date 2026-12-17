@@ -79,7 +79,7 @@ pub(super) fn named_game_cycling_quantity(name: &str) -> Option<QuantityExpr> {
     Some(QuantityExpr::Ref {
         qty: QuantityRef::CardsCycled {
             scope: CountScope::Controller,
-            window: crate::types::ability::CyclingHistoryWindow::ThisGame,
+            window: crate::types::ability::HistoryWindow::ThisGame,
             name: Some(name),
         },
     })
@@ -783,8 +783,8 @@ fn controller_you_or_they<'a>(
 fn parse_pre_controller_chosen_filter_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     alt((
         // CR 105.4: "of the chosen color" filters by the source's chosen color.
-        value(FilterProp::IsChosenColor, tag(" of the chosen color")),
-        value(FilterProp::IsChosenColor, tag(" of that color")),
+        value(FilterProp::CHOSEN_COLOR, tag(" of the chosen color")),
+        value(FilterProp::CHOSEN_COLOR, tag(" of that color")),
     ))
     .parse(input)
 }
@@ -981,6 +981,21 @@ pub fn parse_quantity_expr_number(input: &str) -> OracleResult<'_, QuantityExpr>
             },
         }),
         map(parse_number, |n| QuantityExpr::Fixed { value: n as i32 }),
+    ))
+    .parse(input)
+}
+
+/// Parse a choice quantifier that opens a chosen-object count ("one or more ",
+/// "any number of ") and return the fewest objects the chooser may select.
+/// Shared by "sacrifice one or more ..." and "discard one or more / any number
+/// of ..." so both consumers read the same floor.
+///
+/// Input must be lowercase; the trailing space is part of each tag.
+pub(crate) fn parse_selection_floor_quantifier(input: &str) -> OracleResult<'_, usize> {
+    alt((
+        value(1usize, tag("one or more ")),
+        // CR 107.1c: "any number" lets the player choose any positive number or zero.
+        value(0usize, tag("any number of ")),
     ))
     .parse(input)
 }
@@ -3244,7 +3259,7 @@ fn require_relative_population<'a>(
 
 fn parse_chosen_creature_type_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     value(
-        FilterProp::IsChosenCreatureType,
+        FilterProp::CHOSEN_CREATURE_TYPE,
         alt((tag(" of that type"), tag(" of the chosen type"))),
     )
     .parse(input)
@@ -3351,7 +3366,7 @@ fn parse_number_of_chosen_type_on_battlefield(input: &str) -> OracleResult<'_, Q
             filter: TargetFilter::Typed(TypedFilter {
                 type_filters: vec![head],
                 controller: None,
-                properties: vec![FilterProp::IsChosenCreatureType],
+                properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
             }),
         },
     ))
@@ -3766,9 +3781,9 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -9645,6 +9660,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selection_floor_quantifier_reads_each_floor() {
+        assert_eq!(
+            parse_selection_floor_quantifier("one or more land cards").unwrap(),
+            ("land cards", 1)
+        );
+        assert_eq!(
+            parse_selection_floor_quantifier("any number of cards").unwrap(),
+            ("cards", 0)
+        );
+        // "up to N" carries its own cap and is not a floor quantifier.
+        assert!(parse_selection_floor_quantifier("up to two cards").is_err());
+        // The trailing space is part of the quantifier.
+        assert!(parse_selection_floor_quantifier("one or more").is_err());
+        assert!(parse_selection_floor_quantifier("any number of").is_err());
+    }
+
     fn fixed_legs(values: &[i32]) -> Vec<QuantityExpr> {
         values
             .iter()
@@ -11047,7 +11079,7 @@ mod tests {
                 } => {
                     assert_eq!(tf.controller, None, "{text:?}: counts every controller");
                     assert!(
-                        tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                        tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                         "{text:?}: must gate on the source's chosen creature type"
                     );
                 }
@@ -12672,7 +12704,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "permanent you control of that type",
             TypeFilter::Permanent,
-            vec![FilterProp::IsChosenCreatureType],
+            vec![FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -12681,7 +12713,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "permanent you control of the chosen type",
             TypeFilter::Permanent,
-            vec![FilterProp::IsChosenCreatureType],
+            vec![FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -12690,7 +12722,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "other creature you control of that type",
             TypeFilter::Creature,
-            vec![FilterProp::Another, FilterProp::IsChosenCreatureType],
+            vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 

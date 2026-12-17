@@ -522,6 +522,35 @@ fn waiting_for_fixture_matches_curated_client_contract() {
 }
 
 #[test]
+fn dig_choice_mode_round_trips_and_defaults_for_legacy_payloads() {
+    use engine::types::game_state::DigChoiceMode;
+
+    let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json"
+    ))
+    .unwrap();
+    let prompt: WaitingFor = serde_json::from_value(wire.clone()).unwrap();
+    assert!(matches!(
+        prompt,
+        WaitingFor::DigChoice {
+            mode: DigChoiceMode::ReorderAllToLibraryTop,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(prompt).unwrap(), wire);
+
+    wire["data"].as_object_mut().unwrap().remove("mode");
+    let prompt: WaitingFor = serde_json::from_value(wire).unwrap();
+    assert!(matches!(
+        prompt,
+        WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn waiting_for_choose_dungeon_fixture_matches_curated_client_contract() {
     let parsed: WaitingFor = serde_json::from_str(include_str!(
         "../../../../fixtures/adapter-contract/waiting_for_choose_dungeon.json"

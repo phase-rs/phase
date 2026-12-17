@@ -37,6 +37,8 @@ export function ResizeHandle({
     if (!grip) return;
     const press = (e: PointerEvent) => {
       e.stopPropagation();
+      // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
+      if (e.button > 0) return;
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
       const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
       start.current = { x: e.clientX, y: e.clientY, scale, pointerId: e.pointerId };
@@ -48,7 +50,12 @@ export function ResizeHandle({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const s = start.current;
-    if (!s) return;
+    if (s?.pointerId !== e.pointerId) return;
+    // Releasing the primary button while another is held arrives as a move, not a release: it ends the drag too.
+    if (e.buttons !== 0 && !(e.buttons & 1)) {
+      handlePointerUp(e);
+      return;
+    }
     const dx = e.clientX - s.x;
     const dy = e.clientY - s.y;
     // Growing = dragging away from the widget: down-right for "br", down-left for "bl".
@@ -60,25 +67,22 @@ export function ResizeHandle({
     setLiveScale(usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1);
   };
 
+  // Only the pointer that owns the drag (the latest press) moves or ends it: another finger or pen on the same grip
+  // that lifts, or is cancelled, leaves the drag running.
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (start.current?.pointerId !== e.pointerId) return;
     start.current = null;
     setLiveScale(null);
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
   };
 
-  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Only the pointer that owns the drag can cancel it. Another pointer's cancel
-    // (a second pen or finger that pressed the same grip) leaves the drag running.
-    if (start.current?.pointerId !== e.pointerId) return;
-    handlePointerUp(e);
-  };
-
-  // Overhang the corner so the (oversized, finger-friendly) hit area clears the
-  // tile body. z-50 keeps it above sibling tile content so it's always grabbable.
-  const placement =
-    corner === "bl"
-      ? "-bottom-2 -left-2 cursor-nesw-resize"
-      : "-bottom-2 -right-2 cursor-nwse-resize";
+  // Keep the rail's full hit box inside its legal drag rectangle, even when
+  // scaled. Align the mark to the corner so its visible position is unchanged.
+  const placement = scaleKey === "actionRail" && corner === "bl"
+    ? "bottom-0 left-0 items-end justify-start cursor-nesw-resize"
+    : corner === "bl"
+      ? "-bottom-2 -left-2 items-center justify-center cursor-nesw-resize"
+      : "-bottom-2 -right-2 items-center justify-center cursor-nwse-resize";
 
   return (
     // Large TRANSPARENT hit target for touch (~36px); the visible grip is the
@@ -93,8 +97,10 @@ export function ResizeHandle({
       // A cancelled pointer (touch taken over by a scroll or system gesture)
       // ends the drag exactly as a release does; otherwise the next move over
       // the grip would keep resizing from the stale start.
-      onPointerCancel={handlePointerCancel}
-      className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
+      onPointerCancel={handlePointerUp}
+      // Capture can be lost with neither of those; a no-op after them.
+      onLostPointerCapture={handlePointerUp}
+      className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none ${placement}`}
     >
       {liveScale != null && (
         // Live size readout (i18n-free percentage); turns green exactly at the

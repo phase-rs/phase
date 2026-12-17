@@ -8,6 +8,7 @@ import { useResolvedGridRows, useResolvedSplitGridRows } from "../../../hooks/us
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
 const VH = 1000; // round viewport height for easy arithmetic
+const seam = { top: 500, left: 0, width: 1200, size: 100, bandHeight: VH, limits: { min: 0, max: VH, compact: false } };
 
 describe("resizeBand", () => {
   it("grows the band by the drag delta and keeps pct/pxCap in agreement", () => {
@@ -173,7 +174,7 @@ describe("saved grid boundary", () => {
       version: usePreferencesStore.persist.getOptions().version,
     }));
     await act(async () => { await usePreferencesStore.persist.rehydrate(); });
-    render(createElement(ZoneSplitter, { side: test.side, top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: test.side, size: test.side === "top" ? 100 : 150 }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -201,12 +202,46 @@ describe("saved grid boundary", () => {
     ]).toEqual(test.sibling);
   });
 
+  it("keeps following one drag when the portrait stack changes the available height", () => {
+    const props = { ...seam, side: "bottom" as const, size: 150 };
+    const view = render(createElement(ZoneSplitter, props));
+    const grip = screen.getByRole("separator");
+    Object.defineProperty(grip, "setPointerCapture", { value: vi.fn() });
+    fireEvent.pointerDown(grip, { pointerId: 1, clientY: 500 });
+    fireEvent.pointerMove(grip, { pointerId: 1, clientY: 450 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(200);
+    view.rerender(createElement(ZoneSplitter, { ...props, size: 200, bandHeight: 1050 }));
+    fireEvent.pointerMove(grip, { pointerId: 1, clientY: 425 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(225);
+  });
+
+  it("leaves saved intent alone at an unreachable floor and clamps a shrinking drag to the live minimum", () => {
+    const props = { ...seam, side: "bottom" as const, size: 420, limits: { ...seam.limits, min: 420 } };
+    const view = render(createElement(ZoneSplitter, props));
+    const grip = screen.getByRole("separator");
+    Object.defineProperty(grip, "setPointerCapture", { configurable: true, value: vi.fn() });
+    const saved = () => usePreferencesStore.getState().flexLayout.gridBands.bottom;
+    const original = saved();
+    fireEvent.pointerDown(grip, { pointerId: 1, clientY: 500 });
+    fireEvent.pointerMove(grip, { pointerId: 1, clientY: 400 });
+    expect(saved()).toEqual(original);
+    view.rerender(createElement(ZoneSplitter, { ...props, size: 160, limits: { ...seam.limits, min: 160 } }));
+    fireEvent.pointerDown(grip, { pointerId: 2, clientY: 500 });
+    fireEvent.pointerMove(grip, { pointerId: 2, clientY: 590 });
+    expect(saved()).toEqual(original);
+    fireEvent.pointerMove(grip, { pointerId: 2, clientY: 460 });
+    expect(saved()).toEqual({ pct: 20, pxCap: 200 });
+    fireEvent.pointerMove(grip, { pointerId: 2, clientY: 590 });
+    expect(saved()).toEqual({ pct: 16, pxCap: 160 });
+  });
+
   it("stores reference caps through a real 4K splitter drag, not doubled pixels", () => {
     const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
     try {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 3840 });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 2160 });
-      render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+      const props = { ...seam, size: 200, bandHeight: 2160, side: "top" as const };
+      const view = render(createElement(ZoneSplitter, props));
       const separator = screen.getByRole("separator");
       Object.defineProperties(separator, {
         setPointerCapture: { configurable: true, value: vi.fn() },
@@ -217,6 +252,7 @@ describe("saved grid boundary", () => {
       fireEvent.pointerUp(separator, { pointerId: 1, clientY: 550 });
       expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual({ pct: 11.6, pxCap: 125 });
       expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+      view.rerender(createElement(ZoneSplitter, { ...props, size: 250, top: 550 }));
       fireEvent.pointerDown(separator, { pointerId: 2, clientY: 550 });
       fireEvent.pointerMove(separator, { pointerId: 2, clientY: 600 });
       fireEvent.pointerUp(separator, { pointerId: 2, clientY: 600 });
@@ -228,7 +264,7 @@ describe("saved grid boundary", () => {
   });
 
   it("stops resizing when the pointer is cancelled, so a later move leaves the band alone", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -247,7 +283,7 @@ describe("saved grid boundary", () => {
   });
 
   it("keeps the active pointer resizing when a different pointer is cancelled, and stops when the active one is", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -273,5 +309,64 @@ describe("saved grid boundary", () => {
     fireEvent.pointerCancel(separator, { pointerId: 5, pointerType: "pen", clientY: 580 });
     fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 650 });
     expect(bands()).toEqual(carriedOn);
+  });
+
+  it("ignores another pointer's move and release while the active one drags", () => {
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530 });
+    const dragged = bands();
+    fireEvent.pointerMove(separator, { pointerId: 9, clientY: 650 });
+    expect(bands(), "another pointer's move leaves the band alone").toEqual(dragged);
+    fireEvent.pointerUp(separator, { pointerId: 9, clientY: 650 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 580 });
+    expect(bands(), "another pointer's release leaves the drag running").not.toEqual(dragged);
+  });
+
+  it("ends the drag when the primary button is released while another is held", () => {
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    const before = bands();
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530, buttons: 3 });
+    const dragged = bands();
+    expect(dragged, "both buttons held still resizes").not.toEqual(before);
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 600, buttons: 2 });
+    // Pressing the primary button again over the held one arrives as a move too: the ended drag does not come back.
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 620, buttons: 3 });
+    expect(bands(), "moves after the release leave the band alone").toEqual(dragged);
+  });
+
+  it("stops on a lost pointer capture and ignores a secondary button's press", () => {
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530 });
+    const dragged = bands();
+    fireEvent.lostPointerCapture(separator, { pointerId: 6 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 600 });
+    expect(bands(), "a move after the capture is lost leaves the band alone").toEqual(dragged);
+
+    fireEvent(separator, new MouseEvent("pointerdown", { bubbles: true, button: 2, clientY: 500 }));
+    expect(separator.setPointerCapture).toHaveBeenCalledTimes(1);
   });
 });

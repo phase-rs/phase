@@ -827,8 +827,8 @@ pub fn token_art_derivation_count() -> usize {
 /// CR 120.2a / CR 120.2b: which kinds of damage this permanent has dealt since
 /// it entered the battlefield (CR 400.7). Two monotone latches (a source can
 /// have dealt both); `DamageKindFilter::Any` is their union. Written only by the
-/// damage-history authority (`emit_damage_dealt_and_record`, shared by the
-/// synchronous, replacement-resumed, post-loss and combat-remnant paths) for
+/// damage-history authority (`ledger::apply_resolved_ledger_edit`'s
+/// `DamageDealt` arm, shared by live and replayed records) for
 /// battlefield sources, on a nonzero amount actually dealt (CR 120.8); cleared
 /// only by `GameObject::retire_dealt_damage_kinds`, which
 /// `GameObject::reset_for_battlefield_exit` calls and which
@@ -3399,6 +3399,7 @@ impl GameObject {
                 kickers_paid: self.kickers_paid.clone(),
                 additional_cost_payment_count: self.additional_cost_payment_count,
                 additional_cost_payments: self.additional_cost_payments.clone(),
+                gift_recipient: self.gift_recipient,
                 cast_cost_paid_object: self.cast_cost_paid_object.clone(),
                 granting_object: None,
                 subject_scope: crate::types::game_state::SubjectIncarnationScope::Live,
@@ -3908,6 +3909,7 @@ impl GameObject {
         self.kickers_paid = context.kickers_paid.clone();
         self.additional_cost_payment_count = context.additional_cost_payment_count;
         self.additional_cost_payments = context.additional_cost_payments.clone();
+        self.gift_recipient = context.gift_recipient;
         self.cast_cost_paid_object = context.cast_cost_paid_object.clone();
     }
 
@@ -5052,6 +5054,7 @@ impl GameObject {
     /// uses `None` to mean "not a Saga to begin with" and CR 714.3c / CR 714.4
     /// both exempt a Saga with no chapter abilities from the lore turn-based
     /// action and the sacrifice.
+    #[expect(clippy::disallowed_methods, reason = "printed chapter number")]
     pub fn final_chapter_number(&self) -> Option<u32> {
         self.saga_chapter_numbers().max()
     }

@@ -730,9 +730,9 @@ pub(super) fn execute_prepared_mana_ability(
     // payment that activated it; only a cost move paused on a prompt replaces
     // the caller's root.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
-        state.waiting_for = waiting_before;
+        state.set_waiting_for(waiting_before);
     } else {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
     }
     Ok(())
 }
@@ -1035,9 +1035,12 @@ fn with_bound_mana_activation<R>(
     // way" amount when it picks the production (CR 608.2c), as the stack route's
     // resolution does.
     let outer_last_effect_amount = cost_removed_counters.map(|n| {
-        state
-            .last_effect_amount
-            .replace(super::arithmetic::u32_to_i32_saturating(n))
+        let outer = state.last_effect_amount;
+        super::effects::set_last_effect_amount(
+            state,
+            Some(super::arithmetic::u32_to_i32_saturating(n)),
+        );
+        outer
     });
     // CR 117.1 + CR 202.3: Build a transient `ResolvedAbility` carrying the
     // cost-paid object snapshot so quantity resolution sees it. Reused for
@@ -1055,7 +1058,7 @@ fn with_bound_mana_activation<R>(
     resolved.context.cost_removed_counter_amount = cost_removed_counters;
     let result = body(state, &resolved);
     if let Some(outer) = outer_last_effect_amount {
-        state.last_effect_amount = outer;
+        super::effects::set_last_effect_amount(state, outer);
     }
     result
 }
@@ -1489,6 +1492,10 @@ pub fn activate_mana_ability_with_payment_mode(
     )
 }
 
+/// CR 605.3a + CR 602.2b: an engine-authored mana-source option's indexed mana
+/// ability activated in `payment_mode` (the player's mode for a land tap, Auto
+/// for every other caller); Manual stops before its mana sub-cost is paid (see
+/// `advance_mana_ability_activation`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn activate_mana_ability_with_selected_taps(
     state: &mut GameState,
@@ -1500,6 +1507,7 @@ pub(super) fn activate_mana_ability_with_selected_taps(
     resume: ManaAbilityResume,
     color_override: Option<ProductionOverride>,
     selected_taps_for_mana: Vec<TapsForManaSelection>,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
     begin_mana_ability_activation(
         state,
@@ -1511,7 +1519,7 @@ pub(super) fn activate_mana_ability_with_selected_taps(
         resume,
         color_override,
         selected_taps_for_mana,
-        CastPaymentMode::Auto,
+        payment_mode,
     )
 }
 
@@ -2990,6 +2998,7 @@ fn mana_ability_x_announcement(
                 PayableResource::Mana {
                     base_cost: mana_leg.clone(),
                     composition: ManaAmountComposition::ConcretizeX,
+                    turn_face_up: None,
                 },
                 mana_leg_x_cap(state, pending, mana_leg),
             ),
@@ -5244,7 +5253,7 @@ pub(crate) fn restore_optional_effect_offer(
         ManaAbilityResume::OptionalEffectPayment { .. }
     ));
     let wait = resume_waiting_for(mana_source_controller, resume);
-    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame);
+    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame, &wait);
     wait
 }
 
@@ -6087,8 +6096,10 @@ fn mill_for_mana_cost(
         // library still pays the cost (milling zero cards is legal).
         super::replacement::ReplacementResult::Prevented => {}
         super::replacement::ReplacementResult::NeedsChoice(choosing_player) => {
-            state.waiting_for =
-                super::replacement::replacement_choice_waiting_for(choosing_player, state);
+            state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                choosing_player,
+                state,
+            ));
         }
     }
     Ok(())
@@ -7870,6 +7881,8 @@ mod tests {
             occurrence_owner: Some(
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
+            min_count: 0,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         };
         state.waiting_for = live_prompt.clone();
 

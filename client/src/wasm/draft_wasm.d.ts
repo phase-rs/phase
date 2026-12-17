@@ -352,6 +352,11 @@ export function local_fifo_view(owner: number): any;
 export function pool_filter_options(pool_json: string): any;
 
 /**
+ * Bind the bot's ordered suggestion against its pool without submitting a deck.
+ */
+export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_selection_json: string): any;
+
+/**
  * Resolve every consecutive shared-stack turn owned by a bot seat, and return
  * the `DraftDelta`s produced (an empty array when the active seat is human, the
  * draft is over, or the session has no shared stack).
@@ -472,9 +477,9 @@ export function submit_deck(main_deck_json: string, commanders_json: string, com
  * commander(s) (CR 903.3 / CR 702.124h). CR 903.1 puts the designation inside
  * the Commander variant, so `[]` is the correct and meaningful value for every
  * non-Commander kind.
- * Returns the DraftPlayerView for the specified seat.
+ * Returns the seat view and its private accepted deck projection.
  */
-export function submit_deck_for_seat(seat: number, main_deck_json: string, commanders_json: string, companion?: string | null): any;
+export function submit_deck_for_seat(seat: number, main_deck_json: string, commanders_json: string, companion?: string | null, copy_selection_json?: string | null, printings_json?: string | null): any;
 
 /**
  * Submit the human player's pick and resolve all bot picks synchronously.
@@ -577,6 +582,7 @@ export interface InitOutput {
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
+    readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;
     readonly set_seat_connected: (a: number, b: number) => [number, number, number];
@@ -586,7 +592,7 @@ export interface InitOutput {
     readonly start_sealed_draft: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly submitPickWithLlmBotPicks: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly submit_deck: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
-    readonly submit_deck_for_seat: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly submit_deck_for_seat: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly submit_pick: (a: number, b: number) => [number, number, number];
     readonly submit_pick_for_seat: (a: number, b: number, c: number) => [number, number, number];
     readonly submit_pick_with_draft_effect: (a: number, b: number, c: number, d: number) => [number, number, number];

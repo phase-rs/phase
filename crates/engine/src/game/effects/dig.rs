@@ -7,7 +7,9 @@ use crate::types::ability::{
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{BatchCompletion, DigSecondKeepPrompt, GameState, WaitingFor};
+use crate::types::game_state::{
+    BatchCompletion, DigChoiceMode, DigSecondKeepPrompt, GameState, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::zones::{EtbTapState, Zone};
@@ -304,7 +306,16 @@ pub fn resolve(
         Some(raw_keep_count)
     };
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
+        mode: dig_choice_mode(
+            &filter,
+            kept_dest,
+            rest_dest,
+            keep_count,
+            cards.len(),
+            is_up_to,
+            constraint.as_ref(),
+        ),
         player: ability.controller,
         library_owner,
         selectable_cards,
@@ -332,7 +343,7 @@ pub fn resolve(
         }),
         prior_kept: vec![],
         constraint,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -347,6 +358,31 @@ pub fn resolve(
 struct DigCounts {
     looked: usize,
     kept: usize,
+}
+
+// CR 401.4 + CR 608.2c: an unrestricted, mandatory full pile going back
+// on top only needs its order. The unrestricted filter also makes this mode
+// safe to disclose, since it conveys nothing about the hidden cards.
+fn dig_choice_mode(
+    filter: &TargetFilter,
+    kept_destination: Option<Zone>,
+    rest_destination: Option<Zone>,
+    keep_count: usize,
+    pile_size: usize,
+    up_to: bool,
+    constraint: Option<&ChooseFromZoneConstraint>,
+) -> DigChoiceMode {
+    if matches!(filter, TargetFilter::Any)
+        && kept_destination == Some(Zone::Library)
+        && rest_destination == Some(Zone::Library)
+        && keep_count == pile_size
+        && !up_to
+        && constraint.is_none()
+    {
+        DigChoiceMode::ReorderAllToLibraryTop
+    } else {
+        DigChoiceMode::Select
+    }
 }
 
 /// CR 107.1b + CR 608.2c: `ability`'s Dig counts, fixed as the effect is
@@ -552,11 +588,11 @@ fn resolve_from_prior_look(
             // player chooses "put on bottom in any order" as one of the options.
             if dest == Zone::Library && rest_order == DigRestOrder::PlayerChoice && cards.len() >= 2
             {
-                state.waiting_for = WaitingFor::DigBottomOrder {
+                state.set_waiting_for(WaitingFor::DigBottomOrder {
                     player: ability.controller,
                     source_id: ability.source_id,
                     cards: cards.clone(),
-                };
+                });
                 return Ok(());
             }
             match crate::game::engine_resolution_choices::route_rest_partition(
@@ -655,7 +691,16 @@ fn resolve_from_prior_look(
         Some(raw_keep_count)
     };
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
+        mode: dig_choice_mode(
+            &filter,
+            kept_dest,
+            rest_dest,
+            keep_count,
+            cards.len(),
+            is_up_to,
+            constraint.as_ref(),
+        ),
         player: ability.controller,
         library_owner,
         selectable_cards,
@@ -683,7 +728,7 @@ fn resolve_from_prior_look(
         }),
         prior_kept: vec![],
         constraint,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Dig,
@@ -918,7 +963,7 @@ pub(crate) mod constrained_dig_fixture {
         state.phase = Phase::PreCombatMain;
         state.active_player = P0;
         state.priority_player = P0;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
         let source_card = CardId(state.next_object_id);
         let source = create_object(
             &mut state,
@@ -1306,16 +1351,23 @@ mod tests {
     }
 
     #[test]
-    fn dig_reorder_mode_sets_keep_count_to_all_seen_cards() {
+    fn dig_reorder_mode_requires_a_mandatory_unrestricted_pile() {
         let mut state = GameState::new_two_player(42);
         for i in 0..5 {
-            create_object(
+            let card = create_object(
                 &mut state,
                 CardId(i + 1),
                 PlayerId(0),
                 format!("Card {}", i),
                 Zone::Library,
             );
+            state
+                .objects
+                .get_mut(&card)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Land);
         }
         let ability = ResolvedAbility::new(
             Effect::Dig {
@@ -1342,18 +1394,70 @@ mod tests {
             ObjectId(100),
             PlayerId(0),
         );
-        let mut events = Vec::new();
+        // The first row is the printed whole-pile shape: Index, "Look at the
+        // top five cards of your library, then put them back in any order",
+        // which `dig_choice_mode.rs` also casts through the production path.
+        // The other rows are synthetic: each adds one of a type filter, an
+        // "up to" keep or a total mana value budget to Index's shape to pin
+        // one guard in `dig_choice_mode`. No printed whole-pile keep has a
+        // type filter or a budget. The one printed shape known to reach the
+        // "up to" guard is Thassa's Oracle with a one-card pile (a one-card
+        // library, or devotion to blue of 1 at resolution), where the guard
+        // keeps its top-or-bottom choice. A filtered or optional
+        // pile can leave a card unkept, and a budget can reject the full set,
+        // so none of them may skip the selection. Removing any one guard
+        // turns its row into `ReorderAllToLibraryTop` and fails it.
+        for (filter_value, optional, budget, expected) in [
+            (
+                TargetFilter::Any,
+                false,
+                None,
+                DigChoiceMode::ReorderAllToLibraryTop,
+            ),
+            (
+                TargetFilter::Typed(TypedFilter::land()),
+                false,
+                None,
+                DigChoiceMode::Select,
+            ),
+            (TargetFilter::Any, true, None, DigChoiceMode::Select),
+            (
+                TargetFilter::Any,
+                false,
+                Some(budget_le_4()),
+                DigChoiceMode::Select,
+            ),
+        ] {
+            let mut state = state.clone();
+            let mut ability = ability.clone();
+            let Effect::Dig {
+                filter,
+                up_to,
+                constraint,
+                ..
+            } = &mut ability.effect
+            else {
+                unreachable!();
+            };
+            *filter = filter_value;
+            *up_to = optional;
+            *constraint = budget;
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
 
-        resolve(&mut state, &ability, &mut events).unwrap();
-
-        match &state.waiting_for {
-            WaitingFor::DigChoice {
-                cards, keep_count, ..
-            } => {
-                assert_eq!(cards.len(), 3);
-                assert_eq!(*keep_count, 3);
-            }
-            other => panic!("Expected DigChoice, got {:?}", other),
+            let WaitingFor::DigChoice {
+                mode,
+                cards,
+                keep_count,
+                selectable_cards,
+                ..
+            } = &state.waiting_for
+            else {
+                panic!("expected DigChoice, got {:?}", state.waiting_for);
+            };
+            assert_eq!(cards.len(), 3);
+            assert_eq!(*keep_count, 3);
+            assert_eq!(selectable_cards, cards);
+            assert_eq!(*mode, expected);
         }
     }
 
@@ -1396,6 +1500,7 @@ mod tests {
         // rest → library bottom. Matches the parse shape of Zimone's post-
         // `parse_dig_from_among`-patch Dig.
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: cards_on_top.clone(),
@@ -1486,6 +1591,7 @@ mod tests {
             .collect();
         let next_id_before = state.next_tracked_set_id;
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: cards.clone(),
@@ -1555,6 +1661,7 @@ mod tests {
         let selected_order = vec![cards_on_top[2], cards_on_top[0], cards_on_top[1]];
 
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: cards_on_top.clone(),
@@ -1635,6 +1742,7 @@ mod tests {
         let cards_on_top = original_library.clone();
 
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: cards_on_top.clone(),
@@ -1707,6 +1815,7 @@ mod tests {
 
         // Filtered dig that matched nothing -> empty selectable set (the hole).
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: Vec::new(),
@@ -1776,6 +1885,7 @@ mod tests {
         let original_library = cards_on_top.clone();
 
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: Vec::new(),
@@ -1854,6 +1964,7 @@ mod tests {
             Zone::Library,
         );
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: vec![kept, other],
@@ -1936,6 +2047,7 @@ mod tests {
             Zone::Library,
         );
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: vec![first],
@@ -2011,6 +2123,7 @@ mod tests {
             Zone::Library,
         );
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: vec![first],
@@ -2638,6 +2751,7 @@ mod tests {
             .collect();
 
         let waiting = WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             selectable_cards: cards_on_top.clone(),

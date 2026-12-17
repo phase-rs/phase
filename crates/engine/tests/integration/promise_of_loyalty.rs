@@ -25,6 +25,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
@@ -1712,7 +1713,7 @@ fn resolve_hex_removal_under_humility(
     humility: ObjectId,
     keeper: ObjectId,
 ) {
-    use engine::types::game_state::{CastPaymentMode, CounterRemoveChoice, ShardChoice};
+    use engine::types::game_state::{CastPaymentMode, CounterCostChoice, ShardChoice};
     use engine::types::mana::{ManaType, ManaUnit};
 
     let pool = &mut runner.state_mut().players[0].mana_pool;
@@ -1770,15 +1771,16 @@ fn resolve_hex_removal_under_humility(
     // CR 608.2d: X = 1 limits the choice to the keeper's single vow counter.
     assert!(
         matches!(&runner.state().waiting_for, WaitingFor::RemoveCountersChoice {
-        player: P0, source_id, max_total: Some(1), available, ..
-    } if *source_id == keeper && available.as_slice() == [(VOW(), 1)])
+        player: P0, max_total: Some(1), available, ..
+    } if matches!(available.as_slice(), [budget] if budget.object_id == keeper && budget.counters == [(VOW(), 1)]))
     );
     runner
         .act(GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: keeper,
                 counter_type: VOW(),
                 count: 1,
-            }],
+            }]),
         })
         .unwrap();
     assert_promise_priority(runner, P0);

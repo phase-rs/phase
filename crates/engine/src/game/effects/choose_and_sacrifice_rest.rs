@@ -243,7 +243,7 @@ pub fn resolve(
         );
     }
 
-    state.waiting_for = WaitingFor::CategoryChoice {
+    state.set_waiting_for(WaitingFor::CategoryChoice {
         player: chooser,
         target_player: current_player,
         categories,
@@ -256,7 +256,7 @@ pub fn resolve(
         remaining_players,
         all_kept: Vec::new(),
         scoped_players: player_order,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseAndSacrificeRest,
@@ -317,12 +317,15 @@ pub(crate) fn compute_eligible_creatures(
         .collect()
 }
 
-/// CR 208.3: Combined power of the given objects (treating absent/empty power as 0).
+/// CR 107.1b: signed combined power of the given objects. CR 208.3: a
+/// noncreature permanent has no power; CR 107.2: a number that can't be
+/// determined is used as 0. CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .filter_map(|id| state.objects.get(id))
-        .map(|obj| obj.power.unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        ids.iter()
+            .filter_map(|id| state.objects.get(id))
+            .map(|obj| obj.power.unwrap_or(0)),
+    )
 }
 
 /// CR 107.1c + CR 701.21a: Process the next player in the total-power keep flow.
@@ -394,7 +397,7 @@ pub(crate) fn step_total_power(
         CategoryChooserScope::EachPlayerSelf => current_player,
         CategoryChooserScope::ControllerForAll => source_controller,
     };
-    state.waiting_for = WaitingFor::KeepWithinTotalPowerChoice {
+    state.set_waiting_for(WaitingFor::KeepWithinTotalPowerChoice {
         player: chooser,
         target_player: current_player,
         eligible,
@@ -407,7 +410,7 @@ pub(crate) fn step_total_power(
         remaining_players: rest.to_vec(),
         all_kept,
         scoped_players: scoped_players.to_vec(),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseAndSacrificeRest,
         source_id,
@@ -484,7 +487,7 @@ pub(crate) fn step_keeper_count(
     // The printed count is published uncapped: the resume hands it to the next
     // seat, so a small first pool must not shrink a later seat's maximum
     // (Covetous Elegy ruling: each player in turn order chooses up to two).
-    state.waiting_for = WaitingFor::KeepExactPermanentsChoice {
+    state.set_waiting_for(WaitingFor::KeepExactPermanentsChoice {
         player,
         target_player,
         eligible,
@@ -499,7 +502,7 @@ pub(crate) fn step_keeper_count(
         remaining_players: rest.to_vec(),
         all_kept,
         scoped_players: scoped_players.to_vec(),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseAndSacrificeRest,
         source_id,
@@ -604,7 +607,7 @@ pub(crate) fn advance_to_next_player(
         );
     }
 
-    state.waiting_for = WaitingFor::CategoryChoice {
+    state.set_waiting_for(WaitingFor::CategoryChoice {
         player: chooser,
         target_player: next_player,
         categories: categories.to_vec(),
@@ -617,7 +620,7 @@ pub(crate) fn advance_to_next_player(
         remaining_players: next_remaining,
         all_kept,
         scoped_players: scoped_players.to_vec(),
-    };
+    });
 
     Ok(())
 }

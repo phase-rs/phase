@@ -47,6 +47,7 @@ fn passing_mode(runner: &mut GameRunner, seat: PlayerId) {
         seat,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();
@@ -91,6 +92,9 @@ fn checked(state: &GameState) -> GameState {
 
 fn order_prompt(actor: PlayerId, seats: &[PlayerId]) -> WaitingFor {
     WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         player: actor,
         choice_type: ChoiceType::player(),
         options: seats.iter().map(|seat| seat.0.to_string()).collect(),

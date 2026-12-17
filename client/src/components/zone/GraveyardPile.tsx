@@ -7,7 +7,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { getWaitingForObjectChoiceIds, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
-import { collectObjectActions, isManaObjectAction } from "../../viewmodel/cardActionChoice.ts";
+import { delveActionsForObject } from "../../viewmodel/cardActionChoice.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -94,18 +94,13 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   // glow exactly when a graveyard card has a mana-payment (delve) action.
   const hasDelveableCards = useGameStore((s) => {
     if (!canActForWaitingState) return false;
-    if (s.waitingFor?.type !== "ManaPayment" || s.waitingFor.data.convoke_mode !== "Delve") {
-      return false;
-    }
     const objects = s.gameState?.objects;
     const gy = s.gameState?.players[pileSeat]?.graveyard ?? [];
     return gy.some((id) => {
       const obj = objects?.[id];
       return (
-        Boolean(obj) &&
-        collectObjectActions(s.legalActionsByObject, id).some((action) =>
-          isManaObjectAction(action, obj),
-        )
+        obj != null
+        && delveActionsForObject(s.waitingFor, s.legalActionsByObject, obj).length > 0
       );
     });
   });
@@ -120,7 +115,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   return (
     <button
       onClick={(event) => onClick(event.currentTarget)}
-      className={`group relative cursor-pointer ${hasTargetableCards || hasDelveableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
+      className={`touch-hit group relative shrink-0 cursor-pointer ${hasTargetableCards || hasDelveableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
       title={t("zone.graveyardTitle", { count })}
       data-graveyard-pile={pileSeat}
       data-grouped-ids={graveyard.join(" ")}
@@ -147,7 +142,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
       </div>
 
       {/* Count badge */}
-      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
+      <div data-pile-count className="game-scaled-chrome absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
         {count}
       </div>
     </button>

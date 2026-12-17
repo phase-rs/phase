@@ -57,12 +57,8 @@ fn sees_own_run(filtered: &GameState, viewer: PlayerId) -> bool {
 }
 
 fn set_mode(runner: &mut GameRunner, seat: PlayerId, mode: PriorityPassingMode) {
-    apply(
-        runner.state_mut(),
-        seat,
-        GameAction::SetPriorityPassingMode { mode },
-    )
-    .expect("a seat may set its own priority passing mode");
+    engine::game::engine::select_priority_passing_mode(runner.state_mut(), seat, mode)
+        .expect("a seat may set its own priority passing mode");
 }
 
 /// The action the client's Resolve All button sends.
@@ -800,7 +796,7 @@ impl PassPath {
                     .pass_submission
                     .expect("the answering client is offered a pass");
                 let applied =
-                    submit_interaction_with_rejection(runner.state_mut(), submitter, submission)
+                    submit_interaction_with_rejection(runner.state_mut(), submitter, submission, 0)
                         .expect("the published pass is admitted");
                 assert_eq!(applied.action, GameAction::PassPriority);
                 assert_eq!(applied.semantic_owner, holder);

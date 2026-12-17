@@ -60,7 +60,7 @@ fn mana_action(state: &GameState, source: ObjectId, color: Option<ManaType>) -> 
     activatable_mana_actions_for_player(state, P0)
         .into_iter()
         .find(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => {
                 selection.source.object_id == source
                     && color.is_none_or(|color| selection.mana_type == color)
@@ -830,7 +830,7 @@ fn islet_board() -> (GameRunner, GameAction) {
     );
     let second = mana_action(runner.state(), islets[1], Some(ManaType::Red));
     assert!(
-        matches!(&second, GameAction::TapLandForMana { selection } if selection.ability_index.is_some()),
+        matches!(&second, GameAction::TapLandForMana { selection, .. } if selection.ability_index.is_some()),
         "reach: the Islet's costed ability is an indexed TapLandForMana: {second:?}"
     );
     (runner, second)

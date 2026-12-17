@@ -34,6 +34,9 @@ use engine::game::takeback::{
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
+use engine::game::deck_loading::{
+    resolve_deck_list_with_accepted_registrations, AcceptedLimitedRegistration,
+};
 use engine::game::deck_validation::{
     draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
     validate_supplied_horde_seat_supplementary_decks,
@@ -593,6 +596,7 @@ mod external_format_config_tests {
                 2,
                 Some(0),
                 None,
+                None,
                 InitSessionKind::Local,
             )
             .unwrap_or_else(|error| panic!("{label:?}: {error}"));
@@ -1051,7 +1055,7 @@ enum AiProposalSubmission {
 /// Private WASM boundary outcome for expected engine rejections. Serialization
 /// keeps recoverable action failures distinct from raw WASM/runtime errors,
 /// which continue to cross this boundary as strings or thrown `JsValue`s.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "status")]
 enum ActionOutcome<T> {
     Applied { result: T },
@@ -1751,6 +1755,19 @@ pub fn best_of_three_ceiling_for_format(format: JsValue) -> JsValue {
 /// An undecodable format identifies no format whose ceiling admits Bo3, so it answers Bo1.
 fn best_of_three_ceiling_or_bo1(format: Option<GameFormat>) -> MatchType {
     format.map_or(MatchType::Bo1, GameFormat::best_of_three_ceiling)
+}
+
+/// Project controls from a counter removal prompt's public bounds and draft amounts.
+#[wasm_bindgen(js_name = amountAssignmentControls)]
+pub fn amount_assignment_controls(
+    rows: JsValue,
+    max_total: Option<u32>,
+) -> Result<JsValue, JsValue> {
+    let rows: Vec<(u32, u32)> = serde_wasm_bindgen::from_value(rows)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    Ok(to_js(
+        &engine::game::interaction::project_amount_assignment_controls(&rows, max_total),
+    ))
 }
 
 /// Who supplies `format`'s deck; the lobby offers a pile choice only for `HostPile`.
@@ -2609,6 +2626,26 @@ pub fn initialize_game(
     )
 }
 
+#[derive(Deserialize)]
+struct DraftMatchOptions {
+    session_min_deck_size: Option<u32>,
+    accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const DRAFT_MATCH_OPTIONS_TS: &str = r#"
+export interface DraftMatchOptions {
+    session_min_deck_size?: number;
+    accepted_registrations?: ReadonlyArray<unknown> | null;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "DraftMatchOptions")]
+    pub type DraftMatchOptionsJs;
+}
+
 /// Initialize the match of an ACCEPTED draft (CR 100.2b): the only entry that
 /// confers a draft session's minimum deck size on a Limited or Commander Draft game. The generic
 /// initializers take no minimum at all, so an ordinary launch cannot grant
@@ -2623,7 +2660,7 @@ pub fn initialize_draft_match_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    session_min_deck_size: u32,
+    options: DraftMatchOptionsJs,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::Local) {
         return occupied_refusal(reason);
@@ -2635,7 +2672,7 @@ pub fn initialize_draft_match_game(
         match_config_js,
         player_count,
         first_player,
-        Some(session_min_deck_size),
+        Some(options),
         InitSessionKind::Local,
     )
 }
@@ -2694,7 +2731,7 @@ pub fn initialize_draft_match_host_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    session_min_deck_size: u32,
+    options: DraftMatchOptionsJs,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::MultiplayerHost) {
         return occupied_refusal(reason);
@@ -2706,7 +2743,7 @@ pub fn initialize_draft_match_host_game(
         match_config_js,
         player_count,
         first_player,
-        Some(session_min_deck_size),
+        Some(options),
         InitSessionKind::MultiplayerHost,
     )
 }
@@ -2801,7 +2838,7 @@ fn initialize_game_impl(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    draft_session_min_deck_size: Option<u32>,
+    draft_options: Option<DraftMatchOptionsJs>,
     kind: InitSessionKind,
 ) -> JsValue {
     let deck_data = (!deck_data.is_null() && !deck_data.is_undefined()).then(|| {
@@ -2821,6 +2858,21 @@ fn initialize_game_impl(
         Ok(config) => config,
         Err(error) => return to_js(&error),
     };
+    let (draft_session_min_deck_size, accepted_registrations) = match draft_options {
+        Some(options) => {
+            let decoded = serde_wasm_bindgen::from_value::<DraftMatchOptions>(options.into())
+                .map_err(|error| error.to_string());
+            let options = match parse_initialize_config(decoded, "Draft match options") {
+                Ok(options) => options,
+                Err(error) => return to_js(&error),
+            };
+            (
+                options.session_min_deck_size,
+                options.accepted_registrations.map(Ok),
+            )
+        }
+        None => (None, None),
+    };
     match initialize_game_inner(
         deck_data,
         seed.map(|s| s as u64).unwrap_or(42),
@@ -2829,6 +2881,7 @@ fn initialize_game_impl(
         player_count.unwrap_or(2),
         first_player,
         draft_session_min_deck_size,
+        accepted_registrations,
         kind,
     ) {
         Ok(result) => to_js(&result),
@@ -2838,7 +2891,7 @@ fn initialize_game_impl(
 
 /// Natively callable body of `initialize_game_impl`, after the
 /// `restore_game_state_inner` precedent.
-// Mirrors `initialize_game_impl`'s parameters one for one.
+// Receives the draft session minimum and accepted registrations separately after WASM option decoding.
 #[allow(clippy::too_many_arguments)]
 fn initialize_game_inner(
     deck_data: Option<Result<DeckList, String>>,
@@ -2848,6 +2901,7 @@ fn initialize_game_inner(
     count: u8,
     first_player: Option<u8>,
     draft_session_min_deck_size: Option<u32>,
+    accepted_registrations: Option<Result<Vec<Option<AcceptedLimitedRegistration>>, String>>,
     kind: InitSessionKind,
 ) -> Result<ActionResult, serde_json::Value> {
     // `count` is resolved before the format config: an undeclared config's
@@ -2860,6 +2914,9 @@ fn initialize_game_inner(
         )?),
         None => None,
     };
+    let accepted_registrations = accepted_registrations
+        .map(|rows| parse_initialize_config(rows, "Accepted Limited registrations"))
+        .transpose()?;
     let format_config = match resolve_initialize_format_config(
         decoded_format_config,
         count,
@@ -2873,6 +2930,40 @@ fn initialize_game_inner(
             }));
         }
     };
+
+    if accepted_registrations.is_some()
+        && (deck_data.is_none() || format_config.format != GameFormat::Limited)
+    {
+        return Err(serde_json::json!({
+            "error": true,
+            "reasons": ["Accepted Limited registrations require a Limited draft deck"],
+        }));
+    }
+    let (format_config, draft_session_min_deck_size) = if accepted_registrations.is_some()
+        && draft_session_min_deck_size.is_none()
+    {
+        let engine::types::format::DeckSizeRule::Minimum(minimum) = format_config.deck_size else {
+            return Err(serde_json::json!({
+                "error": true,
+                "reasons": ["Limited draft requires a minimum deck size"],
+            }));
+        };
+        let config = format_config
+            .with_draft_session_minimum(minimum)
+            .map_err(|reason| serde_json::json!({ "error": true, "reasons": [reason] }))?;
+        (config, Some(u32::from(minimum)))
+    } else {
+        (format_config, draft_session_min_deck_size)
+    };
+    if accepted_registrations
+        .as_ref()
+        .is_some_and(|registrations| registrations.len() != usize::from(count))
+    {
+        return Err(serde_json::json!({
+            "error": true,
+            "reasons": ["Accepted registrations do not match the game seats"],
+        }));
+    }
 
     let mut state = GameState::new(format_config.clone(), count, seed);
     // Read the posture from `kind`, not from `is_multiplayer_mode()`: the flag
@@ -2928,8 +3019,6 @@ fn initialize_game_inner(
                 admit_validated_deck_printings(&mut deck.printings);
             }
         }
-        recorded_deck_list = Some(deck_list.clone());
-
         let card_db_missing = CARD_DB.with(|cell| cell.borrow().is_none());
         if card_db_missing {
             return Err(serde_json::json!({
@@ -2941,9 +3030,29 @@ fn initialize_game_inner(
             }));
         }
 
-        let validation_error: Option<Vec<String>> = CARD_DB.with(|cell| {
+        CARD_DB.with(|cell| {
             let borrow = cell.borrow();
             let db = borrow.as_ref().expect("CARD_DB presence checked above");
+
+            let accepted_payload = accepted_registrations
+                .as_ref()
+                .map(|registrations| {
+                    with_combo_table(|combos| {
+                        resolve_deck_list_with_accepted_registrations(
+                            db,
+                            combos,
+                            &mut deck_list,
+                            &format_config,
+                            registrations,
+                        )
+                    })
+                })
+                .transpose()
+                .map_err(|reason| {
+                    serde_json::json!({
+                        "error": true, "reasons": [reason],
+                    })
+                })?;
 
             if let Some(reasons) = validate_deck_list_seats(
                 db,
@@ -2952,7 +3061,7 @@ fn initialize_game_inner(
                 Some(state.match_config.match_type),
                 count as usize,
             ) {
-                return Some(reasons);
+                return Err(serde_json::json!({ "error": true, "reasons": reasons }));
             }
 
             // Resolve the JS-supplied deck list against the card database.
@@ -2964,52 +3073,29 @@ fn initialize_game_inner(
             // `deck_pools.is_empty()`-style invariants below — and the
             // per-player library check at game start — will surface it as
             // a hard error instead of a silently-wrong-format game.
-            let payload = with_combo_table(|combos| resolve_deck_list(db, combos, &deck_list));
-
-            load_and_hydrate_decks(&mut state, &payload, Some(&**db));
-            state.all_card_names = db.card_names();
-            // CR 707.2 + CR 202.3: resolvers that draw from the whole corpus
-            // (the Momir Basic emblem) read the database through this handle.
-            engine::game::install_card_db(&mut state, std::sync::Arc::clone(db));
-            None
-        });
-
-        if let Some(reasons) = validation_error {
-            return Err(serde_json::json!({
-                "error": true,
-                "reasons": reasons,
-            }));
-        }
-
-        // cEDH bracket lock: enforced only when an AI seat runs CEDH difficulty
-        // (not merely when a deck carries a bracket-5 tag — bringing a B5 deck
-        // against a non-cEDH AI is allowed by spec section 5.5). Gating on AI
-        // difficulty is the correct "is this a cEDH game?" signal. Surfaced with
-        // a dedicated `cedh_bracket_violation` flag so the adapter maps it to
-        // AdapterErrorCode.BRACKET_VIOLATION rather than a generic deck-validation
-        // failure. Re-resolves the deck list to read each seat's bracket_tier;
-        // this only runs on the cEDH path.
-        if any_ai_difficulty_is_cedh(&deck_list.ai_difficulties) {
-            let cedh_error: Option<Vec<String>> = CARD_DB.with(|cell| {
-                let borrow = cell.borrow();
-                let db = borrow.as_ref().expect("CARD_DB presence checked above");
-                let payload = with_combo_table(|combos| resolve_deck_list(db, combos, &deck_list));
+            let payload = accepted_payload.unwrap_or_else(|| {
+                with_combo_table(|combos| resolve_deck_list(db, combos, &deck_list))
+            });
+            if any_ai_difficulty_is_cedh(&deck_list.ai_difficulties) {
                 let all_decks: Vec<_> = std::iter::once(&payload.player)
                     .chain(std::iter::once(&payload.opponent))
                     .chain(payload.ai_decks.iter())
                     .collect();
-                validate_cedh_bracket(&all_decks)
-                    .err()
-                    .map(|e| vec![e.to_string()])
-            });
-            if let Some(reasons) = cedh_error {
-                return Err(serde_json::json!({
-                    "error": true,
-                    "cedh_bracket_violation": true,
-                    "reasons": reasons,
-                }));
+                if let Err(error) = validate_cedh_bracket(&all_decks) {
+                    return Err(serde_json::json!({
+                        "error": true,
+                        "cedh_bracket_violation": true,
+                        "reasons": [error.to_string()],
+                    }));
+                }
             }
-        }
+            load_and_hydrate_decks(&mut state, &payload, Some(&**db));
+            state.all_card_names = db.card_names();
+            // Corpus-wide effects access the database through this handle.
+            engine::game::install_card_db(&mut state, std::sync::Arc::clone(db));
+            Ok(())
+        })?;
+        recorded_deck_list = Some(deck_list);
 
         // Defense-in-depth: every seat must have at least one library card
         // before start_game runs. CR 704.5b eliminates a player whose
@@ -3043,11 +3129,8 @@ fn initialize_game_inner(
         _ => start_game(&mut state),
     };
 
-    // Auto-start the Replay recording for this game. Captures exactly the
-    // inputs this function was called with — reconstructing from the header
-    // alone (see `engine::game::replay::reconstruct_initial_state`) reproduces
-    // this same starting state byte-for-byte given the same seed.
     let replay_header = ReplayHeader {
+        accepted_registrations,
         format_config,
         match_config,
         player_count: count,
@@ -3411,7 +3494,7 @@ fn run_contest_drive(
 /// materializes a `GameAction`; only a successful engine reducer result exposes
 /// the exact action to the replay recorder.
 #[wasm_bindgen]
-pub fn submit_interaction_js(actor: u8, submission: JsValue) -> JsValue {
+pub fn submit_interaction_js(actor: u8, submission: JsValue, at_ms: Option<f64>) -> JsValue {
     let submission: InteractionSubmission = match serde_wasm_bindgen::from_value(submission) {
         Ok(submission) => submission,
         Err(_) => {
@@ -3420,8 +3503,15 @@ pub fn submit_interaction_js(actor: u8, submission: JsValue) -> JsValue {
             ));
         }
     };
-    match submit_interaction_inner(PlayerId(actor), submission) {
-        Ok(result) => action_outcome(result),
+    let submitted_at_ms = at_ms.and_then(|ms| if ms >= 0.0 { Some(ms as u64) } else { None });
+    match submit_interaction_inner(PlayerId(actor), submission, submitted_at_ms) {
+        Ok(inner) => match inner {
+            Ok((result, is_saying)) => to_js(&InteractionOutcome::Applied {
+                result: Box::new(result),
+                is_saying,
+            }),
+            Err(rejection) => to_js(&InteractionOutcome::Rejected { rejection }),
+        },
         Err(error) => JsValue::from_str(&error),
     }
 }
@@ -3432,11 +3522,21 @@ pub fn submit_interaction_js(actor: u8, submission: JsValue) -> JsValue {
 fn submit_interaction_inner(
     actor: PlayerId,
     submission: InteractionSubmission,
-) -> Result<Result<ActionResult, ActionRejection>, String> {
+    submitted_at_ms: Option<u64>,
+) -> Result<Result<(ActionResult, bool), ActionRejection>, String> {
     with_installed_state_mut(|state| {
         let capture = hosted_capture(state, None)?;
         let in_priority_window = priority_window_holder(state).is_some();
-        let applied = submit_interaction_with_rejection(state, actor, submission)?;
+        // Un-card (no CR entry): this bridge is the authoritative ingress of a
+        // locally hosted game, so its clock stamps a projected spoken saying
+        // unless a trusted host-received ingress timestamp is provided.
+        let applied = submit_interaction_with_rejection(
+            state,
+            actor,
+            submission,
+            submitted_at_ms.unwrap_or_else(engine::util::host_clock::epoch_ms),
+        )?;
+        let is_saying = matches!(&applied.action, GameAction::SayPhrase { .. });
         // No vote is open here (refused above), so no resolution can arise.
         let (result, _) = hosted_record(state, actor, capture, &applied.action, applied.result);
         record_owned_action(
@@ -3445,8 +3545,20 @@ fn submit_interaction_inner(
             applied.action,
         );
         invalidate_ai_proposals();
-        Ok(result)
+        Ok((result, is_saying))
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum InteractionOutcome {
+    Applied {
+        result: Box<ActionResult>,
+        is_saying: bool,
+    },
+    Rejected {
+        rejection: ActionRejection,
+    },
 }
 
 /// Preview one opaque interaction response without committing. A REFUSED declaration is a
@@ -4976,7 +5088,7 @@ fn decode_and_rehydrate_restored_game_state(
 ) -> Result<DecodedRestoredGameState, String> {
     let restored = prepare_restored_game_state(json_str)?;
     let debug_permitted_was_serialized = restored.debug_permitted_was_serialized;
-    let state = restored
+    let mut state = restored
         .state
         .finalize_after_rehydration(|state| {
             // Keep the generic decode body compatible with legacy local undo
@@ -4986,12 +5098,16 @@ fn decode_and_rehydrate_restored_game_state(
             // (Issue #8692); widening the format bounds would instead make
             // the saved config fail its own deserialization admission gate.
             rehydrate_restored_state_from_card_db(state)?;
-            // Combat declaration snapshots are display data derived from the rehydrated
-            // live board. Rebuild them before this external state becomes interactive.
-            engine::game::combat::refresh_combat_declaration_waiting_for(state);
             restore_runtime(state)?;
             Ok(())
         })
+        .map_err(|error| format!("Failed to restore GameState: {error}"))?;
+    // CR 509.1a + CR 613.1f: rebuild combat declarations only after layers reapply
+    // ability grants, so legal blocker targets and available room use the same board.
+    engine::game::combat::refresh_combat_declaration_waiting_for(&mut state);
+    // The rebuild writes through the journal after the engine's last check.
+    state
+        .refuse_exhausted_rules_journal()
         .map_err(|error| format!("Failed to restore GameState: {error}"))?;
     let restored = DecodedRestoredGameState {
         state,
@@ -5119,6 +5235,15 @@ pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
         .map_err(|error| JsValue::from_str(&error))
 }
 
+// The saved contest clock is obsolete. Settlement can spend ordinals after
+// the shared decoder's last check, so admit the result before installation.
+fn settle_restored_contest(state: &mut GameState) -> Result<(), String> {
+    engine::game::contest::cancel_contest_after_restore(state);
+    state
+        .refuse_exhausted_rules_journal()
+        .map_err(|error| format!("Failed to restore GameState: {error}"))
+}
+
 /// The natively-callable body of [`restore_game_state`].
 ///
 /// Split for the same reason — and in the same shape — as `scored_candidates_inner`:
@@ -5156,13 +5281,19 @@ fn restore_local_game_state_with_intent(
     state.debug_mode = true;
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, false);
     bind_interaction_session(&mut state);
-    // A contest's timestamps belong to the host clock that stamped them; this restore
-    // may be an import from another page or worker (see the engine function).
-    engine::game::contest::cancel_contest_after_restore(&mut state);
+    settle_restored_contest(&mut state)?;
     // A restore over a live game replaces it in place (undo, developer restore, recovery):
     // continue the replaced state's revision and advance it, so the restored snapshot never
     // repeats a revision already used with different rules state (the clients' staleness key).
-    if let Ok(replaced_revision) = with_installed_state(|replaced| replaced.state_revision) {
+    if let Ok(replaced_revision) = with_installed_state(|replaced| {
+        match intent {
+            // An undo does not rewind the players' priority-passing preferences.
+            LocalInstall::Rewind => state.carry_priority_preferences_from(replaced),
+            // An import, resume or recovery takes the file's own.
+            LocalInstall::Replace => {}
+        }
+        replaced.state_revision
+    }) {
         state.state_revision = replaced_revision;
         engine::game::public_state::bump_state_revision(&mut state);
     }
@@ -5361,16 +5492,13 @@ fn resume_multiplayer_host_state_inner(
         let fresh_seed: u64 = rand::rng().random();
         state.rng_seed = fresh_seed;
         state.rng = engine::types::game_state::GameRng::seed_from_u64(fresh_seed);
-        state.rng_word_pos = 0;
         Ok(())
     })?;
     let mut state = restored.state;
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, true);
 
     bind_interaction_session(&mut state);
-    // The host clock that stamped a saved contest does not survive the reload; see
-    // `restore_game_state_inner`.
-    engine::game::contest::cancel_contest_after_restore(&mut state);
+    settle_restored_contest(&mut state)?;
 
     install_game_state(Some(state));
     MULTIPLAYER_MODE.with(|cell| cell.set(true));
@@ -5388,6 +5516,55 @@ fn resume_multiplayer_host_state_inner(
 mod restored_card_db_requirements_tests {
     use super::*;
     use engine::types::phase::Phase;
+
+    #[test]
+    fn restored_ready_resume_refuses_to_spend_the_reserve_locally_and_on_host() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let ordinary = serde_json::to_string(&legacy_ready_state()).unwrap();
+        let mut save: serde_json::Value = serde_json::from_str(&ordinary).unwrap();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        save["resolved_rules_journal"]["next_command_ordinal"] = limit.into();
+        let json = save.to_string();
+        restore_game_state_inner(&json).expect("Ready is admissible before resume");
+        let assert_ready = || {
+            with_state(|state| {
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::ResolveAllReady { .. }
+                ));
+                assert_eq!(state.stack.len(), 1);
+                assert_eq!(state.resolved_rules_journal.next_command_ordinal().0, limit);
+                state.refuse_exhausted_rules_journal().unwrap();
+            })
+            .unwrap();
+        };
+        assert_ready();
+        let error = resume_loaded_stack_automation(false).expect_err("local resume spends reserve");
+        assert!(
+            error.contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert_ready();
+        clear_game_state();
+
+        let error =
+            resume_multiplayer_host_state_inner(&json).expect_err("host resume spends reserve");
+        assert!(
+            error.contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert!(!game_state_present());
+        assert!(!is_multiplayer_mode());
+
+        let resumed =
+            resume_multiplayer_host_state_inner(&ordinary).expect("ordinary Ready resumes");
+        assert_eq!(resumed.outcome, RestoredStackAutomationOutcome::Progressed);
+        assert!(with_state(|state| state.stack.is_empty()).unwrap());
+        clear_game_state();
+        set_multiplayer_mode(false);
+    }
 
     /// The one activated ability of the printed artifact `name` whose effect
     /// `is_wanted` picks, parsed from its verbatim Oracle text `oracle` (these
@@ -5499,6 +5676,7 @@ mod restored_card_db_requirements_tests {
         let cached_before = cached_ai_session(&cached_state);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: FormatConfig::standard(),
                 match_config: MatchConfig::default(),
                 player_count: 2,
@@ -5523,6 +5701,146 @@ mod restored_card_db_requirements_tests {
             cached_before,
             token,
             generation_before,
+        }
+    }
+
+    mod booster {
+        include!("../../engine/tests/fixtures/player_damage/booster.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-booster.json");
+    }
+
+    #[test]
+    fn booster_player_damage_history_after_owner_concedes() {
+        let db = booster::database();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(booster::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        let mut state = booster::after_cleanup(&db);
+        let json = serialize_trusted_game_state(&mut state).unwrap();
+        restore_game_state_inner(&json).unwrap();
+        booster::assert_payoff(with_state(Clone::clone).unwrap());
+        clear_game_state();
+    }
+
+    mod momir {
+        include!("../../engine/tests/fixtures/player_damage/momir.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-momir.json");
+    }
+
+    #[test]
+    fn momir_player_damage_history_after_token_departs() {
+        let db = momir::database();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(momir::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        let mut state = momir::after_cleanup(db);
+        let json = serialize_trusted_game_state(&mut state).unwrap();
+        restore_game_state_inner(&json).unwrap();
+        momir::assert_payoff(with_state(Clone::clone).unwrap());
+        clear_game_state();
+    }
+
+    mod damage_restore {
+        include!("../../engine/tests/fixtures/player_damage/restore.rs");
+    }
+
+    #[test]
+    fn restore_player_damage_history_after_printed_refresh() {
+        let db = damage_restore::database();
+        damage_restore::assert_legacy_refresh(&db);
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(damage_restore::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        for hit in [true, false] {
+            let mut state = damage_restore::after_cleanup(&db, hit);
+            let json = serialize_trusted_game_state(&mut state).unwrap();
+            restore_game_state_inner(&json).unwrap();
+            damage_restore::assert_payoff(with_state(Clone::clone).unwrap(), hit);
+            clear_game_state();
+        }
+
+        // An unrelated installed database entry is not a reachable reader.
+        let mut old = serde_json::to_value(TrustedGameStateEnvelope::capture(
+            GameState::new_two_player(17),
+        ))
+        .unwrap();
+        old["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
+        restore_game_state_inner(&old.to_string()).unwrap();
+        assert!(with_state(|state| state.player_damage_history.is_empty()).unwrap());
+        clear_game_state();
+    }
+
+    #[test]
+    fn player_damage_history_survives_wasm_restore_and_changes_wire_hash() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+        use state_codec::{state_hash, WireState};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shock", true, "Shock deals 2 damage to any target.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), 18);
+        let state = runner.state();
+        assert_eq!(state.player_damage_history.len(), 1);
+        let current = serde_json::to_string(state).unwrap();
+        let mut legacy = serde_json::to_value(state).unwrap();
+        assert!(legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .is_some());
+        let legacy = legacy.to_string();
+
+        let hash = |state: &GameState| state_hash(&WireState::from_game_state(state).unwrap());
+        let mut without_fact = state.clone();
+        without_fact.player_damage_history = Default::default();
+        assert_ne!(hash(state), hash(&without_fact));
+
+        for (snapshot, expected) in [
+            (current, state.player_damage_history.as_ref().clone()),
+            (legacy, Default::default()),
+        ] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            load_minimal_test_card_database();
+            restore_game_state_inner(&snapshot).expect("restore succeeds");
+            assert_eq!(
+                with_state(|restored| restored.player_damage_history.as_ref().clone()).unwrap(),
+                expected
+            );
         }
     }
 
@@ -5574,6 +5892,7 @@ mod restored_card_db_requirements_tests {
     /// Records a replay for `state` and installs it, as `initialize_game` does.
     fn install_recorded_game(state: GameState) {
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -5641,6 +5960,101 @@ mod restored_card_db_requirements_tests {
             !has_replay_recording(),
             "the rewound game's replay no longer matches it"
         );
+        clear_game_state();
+    }
+
+    /// Selects `mode` for P0 through the real preference action.
+    fn select_priority_mode(
+        state: &mut GameState,
+        mode: engine::types::game_state::PriorityPassingMode,
+    ) {
+        engine::game::engine::select_priority_passing_mode(state, PlayerId(0), mode)
+            .expect("a priority mode is a preference");
+    }
+
+    fn installed_priority_preferences() -> (
+        engine::types::game_state::PriorityPassingMode,
+        Option<engine::types::game_state::PriorityPassingMode>,
+        bool,
+    ) {
+        with_installed_state(|state| {
+            (
+                state.priority_passing_mode(PlayerId(0)),
+                state.priority_passing_returns.get(&PlayerId(0)).copied(),
+                state.phase_stops.contains_key(&PlayerId(0)),
+            )
+        })
+        .expect("a game is installed")
+    }
+
+    #[test]
+    fn undo_keeps_the_live_priority_preferences_and_a_restore_takes_the_files() {
+        use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        select_priority_mode(&mut checkpoint_state, FullControl);
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = checkpoint_state;
+        select_priority_mode(&mut live, AutoPass);
+        live.phase_stops.insert(
+            PlayerId(0),
+            vec![engine::types::phase::PhaseStop {
+                phase: Phase::End,
+                scope: engine::types::phase::PhaseStopScope::AllTurns,
+            }],
+        );
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        // Phase stops follow the checkpoint, which had none.
+        assert_eq!(
+            installed_priority_preferences(),
+            (AutoPass, Some(FullControl), false)
+        );
+
+        restore_game_state_inner(&checkpoint).expect("a restore replaces the game");
+        assert_eq!(installed_priority_preferences(), (FullControl, None, false));
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_across_an_expired_auto_pass_leaves_it_expired() {
+        use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        select_priority_mode(&mut checkpoint_state, FullControl);
+        select_priority_mode(&mut checkpoint_state, AutoPass);
+        assert_eq!(
+            checkpoint_state.priority_passing_mode(PlayerId(0)),
+            AutoPass,
+            "reach guard: the checkpoint holds AutoPass"
+        );
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        // The preferences a later turn start leaves behind.
+        let mut live = checkpoint_state;
+        live.turn_number = 5;
+        live.priority_passing_modes.insert(PlayerId(0), FullControl);
+        live.priority_passing_returns.clear();
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(installed_priority_preferences(), (FullControl, None, false));
         clear_game_state();
     }
 
@@ -6574,6 +6988,7 @@ mod restored_card_db_requirements_tests {
                 3,
                 Some(0),
                 None,
+                None,
                 InitSessionKind::MultiplayerHost,
             );
             started.expect("multiplayer host admits the deck");
@@ -6623,6 +7038,7 @@ mod restored_card_db_requirements_tests {
             3,
             Some(0),
             None,
+            None,
             InitSessionKind::Local,
         )
         .expect("local setup admits the AI decks");
@@ -6658,6 +7074,7 @@ mod restored_card_db_requirements_tests {
             },
             2,
             first_player,
+            None,
             None,
             InitSessionKind::Local,
         )
@@ -8028,6 +8445,7 @@ mod production_restore_owner_regression_tests {
             2,
             Some(0),
             None,
+            None,
             InitSessionKind::Local,
         )
         .expect("solo Freeform game starts");
@@ -8825,8 +9243,16 @@ mod combat_prompt_restore_tests {
 
     use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
     use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::parser::oracle::parse_oracle_text;
+    use engine::types::ability::PtValue;
+    use engine::types::card::CardFace;
+    use engine::types::card_type::{CardType, CoreType};
     use engine::types::game_state::WaitingFor;
+    use engine::types::keywords::Keyword;
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
     use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
 
     #[test]
     fn restore_rebuilds_an_empty_declare_attackers_target_snapshot() {
@@ -8841,6 +9267,7 @@ mod combat_prompt_restore_tests {
         let mut runner = scenario.build();
         runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
         let WaitingFor::DeclareAttackers {
+            player,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             ..
@@ -8848,6 +9275,9 @@ mod combat_prompt_restore_tests {
         else {
             panic!("scenario must enter DeclareAttackers");
         };
+        // A saved owner that disagrees with the active player: the rebuilt
+        // prompt names the active player, and the submitter has to follow it.
+        *player = P1;
         valid_attack_targets.clear();
         *valid_attack_targets_by_attacker = Some(std::collections::HashMap::from([
             (pyrogoyf, Vec::new()),
@@ -8856,8 +9286,10 @@ mod combat_prompt_restore_tests {
 
         let json = serde_json::to_string(runner.state())
             .expect("stale externally exported prompt serializes");
-        restore_game_state(&json).expect("external restore succeeds");
+        restore_game_state_inner(&json).expect("external restore succeeds");
 
+        with_state(|state| assert_eq!(state.priority_player, P0))
+            .expect("restored state remains available");
         with_state(|state| match &state.waiting_for {
             WaitingFor::DeclareAttackers {
                 valid_attack_targets,
@@ -8899,6 +9331,69 @@ mod combat_prompt_restore_tests {
         })
         .expect("restored state remains available")
         .expect("restored target choices reach the declaration reducer");
+        clear_game_state();
+    }
+
+    #[test]
+    fn restore_refuses_an_exhausted_journal_before_and_after_the_declaration_rebuild() {
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::DeclareAttackers);
+        let attacker = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
+        let mut runner = scenario.build();
+        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        let WaitingFor::DeclareAttackers {
+            valid_attack_targets,
+            valid_attack_targets_by_attacker,
+            ..
+        } = &mut runner.state_mut().waiting_for
+        else {
+            panic!("scenario must enter DeclareAttackers");
+        };
+        valid_attack_targets.clear();
+        *valid_attack_targets_by_attacker =
+            Some(std::collections::HashMap::from([(attacker, Vec::new())]));
+        let save = serde_json::to_value(runner.state())
+            .expect("stale externally exported prompt serializes");
+
+        let save_at = |next_command: u64| {
+            let mut save = save.clone();
+            let slot = save
+                .get_mut("resolved_rules_journal")
+                .and_then(|journal| journal.get_mut("next_command_ordinal"))
+                .expect("the save carries its journal");
+            *slot = serde_json::json!(next_command);
+            save.to_string()
+        };
+
+        // Reach guard: at the last admitted ordinal the engine restore accepts this
+        // save and writes nothing, so only the check after the rebuild can refuse it.
+        let last_admitted = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        let admitted = prepare_restored_game_state(&save_at(last_admitted))
+            .expect("the engine restore prepares the save")
+            .state
+            .finalize_after_rehydration(|state| {
+                rehydrate_restored_state_from_card_db(state)?;
+                state.rehydrate_rng();
+                Ok(())
+            })
+            .expect("the engine restore admits the save");
+        assert_eq!(
+            admitted.resolved_rules_journal.next_command_ordinal().0,
+            last_admitted
+        );
+
+        for next_command in [u64::MAX, last_admitted] {
+            clear_game_state();
+            let error = restore_game_state_inner(&save_at(next_command))
+                .expect_err("an exhausted journal is refused");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{next_command}: {error}"
+            );
+        }
         clear_game_state();
     }
 
@@ -8959,6 +9454,119 @@ mod combat_prompt_restore_tests {
         })
         .expect("restored state remains available")
         .expect("restored blocker choices reach the declaration reducer");
+        clear_game_state();
+    }
+
+    #[test]
+    fn restore_rebuilds_blocker_offer_after_layers_settle() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+
+        const HIGH_GROUND: &str =
+            "Each creature you control can block an additional creature each combat.";
+        const JUMP: &str = "Target creature gains flying until end of turn.";
+        let high_ground = CardFace {
+            name: "High Ground".into(),
+            mana_cost: ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::White],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Enchantment],
+                ..Default::default()
+            },
+            oracle_text: Some(HIGH_GROUND.into()),
+            static_abilities: parse_oracle_text(
+                HIGH_GROUND,
+                "High Ground",
+                &[],
+                &["Enchantment".into()],
+                &[],
+            )
+            .statics,
+            scryfall_oracle_id: Some("b59053d5-b5f2-44aa-a29c-7f3908d86577".into()),
+            ..Default::default()
+        };
+        let bears = CardFace {
+            name: "Grizzly Bears".into(),
+            mana_cost: ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".into()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            oracle_text: Some(String::new()),
+            scryfall_oracle_id: Some("14c8f55d-d177-4c25-a931-ebeb9e6062a0".into()),
+            ..Default::default()
+        };
+        let db = CardDatabase::from_json_str(
+            &serde_json::json!({ "high ground": high_ground, "grizzly bears": bears }).to_string(),
+        )
+        .expect("printed battlefield faces deserialize");
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let [first_ground, second_ground, flyer] = std::array::from_fn(|_| {
+            scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+        });
+        let blocker = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        scenario.add_real_card(P1, "High Ground", Zone::Battlefield, &db);
+        let jump = scenario
+            .add_spell_to_hand_from_oracle(P0, "Jump", true, JUMP)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+
+        let mut runner = scenario.build();
+        let _ = runner.cast(jump).target_object(flyer).resolve();
+        runner.advance_to_combat();
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: [first_ground, second_ground, flyer]
+                    .into_iter()
+                    .map(|attacker| (attacker, AttackTarget::Player(P1)))
+                    .collect(),
+                bands: vec![],
+            })
+            .expect("all three creatures enter combat");
+        runner.pass_both_players();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ));
+        assert!(runner.state().objects[&flyer].has_keyword(&Keyword::Flying));
+
+        let json = serde_json::to_string(runner.state()).expect("blocker prompt serializes");
+        restore_game_state_inner(&json).expect("external restore succeeds");
+
+        with_state(|state| match &state.waiting_for {
+            WaitingFor::DeclareBlockers {
+                valid_block_targets,
+                block_capacities,
+                block_draft_rooms,
+                ..
+            } => {
+                assert_eq!(block_capacities[&blocker], Some(2));
+                let targets = &valid_block_targets[&blocker];
+                assert_eq!(targets.len(), 2, "Jump's target cannot be blocked");
+                assert!(targets.contains(&first_ground) && targets.contains(&second_ground));
+                assert_eq!(block_draft_rooms[&blocker].as_slice(), &[2, 1]);
+            }
+            waiting_for => panic!("expected DeclareBlockers after restore, got {waiting_for:?}"),
+        })
+        .expect("restored state remains available");
         clear_game_state();
     }
 }
@@ -9135,6 +9743,57 @@ mod legacy_event_referent_restore_tests {
             runner.state().waiting_for
         );
         assert!(runner.state().stack.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod legacy_pending_shortcut_take_restore_tests {
+    use std::io::Read;
+
+    use super::*;
+    use engine::types::game_state::LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR;
+
+    /// A save written by the released v0.143.0 engine; see `v0_143_0.provenance`.
+    macro_rules! v143 {
+        ($name:literal) => {{
+            let mut json = String::new();
+            flate2::read::GzDecoder::new(
+                &include_bytes!(concat!(
+                    "../../engine/tests/fixtures/legacy_saves/v0_143_0/",
+                    $name,
+                    ".json.gz"
+                ))[..],
+            )
+            .read_to_string(&mut json)
+            .expect("the fixture inflates");
+            json
+        }};
+    }
+
+    /// CR 732.2c: the IndexedDB restore refuses a save that still owes an accepted shortcut's
+    /// repetitions and restores the same game saved after they were performed.
+    #[test]
+    fn released_save_owing_an_accepted_take_is_refused_by_the_wasm_restore() {
+        load_minimal_test_card_database();
+        let error =
+            decode_and_rehydrate_restored_game_state(&v143!("sprout_swarm_take_pending"), |_| {
+                Ok(())
+            })
+            .expect_err("the save owing the take is refused");
+        assert!(
+            error.contains(LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR),
+            "{error}"
+        );
+
+        let restored =
+            decode_and_rehydrate_restored_game_state(&v143!("sprout_swarm_after_collapse"), |_| {
+                Ok(())
+            })
+            .expect("the save after the collapse restores");
+        assert!(matches!(
+            restored.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 }
 
@@ -10632,17 +11291,9 @@ fn scored_candidates_inner(
 
     // A pool worker scores on its OWN entropy stream so root-parallel samples
     // diverge (`AiWorkerPool` passes `baseSeed + index`); `score_candidates_with_session`
-    // names this the WASM divergence channel. `rng` is `#[serde(skip)]`, so
-    // `rng_seed` + `rng_word_pos` are its only carriers: writing one without the
-    // others splits the stream identity in two. A fresh ChaCha20 stream starts at
-    // word 0, so a surviving high-water leaves `advance_rng_high_water` guarding a
-    // position the live cursor is BEHIND and the next `capture_rng_word_pos`
-    // `.expect`-panics `HighWaterRegression` — which every simulated library
-    // shuffle performs, and so does `export_game_state_json`. Overwrite all three,
-    // exactly as `resume_multiplayer_host_state` does.
+    // names this the WASM divergence channel.
     state.rng_seed = rng_seed;
     state.rng = engine::types::game_state::GameRng::seed_from_u64(rng_seed);
-    state.rng_word_pos = 0;
 
     let config = create_config_for_players(difficulty, Platform::Wasm, state.players.len() as u8);
     let session = ai_session_for(state);
@@ -11177,12 +11828,20 @@ fn submit_ai_action_proposal_inner(
         };
     };
 
+    // Un-card (no CR entry): this bridge hosts the AI, so its clock stamps a
+    // spoken saying at submission; the replay records the stamped action.
+    let submitted_at_ms = engine::util::host_clock::epoch_ms();
     match with_installed_state_mut(|state| {
         let priority_owner = priority_window_holder(state)
             .is_some()
             .then_some(proposal.contract.semantic_owner);
-        let application =
-            apply_ai_action_proposal(state, &proposal.contract, actor, action.clone());
+        let application = apply_ai_action_proposal(
+            state,
+            &proposal.contract,
+            actor,
+            action.clone(),
+            submitted_at_ms,
+        );
         if let AiProposalApplication::AppliedStackPass { result }
         | AiProposalApplication::AppliedAction { result } = &application
         {
@@ -11198,7 +11857,11 @@ fn submit_ai_action_proposal_inner(
             }
         }
         Ok((AiProposalApplication::AppliedAction { result }, priority_owner)) => {
-            record_owned_action(actor, priority_owner, action);
+            record_owned_action(
+                actor,
+                priority_owner,
+                action.stamped_by_host(submitted_at_ms),
+            );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
@@ -11880,6 +12543,11 @@ mod tests {
         );
         state.waiting_for = WaitingFor::NamedChoice {
             player: PlayerId(0),
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
+            free_entry: None,
+            decision_subject_id: None,
             choice_type: ChoiceType::card_name(),
             options: Vec::new(),
             source: None,
@@ -12048,6 +12716,11 @@ mod tests {
         let predicates = ChoiceType::land_or_nonland_card_predicate_options();
         state.waiting_for = WaitingFor::NamedChoice {
             player: PlayerId(1),
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
+            free_entry: None,
+            decision_subject_id: None,
             choice_type: ChoiceType::CardPredicateGuess {
                 options: predicates.clone(),
             },
@@ -13013,6 +13686,7 @@ mod tests {
     fn seed_replay_recording() {
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: FormatConfig::standard(),
                 match_config: MatchConfig::default(),
                 player_count: 2,
@@ -13403,6 +14077,7 @@ mod replay_bridge_tests {
         let _ = start_result;
 
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -13477,6 +14152,7 @@ mod replay_bridge_tests {
         };
         let starter = PlayerId(1 - winner.0);
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -13543,6 +14219,7 @@ mod replay_bridge_tests {
         let state = GameState::new_two_player(7);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13596,6 +14273,7 @@ mod replay_bridge_tests {
         state.debug_mode = true;
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13781,6 +14459,7 @@ mod replay_bridge_tests {
         let revision = state.state_revision;
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13825,6 +14504,7 @@ mod replay_bridge_tests {
         let public_state_dirty = state.public_state_dirty.clone();
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13902,6 +14582,7 @@ mod replay_bridge_tests {
         let state = GameState::new_two_player(13);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13948,15 +14629,13 @@ mod rng_restore_bridge_tests {
         // directly). Asserts on consumed randomness, not the stored
         // `rng_word_pos` integer.
         //
-        // REVERT-PROBES, all four RUN, not reasoned:
+        // REVERT-PROBES:
         //   * delete `state.capture_rng_word_pos()` in `export_game_state_json`
         //     ⇒ RED. That is the single-deletion discriminator.
-        //   * the restore-side rehydration is DOUBLE-COVERED and therefore has
-        //     no single-deletion discriminator: `restore_game_state` calls
-        //     `rehydrate_rng` itself AND its `decode_restored_game_state` now
-        //     routes through `PersistedGameState::into_game_state`, which
-        //     rehydrates first. Deleting the bridge's own call ⇒ GREEN;
-        //     deleting the chokepoint's ⇒ GREEN; deleting BOTH ⇒ RED.
+        //   * the restore-side rehydration has no single-deletion discriminator:
+        //     `restore_game_state` calls `rehydrate_rng` itself AND its
+        //     `decode_restored_game_state` routes through the decode and
+        //     `PersistedGameState::into_game_state`, which each rehydrate first.
         // The bridge's own call is thus a harmless idempotent repeat, kept
         // because `rehydrate_rng` is two absolute assignments from persisted
         // fields. Do not read this test as covering it in isolation.
@@ -14033,11 +14712,7 @@ mod rng_restore_bridge_tests {
 /// runtime.
 ///
 /// The seam under test: `get_ai_scored_candidates` re-seeds the worker's entropy
-/// stream. `rng` is `#[serde(skip)]`, so `rng_seed` + `rng_word_pos` are its only
-/// carriers across a snapshot — writing one without the others splits the stream
-/// identity in two, and the resulting high-water regression `.expect`-panics in
-/// `GameState::capture_rng_word_pos`, which both `export_game_state_json` and
-/// every simulated library shuffle perform.
+/// stream.
 #[cfg(test)]
 mod ai_scoring_rng_bridge_tests {
     use super::*;
@@ -14058,8 +14733,7 @@ mod ai_scoring_rng_bridge_tests {
     const _: () = assert!(ORIGINAL_SEED != WORKER_SEED);
 
     /// Steps 1-7 of the fixture: plant the exact state a pool worker is handed.
-    /// Deliberately performs **no** scoring call, so the `#[should_panic]` row can
-    /// reuse it by omitting a call rather than by reconstructing setup.
+    /// Deliberately performs **no** scoring call.
     fn plant_restored_worker_state() {
         clear_game_state();
 
@@ -14077,7 +14751,7 @@ mod ai_scoring_rng_bridge_tests {
         // Premise 1: the planted high-water must be something a re-seed can
         // regress past, or the rows below cannot discriminate.
         assert!(
-            state.rng_word_pos < SAVED_WORD_POS,
+            state.rng.high_water() < SAVED_WORD_POS,
             "premise: a fresh state must start below the planted high-water"
         );
 
@@ -14124,12 +14798,13 @@ mod ai_scoring_rng_bridge_tests {
         // lost serde field.
         with_state(|state| {
             assert_eq!(
-                state.rng_word_pos, SAVED_WORD_POS,
+                state.rng.high_water(),
+                SAVED_WORD_POS,
                 "premise: restore must resume the saved high-water"
             );
             assert_eq!(
                 state.rng.get_word_pos(),
-                state.rng_word_pos,
+                state.rng.high_water(),
                 "premise: restore must leave the live cursor on the saved high-water"
             );
         })
@@ -14144,9 +14819,7 @@ mod ai_scoring_rng_bridge_tests {
         .expect("GAME_STATE must be initialized by plant_restored_worker_state")
     }
 
-    /// Row A. Revert-probe (RUN): deleting `state.rng_word_pos = 0;` — or the
-    /// whole commit — reds this row with
-    /// `HighWaterRegression { current: 291, requested: 0 }`.
+    /// Row A.
     #[test]
     fn scoring_leaves_a_state_that_can_still_export() {
         plant_restored_worker_state();
@@ -14159,9 +14832,8 @@ mod ai_scoring_rng_bridge_tests {
         clear_game_state();
     }
 
-    /// Row B. Same mutant column as Row A by construction — this row buys the
-    /// *second* production seam (the route the AI simulation itself takes), not
-    /// extra discrimination. It is its own `#[test]` on fresh state because both
+    /// Row B. This row buys the *second* production seam (the route the AI
+    /// simulation itself takes). It is its own `#[test]` on fresh state because both
     /// seams reach the same `.expect`-ing `capture_rng_word_pos`: sharing a test,
     /// whichever ran first would abort the other.
     #[test]
@@ -14190,7 +14862,7 @@ mod ai_scoring_rng_bridge_tests {
     /// field without moving the stream cannot satisfy it.
     ///
     /// Revert-probe (RUN): this row's probe is the **partial** revert — deleting
-    /// `state.rng = ..` or all three statements. It is GREEN under the
+    /// `state.rng = ..` or both statements. It is GREEN under the
     /// whole-commit revert, which leaves the live stream at `WORKER_SEED`@0. Do
     /// not read it as whole-commit coverage.
     #[test]
@@ -14229,7 +14901,7 @@ mod ai_scoring_rng_bridge_tests {
     /// whole-commit revert. Both C rows compare against a stream freshly built
     /// from `WORKER_SEED`, never against a clone of the post-scoring live stream:
     /// a live-vs-restored comparison only proves internal consistency, which the
-    /// "delete all three" mutant also satisfies.
+    /// "delete both" mutant also satisfies.
     #[test]
     fn the_scored_triple_round_trips_through_the_bridge() {
         plant_restored_worker_state();
@@ -14260,39 +14932,6 @@ mod ai_scoring_rng_bridge_tests {
         );
 
         clear_game_state();
-    }
-
-    /// Row 2 — the paired reach-guard. It does **not** red when the fix is
-    /// reverted and is not meant to: its job is to prove the panic is genuinely
-    /// reachable through the production shuffle seam from a triple of exactly this
-    /// shape, so the rows above are evidence rather than assertions about a call
-    /// that could never have failed.
-    ///
-    /// It deliberately omits `drive_scoring()` — calling the scoring entry point
-    /// first would let a panic from *that* call satisfy the `should_panic`.
-    /// Residual, stated rather than engineered away: `#[should_panic]` still
-    /// cannot prove which line panicked; the four sibling rows are what detect a
-    /// regression in the shared helper.
-    #[test]
-    #[should_panic(expected = "HighWaterRegression")]
-    fn an_incoherent_worker_triple_panics_on_its_next_shuffle() {
-        plant_restored_worker_state();
-
-        // Literally the pre-fix line, applied to the restored state.
-        with_state_mut(|state| {
-            state.rng = engine::types::game_state::GameRng::seed_from_u64(WORKER_SEED)
-        })
-        .expect("GAME_STATE must be initialized by plant_restored_worker_state");
-
-        with_state_mut(|state| {
-            engine::game::library::resolve_and_apply_library_shuffle(
-                state,
-                PlayerId(0),
-                &mut Vec::new(),
-            )
-            .expect("unreachable: the incoherent triple must panic before this");
-        })
-        .expect("GAME_STATE must be initialized by plant_restored_worker_state");
     }
 
     /// Row 3's extra fixture shape, applied to the already-restored state between
@@ -14365,21 +15004,20 @@ mod ai_scoring_rng_bridge_tests {
             .collect();
 
             assert_eq!(
-                state.rng_word_pos, SAVED_WORD_POS,
+                state.rng.high_water(),
+                SAVED_WORD_POS,
                 "premise: shaping the fixture must not move the saved high-water"
             );
             assert_eq!(
                 state.rng.get_word_pos(),
-                state.rng_word_pos,
+                state.rng.high_water(),
                 "premise: shaping the fixture must not move the live cursor"
             );
         })
         .expect("GAME_STATE must be initialized by plant_restored_worker_state");
     }
 
-    /// Row 3 — the in-call reach: the panic fires *inside* the scoring call, which
-    /// is what makes the shipped symptom (a silently degraded AI via the worker
-    /// pool's failure fallback) real rather than a trap for the next caller.
+    /// Row 3 — the in-call reach: scoring itself performs a simulated opponent shuffle.
     #[test]
     fn scoring_itself_survives_a_simulated_opponent_shuffle() {
         plant_restored_worker_state();
@@ -14811,6 +15449,7 @@ mod deck_list_seat_validation_tests {
                 2,
                 Some(0),
                 None,
+                None,
                 InitSessionKind::Local,
             )
         };
@@ -14882,6 +15521,7 @@ mod deck_list_seat_validation_tests {
                     MatchConfig::default(),
                     2,
                     Some(0),
+                    None,
                     None,
                     InitSessionKind::Local,
                 )
@@ -15754,8 +16394,87 @@ mod contest_restore_tests {
             // does not fire twice either.
             assert_eq!(state.objects[&victim].zone, Zone::Battlefield);
             assert!(state.stack.is_empty());
+            state.refuse_exhausted_rules_journal().unwrap();
         })
         .expect("a live game");
+    }
+
+    fn contest_at_restore_limit(phase: &str) -> String {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let (json, _) = exported_contest(phase);
+        let mut save: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        save["state"]["resolved_rules_journal"]["next_command_ordinal"] = limit.into();
+        let json = save.to_string();
+        let admitted = decode_and_rehydrate_restored_game_state(&json, |state| {
+            state.rehydrate_rng();
+            Ok(())
+        })
+        .expect("the shared decoder still admits the parked contest")
+        .state;
+        assert!(matches!(
+            admitted.waiting_for,
+            WaitingFor::PhysicalContest { .. }
+        ));
+        assert_eq!(
+            admitted.resolved_rules_journal.next_command_ordinal().0,
+            limit
+        );
+        json
+    }
+
+    #[test]
+    fn local_restore_refuses_a_contest_that_spends_the_restore_reserve() {
+        for phase in ["Preparing", "Active"] {
+            let json = contest_at_restore_limit(phase);
+            let mut live = GameState::new_two_player(17);
+            live.state_revision = 41;
+            install_game_state(Some(live));
+            let installation = LOCAL_INSTALLATION.with(|slot| slot.get().unwrap());
+            let error = restore_game_state_inner(&json).expect_err("settlement spent the reserve");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert_eq!(
+                LOCAL_INSTALLATION.with(|slot| slot.get()),
+                Some(installation)
+            );
+            assert_eq!(
+                with_state(|s| (s.rng_seed, s.state_revision)).unwrap(),
+                (17, 41)
+            );
+            assert!(!is_multiplayer_mode());
+            clear_game_state();
+        }
+    }
+
+    #[test]
+    fn host_resume_refuses_a_contest_that_spends_the_restore_reserve() {
+        for phase in ["Preparing", "Active"] {
+            let json = contest_at_restore_limit(phase);
+            let error = resume_multiplayer_host_state_inner(&json)
+                .expect_err("settlement spent the reserve");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert!(!game_state_present());
+            assert!(!is_multiplayer_mode());
+        }
+    }
+
+    fn assert_settled_save_reloads(victim: ObjectId) {
+        assert_settled_as_cancelled(victim);
+        let json = with_state_mut(serialize_trusted_game_state)
+            .unwrap()
+            .unwrap();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        restore_game_state_inner(&json).expect("the settled save remains playable");
+        assert_settled_as_cancelled(victim);
     }
 
     #[test]
@@ -15767,13 +16486,13 @@ mod contest_restore_tests {
             set_multiplayer_mode(false);
             load_minimal_test_card_database();
             restore_game_state_inner(&json).expect("the local restore imports");
-            assert_settled_as_cancelled(victim);
+            assert_settled_save_reloads(victim);
 
             clear_game_state();
             set_multiplayer_mode(false);
             load_minimal_test_card_database();
             resume_multiplayer_host_state_inner(&json).expect("the P2P host resumes");
-            assert_settled_as_cancelled(victim);
+            assert_settled_save_reloads(victim);
 
             clear_game_state();
             set_multiplayer_mode(false);
@@ -15914,7 +16633,9 @@ mod hosted_takeback_tests {
     use engine::types::ability::TargetRef;
     use engine::types::actions::{ResolveAllConsentDecision, ResolveAllScope};
     use engine::types::game_state::{CastPaymentMode, PlayerDeckPool};
-    use engine::types::interaction::{InteractionAvailability, PreviewRequestId};
+    use engine::types::interaction::{
+        InteractionAvailability, InteractionResponse, PreviewRequestId,
+    };
     use engine::types::mana::{ManaColor, ManaCostShard};
     use engine::types::phase::Phase;
     use engine::types::zones::Zone;
@@ -16317,7 +17038,7 @@ mod hosted_takeback_tests {
             SubmittedAction::Rejected { rejection } if rejection == not_allowed()
         ));
         assert_eq!(
-            submit_interaction_inner(P1, witness(P1)).expect("a game is installed"),
+            submit_interaction_inner(P1, witness(P1), None).expect("a game is installed"),
             Err(not_allowed())
         );
         assert!(matches!(
@@ -16340,7 +17061,7 @@ mod hosted_takeback_tests {
         ));
         assert!(token_for(P1).is_some());
         assert!(matches!(
-            submit_interaction_inner(P1, witness(P1)),
+            submit_interaction_inner(P1, witness(P1), None),
             Ok(Ok(_))
         ));
     }
@@ -16411,6 +17132,7 @@ mod hosted_takeback_tests {
         REPLAY_LOG.with(|cell| {
             let state = installed();
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -16503,7 +17225,7 @@ mod hosted_takeback_tests {
     fn an_interaction_records_a_takeback_point() {
         host(bolt_3h());
         assert!(matches!(
-            submit_interaction_inner(P0, witness(P0)),
+            submit_interaction_inner(P0, witness(P0), None),
             Ok(Ok(_))
         ));
         assert_eq!(
@@ -16655,6 +17377,148 @@ mod hosted_takeback_tests {
             installed().waiting_for,
             WaitingFor::BetweenGamesSideboard { player: P0, .. }
         ));
+    }
+
+    /// Real WASM projection and submission boundary: project the timed SayPhrase
+    /// prompt twice, assert deterministic equality, submit its opaque response
+    /// through `submit_interaction_js` with a timestamp, assert progress, then
+    /// submit the concluding saying and assert settlement.
+    #[test]
+    fn projected_sayings_through_wasm_export_are_deterministic_and_settle() {
+        const TOY_BOAT_ORACLE: &str = "Cumulative upkeep\u{2014}Say \"Toy Boat\" quickly. (At the beginning of your upkeep, put an age counter on this creature, then sacrifice it unless you say \"Toy Boat\" once for each age counter on it\u{2014}without pausing between or fumbling it.)";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::Untap);
+        let toy_boat = scenario
+            .add_creature_from_oracle(P0, "Toy Boat", 3, 3, TOY_BOAT_ORACLE)
+            .with_mana_cost(engine::types::mana::ManaCost::generic(3))
+            .id();
+        scenario.with_counter(toy_boat, engine::types::counter::CounterType::Age, 1);
+        let filler = ["Filler"; 4];
+        scenario.with_library_top(P0, &filler);
+        scenario.with_library_top(P1, &filler);
+        let mut runner = scenario.build();
+        runner.state_mut().un_actions.set_enabled(P0, true);
+        runner.advance_to_upkeep();
+        runner.resolve_top();
+
+        host(runner.state().clone());
+
+        let extract_saying_submission = || {
+            let state = installed();
+            let filtered = filter_state_for_viewer(&state, P0);
+            let view = engine::game::interaction::derive_viewer_interaction(&state, &filtered, P0);
+            let opportunity = view.opportunities.first().expect("one live opportunity");
+            let engine::types::interaction::InteractionOpportunityResponse::ExactChoices {
+                choices,
+            } = &opportunity.response
+            else {
+                panic!("expected exact choices, got {:?}", opportunity.response);
+            };
+            let opportunity_id = opportunity.interaction_id.clone();
+            let saying_choice = choices
+                .iter()
+                .find(|choice| {
+                    let submission = InteractionSubmission {
+                        interaction_id: opportunity_id.clone(),
+                        response: InteractionResponse::Choose {
+                            choice_id: choice.id.clone(),
+                        },
+                    };
+                    matches!(
+                        engine::game::interaction::resolve_interaction_response(
+                            &state,
+                            P0,
+                            &submission
+                        ),
+                        Ok(GameAction::SayPhrase { .. })
+                    )
+                })
+                .expect("a saying choice is projected");
+            let saying_choice_id = saying_choice.id.clone();
+            (
+                view,
+                InteractionSubmission {
+                    interaction_id: opportunity_id,
+                    response: InteractionResponse::Choose {
+                        choice_id: saying_choice_id,
+                    },
+                },
+            )
+        };
+
+        // Project the timed prompt twice and assert they are identical
+        let (view1, submission1) = extract_saying_submission();
+        let (view2, _) = extract_saying_submission();
+        assert_eq!(view1, view2, "projected timed prompt is deterministic");
+
+        // Submit the first saying via the WASM submission body with host timestamp
+        let _outcome = submit_interaction_inner(P0, submission1, Some(10_000))
+            .expect("a game is installed")
+            .expect("first saying is applied");
+
+        // Assert progress
+        let state = installed();
+        let progress = state.say_payment.as_ref().expect("say_payment is active");
+        assert_eq!(progress.said, 1);
+        assert_eq!(progress.last_said_ms, Some(10_000));
+        assert_eq!(progress.last_seq, Some(1));
+
+        // Submit the second saying (Toy Boat had 1 age counter, upkeep adds 1 = 2 counters, so 2 sayings required)
+        let (_, submission2) = extract_saying_submission();
+        let _outcome2 = submit_interaction_inner(P0, submission2, Some(10_400))
+            .expect("a game is installed")
+            .expect("second saying is applied");
+
+        // Assert settlement
+        let final_state = installed();
+        assert!(final_state.say_payment.is_none(), "payment completed");
+        assert!(
+            !matches!(final_state.waiting_for, WaitingFor::UnlessPayment { .. }),
+            "exited UnlessPayment prompt"
+        );
+        assert_eq!(
+            final_state.objects[&toy_boat].zone,
+            Zone::Battlefield,
+            "Toy Boat survives"
+        );
+    }
+
+    /// Regenerates the real-WASM integration fixture used by
+    /// `client/src/game/__tests__/toyBoatSayPrompt.integration.test.ts`.
+    ///
+    /// Run manually from the repository root:
+    /// `cargo test -p engine-wasm --lib hosted_takeback_tests::write_toy_boat_say_prompt_fixture -- --ignored --exact`
+    ///
+    /// The fixture is the engine's own trusted export of the exact prompt state
+    /// (Toy Boat on the battlefield with one age counter, its timed payment
+    /// armed). The browser-boundary test restores that snapshot instead of
+    /// re-deriving Toy Boat's upkeep in TypeScript.
+    #[test]
+    #[ignore]
+    fn write_toy_boat_say_prompt_fixture() {
+        const TOY_BOAT_ORACLE: &str = "Cumulative upkeep\u{2014}Say \"Toy Boat\" quickly. (At the beginning of your upkeep, put an age counter on this creature, then sacrifice it unless you say \"Toy Boat\" once for each age counter on it\u{2014}without pausing between or fumbling it.)";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::Untap);
+        let toy_boat = scenario
+            .add_creature_from_oracle(P0, "Toy Boat", 3, 3, TOY_BOAT_ORACLE)
+            .with_mana_cost(engine::types::mana::ManaCost::generic(3))
+            .id();
+        scenario.with_counter(toy_boat, engine::types::counter::CounterType::Age, 1);
+        let filler = ["Filler"; 4];
+        scenario.with_library_top(P0, &filler);
+        scenario.with_library_top(P1, &filler);
+        let mut runner = scenario.build();
+        runner.state_mut().un_actions.set_enabled(P0, true);
+        runner.advance_to_upkeep();
+        runner.resolve_top();
+
+        host(runner.state().clone());
+        let json = export_game_state_json().expect("the prompt state exports");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../client/src/game/__tests__/fixtures/toyBoatSayPrompt.json");
+        std::fs::create_dir_all(path.parent().expect("the fixture has a parent directory"))
+            .expect("the fixture directory exists");
+        std::fs::write(&path, json).expect("the fixture writes");
     }
 }
 
@@ -16838,6 +17702,7 @@ mod teammate_browser_ai_tests {
         let mut format_config = FormatConfig::two_headed_giant();
         format_config.allow_debug_actions = true;
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count: 4,
@@ -16954,10 +17819,11 @@ mod teammate_browser_ai_tests {
                     choice_id: choice.id,
                 },
             },
+            None,
         )
         .expect("state is installed")
         .expect("the opaque choice is accepted");
-        assert!(result.disposition.is_applied());
+        assert!(result.0.disposition.is_applied());
     }
 
     fn submit_opaque_pass(owner: PlayerId) {
@@ -17025,7 +17891,10 @@ mod teammate_browser_ai_tests {
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
 
         let mode = engine::types::game_state::PriorityPassingMode::FullControl;
-        let preference = GameAction::SetPriorityPassingMode { mode };
+        let preference = GameAction::SetPriorityPassingMode {
+            mode,
+            boundary: None,
+        };
         record_owned_action(P1, Some(P1), preference.clone());
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];
@@ -17074,6 +17943,7 @@ mod teammate_browser_ai_tests {
             ..Default::default()
         };
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count,
@@ -17998,6 +18868,376 @@ mod ruric_legacy_restore_tests {
             assert_restored(history, &pre, &restored, ruric);
         }
         clear_game_state();
+    }
+}
+
+#[cfg(test)]
+mod accepted_limited_registration_tests {
+    use super::*;
+    use engine::game::deck_loading::{AcceptedLimitedCopy, AcceptedLimitedSlot};
+    use engine::types::card_printing::{
+        CardFinish, CardPrinting, DeckPrinting, DeckSection, FoilTreatment,
+    };
+    use engine::types::game_state::RandomDraw;
+    use engine::types::zones::Zone;
+    use rand::seq::SliceRandom;
+
+    const RATS: &str = "Typhoid Rats";
+    const GYRUDA: &str = "Gyruda, Doom of Depths";
+    const CRYPT: &str = "Blood Crypt";
+    const REVERSIBLE: &str = "Blood Crypt // Blood Crypt";
+    const FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
+    const SEED: u64 = 4910;
+
+    fn printing(set: &str, number: &str, finish: CardFinish) -> CardPrinting {
+        let mut printing = CardPrinting::owner(set, number);
+        printing.finish = Some(serde_json::json!(finish));
+        printing
+    }
+
+    fn copy(name: &str, printing: Option<CardPrinting>) -> AcceptedLimitedCopy {
+        AcceptedLimitedCopy {
+            name: name.into(),
+            printing,
+        }
+    }
+
+    fn start(
+        player: PlayerDeckList,
+        registration: Option<AcceptedLimitedRegistration>,
+    ) -> Result<ActionResult, serde_json::Value> {
+        start_with_options(
+            player,
+            registration,
+            Some(40),
+            FormatConfig::limited(),
+            InitSessionKind::Local,
+        )
+    }
+
+    fn start_with_options(
+        player: PlayerDeckList,
+        registration: Option<AcceptedLimitedRegistration>,
+        minimum: Option<u32>,
+        format: FormatConfig,
+        kind: InitSessionKind,
+    ) -> Result<ActionResult, serde_json::Value> {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        CARD_DB.with(|cell| cell.replace(Some(std::sync::Arc::new(db))));
+        initialize_game_inner(
+            Some(Ok(DeckList {
+                player,
+                opponent: PlayerDeckList {
+                    main_deck: vec!["Forest".into(); 40],
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            SEED,
+            Some(Ok(serde_json::to_value(format).unwrap())),
+            MatchConfig::default(),
+            2,
+            Some(0),
+            minimum,
+            registration.map(|registration| Ok(vec![Some(registration), None])),
+            kind,
+        )
+    }
+
+    #[test]
+    fn exact_draft_launch_without_a_pod_minimum_uses_limited_default() {
+        let chosen = printing("isd", "120", FOIL);
+        let player = PlayerDeckList {
+            main_deck: std::iter::once(RATS.into())
+                .chain(std::iter::repeat_n("Forest".into(), 39))
+                .collect(),
+            ..Default::default()
+        };
+        let registration = AcceptedLimitedRegistration {
+            main_slots: std::iter::once(AcceptedLimitedSlot::Physical(copy(
+                RATS,
+                Some(chosen.clone()),
+            )))
+            .chain(std::iter::repeat_n(AcceptedLimitedSlot::Virtual, 39))
+            .collect(),
+            sideboard: vec![],
+            companion_index: None,
+        };
+        for kind in [InitSessionKind::Local, InitSessionKind::MultiplayerHost] {
+            start_with_options(
+                player.clone(),
+                Some(registration.clone()),
+                None,
+                FormatConfig::limited(),
+                kind,
+            )
+            .expect("the engine supplies the draft minimum");
+            with_installed_state(|state| {
+                assert_eq!(state.format_config.deck_size.min_cards(), 40);
+                let rats = state
+                    .objects
+                    .values()
+                    .find(|object| object.name == RATS)
+                    .unwrap();
+                assert_eq!(rats.printing.get().as_deref(), Some(&chosen));
+            })
+            .expect("draft start installs an engine state");
+
+            let mut short_deck = player.clone();
+            short_deck.main_deck.truncate(20);
+            let mut short_registration = registration.clone();
+            short_registration.main_slots.truncate(20);
+            start_with_options(
+                short_deck,
+                Some(short_registration),
+                Some(20),
+                FormatConfig::limited(),
+                kind,
+            )
+            .expect("an explicit cube minimum authorizes the shorter deck");
+            with_installed_state(|state| {
+                assert_eq!(state.format_config.deck_size.min_cards(), 20);
+            })
+            .unwrap();
+            let refusal = start_with_options(
+                player.clone(),
+                Some(registration.clone()),
+                None,
+                FormatConfig::freeform(),
+                kind,
+            )
+            .unwrap_err();
+            assert!(refusal.to_string().contains("require a Limited draft deck"));
+        }
+    }
+
+    #[test]
+    fn draft_wasm_loads_sparse_accepted_registration() {
+        let rat_foil = printing("isd", "120", FOIL);
+        let rat_nonfoil = printing("isd", "120", CardFinish::Nonfoil);
+        let crypt_foil = printing("ecl", "262", FOIL);
+        let crypt_reversible = printing("ecl", "349", CardFinish::Nonfoil);
+        let forest_foil = printing("otj", "276", FOIL);
+        let forest_art = CardPrinting::owner("m21", "272");
+        let player = PlayerDeckList {
+            main_deck: [RATS, CRYPT, REVERSIBLE, CRYPT]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(std::iter::repeat_n("Forest".into(), 36))
+                .collect(),
+            sideboard: vec![RATS.into()],
+            printings: vec![
+                DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Forest".into(),
+                    count: 1,
+                    printing: forest_art.clone(),
+                },
+                DeckPrinting {
+                    section: DeckSection::Sideboard,
+                    name: RATS.into(),
+                    count: 1,
+                    printing: CardPrinting::owner("isd", "120"),
+                },
+            ],
+            ..Default::default()
+        };
+
+        for (chosen, remaining) in [(&rat_foil, &rat_nonfoil), (&rat_nonfoil, &rat_foil)] {
+            let registration = AcceptedLimitedRegistration {
+                main_slots: [
+                    copy(RATS, Some(chosen.clone())),
+                    copy(CRYPT, Some(crypt_foil.clone())),
+                    copy(REVERSIBLE, None),
+                    copy(REVERSIBLE, Some(crypt_reversible.clone())),
+                    copy("Forest", Some(forest_foil.clone())),
+                ]
+                .into_iter()
+                .map(AcceptedLimitedSlot::Physical)
+                .chain(std::iter::repeat_n(AcceptedLimitedSlot::Virtual, 35))
+                .collect(),
+                sideboard: vec![copy(RATS, Some(remaining.clone()))],
+                companion_index: None,
+            };
+            start(player.clone(), Some(registration)).expect("accepted sparse deck starts");
+            let assert_exact_printings = |state: &GameState| {
+                let mut objects: Vec<_> = state
+                    .objects
+                    .values()
+                    .filter(|object| {
+                        object.owner.0 == 0 && matches!(object.zone, Zone::Hand | Zone::Library)
+                    })
+                    .collect();
+                objects.sort_unstable_by_key(|object| object.id);
+                let mut placement: Vec<_> = (0..40).collect();
+                let mut shuffle_state = GameState::new(FormatConfig::limited(), 2, SEED);
+                placement.shuffle(shuffle_state.rng.draw(RandomDraw::Placement));
+                assert_eq!(objects.len(), placement.len());
+                let mut submitted: Vec<_> = objects.into_iter().zip(placement).collect();
+                submitted.sort_unstable_by_key(|(_, ordinal)| *ordinal);
+                let stamp = |ordinal: usize| {
+                    submitted[ordinal]
+                        .0
+                        .printing
+                        .get()
+                        .as_deref()
+                        .filter(|stamp| stamp.automatic_art_catalog_version.is_none())
+                };
+                assert_eq!(submitted[0].0.name, RATS);
+                assert_eq!(stamp(0), Some(chosen));
+                assert!(submitted[1..4]
+                    .iter()
+                    .all(|(object, _)| object.name == CRYPT));
+                assert_eq!(
+                    [stamp(1), stamp(2), stamp(3)],
+                    [Some(&crypt_foil), None, Some(&crypt_reversible)]
+                );
+                assert_eq!(
+                    [stamp(4), stamp(5)],
+                    [Some(&forest_foil), Some(&forest_art)]
+                );
+
+                let pool = &state.deck_pools[0];
+                let [rats] = pool.current_sideboard.as_slice() else {
+                    panic!("expected one residual Rat");
+                };
+                assert_eq!((rats.card.name.as_str(), rats.count), (RATS, 1));
+                assert_eq!(
+                    pool.printings.get().as_ref().unwrap().printing_of(
+                        DeckSection::Sideboard,
+                        &rats.card,
+                        0
+                    ),
+                    Some(remaining)
+                );
+            };
+            with_installed_state(assert_exact_printings).unwrap();
+            let recording = export_replay_log().expect("exact launch is exportable");
+            assert_eq!(load_replay_for_playback_inner(&recording), Ok(0));
+            REPLAY_PLAYER.with(|cell| {
+                let mut player = cell.take().expect("replay was loaded");
+                assert_exact_printings(player.seek(0).expect("replay reconstructed the draft"));
+            });
+        }
+
+        start(player.clone(), None).expect("names-only draft starts");
+        let recording = export_replay_log().unwrap();
+        let mut older: serde_json::Value = serde_json::from_str(&recording).unwrap();
+        older["format_version"] = serde_json::json!(7);
+        assert!(older["header"].get("accepted_registrations").is_none());
+        assert_eq!(load_replay_for_playback_inner(&older.to_string()), Ok(0));
+
+        let unstamped = AcceptedLimitedRegistration {
+            main_slots: player
+                .main_deck
+                .iter()
+                .map(|name| AcceptedLimitedSlot::Physical(copy(name, None)))
+                .collect(),
+            sideboard: vec![copy(RATS, None)],
+            companion_index: None,
+        };
+        for (registration, expected) in [
+            (Some(unstamped), None),
+            (None, Some(CardPrinting::owner("isd", "120"))),
+        ] {
+            start(player.clone(), registration).expect("both generations of registration start");
+            with_installed_state(|state| {
+                let owner_art_count = state
+                    .objects
+                    .values()
+                    .filter(|object| {
+                        object.owner == PlayerId(0)
+                            && object.name == "Forest"
+                            && object.printing.get().as_deref() == Some(&forest_art)
+                    })
+                    .count();
+                assert_eq!(owner_art_count, usize::from(expected.is_some()));
+                let pool = &state.deck_pools[0];
+                let [rats] = pool.current_sideboard.as_slice() else {
+                    panic!("expected the residual Rat");
+                };
+                assert_eq!(rats.count, 1);
+                let actual = pool
+                    .printings
+                    .get()
+                    .as_ref()
+                    .and_then(|rows| rows.printing_of(DeckSection::Sideboard, &rats.card, 0));
+                assert_eq!(actual, expected.as_ref());
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn draft_wasm_filters_historical_exclusions_before_companion_binding() {
+        let gyruda = printing("iko", "351", FOIL);
+        let mut player = PlayerDeckList {
+            main_deck: vec!["Forest".into(); 40],
+            companion: vec![GYRUDA.into()],
+            ..Default::default()
+        };
+        for (excluded, collector_number) in
+            [("Stone-Throwing Devils", "33"), ("Jeweled Bird", "66")]
+        {
+            let registration = AcceptedLimitedRegistration {
+                main_slots: vec![AcceptedLimitedSlot::Virtual; 40],
+                sideboard: vec![
+                    copy(excluded, Some(CardPrinting::owner("arn", collector_number))),
+                    copy(GYRUDA, Some(gyruda.clone())),
+                    copy(RATS, None),
+                ],
+                companion_index: Some(1),
+            };
+            let started = start(player.clone(), Some(registration.clone()))
+                .expect("playable complement starts");
+            // CR 103.2b: The designated companion remains outside the game at reveal.
+            assert!(
+                matches!(started.waiting_for, WaitingFor::CompanionReveal { player: PlayerId(0), ref eligible_companions }
+                if eligible_companions.iter().any(|choice| choice.name == GYRUDA))
+            );
+            let assert_companion = |state: &GameState| {
+                let pool = &state.deck_pools[0];
+                let [rats] = pool.current_sideboard.as_slice() else {
+                    panic!("expected only the residual Rat");
+                };
+                assert_eq!((rats.card.name.as_str(), rats.count), (RATS, 1));
+                let [companion] = pool.current_companion.as_slice() else {
+                    panic!("expected the designated Gyruda");
+                };
+                assert_eq!(
+                    pool.printings.get().as_ref().unwrap().printing_of(
+                        DeckSection::Companion,
+                        &companion.card,
+                        0
+                    ),
+                    Some(&gyruda)
+                );
+            };
+            with_installed_state(assert_companion).unwrap();
+            let recording = export_replay_log().expect("exact launch is exportable");
+            assert_eq!(load_replay_for_playback_inner(&recording), Ok(0));
+            REPLAY_PLAYER.with(|cell| {
+                let mut player = cell.take().expect("replay was loaded");
+                assert_companion(player.seek(0).expect("replay reconstructed the companion"));
+            });
+
+            let mut invalid = registration.clone();
+            invalid.companion_index = Some(0);
+            player.companion[0] = excluded.into();
+            let refusal = start(player.clone(), Some(invalid)).unwrap_err();
+            assert!(refusal
+                .to_string()
+                .contains("Excluded card designated as companion"));
+
+            player.companion[0] = GYRUDA.into();
+            let mut invalid = registration;
+            invalid.sideboard.push(copy("Abbey Matron", None));
+            let refusal = start(player.clone(), Some(invalid)).unwrap_err();
+            assert!(refusal.to_string().contains("sideboard:Abbey Matron"));
+            assert!(with_installed_state(|_| ()).is_err());
+        }
     }
 }
 

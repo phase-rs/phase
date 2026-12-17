@@ -176,6 +176,17 @@ fn can_activate_loyalty_ability_impl(
         return false;
     }
 
+    // CR 702.61a: While a spell with split second is on the stack, players can't
+    // cast spells or activate abilities that aren't mana abilities. The untaxed
+    // loyalty fast path in `handle_activate_loyalty` does NOT route through
+    // `casting::activation_verdict`, the single activation-legality authority
+    // that owns this guard for ordinary activated abilities, so it must be
+    // consulted here — this function is the single legality authority for both
+    // the available-actions enumeration and `handle_activate_loyalty` (CR 606.3).
+    if super::casting::split_second_prevents_activation(state, ability) {
+        return false;
+    }
+
     // CR 602.5 + CR 603.2a: A `CantBeActivated` prohibition scoped to loyalty
     // abilities (The Immortal Sun — `kind = Some(Loyalty)`) blocks activation on
     // the loyalty path too. The untaxed loyalty fast path in
