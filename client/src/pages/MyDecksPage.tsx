@@ -41,8 +41,13 @@ export function MyDecksPage() {
     const link = parseDeckImportLink(location.hash.slice(1));
     navigate({ pathname: location.pathname, search: location.search }, { replace: true });
     if (!link) return;
-    if (link.launch?.confirmation === "Immediate" && !loadActiveGame()) setImmediateLink(link);
-    else openLinkDialog(link, null);
+    if (link.launch?.confirmation === "Immediate" && !loadActiveGame()) {
+      setImmediateLink(link);
+    } else {
+      // The newer link's dialog supersedes an earlier `start=now` launch that is still preparing.
+      setImmediateLink(null);
+      openLinkDialog(link, null);
+    }
   }, [location.hash, location.pathname, location.search, navigate, openLinkDialog]);
 
   // `start=now`: launch without saving. A list with no cards, or a failed preparation, falls

@@ -85,6 +85,7 @@ function candidate(name: string): DeckCatalogCandidate {
 }
 
 const BOLT_LIST = "4 Lightning Bolt\n20 Mountain";
+const OTHER_LIST = "4 Counterspell\n20 Island";
 const BOLT_ROWS = [{ name: "Lightning Bolt", count: 4 }, { name: "Mountain", count: 20 }];
 const SEED_SEATS = [{ difficulty: "VeryEasy" as const, deckId: "saved:Other" }];
 const NO_CARDS = "Couldn't find any cards. Paste a deck in MTGA or .dck format.";
@@ -235,17 +236,37 @@ describe("MyDecksPage import link", () => {
   });
 
   it("shows a second link's list when it arrives while the first link's dialog is open", async () => {
-    const otherList = "4 Counterspell\n20 Island";
     renderAt(`#import=${encodeURIComponent(BOLT_LIST)}`);
     expect(await screen.findByPlaceholderText(/Paste deck list here/i)).toHaveValue(BOLT_LIST);
 
     act(() => {
-      void navigateInRouter(`/my-decks#import=${encodeURIComponent(otherList)}`);
+      void navigateInRouter(`/my-decks#import=${encodeURIComponent(OTHER_LIST)}`);
     });
 
-    await waitFor(() => expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(otherList));
+    await waitFor(() => expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(OTHER_LIST));
     expect(screen.getAllByPlaceholderText(/Paste deck list here/i)).toHaveLength(1);
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/my-decks\|$/));
+  });
+
+  it("cancels a preparing start=now launch when a later link opens its dialog", async () => {
+    let releaseGate!: (verdict: { compatible: boolean; reasons: string[] }) => void;
+    mocks.formatGate.mockReturnValue(new Promise((resolve) => { releaseGate = resolve; }));
+    renderAt(`#import=${encodeURIComponent(BOLT_LIST)}&play=ai&start=now`);
+    await waitFor(() => expect(mocks.formatGate).toHaveBeenCalledOnce());
+
+    act(() => {
+      void navigateInRouter(`/my-decks#import=${encodeURIComponent(OTHER_LIST)}`);
+    });
+    expect(await screen.findByPlaceholderText(/Paste deck list here/i)).toHaveValue(OTHER_LIST);
+    await act(async () => {
+      releaseGate({ compatible: true, reasons: [] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(launchAiGame).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("game-route")).toBeNull();
+    expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(OTHER_LIST);
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/my-decks\|$/);
   });
 
   it("launches a start=now link that arrives after the page mounted, once", async () => {
