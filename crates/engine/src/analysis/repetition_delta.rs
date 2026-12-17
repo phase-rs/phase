@@ -311,6 +311,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "skips destruction_member_index, a derived lookup cache its rendering omits",
     ),
+    (
+        "PreviewObjectRoot",
+        PositionRead::Unread,
+        "compares object-map identity; a speculative replacement-index seed, never position",
+    ),
 ];
 
 /// Foreign types whose `PartialEq` agrees with their `Debug` in both directions, the hashed ones
