@@ -48237,7 +48237,8 @@ pub(crate) fn singular_battlefield_recall(lower: &str) -> bool {
 }
 
 /// CR 608.2c: a clause led by a PLURAL recall anaphor — "Return them to the
-/// battlefield …", "Put them into your hand".
+/// battlefield …", "Return those cards to the battlefield …" (Ghostway), "Put
+/// them into your hand".
 ///
 /// The singular sibling ("Return it …") names ONE object: the parent's chosen
 /// target or the creating event's source. Both surface pronouns lower to the
@@ -48246,7 +48247,7 @@ pub(crate) fn singular_battlefield_recall(lower: &str) -> bool {
 fn starts_with_plural_recall_anaphor(lower: &str) -> bool {
     (
         alt((tag::<_, _, OracleError<'_>>("return "), tag("put "))),
-        tag("them "),
+        alt((tag("them "), tag("those cards "))),
     )
         .parse(lower.trim_start())
         .is_ok()
