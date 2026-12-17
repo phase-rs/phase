@@ -44264,6 +44264,46 @@ fn flourishing_grapple_damages_the_first_target_with_the_chosen_creature() {
     );
 }
 
+/// CR 608.2c + CR 120.1: Case of the Gateway Express's "that creature" refers
+/// back to the trigger's chosen creature, so the shared recipient of the
+/// each-source batch binds to the trigger's declared target slot.
+#[test]
+fn case_of_the_gateway_express_damages_the_trigger_target_slot() {
+    let text = "When this Case enters, choose target creature you don't control. Each creature you control deals 1 damage to that creature.\nTo solve \u{2014} Three or more creatures attacked this turn. (If unsolved, solve at the beginning of your end step.)\nSolved \u{2014} Creatures you control get +1/+0.";
+    let parsed = parse_oracle_text(
+        text,
+        "Case of the Gateway Express",
+        &[],
+        &["Enchantment".to_string()],
+        &["Case".to_string()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::ChangesZone)
+        .expect("enters trigger");
+    let choose = trigger.execute.as_deref().expect("trigger effect");
+    assert!(
+        matches!(choose.effect.as_ref(), Effect::TargetOnly { .. }),
+        "the first sentence must declare the chosen creature: {:?}",
+        choose.effect
+    );
+    let damage = choose.sub_ability.as_deref().expect("damage instruction");
+    let Effect::EachSourceDealsDamage { recipient, .. } = damage.effect.as_ref() else {
+        panic!(
+            "expected the each-source damage batch, got {:?}",
+            damage.effect
+        );
+    };
+    assert_eq!(
+        *recipient,
+        crate::types::ability::EachDamageRecipient::Shared(TargetFilter::ParentTargetSlot {
+            index: 0
+        }),
+        "that creature must bind to the trigger's declared target slot"
+    );
+}
+
 #[test]
 fn additional_cost_instead_dragon_fire_keeps_payment_amount_and_target() {
     let text = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Dragon you control.\nDragon's Fire deals 3 damage to target creature or planeswalker. If you revealed a Dragon card or chose a Dragon as you cast this spell, Dragon's Fire deals damage equal to the power of that card or creature instead.";
