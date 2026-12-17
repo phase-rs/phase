@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "WaitingFor::DiscardChoice and Effect::Discard gain min_count (the floor of 'discard one or more'); WaitingFor::DiscardChoice and the parked discard batch gain noun, the discard noun latched for settlement. An older peer decodes the missing min_count as 0 and silently loses the floor, and ignores noun and credits an unrevealed Library of Leng discard as a land. A saved game from before noun existed that is paused at a discard prompt or a parked discard batch rebuilds the noun from the discard instruction the save still holds, and is refused on restore only when that instruction is absent and the continuation relies on the noun"
+}

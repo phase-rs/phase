@@ -101,6 +101,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     setActionPending: vi.fn(),
     setLatency: vi.fn(),
     clearToast: vi.fn(),
+    clearPlayerToasts: vi.fn(),
     showToast: vi.fn(),
   };
   const mockUseMultiplayerStore = Object.assign(
@@ -825,6 +826,55 @@ describe("GamePage — takeback rewind signal", () => {
       });
 
       expect(countRewinds()).toBe(rewinds);
+    }
+  });
+
+  // A refused interaction preview is asked again only when this count moves, so every way a vote
+  // can end must move it, whether or not it rewound anything.
+  it.each(["approved", "declined", "cancelled", "withdrawn"] as const)(
+    "counts a %s takeback as settled on either transport",
+    (resolution) => {
+      for (const mode of ["host", "p2p-host"] as const) {
+        cleanup();
+        renderGamePage(`/game/test-game-123?mode=${mode}`);
+        mockSetGameState.mockClear();
+        const event: TakebackEvent = { type: "takebackResolved", resolution, resolvedBy: 1 };
+
+        act(() => {
+          if (mode === "host") capturedOnWsEvent?.(event);
+          else capturedOnP2PEvent?.(event);
+        });
+
+        const settled = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+          if (typeof update !== "function") return count;
+          return (update({ rewindCount: 0, previewRetryCount: count }) as { previewRetryCount?: number })
+            .previewRetryCount ?? count;
+        }, 0);
+        expect(settled).toBe(1);
+      }
+    },
+  );
+});
+
+describe("GamePage — paused play resumed", () => {
+  // The authority refuses interaction previews while play is paused and publishes no board when
+  // it resumes, so a refused preview is asked again only when this count moves.
+  it("counts a resume as a preview retry on either transport", () => {
+    for (const mode of ["host", "p2p-host"] as const) {
+      cleanup();
+      renderGamePage(`/game/test-game-123?mode=${mode}`);
+      mockSetGameState.mockClear();
+
+      act(() => {
+        if (mode === "host") capturedOnWsEvent?.({ type: "gameResumed" });
+        else capturedOnP2PEvent?.({ type: "gameResumed" });
+      });
+
+      const retries = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+        if (typeof update !== "function") return count;
+        return (update({ previewRetryCount: count }) as { previewRetryCount?: number }).previewRetryCount ?? count;
+      }, 0);
+      expect(retries).toBe(1);
     }
   });
 });
