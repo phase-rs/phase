@@ -11,7 +11,7 @@
 
 import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution } from "./draft-adapter";
 import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
-import type { DraftKind, DraftProcedure, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
+import type { DraftKind, DraftProcedure, MultiplayerDraftSettings, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
 import {
   createDraftPeerSession,
@@ -777,6 +777,7 @@ export class P2PDraftHost {
   /** Has this host already fetched the card database for its bot seats? See
    *  `loadCardDatabaseForSharedStackBots`, which owns the reason. */
   private cardDatabaseLoaded = false;
+  private draftSettings: MultiplayerDraftSettings | undefined;
   private static readonly BACKUP_INTERVAL_PICKS = 5;
 
   constructor(
@@ -794,6 +795,7 @@ export class P2PDraftHost {
     private readonly persistenceId?: string,
     private readonly roomCode?: string,
     backupEndpoint?: string,
+    draftSettings?: MultiplayerDraftSettings,
   ) {
     if (persistenceId && (!roomCode || parseRoomCode(roomCode) !== roomCode)) {
       throw new Error("Persistent draft hosts require a canonical room code");
@@ -802,6 +804,7 @@ export class P2PDraftHost {
     this.seatNames.set(0, hostDisplayName);
     this.activePodSize = podSize;
     this.backupEndpoint = backupEndpoint ?? null;
+    this.draftSettings = draftSettings === undefined ? undefined : structuredClone(draftSettings);
   }
 
   // ── Event emitter ──────────────────────────────────────────────────
@@ -2057,6 +2060,7 @@ export class P2PDraftHost {
         this.tournamentFormat,
         this.podPolicy,
         this.botDifficulty,
+        ...(this.draftSettings === undefined ? [] : [this.draftSettings]),
       ));
       this.draftStarted = true;
       this.activePodSize = seats.length;
@@ -5247,6 +5251,7 @@ export class P2PDraftHost {
       hostDisplayName: this.hostDisplayName,
       tournamentFormat: this.tournamentFormat,
       podPolicy: this.podPolicy,
+      ...(this.draftSettings === undefined ? {} : { draftSettings: structuredClone(this.draftSettings) }),
       seatTokens: Object.fromEntries(this.seatTokens),
       seatNames: Object.fromEntries(this.seatNames),
       kickedTokens: [...this.kickedTokens],
@@ -5345,6 +5350,7 @@ export class P2PDraftHost {
     }
     this.draftStarted = session.draftStarted;
     this.manualPause = session.manualPause ?? false;
+    this.draftSettings = session.draftSettings === undefined ? undefined : structuredClone(session.draftSettings);
     this.draftCode = session.draftCode || this.draftCode;
     this.draftSeed = hashStringToSeed(session.draftCode || this.roomCode || "draft");
     for (const binding of session.matchBindings ?? []) {

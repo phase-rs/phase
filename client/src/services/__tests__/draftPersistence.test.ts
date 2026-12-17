@@ -1764,4 +1764,189 @@ describe("draftPersistence", () => {
     await expect(loadDraftSettlementOutbox({ ...binding, revision: 1, lease: "lease-2" })).resolves.toBeNull();
     await expect(loadDraftSettlementOutbox(binding)).resolves.toMatchObject({ receiptId: "receipt-1" });
   });
+
+  describe("multiplayer draftSettings persistence and status-only classification", () => {
+    function makeSettingsHostSession(
+      id: string,
+      overrides: Partial<PersistedDraftHostSession> = {},
+    ): PersistedDraftHostSession {
+      return {
+        persistenceId: id,
+        roomCode: "ABCDE",
+        kind: "Premier",
+        podSize: 4,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        seatTokens: { 0: "host-token" },
+        seatNames: { 0: "Host" },
+        kickedTokens: [],
+        draftStarted: true,
+        draftCode: "draft-settings",
+        draftSessionJson: '{"status":"Drafting"}',
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        ...overrides,
+      };
+    }
+
+    it("round-trips valid draftSettings and keeps FIFO snapshot classification status-only", async () => {
+      const validCases: Array<PersistedDraftHostSession["draftSettings"]> = [
+        undefined,
+        {},
+        { review_seconds: 0 },
+        { selection_policy: { burns_per_pick: 0, discard_threshold: 0 }, review_seconds: 0 },
+        { selection_policy: { burns_per_pick: 2, discard_threshold: 3 }, review_seconds: 86_400 },
+      ];
+
+      for (const [index, draftSettings] of validCases.entries()) {
+        const id = `valid-settings-${index}`;
+        const session = makeSettingsHostSession(
+          id,
+          draftSettings === undefined ? {} : { draftSettings },
+        );
+        await saveDraftHostSession(id, session);
+        const loaded = await loadDraftHostSession(id);
+        expect(loaded).toEqual({
+          type: "admitted",
+          session: { ...session, perSeatWorkspaceSnapshots: {} },
+        });
+      }
+
+      // Storage reads draftSessionJson only for its own-property status, so a FIFO snapshot still admits here.
+      const fifoSave = savedSession("fifo_drafting");
+      const fifoRecord = makeSettingsHostSession("fifo-status-only", {
+        draftSessionJson: fifoSave.text,
+        draftSettings: { selection_policy: { burns_per_pick: 1, discard_threshold: 0 }, review_seconds: 30 },
+      });
+      await saveDraftHostSession("fifo-status-only", fifoRecord);
+      await expect(loadDraftHostSession("fifo-status-only")).resolves.toEqual({
+        type: "admitted",
+        session: { ...fifoRecord, perSeatWorkspaceSnapshots: {} },
+      });
+    });
+
+    it("rejects malformed draftSettings without overwriting stored bytes", async () => {
+      const customProto = Object.create({ review_seconds: 0 });
+      const symbolSettings: Record<PropertyKey, unknown> = { review_seconds: 0 };
+      symbolSettings[Symbol("extra")] = true;
+      const hiddenSettings: Record<string, unknown> = { review_seconds: 0 };
+      Object.defineProperty(hiddenSettings, "hidden", { value: 1, enumerable: false });
+
+      const malformedCases: Array<[string, unknown]> = [
+        ["null", null],
+        ["array", []],
+        ["number", 1],
+        ["unknown top-level key", { runtime: "quick" }],
+        ["negative review_seconds", { review_seconds: -1 }],
+        ["fractional review_seconds", { review_seconds: 0.5 }],
+        ["overflow review_seconds", { review_seconds: 86_401 }],
+        ["empty selection_policy", { selection_policy: {} }],
+        ["array selection_policy", { selection_policy: [0, 0] }],
+        ["missing discard_threshold", { selection_policy: { burns_per_pick: 0 } }],
+        ["burns_per_pick overflow", { selection_policy: { burns_per_pick: 256, discard_threshold: 0 } }],
+        ["extra selection_policy key", { selection_policy: { burns_per_pick: 0, discard_threshold: 0, extra: true } }],
+        ["custom prototype", customProto],
+        ["symbol key", symbolSettings],
+        ["non-enumerable key", hiddenSettings],
+      ];
+
+      for (const [index, badSettings] of malformedCases.entries()) {
+        const id = `bad-settings-${index}`;
+        const key = `phase-draft-host:${id}`;
+        const record = { ...makeSettingsHostSession(id), draftSettings: badSettings[1] };
+        mockStore.set(key, record);
+
+        expect(await loadDraftHostSession(id)).toEqual({ type: "invalid" });
+        expect(mockStore.get(key)).toBe(record);
+      }
+    });
+
+    it("rejects Object.prototype status keys in persistedDraftHostSessionState", () => {
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("proto-toString", { draftSessionJson: '{"status":"toString"}' }),
+        ),
+      ).toBe("invalid");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("proto-constructor", { draftSessionJson: '{"status":"constructor"}' }),
+        ),
+      ).toBe("invalid");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("live-drafting", { draftSessionJson: '{"status":"Drafting"}' }),
+        ),
+      ).toBe("live");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("live-review", { draftSessionJson: '{"status":"Review"}' }),
+        ),
+      ).toBe("live");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("terminal-complete", { draftSessionJson: '{"status":"Complete"}' }),
+        ),
+      ).toBe("terminal");
+    });
+
+    it("isolates draftSettings clones during held writes and refuses stale owner overwrites", async () => {
+      const id = "settings-isolation";
+      const key = `phase-draft-host:${id}`;
+      let releaseSet!: () => void;
+      const setStarted = new Promise<void>((resolveStarted) => {
+        idb.set.mockImplementationOnce((storeKey, value) => {
+          resolveStarted();
+          return new Promise<void>((resolveSet) => {
+            releaseSet = () => {
+              mockStore.set(storeKey, value);
+              resolveSet();
+            };
+          });
+        });
+      });
+
+      const mutableSettings = {
+        selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+        review_seconds: 0,
+      };
+      const snapshot = makeSettingsHostSession(id, { draftSettings: mutableSettings });
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+
+      const pendingSave = saveOwnedDraftHostSession(ownerA, snapshot);
+      await setStarted;
+      mutableSettings.selection_policy.burns_per_pick = 7;
+      mutableSettings.review_seconds = 9;
+      releaseSet();
+      await pendingSave;
+
+      expect((mockStore.get(key) as PersistedDraftHostSession).draftSettings).toEqual({
+        selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+        review_seconds: 0,
+      });
+
+      // Successor transfer commits new settings; stale ownerA cannot overwrite them.
+      const resB = reserveDraftHostSession(id);
+      const ownerB = (await prepareDraftHostSessionTransfer(resB, ownerA)).commit();
+      await saveOwnedDraftHostSession(
+        ownerB,
+        makeSettingsHostSession(id, {
+          draftSettings: { selection_policy: { burns_per_pick: 1, discard_threshold: 2 }, review_seconds: 45 },
+        }),
+      );
+      await expect(
+        saveOwnedDraftHostSession(
+          ownerA,
+          makeSettingsHostSession(id, {
+            draftSettings: { selection_policy: { burns_per_pick: 9, discard_threshold: 9 }, review_seconds: 99 },
+          }),
+        ),
+      ).rejects.toThrow();
+
+      expect((mockStore.get(key) as PersistedDraftHostSession).draftSettings).toEqual({
+        selection_policy: { burns_per_pick: 1, discard_threshold: 2 },
+        review_seconds: 45,
+      });
+    });
+  });
 });

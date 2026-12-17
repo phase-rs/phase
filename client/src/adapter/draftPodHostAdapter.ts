@@ -12,7 +12,7 @@
 
 import { DraftAdapter, draftViewPresentation, withDraftEngineOperation } from "./draft-adapter";
 import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/draftProtocol";
-import type { DraftEngineSessionOwner, DraftKind, DraftPlayerView, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
+import type { DraftEngineSessionOwner, DraftKind, DraftPlayerView, MultiplayerDraftSettings, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, draftEngineRefusal, requireDraft27HostValue } from "./draft-compatibility";
 import type { DraftLobbyMetadata, MatchScore } from "./types";
 import { P2PDraftHost, type DraftHostEvent } from "./p2p-draft-host";
@@ -150,6 +150,8 @@ export interface DraftPodHostConfig {
   tournamentFormat: TournamentFormat;
   /** Competitive (timed) or Casual (untimed, host-controlled). */
   podPolicy: PodPolicy;
+  /** Optional multiplayer draft settings forwarded through host setup and recovery. */
+  draftSettings?: MultiplayerDraftSettings;
   /**
    * When set, the adapter owns the broker client from `initialize` on: it
    * registers under the host peer, withdraws the listing and closes the
@@ -333,6 +335,9 @@ export class DraftPodHostAdapter {
     config: DraftPodHostConfig,
     installation: DraftPodHostInstallation,
   ): Promise<void> {
+    const draftSettings = config.draftSettings === undefined
+      ? undefined
+      : structuredClone(config.draftSettings);
     this.disposed = false;
     this.terminalStatus = { type: "idle" };
     this.resourceSettlement = null;
@@ -499,6 +504,7 @@ export class DraftPodHostAdapter {
         config.persistenceId,
         hostResult.roomCode,
         config.backupEndpoint,
+        ...(draftSettings === undefined ? [] : [draftSettings]),
       );
       pendingHost = host;
 

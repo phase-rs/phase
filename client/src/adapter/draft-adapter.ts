@@ -607,6 +607,65 @@ export interface DraftSelectionPolicy {
   discard_threshold: number;
 }
 
+export interface MultiplayerDraftSettings {
+  selection_policy?: DraftSelectionPolicy;
+  review_seconds?: number;
+}
+
+// @sync-with: crates/draft-core/src/types.rs
+export interface DraftSelectAction {
+  type: "Select";
+  data: {
+    seat: number;
+    prompt_id: FifoPromptId;
+    picked_card_instance_ids: string[];
+    burned_card_instance_ids: string[];
+    effect_card_instance_ids: string[];
+  };
+}
+
+// @sync-with: crates/draft-core/src/types.rs
+export type PreparedDraftAction =
+  | DraftSelectAction
+  | {
+      type: "Control";
+      data: {
+        control:
+          | { type: "Pause"; reason: FifoPausedState["reason"] }
+          | { type: "Resume" };
+      };
+    }
+  | { type: "AdvanceClock" };
+
+// @sync-with: crates/draft-core/src/types.rs
+export type DraftDelta =
+  | { type: "DraftStarted" }
+  | {
+      type: "SelectionAccepted";
+      data: {
+        prompt_id: FifoPromptId;
+        seat: number;
+        picked_card_instance_ids: string[];
+        burned_card_instance_ids: string[];
+        returned_card_instance_ids: string[];
+        discarded_card_instance_ids: string[];
+      };
+    }
+  | { type: "CardPicked"; data: { seat: number; card_instance_id: string } }
+  | { type: "PackPassed" }
+  | { type: "PackExhausted"; data: { new_pack_number: number } }
+  | { type: "DeckSubmitted"; data: { seat: number } }
+  | { type: "TransitionedTo"; data: { status: DraftStatus } }
+  | { type: "PairingsGenerated"; data: { round: number } }
+  | { type: "MatchResultRecorded"; data: { match_id: string; winner_seat: number | null } }
+  | { type: "RoundAdvanced"; data: { new_round: number } }
+  | { type: "SeatReplacedWithBot"; data: { seat: number } }
+  | { type: "SeatConnectionChanged"; data: { seat: number; connected: boolean } }
+  | {
+      type: "SharedStackDecisionApplied";
+      data: { seat: number; pile: number; decision: SharedStackPileDecision };
+    };
+
 export type FifoClockTarget =
   | { type: "Pick"; prompt_id: FifoPromptId }
   | { type: "Review"; next_round: number };
@@ -1404,6 +1463,20 @@ function mintEngineSessionOwner(): DraftEngineSessionOwner {
   return Object.freeze({}) as DraftEngineSessionOwner;
 }
 
+function encodeDraftTime(nowMs: number): bigint {
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+    throw new Error("Invalid draft time");
+  }
+  return BigInt(nowMs);
+}
+
+function encodeDraftSeat(seat: number): number {
+  if (!Number.isInteger(seat) || seat < 0 || seat > 255) {
+    throw new Error("Invalid draft seat");
+  }
+  return seat;
+}
+
 export class DraftEngineOperationLease {
   private active = true;
   private installation: DraftEngineInstallation | null = null;
@@ -1814,11 +1887,13 @@ export class DraftEngineOperationLease {
   }
 
   /**
-   * `difficulty` is LAST, mirroring the wasm export, and must stay last: the
-   * engine reads this boundary positionally and the host's tests read it back
-   * by index. It is the strength this pod's bot seats play at
-   * (`map_difficulty`, 0..=4), and passing it is what stops a pod inheriting
-   * the difficulty of whatever draft this tab ran before it — `DIFFICULTY` is
+   * The eight required base arguments end with `difficulty`, followed by
+   * optional `draftSettings`, mirroring the wasm export positionally so every
+   * existing 8-argument call and exact-arg mock stays unchanged.
+   *
+   * `difficulty` is the strength this pod's bot seats play at
+   * (`map_difficulty`, 0..=4), and passing it stops a pod inheriting the
+   * difficulty of whatever draft this tab ran before it — `DIFFICULTY` is
    * a per-thread cell in the engine with no reset.
    */
   createMultiplayerDraft(
@@ -1830,6 +1905,7 @@ export class DraftEngineOperationLease {
     tournamentFormat: TournamentFormat,
     podPolicy: PodPolicy,
     difficulty: number,
+    draftSettings?: MultiplayerDraftSettings,
   ): DraftPlayerView {
     return this.replace(
       () => ({ type: "legacy", difficulty }),
@@ -1842,6 +1918,7 @@ export class DraftEngineOperationLease {
         tournamentFormat,
         podPolicy,
         difficulty,
+        ...(draftSettings === undefined ? [] : [JSON.stringify(draftSettings)]),
       ) as DraftPlayerView,
     );
   }
@@ -2143,6 +2220,65 @@ export class DraftEngineOperationLease {
     this.assertActive();
     this.assertNotBlocked();
     return this.wasm.export_local_fifo_session(owner);
+  }
+
+  /** Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`) at `nowMs`. */
+  applyDraftActionAt(
+    owner: LocalFifoOwner,
+    action: PreparedDraftAction,
+    nowMs: number,
+  ): DraftDelta[] {
+    this.assertActive();
+    this.assertNotBlocked();
+    return this.wasm.apply_draft_action_at(
+      owner,
+      JSON.stringify(action),
+      encodeDraftTime(nowMs),
+    ) as DraftDelta[];
+  }
+
+  /** Advance the active local FIFO session's core clock to `nowMs`. */
+  advanceDraftClock(owner: LocalFifoOwner, nowMs: number): DraftDelta[] {
+    this.assertActive();
+    this.assertNotBlocked();
+    return this.wasm.advance_draft_clock(owner, encodeDraftTime(nowMs)) as DraftDelta[];
+  }
+
+  /** Freeze the active local FIFO session's core clock at `nowMs`. */
+  freezeDraftClock(
+    owner: LocalFifoOwner,
+    reason: FifoPausedState["reason"],
+    nowMs: number,
+  ): DraftDelta[] {
+    this.assertActive();
+    this.assertNotBlocked();
+    return this.wasm.freeze_draft_clock(
+      owner,
+      JSON.stringify(reason),
+      encodeDraftTime(nowMs),
+    ) as DraftDelta[];
+  }
+
+  /** Resume the active local FIFO session's core clock at `nowMs`. */
+  resumeDraftClock(owner: LocalFifoOwner, nowMs: number): DraftDelta[] {
+    this.assertActive();
+    this.assertNotBlocked();
+    return this.wasm.resume_draft_clock(owner, encodeDraftTime(nowMs)) as DraftDelta[];
+  }
+
+  /** Read the clock-checked deterministic legal auto-selection for `seat` at `nowMs`. */
+  legalDraftAutoSelection(
+    owner: LocalFifoOwner,
+    seat: number,
+    nowMs: number,
+  ): DraftSelectAction | null {
+    this.assertActive();
+    this.assertNotBlocked();
+    return this.wasm.legal_draft_auto_selection(
+      owner,
+      encodeDraftSeat(seat),
+      encodeDraftTime(nowMs),
+    ) as DraftSelectAction | null;
   }
 
   /** The session operations of the runtime that holds the Quick route's session. */
@@ -2495,7 +2631,7 @@ export class DraftAdapter {
 
   // ── Multi-seat API (P2P Tournament Host) ─────────────────────────────
 
-  /** See the lease method for why `difficulty` is last and what it fixes. */
+  /** See the lease method for the positional parameter order ending in `difficulty` and optional `draftSettings`. */
   async createMultiplayerDraft(
     poolInput: PoolInput,
     seats: MultiplayerSeatDescriptor[],
@@ -2505,6 +2641,7 @@ export class DraftAdapter {
     tournamentFormat: TournamentFormat,
     podPolicy: PodPolicy,
     difficulty: number,
+    draftSettings?: MultiplayerDraftSettings,
   ): Promise<DraftPlayerView> {
     return this.execute(
       (lease) => lease.createMultiplayerDraft(
@@ -2516,9 +2653,42 @@ export class DraftAdapter {
         tournamentFormat,
         podPolicy,
         difficulty,
+        ...(draftSettings === undefined ? [] : [draftSettings]),
       ),
       "replace",
     );
+  }
+
+  async applyDraftActionAt(
+    owner: LocalFifoOwner,
+    action: PreparedDraftAction,
+    nowMs: number,
+  ): Promise<DraftDelta[]> {
+    return this.execute((lease) => lease.applyDraftActionAt(owner, action, nowMs));
+  }
+
+  async advanceDraftClock(owner: LocalFifoOwner, nowMs: number): Promise<DraftDelta[]> {
+    return this.execute((lease) => lease.advanceDraftClock(owner, nowMs));
+  }
+
+  async freezeDraftClock(
+    owner: LocalFifoOwner,
+    reason: FifoPausedState["reason"],
+    nowMs: number,
+  ): Promise<DraftDelta[]> {
+    return this.execute((lease) => lease.freezeDraftClock(owner, reason, nowMs));
+  }
+
+  async resumeDraftClock(owner: LocalFifoOwner, nowMs: number): Promise<DraftDelta[]> {
+    return this.execute((lease) => lease.resumeDraftClock(owner, nowMs));
+  }
+
+  async legalDraftAutoSelection(
+    owner: LocalFifoOwner,
+    seat: number,
+    nowMs: number,
+  ): Promise<DraftSelectAction | null> {
+    return this.execute((lease) => lease.legalDraftAutoSelection(owner, seat, nowMs));
   }
 
   /**

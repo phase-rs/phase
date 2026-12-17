@@ -20,6 +20,11 @@ const wasm = vi.hoisted(() => ({
   import_draft_session: vi.fn(),
   export_local_fifo_session: vi.fn(),
   import_local_fifo_session: vi.fn(),
+  apply_draft_action_at: vi.fn(),
+  advance_draft_clock: vi.fn(),
+  freeze_draft_clock: vi.fn(),
+  resume_draft_clock: vi.fn(),
+  legal_draft_auto_selection: vi.fn(),
 }));
 
 vi.mock("@wasm/draft", () => wasm);
@@ -501,5 +506,124 @@ describe("DraftAdapter engine coordinator", () => {
     await expect(
       fresh.withDraftEngineOperation((lease) => lease.currentOwner()),
     ).rejects.toThrow("Draft engine authority blocked");
+  });
+
+  it("forwards optional draftSettings as the 9th argument to create_multiplayer_draft", async () => {
+    wasm.create_multiplayer_draft.mockReturnValue({ status: "Drafting" });
+    const adapter = new DraftAdapter();
+    const settings = {
+      selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+      review_seconds: 0,
+    };
+
+    await adapter.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      11,
+      "POD-SET",
+      "Swiss",
+      "Competitive",
+      2,
+      settings,
+    );
+
+    expect(wasm.create_multiplayer_draft).toHaveBeenCalledWith(
+      JSON.stringify({ type: "Set", data: { set_pool_json: "{}" } }),
+      "[]",
+      1,
+      11,
+      "POD-SET",
+      "Swiss",
+      "Competitive",
+      2,
+      JSON.stringify(settings),
+    );
+  });
+
+  it("validates explicit-time and seat inputs, forwards BigInt timestamps, and enforces lease/binding", async () => {
+    const owner = 7 as Parameters<DraftAdapter["advanceDraftClock"]>[0];
+    const sampleAction = {
+      type: "Select" as const,
+      data: {
+        seat: 0,
+        prompt_id: { session_id: "local-0123456789abcdef", seat: 0, generation: 1 },
+        picked_card_instance_ids: ["card-1"],
+        burned_card_instance_ids: [],
+        effect_card_instance_ids: [],
+      },
+    };
+    wasm.start_quick_draft.mockReturnValue({ owner, view: { status: "Drafting" } });
+    wasm.apply_draft_action_at.mockReturnValue([{ type: "DraftStarted" }]);
+    wasm.advance_draft_clock.mockReturnValue([]);
+    wasm.freeze_draft_clock.mockReturnValue([{ type: "TransitionedTo", data: { status: "Paused" } }]);
+    wasm.resume_draft_clock.mockReturnValue([{ type: "TransitionedTo", data: { status: "Drafting" } }]);
+    wasm.legal_draft_auto_selection.mockReturnValue(sampleAction);
+
+    const onInvalidated = vi.fn();
+    const adapterA = new DraftAdapter({ onInvalidated });
+    const samplePool = { pools: [{ code: "TST" }], sequence: ["TST"] };
+    await adapterA.initialize(samplePool, 2, 42, "EngineBots", 1_000);
+
+    await expect(adapterA.applyDraftActionAt(owner, sampleAction, 1_500)).resolves.toEqual([
+      { type: "DraftStarted" },
+    ]);
+    await expect(adapterA.advanceDraftClock(owner, 2_000)).resolves.toEqual([]);
+    await expect(adapterA.freezeDraftClock(owner, "PausedByHost", 2_100)).resolves.toEqual([
+      { type: "TransitionedTo", data: { status: "Paused" } },
+    ]);
+    await expect(adapterA.resumeDraftClock(owner, 2_500)).resolves.toEqual([
+      { type: "TransitionedTo", data: { status: "Drafting" } },
+    ]);
+    await expect(adapterA.legalDraftAutoSelection(owner, 0, 2_600)).resolves.toEqual(sampleAction);
+
+    expect(wasm.apply_draft_action_at).toHaveBeenCalledWith(owner, JSON.stringify(sampleAction), 1_500n);
+    expect(wasm.advance_draft_clock).toHaveBeenCalledWith(owner, 2_000n);
+    expect(wasm.freeze_draft_clock).toHaveBeenCalledWith(owner, '"PausedByHost"', 2_100n);
+    expect(wasm.resume_draft_clock).toHaveBeenCalledWith(owner, 2_500n);
+    expect(wasm.legal_draft_auto_selection).toHaveBeenCalledWith(owner, 0, 2_600n);
+
+    // Invalid timestamps and seats refuse before crossing WASM.
+    wasm.advance_draft_clock.mockClear();
+    wasm.legal_draft_auto_selection.mockClear();
+    for (const badTime of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(adapterA.advanceDraftClock(owner, badTime)).rejects.toThrow("Invalid draft time");
+      await expect(adapterA.legalDraftAutoSelection(owner, 0, badTime)).rejects.toThrow("Invalid draft time");
+    }
+    for (const badSeat of [-1, 0.5, 256, Number.NaN]) {
+      await expect(adapterA.legalDraftAutoSelection(owner, badSeat, 2_700)).rejects.toThrow("Invalid draft seat");
+    }
+    expect(wasm.advance_draft_clock).not.toHaveBeenCalled();
+    expect(wasm.legal_draft_auto_selection).not.toHaveBeenCalled();
+
+    // Expired lease throws synchronously before calling WASM.
+    let expiredLease!: DraftEngineOperationLease;
+    await withDraftEngineOperation((lease) => {
+      expiredLease = lease;
+    });
+    expect(() => expiredLease.applyDraftActionAt(owner, sampleAction, 3_000)).toThrow("Draft engine lease expired");
+    expect(() => expiredLease.advanceDraftClock(owner, 3_000)).toThrow("Draft engine lease expired");
+    expect(() => expiredLease.freezeDraftClock(owner, "PausedByHost", 3_000)).toThrow("Draft engine lease expired");
+    expect(() => expiredLease.resumeDraftClock(owner, 3_000)).toThrow("Draft engine lease expired");
+    expect(() => expiredLease.legalDraftAutoSelection(owner, 0, 3_000)).toThrow("Draft engine lease expired");
+
+    // Competing adapter replacement behind a held barrier retires adapterA.
+    const entered = deferred();
+    const release = deferred();
+    const holder = withDraftEngineOperation(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+
+    const adapterB = new DraftAdapter();
+    const replaceB = adapterB.initialize(samplePool, 2, 43, "EngineBots", 4_000);
+    const staleCall = adapterA.advanceDraftClock(owner, 4_100);
+    release.resolve();
+    await holder;
+    await replaceB;
+    await expect(staleCall).rejects.toThrow(/stale|replaced/i);
+    expect(onInvalidated).toHaveBeenCalledOnce();
+    expect(wasm.advance_draft_clock).not.toHaveBeenCalled();
   });
 });

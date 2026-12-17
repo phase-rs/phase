@@ -544,6 +544,63 @@ describe("DraftPodHostAdapter", () => {
     );
   });
 
+  it("clones config.draftSettings before hostRoom resolves and forwards the snapshot as the 13th P2PDraftHost argument", async () => {
+    const { hostRoom } = await import("../../network/connection");
+    let releaseHostRoom!: () => void;
+    const hostRoomMock = vi.mocked(hostRoom);
+    const baseImpl = hostRoomMock.getMockImplementation();
+    hostRoomMock.mockImplementationOnce(
+      (signal, options) =>
+        new Promise((resolve) => {
+          releaseHostRoom = () => {
+            if (!baseImpl) throw new Error("hostRoom mock missing base implementation");
+            resolve(baseImpl(signal, options));
+          };
+        }),
+    );
+
+    const draftSettings = {
+      selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+      review_seconds: 0,
+    };
+    const initPromise = adapter.initialize({
+      poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      kind: "Premier",
+      podSize: 8,
+      hostDisplayName: "Host",
+      tournamentFormat: "Swiss",
+      podPolicy: "Competitive",
+      backupEndpoint: "https://phase.example",
+      draftSettings,
+    }, makeTestInstallation());
+
+    await vi.waitFor(() => expect(releaseHostRoom).toBeTypeOf("function"));
+    draftSettings.selection_policy.burns_per_pick = 7;
+    draftSettings.review_seconds = 9;
+    releaseHostRoom();
+    await initPromise;
+
+    const { P2PDraftHost } = await import("../p2p-draft-host");
+    expect(P2PDraftHost).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Function),
+      expect.anything(),
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Competitive",
+      undefined,
+      undefined,
+      "ABCDE",
+      "https://phase.example",
+      {
+        selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+        review_seconds: 0,
+      },
+    );
+  });
+
   it("can suspend without terminating the persisted host draft", async () => {
     await adapter.initialize({
       poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },

@@ -13,7 +13,7 @@
 import { createStore, del, get, promisifyRequest, set, setMany } from "idb-keyval";
 
 import { DRAFT_KINDS } from "../adapter/draft-adapter";
-import type { DraftKind, DraftStatus, PoolInput } from "../adapter/draft-adapter";
+import type { DraftKind, DraftStatus, MultiplayerDraftSettings, PoolInput } from "../adapter/draft-adapter";
 import {
   isPlainRecord,
   validateWorkspaceState,
@@ -53,6 +53,8 @@ export interface PersistedDraftHostSession {
   hostDisplayName: string;
   tournamentFormat: "Swiss" | "SingleElimination";
   podPolicy: "Competitive" | "Casual";
+  /** Optional multiplayer draft settings captured at pod setup. */
+  draftSettings?: MultiplayerDraftSettings;
   /** Seat index -> token. */
   seatTokens: Record<number, string>;
   /** Seat index -> display name. */
@@ -1255,7 +1257,7 @@ export function persistedDraftHostSessionState(
   try {
     const value: unknown = JSON.parse(session.draftSessionJson);
     if (!isRecord(value) || typeof value.status !== "string") return "invalid";
-    if (!(value.status in PERSISTED_DRAFT_STATUS)) return "invalid";
+    if (!Object.prototype.hasOwnProperty.call(PERSISTED_DRAFT_STATUS, value.status)) return "invalid";
     return PERSISTED_DRAFT_STATUS[value.status as DraftStatus];
   } catch {
     return "invalid";
@@ -1310,6 +1312,38 @@ function isAcceptedDeckOwnerList(value: unknown, podSize: number): boolean {
   }
 }
 
+const MAX_DRAFT_REVIEW_SECONDS = 86_400;
+
+function hasOnlyOwnEnumerableKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const keys = Reflect.ownKeys(value);
+  return keys.every(
+    (key) => typeof key === "string"
+      && Object.prototype.propertyIsEnumerable.call(value, key)
+      && allowed.includes(key),
+  );
+}
+
+function isBoundedInteger(value: unknown, maximum: number): value is number {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= maximum;
+}
+
+function isSelectionPolicy(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (!hasOnlyOwnEnumerableKeys(value, ["burns_per_pick", "discard_threshold"])) return false;
+  return isBoundedInteger(value.burns_per_pick, 255)
+    && isBoundedInteger(value.discard_threshold, 255);
+}
+
+function isMultiplayerDraftSettings(value: unknown): value is MultiplayerDraftSettings {
+  if (!isPlainRecord(value)) return false;
+  if (!hasOnlyOwnEnumerableKeys(value, ["selection_policy", "review_seconds"])) return false;
+  return (value.selection_policy === undefined || isSelectionPolicy(value.selection_policy))
+    && (value.review_seconds === undefined || isBoundedInteger(value.review_seconds, MAX_DRAFT_REVIEW_SECONDS));
+}
+
 function isPersistedDraftHostSession(value: unknown): value is PersistedDraftHostSession {
   if (!isRecord(value)) return false;
   const { podSize } = value;
@@ -1321,6 +1355,7 @@ function isPersistedDraftHostSession(value: unknown): value is PersistedDraftHos
     isNonEmptyString(value.hostDisplayName) &&
     (value.tournamentFormat === "Swiss" || value.tournamentFormat === "SingleElimination") &&
     (value.podPolicy === "Competitive" || value.podPolicy === "Casual") &&
+    (value.draftSettings === undefined || isMultiplayerDraftSettings(value.draftSettings)) &&
     isSeatStringRecord(value.seatTokens) &&
     isSeatStringRecord(value.seatNames) &&
     Array.isArray(value.kickedTokens) && value.kickedTokens.every((token) => typeof token === "string") &&
