@@ -1483,7 +1483,6 @@ face = [
   { key = "opal gargoyle", class = "missing_effect", clauses = ["When an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 2/2 Gargoyle creature with flying."] },
   { key = "opal-eye, konda's yojimbo", class = "wrong_object", clauses = ["{T}: The next time a source of your choice would deal damage this turn, that damage is dealt to Opal-Eye instead.", "{1}{W}: Prevent the next 1 damage that would be dealt to Opal-Eye this turn."] },
   { key = "opaline sliver", class = "dropped_qualifier", clauses = ["All Slivers have \"Whenever this permanent becomes the target of a spell an opponent controls, you may draw a card.\""] },
-  { key = "optimus prime, hero", class = "missing_effect", clauses = ["When Optimus Prime dies, return it to the battlefield converted under its owner's control."] },
   { key = "orcish captain", class = "wrong_object", clauses = ["If you lose the flip, it gets -0/-2 until end of turn."] },
   { key = "orcish librarian", class = "wrong_count", clauses = ["Exile four of them at random,", "then put the rest on top of your library in any order."] },
   { key = "ordeal of erebos", class = "wrong_object", clauses = ["Then if it has three or more +1/+1 counters on it, sacrifice this Aura."] },

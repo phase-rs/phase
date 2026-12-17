@@ -15192,6 +15192,121 @@ fn plural_recall_rebind_marks_the_delayed_payload_as_a_tracked_set_consumer() {
     );
 }
 
+/// CR 608.2c: the recall head's number decides its referent, "them" and "those
+/// cards" alike. A singular head, or another verb, is not a plural recall.
+#[test]
+fn plural_recall_anaphor_reads_the_clause_head() {
+    for plural in [
+        // Verbatim clause heads from printed cards (MTGJSON AtomicCards):
+        "return them to the battlefield", // Continue? / Golden Argosy
+        "return those cards to the battlefield", // Ghostway / Eerie Interlude
+        "put them into your hand",        // Aang's Journey / Alpine Houndmaster
+        "put those cards onto the battlefield under your control", // Afterlife from the Loam / Breach the Multiverse
+    ] {
+        assert!(starts_with_plural_recall_anaphor(plural), "{plural}");
+    }
+    for other in [
+        "return it to the battlefield",        // Abuelo, Ancestral Echo
+        "return that card to the battlefield", // Flickerwisp
+        "exile those cards",                   // Invasive Surgery
+        "exile those cards face down",         // Extract Power / Lobelia, Defender of Bag End
+    ] {
+        assert!(!starts_with_plural_recall_anaphor(other), "{other}");
+    }
+}
+
+/// The `ChangeZone` payload of the first delayed trigger in `def`'s chain: its
+/// origin, its target, and whether the wrapper reads the chain's published set.
+fn delayed_move_payload(def: &AbilityDefinition) -> (Option<Zone>, TargetFilter, bool) {
+    assert!(!tree_has_unimplemented(def), "{def:?}");
+    let legs = chain_effects(def);
+    let Some((payload, uses_tracked_set)) = legs.iter().find_map(|leg| match leg {
+        Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set,
+            ..
+        } => Some((effect, *uses_tracked_set)),
+        _ => None,
+    }) else {
+        panic!("expected a delayed trigger: {legs:?}");
+    };
+    assert!(!tree_has_unimplemented(payload), "{payload:?}");
+    let Effect::ChangeZone { origin, target, .. } = &*payload.effect else {
+        panic!("expected a zone-change payload: {:?}", payload.effect);
+    };
+    (*origin, target.clone(), uses_tracked_set)
+}
+
+/// CR 608.2c + CR 603.7c: a delayed "Return those cards …" names every card the
+/// prior instruction exiled, targeted (Eerie Interlude) or not (Ghostway, issue
+/// #10255), exactly as "Return them …" does (Golden Argosy).
+#[test]
+fn delayed_plural_recall_binds_the_published_set() {
+    let ghostway = parse_effect_chain(
+        "Exile each creature you control. Return those cards to the battlefield under their owner's control at the beginning of the next end step.",
+        AbilityKind::Spell,
+    );
+    let eerie_interlude = parse_effect_chain(
+        "Exile any number of target creatures you control. Return those cards to the battlefield under their owner's control at the beginning of the next end step.",
+        AbilityKind::Spell,
+    );
+    let argosy = parse_oracle_text(
+        "Whenever Golden Argosy attacks, exile each creature that crewed it this turn. Return them to the battlefield tapped under their owner's control at the beginning of the next end step.\nCrew 1 (Tap any number of creatures you control with total power 1 or more: This Vehicle becomes an artifact creature until end of turn.)",
+        "Golden Argosy",
+        &["Crew".to_string()],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    let argosy = argosy.triggers[0].execute.as_deref().expect("execute");
+
+    for (name, def) in [
+        ("Golden Argosy", argosy),
+        ("Ghostway", &ghostway),
+        ("Eerie Interlude", &eerie_interlude),
+    ] {
+        assert_eq!(
+            delayed_move_payload(def),
+            (
+                Some(Zone::Exile),
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(0)
+                },
+                true
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// CR 608.2c: a delayed payload headed by a singular referent keeps it.
+/// Flickerwisp's "that card" is its one target; Fortune's "it" is Fortune, even
+/// though "return those cards" follows later in the same payload.
+#[test]
+fn delayed_singular_recall_keeps_its_one_referent() {
+    let flickerwisp = parse_oracle_text(
+        "Flying\nWhen this creature enters, exile another target permanent. Return that card to the battlefield under its owner's control at the beginning of the next end step.",
+        "Flickerwisp",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string()],
+    );
+    let fortune = parse_oracle_text(
+        "When Fortune enters, scry 2.\nWhenever Fortune attacks while saddled, at end of combat, exile it and up to one creature that saddled it this turn, then return those cards to the battlefield under their owner's control.\nSaddle 1",
+        "Fortune, Loyal Steed",
+        &["Saddle".to_string(), "Scry".to_string()],
+        &["Creature".to_string()],
+        &["Beast".to_string(), "Mount".to_string()],
+    );
+    for (name, trigger) in [
+        ("Flickerwisp", &flickerwisp.triggers[0]),
+        ("Fortune, Loyal Steed", &fortune.triggers[1]),
+    ] {
+        let def = trigger.execute.as_deref().expect("execute");
+        let (_, target, _) = delayed_move_payload(def);
+        assert_eq!(target, TargetFilter::ParentTarget, "{name}");
+    }
+}
+
 #[test]
 fn hideaway_ltb_put_exiled_card_binds_exiled_by_source() {
     let parsed = parse_oracle_text(
@@ -47205,6 +47320,194 @@ fn return_destination_tapped_under_your_control() {
 }
 
 #[test]
+fn back_face_entry_adverb_is_word_bounded() {
+    // Synthetic boundary: no printed adverb runs into a letter. Closest printed
+    // form: Optimus Prime, Hero's "converted".
+    for word in ["transformed", "converted"] {
+        for tail in ["", ", then exile it", ".", " and tapped"] {
+            let input = format!("{word}{tail}");
+            assert_eq!(lower::parse_back_face_entry_adverb(&input), Ok((tail, ())));
+        }
+        let input = format!("{word}x");
+        assert!(lower::parse_back_face_entry_adverb(&input).is_err());
+        let text = format!("it to the battlefield {input}");
+        let (_, dest, rest) = strip_return_destination_ext_with_remainder(&text);
+        assert!(!dest.unwrap().transformed);
+        assert_eq!(rest, format!(" {input}"));
+    }
+}
+
+#[test]
+fn back_face_entry_journey_transforms_only_the_second_return() {
+    let parsed = parse_oracle_text(
+        "When enchanted creature dies, return it to the battlefield under your control, then return this card to the battlefield transformed under your control.",
+        "Journey to Eternity",
+        &[],
+        &boon_strings(&["Legendary", "Enchantment"]),
+        &boon_strings(&["Aura"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let first = dies.execute.as_ref().expect("return enchanted creature");
+    assert!(matches!(
+        first.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::TriggeringSource,
+            destination: Zone::Battlefield,
+            enter_transformed: false,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    let second = first.sub_ability.as_ref().expect("return Journey");
+    assert!(matches!(
+        second.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    assert!(second.sub_ability.is_none());
+}
+
+#[test]
+fn back_face_entry_startled_awake_puts_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "{3}{U}{U}: Put this card from your graveyard onto the battlefield transformed. Activate only as a sorcery.",
+        "Startled Awake",
+        &[],
+        &boon_strings(&["Sorcery"]),
+        &[],
+    );
+    let [activation] = parsed.abilities.as_slice() else {
+        panic!("expected exactly one activated ability");
+    };
+    assert_eq!(activation.kind, AbilityKind::Activated);
+    assert!(matches!(
+        activation.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn back_face_entry_aclazotz_returns_tapped_under_owners_control() {
+    let clause = "it to the battlefield tapped and transformed under its owner's control";
+    let parsed = parse_oracle_text(
+        &format!("When Aclazotz dies, return {clause}."),
+        "Aclazotz, Deepest Betrayal",
+        &[],
+        &boon_strings(&["Legendary", "Creature"]),
+        &boon_strings(&["Bat", "God"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let entry = dies.execute.as_ref().expect("return Aclazotz");
+    assert!(matches!(
+        entry.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_tapped: crate::types::zones::EtbTapState::Tapped,
+            enter_transformed: true,
+            enters_under: None,
+            ..
+        }
+    ));
+    assert!(entry.sub_ability.is_none());
+
+    let (target, dest, rest) = strip_return_destination_ext_with_remainder(clause);
+    assert_eq!(target, "it");
+    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+    assert_eq!(rest, "");
+}
+
+#[test]
+fn back_face_entry_fronted_return_keeps_the_target() {
+    // Synthetic: no printed back-face return is fronted. Optimus Prime, Hero and
+    // Aclazotz put the target first.
+    for word in ["converted", "transformed"] {
+        for prefix in ["", "tapped and "] {
+            let text = format!("to the battlefield {prefix}{word} target creature card");
+            let (target, dest) = strip_leading_return_destination_ext(&text);
+            let dest = dest.expect("fronted battlefield return");
+            assert_eq!(target, "target creature card");
+            assert!(dest.transformed);
+            assert_eq!(dest.enter_tapped, !prefix.is_empty());
+        }
+    }
+}
+
+#[test]
+fn back_face_entry_put_distinguishes_converted_mana_cost() {
+    // Synthetic: no printed put says "converted". Closest printed form: Startled
+    // Awake's "onto the battlefield transformed".
+    for (tail, expected) in [
+        ("converted", true),
+        ("transformed under its owner's control", true),
+        ("with counters equal to its converted mana cost", false),
+        ("convertedx", false),
+    ] {
+        let text = format!("put target creature card onto the battlefield {tail}");
+        let effect = try_parse_put_zone_change(&text, &text).expect("put must parse");
+        let Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            enter_transformed,
+            ..
+        } = effect
+        else {
+            panic!("expected a battlefield move, got {effect:?}");
+        };
+        assert_eq!(enter_transformed, expected, "{text}");
+    }
+}
+
+#[test]
+fn back_face_entry_optimus_dies_returns_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "When Optimus Prime dies, return it to the battlefield converted under its owner's control.",
+        "Optimus Prime, Hero",
+        &[],
+        &boon_strings(&["Legendary", "Artifact", "Creature"]),
+        &boon_strings(&["Robot"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    assert_eq!(dies.mode, crate::types::triggers::TriggerMode::ChangesZone);
+    assert_eq!(dies.origin, Some(Zone::Battlefield));
+    assert_eq!(dies.destination, Some(Zone::Graveyard));
+    assert_eq!(dies.valid_card, Some(TargetFilter::SelfRef));
+    let effect = dies.execute.as_ref().expect("dies payload").effect.as_ref();
+    // CR 400.7e + CR 603.6c: the trigger tracks the card in the graveyard.
+    assert!(
+        matches!(
+            effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::SelfRef,
+                enter_transformed: true,
+                enters_under: None,
+                ..
+            }
+        ),
+        "{effect:?}"
+    );
+}
+
+#[test]
 fn return_destination_transformed_under_your_control() {
     let (_, dest) =
         strip_return_destination_ext("it to the battlefield transformed under your control");
@@ -72137,6 +72440,103 @@ fn reflexive_sacrifice_this_way_taps_and_draws_that_many() {
             },
             ..
         }
+    ));
+}
+
+/// CR 603.12 + CR 115.1d + CR 608.2c: Seasoned Cryomancer's "When you discard
+/// one or more nonland cards this way" reflexively counts only the discarded
+/// cards matching its head (not every card the producer discarded), and the
+/// later "each of them" rider names the reflexive's chosen targets, including
+/// any that were already tapped.
+#[test]
+fn seasoned_cryomancer_reflexive_counts_nonland_discards_and_keeps_its_target_set() {
+    let parsed = parse_oracle_text(
+        "When this creature enters, draw two cards, then discard two cards. When you discard one or more nonland cards this way, tap up to that many target creatures and put a stun counter on each of them.\n{3}{U}{U}, Exile this card from your graveyard: Draw two cards.",
+        "Seasoned Cryomancer",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let gaps = outer_gap_names(&parsed);
+    assert!(
+        gaps.is_empty(),
+        "the whole printed card must have no unimplemented clause: {gaps:?}"
+    );
+
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, false, &mut defs);
+    let reflexive = defs
+        .into_iter()
+        .find(|def| {
+            def.condition
+                .as_ref()
+                .is_some_and(AbilityCondition::has_when_you_do_marker)
+        })
+        .expect("the discard-this-way reflexive body");
+
+    // CR 603.12: the reflexive creation gate reads the discard instruction.
+    assert!(matches!(
+        reflexive
+            .condition
+            .as_ref()
+            .and_then(AbilityCondition::zone_changed_this_way_head),
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(TypedFilter { ref type_filters, .. }),
+            destination: None,
+            arrival_controller: None,
+        }) if type_filters
+            .iter()
+            .any(|filter| matches!(filter, TypeFilter::Non(inner) if **inner == TypeFilter::Land))
+    ));
+
+    // CR 115.1d + CR 608.2c: "up to that many" is the number of NONLAND cards
+    // discarded this way — a land discarded alongside them is not counted.
+    let Effect::SetTapState {
+        scope: EffectScope::Single,
+        target,
+        state: TapStateChange::Tap,
+        ..
+    } = reflexive.effect.as_ref()
+    else {
+        panic!(
+            "expected SetTapState Single/Tap, got {:?}",
+            reflexive.effect
+        );
+    };
+    let TargetFilter::Typed(tap_target) = target else {
+        panic!("expected the tap to announce a typed target, got {target:?}");
+    };
+    assert!(
+        tap_target
+            .type_filters
+            .iter()
+            .any(|filter| matches!(filter, TypeFilter::Creature)),
+        "tap must announce target creatures: {tap_target:?}"
+    );
+    assert_eq!(
+        reflexive.multi_target.as_ref(),
+        Some(&MultiTargetSpec {
+            min: QuantityExpr::Fixed { value: 0 },
+            max: Some(QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount,
+            }),
+        }),
+        "expected an up-to EventContextAmount target count bound by the reflexive event count"
+    );
+
+    // CR 608.2c: "each of them" is this reflexive's chosen targets, tapped
+    // or already tapped.
+    let counter = reflexive
+        .sub_ability
+        .as_ref()
+        .expect("the stun-counter rider");
+    assert!(matches!(
+        counter.effect.as_ref(),
+        Effect::PutCounter {
+            counter_type: CounterType::Stun,
+            count,
+            target: TargetFilter::ParentTarget,
+        } if *count == QuantityExpr::Fixed { value: 1 }
     ));
 }
 

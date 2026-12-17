@@ -84,9 +84,12 @@ jobs:
     # Card-data generation grows with the card/deck corpus: this job hit 28m for
     # v0.4.0 crossed the prior 30m ceiling, and v0.75.0 consumed the 60m
     # ceiling just before its R2 upload finished, stranding that release.
-    # A normal run still ends near 30m, so 90m only affects genuinely stalled
-    # builds while allowing cold caches and larger card/deck corpora to finish.
-    timeout-minutes: 90
+    # v0.146.0 then consumed the 90m ceiling in its frontend build: with the
+    # draft-pool and locale-art caches cold, card data, draft pools, locale
+    # maps and the WASM build alone took ~80m (v0.145.0, warm, took 66m).
+    # 120m only affects genuinely stalled builds while allowing cold caches and
+    # larger card/deck corpora to finish.
+    timeout-minutes: 120
     outputs:
       card_data_sha256: ${{ steps.card-data-hash.outputs.card_data_sha256 }}
       card_data_hash16: ${{ steps.card-data-hash.outputs.hash }}
@@ -900,8 +903,11 @@ jobs:
     # miss tripped the timeout and cancelled the release (a timed-out job reports
     # as `cancelled`, which fails the publish job's `build-server == success`
     # gate). The server-release profile change cuts this well below 35; the
-    # headroom here guards against a cold cache or a slow runner.
-    timeout-minutes: 55
+    # headroom here guards against a cold cache or a slow runner. A release tag
+    # cannot restore another tag's cache, so the macOS leg builds cold: by
+    # v0.146.0 it reached phase-server 44 min in and its link outran the
+    # 55-min ceiling on three attempts.
+    timeout-minutes: 75
     env:
       RELEASE_TAG: ${{ needs.resolve-release-ref.outputs.release_tag }}
       RELEASE_SHA: ${{ needs.resolve-release-ref.outputs.release_sha }}
