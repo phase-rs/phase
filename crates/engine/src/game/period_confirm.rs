@@ -1502,7 +1502,11 @@ fn stopped(
     started: &BTreeSet<PlayerId>,
     refusal: OfferRefusal,
 ) -> CycleEnd {
-    if replay
+    if refusal == OfferRefusal::RepetitionDiverged {
+        // CR 732.2a + CR 732.2c: a diverged repetition is not the one proposed, whatever else
+        // happened in it, so the take ends before it.
+        CycleEnd::Refused(refusal)
+    } else if replay
         .game_end
         .as_ref()
         .is_some_and(|game_end| game_end.winner == Some(holder))

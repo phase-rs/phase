@@ -16994,7 +16994,18 @@ fn board_l_with<T>(
     library: &[(&str, usize)],
     customize: impl FnOnce(&mut GameScenario) -> T,
 ) -> (GameRunner, (ObjectId, ObjectId), Vec<ObjectId>, T) {
-    let mut scenario = GameScenario::new();
+    board_l_in(GameScenario::new(), db, p0, p1, library, customize)
+}
+
+/// Board L laid on `scenario` for P0 and P1.
+fn board_l_in<T>(
+    mut scenario: GameScenario,
+    db: &CardDatabase,
+    p0: &[&str],
+    p1: &[&str],
+    library: &[(&str, usize)],
+    customize: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, (ObjectId, ObjectId), Vec<ObjectId>, T) {
     scenario.at_phase(Phase::PreCombatMain);
     let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
@@ -17840,6 +17851,66 @@ fn a_konrad_take_stops_before_a_hidden_creature_cards_damage() {
         assert_eq!(lives(&state), [20, 18 - 2 * committed as i32], "{leg}");
         if committed == 9 {
             assert!(state.game_end.is_some(), "{leg}: P1 dies");
+        } else {
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+                "{leg}"
+            );
+        }
+    }
+}
+
+/// CR 732.2a + CR 732.2c: on three seats, Syr Konrad, the Grim under P0 deals each opponent 2 a
+/// repetition, as offered, so P1 at 6 is predicted to leave in repetition 3; the Grizzly Bears at
+/// offer depth 4 is milled in that repetition, so it diverges and the take ends before it.
+#[test]
+fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_it() {
+    let Some(db) = shared_card_db() else { return };
+    for (library, committed, end) in [
+        (bears(&[4]), 2, [20, 2, 14]),
+        (vec![], 9, [20, 0, 0]),
+        (bears(&[0]), 0, [20, 6, 18]),
+    ] {
+        let leg = format!("{library:?}");
+        let (mut runner, pair, placed, _) = board_l_in(
+            GameScenario::new_n_player(3, 42),
+            db,
+            &["Syr Konrad, the Grim"],
+            &[],
+            &library,
+            |scenario| {
+                scenario.with_life(P1, 8);
+                for _ in 0..10 {
+                    scenario.add_real_card(PlayerId(2), "Swamp", Zone::Library, db);
+                }
+            },
+        );
+        assert!(drive_board_l(&mut runner, pair), "{leg}");
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(
+            (count, lives(runner.state())),
+            (IterationCount::Fixed(9), vec![20, 6, 18]),
+            "{leg}"
+        );
+        assert_eq!(
+            certificate.per_cycle.expect("its period").period.delta.life,
+            std::collections::BTreeMap::from([(P1, -2), (PlayerId(2), -2)]),
+            "{leg}"
+        );
+        if let Some(&(_, depth)) = library.first() {
+            assert_eq!(
+                runner.state().players[0].library.index_of(&placed[0]),
+                Some(depth),
+                "{leg}: reach"
+            );
+        }
+        let (state, taken) = committed_take(&runner, 9);
+        assert_eq!((taken, lives(&state)), (committed, end.to_vec()), "{leg}");
+        if committed == 9 {
+            assert!(
+                matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) }),
+                "{leg}"
+            );
         } else {
             assert!(
                 matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),

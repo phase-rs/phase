@@ -10747,8 +10747,8 @@ fn read_subject(subject: &ReadingSubject, state: &GameState) -> i128 {
     .unwrap_or(0)
 }
 
-/// CR 603.2c + CR 732.1b: whether the repetition from `state` tallies an occurrence `delta` has
-/// no template for; the next measured window opens on that repetition, so it is measured there.
+/// CR 603.2c + CR 732.1b: whether the repetition from `state` tallies an occurrence; the next
+/// measured window opens on that repetition, so it is measured there.
 pub(crate) fn opens_window(delta: &CertifiedDelta, state: &GameState) -> bool {
     let positional = match &delta.stride {
         Stride::Steady { positional, .. } => positional,

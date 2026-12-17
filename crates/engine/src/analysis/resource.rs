@@ -25468,7 +25468,7 @@ mod tests {
     /// controller's life moved by exactly its gain per departed card, each seat on its own; a
     /// trigger on that gain does not refuse it.
     #[test]
-    fn a_relieved_mill_observer_certifies_only_its_own_unread_gain() {
+    fn a_relieved_mill_observer_certifies_only_its_own_gain() {
         let (prior, mut unmoved, _) = cert_pair(Zone::Graveyard);
         cert_with_observer(&mut unmoved, glowing_one_milled());
         assert!(
