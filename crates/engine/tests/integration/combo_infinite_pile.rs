@@ -1160,8 +1160,8 @@ fn innkeeper_etb_life_trigger(state: &GameState) -> TriggerDefinition {
         .clone()
 }
 
-/// MEASURED (revert-probe round 1): this dump carries Mortality Spear, whose life-conditional
-/// cost static makes `fire_time_conditions_read_projected_resource` true. Strip those statics
+/// MEASURED (revert-probe round 1): this dump carries Mortality Spear's life-conditional cost
+/// static. Strip those statics
 /// (the honest analogue of a deck without that card, and exactly what the
 /// `combofb_probe e no_spear_accept` variant does on the live dump).
 fn strip_life_conditional_cost_static(state: &mut GameState) {

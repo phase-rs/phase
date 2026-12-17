@@ -4476,9 +4476,8 @@ fn offer_draw(
     result.waiting_for = state.waiting_for.clone();
 }
 
-/// Fills the
-/// residual via the SINGLE `board_delta` population seam (`loop_check.rs` invariant — NOT
-/// `BoardDelta::default()`); empty for a constant-depth drain, non-empty for the ω growing
+/// Fills the residual via the SINGLE `board_delta` population seam (`loop_check.rs` invariant
+/// — NOT `BoardDelta::default()`); empty for a constant-depth drain, non-empty for the ω growing
 /// cascade where the Phase-4 materialization consumer reads it.
 fn build_cert(
     prior: &GameState,

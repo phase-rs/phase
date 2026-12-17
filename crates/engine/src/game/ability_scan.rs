@@ -6200,10 +6200,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
         TriggerCondition::PlacedByAbilitySource => Axes::NONE,
         // A per-turn per-ability ledger keyed by this occurrence's own identity,
         // like `AbilityCondition::AbilityUseCountThisTurn`: it reads neither the
-        // triggering event nor a sibling's output. `project_out_resources` clears
-        // the ledger, so this projected classification is what keeps
-        // `fire_time_conditions_read_projected_resource` fail-closed while such a
-        // trigger is live.
+        // triggering event nor a sibling's output.
         TriggerCondition::AddedManaWithThisAbilityThisTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -8864,11 +8861,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         // Gond Gate, Harvester Druid, Star Compass) reads the mana abilities of
         // every permanent its `land_filter` surveys (CR 106.7), so by this
         // function's invariant it should self-assert a filtered ABILITIES sibling
-        // read like the Types arm below. It stays COUNT-DRIVEN on purpose: that is
-        // the classification these cards had before #11883 (`OpponentLandColors` /
-        // count-only `AnyOneColor`), and reporting the read makes the CR 732.2a
-        // counter firewall (`analysis::resource::counter_growth_is_observed`)
-        // decline counter collapses the clause cannot observe. This under-reports
+        // read like the Types arm below. This under-reports
         // the clause's read to both consumers until #11973 is fixed.
         | ManaProduction::AnyProduceableBy {
             count,

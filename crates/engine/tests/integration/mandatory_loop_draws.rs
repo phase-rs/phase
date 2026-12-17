@@ -6267,7 +6267,7 @@ fn a_counted_take_a_divergence_stops_commits_none() {
             return;
         };
         assert_eq!(offered_count(&offered), &IterationCount::Fixed(5), "{leg}");
-        let (taken, taken_count) = committed_take(&offered, 5, &leg);
+        let (taken, taken_count) = committed_take(&offered, 5, leg);
         assert_eq!(taken_count, committed, "{leg}");
         if committed == 0 {
             assert_eq!(
