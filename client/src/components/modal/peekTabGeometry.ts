@@ -156,7 +156,9 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * first card on a 640px screen), 44px tall with its top 200px above the bottom edge (and any bottom
  * safe-area inset), never above the piles at the top, its chevron turned into the
  * board. An open left-docked stack in a column of its own has its cards on that
- * edge, so the tab stands beside the Game Menu button then, above the stack.
+ * edge, so the tab stands beside the Game Menu button then, above the stack,
+ * unless the stacked game log is open and has room for it, where the tab keeps
+ * its slot in the log.
  * A stack docked and collapsed on the left has its own tab on that edge,
  * at a height that follows the stack panel (the open game log or an enlarged
  * action bar can squeeze it anywhere up the edge). So there the restore tab
