@@ -967,7 +967,7 @@ for (const display of ["art_crop", "full_card"] as const) {
   }
 }
 
-test("4K: a full creature row makes room for the fan it paints, and no card leaves the row", async ({ page }) => {
+test("1080p to 4K and back: a full creature row makes room for the fan it paints, and no card leaves the row", async ({ page }) => {
   const state = fannedBoard();
   // Enough different creatures that the row's width, not its height, sets their size.
   for (let index = 0; index < 8; index++) {
@@ -975,7 +975,7 @@ test("4K: a full creature row makes room for the fan it paints, and no card leav
     state.objects[id] = boardObject("grizzly bears", id, 0, "Battlefield", { counters: { P1P1: index + 1 } });
     state.battlefield.push(id);
   }
-  await page.setViewportSize({ width: 3840, height: 2160 });
+  await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { seats: 2, display: "art_crop", restoredState: state });
   const host = page.locator('[data-permanent-card="101"]');
   await expect(host).toBeVisible({ timeout: 30_000 });
@@ -997,13 +997,22 @@ test("4K: a full creature row makes room for the fan it paints, and no card leav
   await page.mouse.move(0, 0);
   await expect(host).toHaveAttribute("data-fan", "true");
   await page.waitForTimeout(1500);
-  const after = await measure();
-  expect(after.width, "the row was full").toBeLessThan(before.width);
-  expect(after.lines).toBe(1);
-  expect(after.spill).toBeLessThanOrEqual(0.5);
-  const beside = await roomBesideFan(page, 101);
-  expect(beside.room).toBeGreaterThanOrEqual(0);
-  expect(beside.takesItsClick).toBe(true);
+  const small = await measure();
+  expect(small.width, "the row was full").toBeLessThan(before.width);
+  // The fan stays open while the window grows and shrinks: each time, the row sizes its cards for the fan as it is painted now.
+  for (const [width, height] of [[1920, 1080], [3840, 2160], [1920, 1080]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(1500);
+    await expect(host).toHaveAttribute("data-fan", "true");
+    const after = await measure();
+    expect(after.lines).toBe(1);
+    expect(after.spill).toBeLessThanOrEqual(0.5);
+    const beside = await roomBesideFan(page, 101);
+    expect(beside.room).toBeGreaterThanOrEqual(0);
+    expect(beside.takesItsClick).toBe(true);
+    if (width === 1920) expect(Math.abs(after.width - small.width), "the 1080p size").toBeLessThan(0.5);
+    else expect(after.width).toBeGreaterThan(small.width);
+  }
 });
 
 // Nightveil Specter attacked and connected, so it is tapped and holds an exiled card; two Pacifisms were then cast on it.
