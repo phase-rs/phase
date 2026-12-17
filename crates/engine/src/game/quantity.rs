@@ -7517,7 +7517,9 @@ fn resolve_ref_exact(
         // produced another amount (for example, a mana ability's die roll).
         QuantityRef::LifeGained {
             basis: LifeGainBasis::TriggeringEvent,
-        } => enclosing_trigger_event_amount(state).unwrap_or(0),
+        } => {
+            return enclosing_trigger_event_amount(state).unwrap_or(0);
+        }
         // CR 119.3 + CR 800.4i: Life gained this turn, including departed players,
         // scoped via PlayerScope (Π-4).
         QuantityRef::LifeGained {
