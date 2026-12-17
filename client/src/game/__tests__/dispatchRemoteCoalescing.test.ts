@@ -541,6 +541,27 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
+  it("coalesces eventless and priority updates without swallowing the adjacent coin flip", async () => {
+    const flash = vi.spyOn(useUiStore.getState(), "flashDiceRoll");
+    const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");
+    const first = snapshot(1);
+    const eventless = snapshot(2);
+    const next = snapshot(3);
+    next.legalResult = buildLegalActionsResult({ actions: [{ type: "Concede", data: { player_id: 0 } }] });
+    const coinSnapshot = snapshot(4);
+    const calls = [
+      processRemoteUpdate(first, lifeEvent()),
+      processRemoteUpdate(eventless, []),
+      processRemoteUpdate(next, [{ type: "PriorityPassed", data: { player_id: 1 } }]),
+      processRemoteUpdate(coinSnapshot, [{ type: "CoinFlipped", data: { player_id: 1, won: true } }]),
+    ];
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(commit.mock.calls.map(([committed]) => committed)).toEqual([first, next, coinSnapshot]);
+    expect(flash).toHaveBeenCalledTimes(1);
+  });
+
   it("settles a visible merge tap without a flash and presents the next ordinary tap", async () => {
     const { container } = renderMountain();
     const card = () => container.querySelector('[data-permanent-card="7"]');
@@ -866,6 +887,22 @@ describe("processRemoteUpdate queue coalescing", () => {
 
     expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
     expect(useGameStore.getState().rewindTargets).toEqual(newerTargets);
+  });
+
+  it("does not publish rewind targets from a priority update that became stale before catch-up", async () => {
+    const older = snapshot(1);
+    const clearing = snapshot(2);
+    const current = snapshot(3);
+    const calls = [
+      processRemoteUpdate(clearing, lifeEvent(), [], []),
+      processRemoteUpdate(older, [{ type: "PriorityPassed", data: { player_id: 1 } }], [], [{ turn_number: 1, active_player: 1 }]),
+      processRemoteUpdate(current, []),
+    ];
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().gameState).toBe(current.state);
+    expect(useGameStore.getState().rewindTargets).toEqual([]);
   });
 
   it("rejects every coalesced caller together when the merged entry fails", async () => {

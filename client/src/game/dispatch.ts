@@ -176,13 +176,17 @@ interface PendingLocalAction {
 
 type SummonCue = Extract<GameEvent["type"], "SpellCast" | "TokenCreated">;
 
+interface RewindPublication {
+  seq: number;
+  targets: RewindOption[];
+}
+
 interface PendingRemoteUpdate {
   kind: "remote";
   snapshot: EngineSnapshot;
   events: GameEvent[];
   logEntries?: GameLogEntry[];
-  /** See `processRemoteUpdateInner`: `undefined` and `[]` mean different things. */
-  rewindTargets?: RewindOption[];
+  rewindPublication?: RewindPublication;
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
@@ -1228,7 +1232,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
         next.events,
         next.logEntries,
         generation,
-        next.rewindTargets,
+        next.rewindPublication,
         next,
       );
       next.resolve();
@@ -1696,7 +1700,7 @@ async function processRemoteUpdateInner(
   events: GameEvent[],
   logEntries: GameLogEntry[] = [],
   generation: DispatchGeneration,
-  rewindTargets?: RewindOption[],
+  rewindPublication?: RewindPublication,
   queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
@@ -1761,11 +1765,10 @@ async function processRemoteUpdateInner(
   });
   // Written INSIDE the generation gate, alongside the snapshot it describes:
   // outside it, a superseded update would clobber the list with a stale one.
-  // `undefined` means "this transport does not publish rollback targets" (p2p,
-  // draft) and leaves the store alone; `[]` means "the server published none"
-  // and clears it. The two are deliberately not collapsed.
-  if (committed && rewindTargets) {
-    useGameStore.getState().setRewindTargets(rewindTargets);
+  // A coalesced catch-up can carry a publication from a different snapshot.
+  // Its source must still pass the same pre-commit revision floor.
+  if (committed && rewindPublication && rewindPublication.seq >= committedSeqBefore) {
+    useGameStore.getState().setRewindTargets(rewindPublication.targets);
   }
   if (!committed) return;
 
@@ -1799,14 +1802,16 @@ export async function processRemoteUpdate(
   logEntries?: GameLogEntry[],
   rewindTargets?: RewindOption[],
 ): Promise<void> {
+  // Omission leaves the current rewind targets alone. An empty array clears them.
+  const rewindPublication = rewindTargets === undefined ? undefined : { seq: snapshot.seq, targets: rewindTargets };
   if (isAnimating) {
-    return enqueueRemoteUpdate(snapshot, events, logEntries, rewindTargets);
+    return enqueueRemoteUpdate(snapshot, events, logEntries, rewindPublication);
   }
 
   const generation = dispatchGeneration;
   isAnimating = true;
   try {
-    await processRemoteUpdateInner(snapshot, events, logEntries, generation, rewindTargets);
+    await processRemoteUpdateInner(snapshot, events, logEntries, generation, rewindPublication);
   } finally {
     releaseDispatchMutex(generation);
   }
@@ -1828,7 +1833,7 @@ function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], se
  * the higher-`seq` snapshot (the same ordering `commitEngineSnapshot` gates
  * on, so an out-of-order older update never wins), concatenates events and log
  * entries in arrival order so the game log stays complete, and carries the
- * rewind targets published alongside the winning snapshot. A queued local
+ * newest rewind publication with its own source revision. A queued local
  * action is never overtaken: coalescing only looks at the LAST entry, so a
  * `remote, local, remote` queue keeps all three in order.
  *
@@ -1838,7 +1843,7 @@ function enqueueRemoteUpdate(
   snapshot: EngineSnapshot,
   events: GameEvent[],
   logEntries: GameLogEntry[] | undefined,
-  rewindTargets: RewindOption[] | undefined,
+  rewindPublication: RewindPublication | undefined,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const last = pendingQueue[pendingQueue.length - 1];
@@ -1853,7 +1858,7 @@ function enqueueRemoteUpdate(
         snapshot,
         events,
         logEntries,
-        rewindTargets,
+        rewindPublication,
         merged: false,
         hiddenAtArrival,
         onlyPriorityPasses,
@@ -1891,11 +1896,9 @@ function enqueueRemoteUpdate(
       const merged = (last.logEntries ??= []);
       for (const entry of logEntries) merged.push(entry);
     }
-    // `undefined` means "this transport publishes no rewind targets" and must
-    // not erase a list that was published; otherwise the winner's list wins.
-    last.rewindTargets = incomingIsNewest
-      ? (rewindTargets ?? last.rewindTargets)
-      : (last.rewindTargets ?? rewindTargets);
+    if (rewindPublication && (!last.rewindPublication || rewindPublication.seq >= last.rewindPublication.seq)) {
+      last.rewindPublication = rewindPublication;
+    }
     last.merged = true;
     last.onlyPriorityPasses &&= onlyPriorityPasses;
     last.waiters.push({ resolve, reject });
