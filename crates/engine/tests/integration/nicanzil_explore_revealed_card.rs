@@ -1022,7 +1022,7 @@ fn assert_pair_in_concession(events: &[GameEvent], explorer: ObjectId) {
     assert_eq!(pairs[0].1, Some(ExploredCard::Nonland));
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: the explore's controller concedes at
+/// CR 608.2m + CR 800.4a + CR 701.44b: the explore's controller concedes at
 /// the open prompt. Branchwalker's trigger has started to resolve, so it keeps
 /// resolving. The revealed card left the game with its owner (CR 800.4a), so
 /// the put-back-or-graveyard step is impossible (CR 609.3) and the explore
@@ -1091,7 +1091,7 @@ fn explore_prompt_bystander_concession_keeps_the_prompt() {
     assert_eq!(pairs[0].0.identity.object_id, branchwalker);
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: the explore's controller concedes
+/// CR 608.2m + CR 800.4a + CR 701.44b: the explore's controller concedes
 /// while the graveyard disposition waits on the CR 616.1 redirect order. The
 /// resolution keeps going, the card left the game with its owner (CR 800.4a),
 /// and the explore completes when the departure settles the parked move:
@@ -1722,7 +1722,7 @@ fn bicycle_paused_disposition(board: &mut BicycleBoard) {
     }
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: P1, who decides the explore and owns
+/// CR 608.2m + CR 800.4a + CR 701.44b: P1, who decides the explore and owns
 /// the revealed card but does not control the attack trigger, concedes while
 /// the graveyard disposition waits on the redirect order. The trigger keeps
 /// resolving, the card left the game with P1 (CR 800.4a), and the departure's
@@ -1750,7 +1750,7 @@ fn explore_paused_disposition_survives_the_choosers_departure() {
     assert_one_pair(&events);
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: P0, who controls the attack trigger but
+/// CR 608.2m + CR 800.4a + CR 701.44b: P0, who controls the attack trigger but
 /// neither decides the explore nor owns the revealed card, concedes while the
 /// graveyard disposition waits on the redirect order. P0's redirects leave the
 /// game with P0, the move is consulted again and settles, and the explore
@@ -1778,7 +1778,7 @@ fn explore_paused_disposition_survives_its_abilitys_controller_leaving() {
     assert_one_pair(&events);
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: P1, the chooser and the revealed card's
+/// CR 608.2m + CR 800.4a + CR 701.44b: P1, the chooser and the revealed card's
 /// owner, concedes at the open prompt. Ray of Command's control effect ends
 /// (CR 800.4a), the revealed card left the game with P1, so the disposition is
 /// impossible (CR 609.3) and the explore still completes: exactly one pair.
@@ -1926,7 +1926,7 @@ fn enter_the_unknown_board() -> (
     )
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: Enter the Unknown's caster, who decides
+/// CR 608.2m + CR 800.4a + CR 701.44b: Enter the Unknown's caster, who decides
 /// the explore, concedes at the open prompt. The spell has started to resolve,
 /// so its instructions go on although the spell is exiled with its owner; the
 /// revealed card left the game too (CR 800.4a), so the disposition is
@@ -1946,7 +1946,7 @@ fn explore_spell_prompt_survives_its_casters_concession() {
     assert_one_pair(&events);
 }
 
-/// CR 608.2m + CR 608.2n + CR 701.44b: Enter the Unknown's caster concedes
+/// CR 608.2m + CR 800.4a + CR 701.44b: Enter the Unknown's caster concedes
 /// while the graveyard disposition waits on the CR 616.1 redirect order. The
 /// spell's resolution keeps going, and the departure's settlement of the
 /// parked move completes the explore: exactly one pair.
