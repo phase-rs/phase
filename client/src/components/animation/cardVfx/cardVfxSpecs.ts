@@ -78,6 +78,8 @@ export interface DamageStrikeSpec {
  *  DOM's, and a struck permanent's knockback is a `DamageKnockbackSpec`. */
 export interface DamageBlowSpec {
   kind: "blow";
+  /** Viewport point already selected for the slam and its damage number. */
+  impactPosition?: { x: number; y: number };
   /** The striking creature; `null` for a flurry of hits from many. */
   sourceId: ObjectId | null;
   target: TargetRef;

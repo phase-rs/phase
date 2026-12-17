@@ -16,7 +16,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   const { classic, cardVfx, landings, owningStepMs, pace, reduceMotion, stepEffects, vfxQuality } = context;
 
   const { source_id, target, amount } = event.data;
-  const pos = classic.damageTargetPosition(target);
+  const pos = classic.damageTargetPosition(target, event.data.is_combat);
   // Reduced motion keeps the hit's non-motion feedback — its sound, number and
   // (for a player) vignette — and drops the swing, knockback, impact particles
   // and screen shake, as the forge does.
@@ -26,26 +26,29 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
   // A still cue owns its actual timer; dependent totals do not predict it.
   const landStillHit = () => {
-    const land = landings.registerHit(effect, () =>
-      classic.landDamageHit(pos, amount, "Player" in target, showNumber(), landings.exchangeAmount(effect)));
+    const land = landings.registerHit(effect, () => {
+      if (pos) classic.landDamageHit(pos, amount, "Player" in target, showNumber(), landings.exchangeAmount(effect));
+      else audioManager.playSfx("DamageDealt");
+    });
     const keepsContactBeat = "Player" in target || stepEffects.some((e) => e.event.type === "LifeChanged");
     const delayMs = (effect.strikeBand?.flightMs ?? (keepsContactBeat ? CARD_SLAM_FLIGHT_MS : 0)) * pace;
     if (delayMs > 0) classic.scheduleStepTimeout(land, delayMs);
     else land();
   };
 
+  // An unanchored hit still owns its contact time and dependent life changes.
+  if (still || !pos) {
+    landStillHit();
+    return;
+  }
   // Creature-on-creature: slam the actual card element (Arena-style)
   if ("Object" in target && vfxQuality !== "minimal") {
-    if (still) {
-      landStillHit();
-      return;
-    }
     // Resolve via the group representative when this attacker is a
     // non-rendered member of a collapsed swarm (findCardElement).
-    const sourceEl = classic.cardElement(source_id);
+    const sourceEl = classic.cardElement(source_id, event.data.is_combat);
     const sourceAt = sourceEl && classic.center(sourceEl.getBoundingClientRect());
     // Under the New style the struck card rocks back from the blow.
-    const struckEl = cardVfx.available ? classic.cardElement(target.Object) : null;
+    const struckEl = cardVfx.available ? classic.cardElement(target.Object, event.data.is_combat) : null;
     let landBlow = () => classic.particles.slamImpact(pos.x, pos.y, amount);
     let knockBack = () => {
       if (struckEl && sourceAt) {
@@ -81,7 +84,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       const impactDelayMs = (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace;
       const slam = { amount, pace, startMs: slamStartMs, impactDelayMs };
       landBlow = cardVfx.presentBlow(
-        { kind: "blow", sourceId: source_id, target, ...slam },
+        { kind: "blow", sourceId: source_id, target, impactPosition: pos, ...slam },
         landBlow,
       );
       if (struckEl) {
@@ -99,7 +102,11 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       }
     }
 
-    if (!slammed) {
+    if (!sourceEl && event.data.is_combat) {
+      // The attacking seat may be out of focus. Land on the visible defender
+      // without inventing a flight from a card that is not on the board.
+      land();
+    } else if (!slammed) {
       // Missing source element, or a representative already mid-slam.
       landings.registerHit(effect, () => {
         audioManager.playSfx("DamageDealt");
@@ -111,12 +118,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
   // Creature-to-player: card slam at the player HUD
   {
-    if (still) {
-      landStillHit();
-      return;
-    }
     // Resolve via the group representative for a collapsed swarm member.
-    const sourceEl = vfxQuality !== "minimal" ? classic.cardElement(source_id) : null;
+    const sourceEl = vfxQuality !== "minimal" ? classic.cardElement(source_id, event.data.is_combat) : null;
     let landBlow = () => classic.particles.playerDamage(pos.x, pos.y, amount);
     const land = landings.registerHit(effect, () => {
       landBlow();

@@ -42,7 +42,18 @@ function pitchAnimation(
  * element's `translate`/`scale`. We animate it once; callers fall back to a
  * floating number for the rest (so every hit still shows a number).
  */
-const activeSlams = new WeakSet<HTMLElement>();
+const activeSlams = new WeakMap<HTMLElement, { sprite: HTMLElement; home?: DOMRect } | null>();
+
+/** Only the impact mask follows the moving copy. Normal lookups keep the original. */
+export function swingSprite(card: HTMLElement): HTMLElement | undefined {
+  return activeSlams.get(card)?.sprite;
+}
+
+/** An in-place swing moves the real card until its return ends. For a lifted
+ * copy the original stays in its row and follows any scrolling there. */
+export function swingHome(card: HTMLElement): DOMRect | undefined {
+  return activeSlams.get(card)?.home;
+}
 
 /** Every lifted swing this module is running, so the presentation can end them
  *  all when it abandons the run. Each entry removes itself on landing or cancel. */
@@ -84,11 +95,10 @@ interface SwingSurface {
  *  crowded-creature grid and the zone drawer), so a swing leaving one is lifted
  *  out of it instead of being cut off at its edge. */
 const SWING_CLIP_SELECTOR = "[data-card-swing-clip], [data-battlefield-clip]";
-const liftedSwings = new WeakMap<HTMLElement, HTMLElement>();
 
 /** Keep the copy out of object lookup, but let impact effects follow it. */
 export function paintedSwing(card: HTMLElement): HTMLElement {
-  return liftedSwings.get(card) ?? card;
+  return swingSprite(card) ?? card;
 }
 
 /** The card's laid-out box, without its own transform (a tapped card is
@@ -153,20 +163,19 @@ function swingSurface(card: HTMLElement): SwingSurface {
     copy.style.setProperty(variable, css.getPropertyValue(variable));
   }
   host.appendChild(copy);
-  liftedSwings.set(card, copy);
   const origin = copy.getBoundingClientRect();
   copy.style.left = `${rect.left - origin.left}px`;
   copy.style.top = `${rect.top - origin.top}px`;
   copy.style.transform = transform;
 
-  const visibility = card.style.visibility;
-  card.style.visibility = "hidden";
+  // React owns inline visibility for the animation and flight veils. A swing
+  // must release only its own hide, even if a new veil arrived in flight.
+  card.setAttribute("data-swing-original", "");
   return {
     element: copy,
     release: () => {
-      liftedSwings.delete(card);
       copy.remove();
-      card.style.visibility = visibility;
+      card.removeAttribute("data-swing-original");
     },
   };
 }
@@ -206,12 +215,11 @@ export function applyCardSlam(
   onCancel?: () => void,
 ): boolean {
   if (activeSlams.has(element) || !element.isConnected) return false;
-  activeSlams.add(element);
-
   const surface = swingSurface(element);
   const sprite = surface.element;
   const band = strike ?? FIXED_SLAM;
   const rect = sprite.getBoundingClientRect();
+  activeSlams.set(element, { sprite, home: sprite === element ? rect : undefined });
   const dx = targetX - (rect.x + rect.width / 2);
   const dy = targetY - (rect.y + rect.height / 2);
   const distance = Math.hypot(dx, dy);
@@ -344,7 +352,7 @@ export function applyCardKnockback(
   speedMultiplier: number,
 ): boolean {
   if (activeSlams.has(element)) return false;
-  activeSlams.add(element);
+  activeSlams.set(element, null);
 
   const length = Math.hypot(dirX, dirY) || 1;
   const ux = dirX / length;

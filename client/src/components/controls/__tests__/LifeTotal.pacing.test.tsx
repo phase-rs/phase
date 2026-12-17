@@ -146,7 +146,17 @@ function playCombatBatch(
   });
   render(<>
     {source === "rendered" && objects.map((object) =>
-      <div key={object.id} data-object-id={object.id} data-testid={`strike-${object.id}`} />,
+      <div
+        key={object.id}
+        data-object-id={object.id}
+        data-permanent-card={object.id}
+        data-testid={`strike-${object.id}`}
+        ref={(card) => {
+          if (!card) return;
+          Object.defineProperty(card, "offsetWidth", { configurable: true, value: 63 });
+          card.getBoundingClientRect = () => new DOMRect(40, 100, 63, 88);
+        }}
+      />,
     )}
     <AnimationOverlay containerRef={{ current: null }} />
     <LifeTotal playerId={0} />

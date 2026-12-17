@@ -404,6 +404,111 @@ afterEach(() => {
 });
 
 describe("event choreographies under both presenters", () => {
+  it("explodes once per battlefield summary when several members are sacrificed", () => {
+    const tiles = [[X, Y], [TOKEN]].map((ids) => {
+      const summary = document.createElement("span");
+      summary.dataset.zoneSummary = "";
+      const tile = document.createElement("button");
+      tile.dataset.groupedIds = ids.join(" ");
+      Object.defineProperty(tile, "offsetWidth", { value: 63 });
+      tile.getBoundingClientRect = rect;
+      summary.append(tile);
+      document.body.append(summary);
+      return summary;
+    });
+    try {
+      const calls: string[] = [];
+      const stepEffects = [X, TOKEN, Y].map((id) => effectFor({
+        type: "PermanentSacrificed", data: { object_id: id, player_id: 0 },
+      }));
+      const context: ChoreographyContext = {
+        stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic(calls), snapshotRect: () => undefined, registryRect: () => undefined },
+        cardVfx: createCardVfxPresenter(() => null),
+      };
+      for (const effect of stepEffects) presentEffect(effect, context);
+      expect(calls).toEqual(["particles.explosion", "particles.explosion"]);
+    } finally {
+      for (const tile of tiles) tile.remove();
+    }
+  });
+
+  it.each([1, 399])("presents one death for a collapsed loss of %i without veiling the survivor", (count) => {
+    const members = Array.from({ length: count }, (_, i) => ({
+      ...boardObject(100 + i), name: "Bear", is_token: true, display_source: "Token" as const,
+    }));
+    const survivor = { ...members[0], id: Y };
+    seed(gameState(...members, survivor), gameState(survivor));
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(Y);
+    pile.dataset.groupedIds = [Y, ...members.map((m) => m.id)].join(" ");
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    document.body.append(pile);
+    const queuePendingDeath = vi.fn();
+    const calls: string[] = [];
+    try {
+      const stepEffects = members.map(({ id }) => effectFor({
+        type: "CreatureDestroyed", data: { object_id: id, source_id: null },
+      }));
+      const context: ChoreographyContext = {
+        stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recordingClassic(calls),
+          snapshotRect: () => undefined,
+          registryRect: () => undefined,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      };
+      for (const effect of stepEffects) presentEffect(effect, context);
+      expect(calls).toEqual(["particles.explosion"]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        snapshot: expect.objectContaining({ cardName: "Bear", isToken: true, objectId: members[0].id }),
+        position: { x: 10, y: 20, width: 63, height: 88 },
+      }));
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(Y)).toBe(false);
+    } finally {
+      pile.remove();
+    }
+  });
+
+  it.each([true, false])("shows a newly focused dying representative once and keeps the other pile independent (first: %s)", (first) => {
+    const dying = [X, Y, TOKEN].map((id) => boardObject(id));
+    const survivor = boardObject(10);
+    seed(gameState(...dying, survivor), gameState(survivor));
+    const piles = [[X, Y], [survivor.id, TOKEN]].map((ids) => {
+      const pile = boardObjectElement();
+      pile.dataset.permanentCard = String(ids[0]);
+      pile.dataset.groupedIds = ids.join(" ");
+      Object.defineProperty(pile, "offsetWidth", { value: 63 });
+      document.body.append(pile);
+      return pile;
+    });
+    const images: number[] = [];
+    const calls: string[] = [];
+    try {
+      const stepEffects = (first ? [X, Y, TOKEN] : [Y, TOKEN, X]).map((id) => effectFor({
+        type: "CreatureDestroyed", data: { object_id: id, source_id: null },
+      }));
+      const context: ChoreographyContext = {
+        stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recordingClassic(calls),
+          snapshotRect: () => undefined,
+          registryRect: () => undefined,
+          queuePendingDeath: ({ snapshot }) => images.push(snapshot.objectId),
+        },
+        cardVfx: createCardVfxPresenter(() => null),
+      };
+      for (const effect of stepEffects) presentEffect(effect, context);
+      expect(images.sort((a, b) => a - b)).toEqual([X, TOKEN]);
+      expect(calls).toEqual(["particles.explosion", "particles.explosion"]);
+    } finally {
+      for (const pile of piles) pile.remove();
+    }
+  });
+
   for (const testCase of cases) {
     it(`${testCase.name}: a declining layer records the Classic calls`, () => {
       testCase.seed?.();
@@ -501,6 +606,13 @@ describe("a combat pair's returning hit", () => {
     slams.impact!();
     // The return shows its number; only the lead hit shakes the board.
     expect(floats()).toEqual(["landDamageHit:3:false", "float:-3:#ef4444"]);
+  });
+
+  it("lands a combat impact on the visible blocker when the attacker is off screen", () => {
+    const { calls } = present((id) => id === Y ? boardObjectElement() : null);
+    expect(calls).toContain("particles.slamImpact");
+    expect(calls).toContain("landDamageHit:3:false");
+    expect(calls).toContain("float:-3:#ef4444");
   });
 
   it("shows both numbers at once when no card can slam", () => {

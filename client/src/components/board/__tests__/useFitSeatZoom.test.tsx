@@ -68,6 +68,18 @@ afterEach(() => {
 });
 
 describe("useFitSeatZoom", () => {
+  it("keeps a lifted card's original hidden in the still seat", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    const original = container.querySelector("[data-permanent-card]")!;
+    original.setAttribute("data-swing-original", "");
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const copy = container.querySelector("[data-seat-hold] [data-swing-original]");
+    expect(copy).not.toBeNull();
+    expect(copy?.hasAttribute("data-permanent-card")).toBe(false);
+  });
+
   it("does not retry a fitted seat for widget writes or absent rows, but refits when its lane changes", async () => {
     const initial = usePreferencesStore.getState();
     const stored = localStorage.getItem("phase-preferences");

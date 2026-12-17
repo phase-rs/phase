@@ -188,13 +188,16 @@ describe("applyCardSlam", () => {
       expect(surface!.querySelector(`[${attribute}]`)).toBeNull();
     }
     // The card stays laid out, just hidden behind its lifted copy.
-    expect(el.style.visibility).toBe("hidden");
+    expect(el.hasAttribute("data-swing-original")).toBe(true);
     expect(el.getAttribute("data-object-id")).toBe("1");
 
+    // Another effect acquires the React-owned veil while the copy returns.
+    el.style.visibility = "hidden";
     vi.advanceTimersByTime(band.flightMs + band.returnMs + FRAME_MS);
     expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
     expect(paintedSwing(el)).toBe(el);
-    expect(el.style.visibility).toBe("");
+    expect(el.hasAttribute("data-swing-original")).toBe(false);
+    expect(el.style.visibility).toBe("hidden");
   });
 
   it("drops a lifted copy when its card leaves the document, with no late hit", () => {
@@ -209,6 +212,7 @@ describe("applyCardSlam", () => {
 
     expect(impact).not.toHaveBeenCalled();
     expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(el.hasAttribute("data-swing-original")).toBe(false);
     expect(el.style.visibility).toBe("");
   });
 
@@ -221,6 +225,7 @@ describe("applyCardSlam", () => {
     cancelCardSlams();
 
     expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(el.hasAttribute("data-swing-original")).toBe(false);
     expect(el.style.visibility).toBe("");
     vi.advanceTimersByTime(2000);
     expect(impact).not.toHaveBeenCalled();

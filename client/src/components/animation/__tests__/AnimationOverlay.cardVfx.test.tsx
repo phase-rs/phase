@@ -295,6 +295,8 @@ describe("AnimationOverlay combat blows", () => {
   function card(objectId: number, left: number) {
     const el = document.createElement("div");
     el.setAttribute("data-object-id", String(objectId));
+    el.setAttribute("data-permanent-card", String(objectId));
+    Object.defineProperty(el, "offsetWidth", { value: 63 });
     el.getBoundingClientRect = () => new DOMRect(left, 300, 63, 88);
     document.body.appendChild(el);
     return el;
@@ -339,7 +341,7 @@ describe("AnimationOverlay combat blows", () => {
 
     const slam = { amount: 3, pace: 1, startMs: expect.any(Number), impactDelayMs: CARD_SLAM_FLIGHT_MS };
     expect(layer.present.mock.calls.map(([spec]) => spec)).toEqual([
-      { kind: "blow", sourceId: X, target: { Object: Y }, ...slam },
+      { kind: "blow", sourceId: X, target: { Object: Y }, impactPosition: { x: 431.5, y: 344 }, ...slam },
       {
         kind: "knockback",
         objectId: Y,
