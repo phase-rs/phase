@@ -6208,21 +6208,16 @@ fn proliferate_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameSt
 }
 
 fn proliferate_applier(
-    event: ProposedEvent,
+    mut event: ProposedEvent,
     rid: ReplacementId,
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
 ) -> ApplyResult {
-    let ProposedEvent::Proliferate {
-        player_id,
-        count,
-        applied,
-    } = event
-    else {
+    let ProposedEvent::Proliferate { count, .. } = &mut event else {
         return ApplyResult::Modified(event);
     };
 
-    let new_count = state
+    *count = state
         .objects
         .get(&rid.source)
         .and_then(|source| source.replacement_definitions.get_by_rid(rid))
@@ -6231,17 +6226,13 @@ fn proliferate_applier(
             Effect::Proliferate if execute.sub_ability.is_none() => execute
                 .repeat_for
                 .as_ref()
-                .and_then(|qty| resolve_event_replacement_quantity(qty, count)),
+                .and_then(|qty| resolve_event_replacement_quantity(qty, *count)),
             _ => None,
         })
         .map(|resolved| resolved.max(0) as u32)
-        .unwrap_or(count);
+        .unwrap_or(*count);
 
-    ApplyResult::Modified(ProposedEvent::Proliferate {
-        player_id,
-        count: new_count,
-        applied,
-    })
+    ApplyResult::Modified(event)
 }
 
 /// Why a replacement quantity expression has no value in its `QuantityRange`.
@@ -27263,11 +27254,7 @@ mod tests {
                 vec![ReplacementEvent::Connive],
             ),
             (
-                ProposedEvent::Proliferate {
-                    player_id: PlayerId(0),
-                    count: 1,
-                    applied: HashSet::new(),
-                },
+                ProposedEvent::proliferate(PlayerId(0), ObjectId(1), 1),
                 vec![ReplacementEvent::Proliferate],
             ),
             (

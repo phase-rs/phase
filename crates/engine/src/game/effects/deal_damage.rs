@@ -8812,6 +8812,8 @@ fn collect_all_damage(
     } else {
         filter::FilterContext::from_ability(ability)
     };
+    let last_created = filter::scan_last_created(state, &target_filter, &filter_ctx);
+    let filter_ctx = filter_ctx.scoped_to_last_created(&last_created);
     let matching_objects: Vec<_> = state
         .battlefield
         .iter()

@@ -6753,6 +6753,7 @@ pub(crate) mod tests {
         trigger_ability.trigger_source = record(powers[1]).trigger_source_context;
 
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0))),
             trigger_event: Some(optional_event),
@@ -6802,6 +6803,45 @@ pub(crate) mod tests {
             candidate_cache_key(state),
             transposition_key(state),
         ]
+    }
+
+    #[test]
+    fn planner_keys_ignore_private_look_at_every_handoff() {
+        use engine::types::resolution::LookEvidence;
+
+        let evidence = DisplayOnly::new(Some(LookEvidence {
+            library: PlayerId(1),
+            count: 3,
+        }));
+        let plain = planner_key_root_fixture();
+        for pending in [true, false] {
+            let mut shown = plain.clone();
+            let continuation = &mut shown
+                .active_ability_continuation_frame_mut()
+                .unwrap()
+                .pending;
+            if pending {
+                continuation.pending_look = evidence;
+            } else {
+                continuation.predecessor_look = evidence;
+            }
+            assert_ne!(
+                serde_json::to_value(&plain).unwrap(),
+                serde_json::to_value(&shown).unwrap()
+            );
+            assert_eq!(planner_keys(&plain), planner_keys(&shown));
+        }
+        let plain = printing_carrier_fixture(None, [2, 2, 2]);
+        let mut shown = plain.clone();
+        shown
+            .active_optional_effect_frame_mut()
+            .unwrap()
+            .completed_look = evidence;
+        assert_ne!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&shown).unwrap()
+        );
+        assert_eq!(planner_keys(&plain), planner_keys(&shown));
     }
 
     #[test]

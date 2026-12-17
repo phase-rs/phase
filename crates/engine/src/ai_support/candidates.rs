@@ -1142,7 +1142,10 @@ pub fn candidate_actions_broad_with_probe(
                 selection.current_slot,
                 &selection.current_legal_targets,
             );
-            if state.waiting_for.allows_cancel_cast() {
+            if state
+                .waiting_for
+                .allows_cancel_cast(state.pending_cast.as_deref())
+            {
                 actions.push(candidate(
                     GameAction::CancelCast,
                     TacticalClass::Pass,
@@ -4342,23 +4345,33 @@ fn semantic_candidate_actions_with_probe(
         actions.extend(candidate_actions_broad_with_probe(state, probe));
     }
 
-    let allows_cancel_cast = state.waiting_for.allows_cancel_cast()
+    let allows_cancel_cast = state
+        .waiting_for
+        .allows_cancel_cast(state.pending_cast.as_deref())
         || (matches!(
             state.waiting_for,
             WaitingFor::DistributeAmong {
                 scope: DistributionScope::AnnouncedTargets,
                 ..
             }
-        ) && state.pending_cast.is_some());
+        ) && state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| !pending.activation_cost_committed));
     // `allows ⟹ has` for every cast state, so a `has_pending_cast` conjunct
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their
     // single offer site.
     // An X turn-up can always be completed for zero. Withdrawal is only
     // offered to humans (legal_actions_full), never as a search alternative.
+    // `TargetSelection` and `ManaAbilityManaPayment` emit their own cancel in
+    // their broad arms, so the generic push must not duplicate them.
     if allows_cancel_cast
         && !state.waiting_for.is_turn_face_up_announcement()
-        && !matches!(state.waiting_for, WaitingFor::TargetSelection { .. })
+        && !matches!(
+            state.waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::ManaAbilityManaPayment { .. }
+        )
     {
         if let Some(player) = state.waiting_for.acting_player() {
             actions.push(candidate(

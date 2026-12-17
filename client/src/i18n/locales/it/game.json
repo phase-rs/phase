@@ -2582,6 +2582,16 @@
     "holdForFullCard": "Tieni premuto per vedere la carta intera"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Guarda {{count}} carta",
+      "lookAtTop_few": "Guarda {{count}} carte",
+      "lookAtTop_many": "Guarda {{count}} carte",
+      "lookAtTop_other": "Guarda {{count}} carte",
+      "lookAtTopPlayer_one": "Guarda {{count}} carta dalla cima del grimorio di {{player}}",
+      "lookAtTopPlayer_few": "Guarda {{count}} carte dalla cima del grimorio di {{player}}",
+      "lookAtTopPlayer_many": "Guarda {{count}} carte dalla cima del grimorio di {{player}}",
+      "lookAtTopPlayer_other": "Guarda {{count}} carte dalla cima del grimorio di {{player}}"
+    },
     "shuffleQuestion": "Rimescolare il tuo grimorio?",
     "shufflePlayerQuestion": "Rimescolare il grimorio di {{player}}?",
     "keepOrder": "Mantieni questo ordine",

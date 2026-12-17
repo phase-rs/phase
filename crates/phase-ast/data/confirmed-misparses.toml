@@ -361,6 +361,8 @@ face = [
   { key = "coils of the medusa", class = "dropped_qualifier", clauses = ["Sacrifice this Aura: Destroy all non-Wall creatures blocking enchanted creature."] },
   { key = "collected conjuring", class = "dropped_qualifier", clauses = ["Put the exiled cards not cast this way on the bottom of your library in a random order."] },
   { key = "comet storm", class = "wrong_count", clauses = ["then choose another target for each time this spell was kicked.", "Comet Storm deals X damage to each of them."] },
+  # Manual #12164: Command the Stage's graveyard upkeep trigger never returns after Yixlid Jailer leaves because Layer 6 RemoveAllAbilities clears off-battlefield abilities and the layer reset does not restore them; base layer defect queued separately.
+  { key = "command the stage", class = "other", clauses = ["At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand."] },
   { key = "common black removal", class = "missing_effect", clauses = ["Destroy target creature, then —", "That creature's controller mills cards equal to its power."] },
   { key = "complicate", class = "wrong_player", clauses = ["When you cycle this card, you may counter target spell unless its controller pays {1}."] },
   { key = "concealed weapon", class = "wrong_object", clauses = ["When this Equipment is turned face up, attach it to target creature you control."] },
@@ -1481,7 +1483,6 @@ face = [
   { key = "opal gargoyle", class = "missing_effect", clauses = ["When an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 2/2 Gargoyle creature with flying."] },
   { key = "opal-eye, konda's yojimbo", class = "wrong_object", clauses = ["{T}: The next time a source of your choice would deal damage this turn, that damage is dealt to Opal-Eye instead.", "{1}{W}: Prevent the next 1 damage that would be dealt to Opal-Eye this turn."] },
   { key = "opaline sliver", class = "dropped_qualifier", clauses = ["All Slivers have \"Whenever this permanent becomes the target of a spell an opponent controls, you may draw a card.\""] },
-  { key = "optimus prime, hero", class = "missing_effect", clauses = ["When Optimus Prime dies, return it to the battlefield converted under its owner's control."] },
   { key = "orcish captain", class = "wrong_object", clauses = ["If you lose the flip, it gets -0/-2 until end of turn."] },
   { key = "orcish librarian", class = "wrong_count", clauses = ["Exile four of them at random,", "then put the rest on top of your library in any order."] },
   { key = "ordeal of erebos", class = "wrong_object", clauses = ["Then if it has three or more +1/+1 counters on it, sacrifice this Aura."] },
@@ -1716,7 +1717,6 @@ face = [
   { key = "rimewall protector", class = "missing_effect", clauses = ["When Rimewall Protector enters the battlefield, each other Giant or Wizard you control and each Giant or Wizard card in your hand perpetually gains ward {1}."] },
   { key = "rip to pieces", class = "wrong_object", clauses = ["At the beginning of combat this turn, each Reveler deals 1 damage to each player and each creature those players control."] },
   { key = "rip, spawn hunter", class = "dropped_qualifier", clauses = ["Put any number of creature and/or Vehicle cards with different powers from among them into your hand."] },
-  { key = "ripples of potential", class = "dropped_qualifier", clauses = ["Proliferate, then choose any number of permanents you control that had a counter put on them this way."] },
   { key = "riptide chronologist", class = "dropped_qualifier", clauses = ["{U}, Sacrifice this creature: Untap all creatures of the creature type of your choice."] },
   { key = "riptide replicator", class = "missing_effect", clauses = ["As this artifact enters, choose a color and a creature type.", "{4}, {T}: Create an X/X creature token of the chosen color and type, where X is the number of charge counters on this artifact."] },
   { key = "rise of the witch-king", class = "condition_wrong", clauses = ["If you sacrificed a creature this way"] },
@@ -2494,6 +2494,5 @@ face = [
   { key = "zuko, firebending master", class = "dropped_qualifier", clauses = ["Whenever you cast a spell during combat, you get an experience counter."] },
   { key = "zur the enchanter", class = "wrong_object", clauses = ["Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle."] },
   { key = "zurgo and ojutai", class = "dropped_qualifier", clauses = ["Put one of them into your hand and the rest on the bottom of your library in any order.", "You may return one of those Dragons to its owner's hand."] },
-  { key = "zurgo, thunder's decree", class = "wrong_object", clauses = ["During your end step, Warrior tokens you control have \"This token can't be sacrificed.\""] },
   { key = "zzzyxas's abyss", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, destroy all nonland permanents with the first name alphabetically among nonland permanents."] },
 ]

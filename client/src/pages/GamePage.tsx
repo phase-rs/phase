@@ -1900,6 +1900,7 @@ function GamePageContent({
         data-focus-fallback=""
         tabIndex={-1}
         data-game-board-column=""
+        data-connection-banner={isReconnecting ? "" : undefined}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden contain-paint outline-none"
         data-corner-column=""
         // A marker the browser tests read to sample frames while a card is carried.
@@ -3073,7 +3074,7 @@ function MulliganPanel({
   return (
     <>
     <div
-      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-[calc(1rem*var(--mulligan-panel-scale))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto pl-[calc(0.5rem_+_env(safe-area-inset-left,0px))] pr-[calc(0.5rem_+_env(safe-area-inset-right,0px))] py-2 lg:pl-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-left,0px))] lg:pr-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-right,0px))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
       style={{
         pointerEvents: peeked ? "none" : undefined,
         "--mulligan-panel-scale": scale === "screen" ? "var(--screen-scale)" : 1,
@@ -3116,7 +3117,7 @@ function MulliganPanel({
                 <OpeningTurnPosition />
               </div>
 
-              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
+              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5 [@media(min-width:640px)]:pr-[1.75rem] [@media(min-width:640px)]:pointer-coarse:pr-[max(36px,1.75rem_+_8px)]">{children}</div>
 
               {footer && (
                 <div inert={dealing} className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
@@ -3126,6 +3127,7 @@ function MulliganPanel({
             </div>
             <PeekTab
               direction={isNarrow ? "bottom" : "right"}
+              placement="mulligan"
               onClick={togglePeek}
             />
           </div>
@@ -3154,7 +3156,7 @@ function MulliganDecisionPrompt({
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   // Key the completion to the dealt hand, so redraws lock immediately even
   // when this prompt stays mounted (free reveals and Serum Powder included).
   // Buttons show once the last card lands, or at once for an empty hand.
@@ -3475,7 +3477,7 @@ function MulliganBottomCardsPrompt({
   const [placementOrder, setPlacementOrder] = useState<ObjectId[]>([]);
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   // Cards whose deal animation has finished, by id. Tracking ids rather than
   // the last display index keeps the lock order-independent: a card dragged to
   // the end mid-deal cannot strand it. A card stays landed while it stays in
