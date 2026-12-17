@@ -686,12 +686,20 @@ impl ExploreCompletionDivergence {
     }
 }
 
+/// Whether an explore replacement effect exists. Ordered, so that "present
+/// before or after a step" is the larger of the two readings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ExploreReplacements {
+    Absent,
+    Present,
+}
+
 /// The pre-step facts the explore-completion detector reads, captured only for
 /// a recording older than `EXPLORE_COMPLETION_FORMAT_VERSION`.
 struct ExploreStepContext {
     observers: ExploreObservers,
     /// Whether an explore replacement effect existed before the step.
-    explore_replacement: bool,
+    explore_replacements: ExploreReplacements,
     /// The chooser of an open explore prompt (`DigChoice` with an explore
     /// completion), if one is open.
     prompt_chooser: Option<PlayerId>,
@@ -713,7 +721,7 @@ impl ExploreStepContext {
         };
         Some(Self {
             observers: explore_observers(state),
-            explore_replacement: explore_replacement_exists(state),
+            explore_replacements: explore_replacements(state),
             prompt_chooser,
             staged_deferred_before: state
                 .resolution_stack
@@ -752,20 +760,29 @@ fn explorer_returned(state: &GameState, explorer: ObjectIncarnationRef) -> bool 
 /// control would explore, instead …": Topography Tracker, Twists and Turns)
 /// exists — a definition functioning from its object's zone, read through the
 /// `active_replacements` authority, or a floating one.
-fn explore_replacement_exists(state: &GameState) -> bool {
-    super::functioning_abilities::active_replacements(state).any(|(_, object, definition)| {
-        definition.event == ReplacementEvent::Explore
-            && super::functioning_abilities::replacement_functions_in_zone(object, definition)
-    }) || state
-        .pending_damage_replacements
-        .iter()
-        .any(|definition| definition.event == ReplacementEvent::Explore)
+fn explore_replacements(state: &GameState) -> ExploreReplacements {
+    let exists =
+        super::functioning_abilities::active_replacements(state).any(|(_, object, definition)| {
+            definition.event == ReplacementEvent::Explore
+                && super::functioning_abilities::replacement_functions_in_zone(object, definition)
+        }) || state
+            .pending_damage_replacements
+            .iter()
+            .any(|definition| definition.event == ReplacementEvent::Explore);
+    if exists {
+        ExploreReplacements::Present
+    } else {
+        ExploreReplacements::Absent
+    }
 }
 
 /// CR 701.44c + CR 614.1a: whether `ability`, or a link of its chain, is an
 /// explore a replacement produced (it carries that replacement in its applied
-/// set) whose keyed explorer pin names an explorer that left. Only
-/// `replacement::stamp_explore_chain` writes both onto an explore link.
+/// set) whose keyed explorer pin names an explorer that left.
+/// `replacement::stamp_explore_chain` writes both onto each explore link of a
+/// replacement's chain; other producers write the applied set
+/// (`ResolvedAbility::set_replacement_applied_recursive`) or a keyed pin on
+/// their own, and the predicate reads the pair on the explore link.
 fn has_departed_replacement_explore(state: &GameState, ability: &ResolvedAbility) -> bool {
     let departed_replacement_explore = matches!(ability.effect, Effect::Explore)
         && !ability.replacement_applied.is_empty()
@@ -876,7 +893,7 @@ fn explore_completion_divergence(
     // its owner's hand, or nothing for a token) and explored the chain from the
     // replacement controller's library, so whether and how often it explored
     // can differ, with or without an observer.
-    if (before.explore_replacement || explore_replacement_exists(state))
+    if before.explore_replacements.max(explore_replacements(state)) == ExploreReplacements::Present
         && departed_explorer_explores(state, events)
     {
         return Some(ExploreCompletionDivergence::DepartedExplorerUnderExploreReplacement);
@@ -4941,7 +4958,10 @@ mod tests {
         assert_eq!(explores_by(std::slice::from_ref(marker), original), 2);
         assert_eq!(explores_by(&recording.steps, original), 2);
         assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 2);
-        assert!(explore_replacement_exists(&marker.before));
+        assert_eq!(
+            explore_replacements(&marker.before),
+            ExploreReplacements::Present
+        );
 
         assert_rejected_under_explore_replacement(&recording, marker.seq);
         recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
@@ -4961,7 +4981,10 @@ mod tests {
         let marker = first_explore_by(&recording, original);
         assert_eq!(explores_by(&recording.steps, original), 1);
         assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
-        assert!(explore_replacement_exists(&marker.before));
+        assert_eq!(
+            explore_replacements(&marker.before),
+            ExploreReplacements::Present
+        );
 
         assert_rejected_under_explore_replacement(&recording, marker.seq);
         recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
@@ -5013,8 +5036,10 @@ mod tests {
         assert!(recording
             .steps
             .iter()
-            .all(|step| !explore_replacement_exists(&step.before)
-                && !explore_replacement_exists(&step.after)));
+            .all(
+                |step| explore_replacements(&step.before) == ExploreReplacements::Absent
+                    && explore_replacements(&step.after) == ExploreReplacements::Absent
+            ));
         assert_eq!(explores_by(&recording.steps, original), 1);
         assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
         recording.assert_replays(11);
@@ -5026,7 +5051,10 @@ mod tests {
         assert_eq!(stays.live.objects[&branchwalker].zone, Zone::Battlefield);
         assert!(original.is_current(&stays.live));
         let marker = first_explore_by(&stays, original);
-        assert!(explore_replacement_exists(&marker.before));
+        assert_eq!(
+            explore_replacements(&marker.before),
+            ExploreReplacements::Present
+        );
         assert!(!departed_explorer_explores(&marker.after, &marker.events));
         assert_eq!(explores_by(&stays.steps, original), 2);
         stays.assert_replays(11);
