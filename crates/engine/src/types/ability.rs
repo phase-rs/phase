@@ -2470,8 +2470,8 @@ pub struct SpellContext {
     /// captured when an instruction first rebinds its acting controller to a participant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolving_controller: Option<PlayerId>,
-    /// CR 400.7 + CR 603.7c: The announced occurrence a death watcher names.
-    /// The queued firing retains it to follow the recorded departure's split
+    /// CR 400.7 + CR 603.7c: The occurrence a damage or death watcher names.
+    /// A queued death firing retains it to follow the recorded departure's split
     /// components. The move's target pin still names the graveyard arrival.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delayed_watch_incarnation: Option<ObjectIncarnationRef>,

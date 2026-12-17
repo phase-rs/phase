@@ -6833,6 +6833,114 @@ mod tests {
         )));
     }
 
+    // A tap rider makes the binding observable independently of counter
+    // placement. The printed Optimus rider grants trample instead.
+    fn bolster_then_tap(source: ObjectId) -> ResolvedAbility {
+        use crate::types::ability::{EffectScope, TapStateChange};
+        let mut ability = ResolvedAbility::new(
+            Effect::Bolster {
+                count: QuantityExpr::Fixed { value: 2 },
+            },
+            vec![TargetRef::Object(source)],
+            source,
+            PlayerId(0),
+        );
+        ability.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::SetTapState {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )));
+        ability
+    }
+
+    /// CR 701.39a + CR 616.1: a replacement pause must preserve the choice.
+    #[test]
+    fn bolster_choice_survives_counter_replacement_order() {
+        let mut state = GameState::new_two_player(42);
+        install_noncommuting_counter_replacements(&mut state);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Source".into(),
+            Zone::Battlefield,
+        );
+        let chosen = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Creature".into(),
+            Zone::Battlefield,
+        );
+        make_two_power_creature(&mut state, chosen);
+        crate::game::effects::resolve_ability_chain(
+            &mut state,
+            &bolster_then_tap(source),
+            &mut vec![],
+            0,
+        )
+        .unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        assert!(!state.objects[&chosen].tapped);
+        let parked = &state
+            .resolution_stack
+            .ability_continuations()
+            .next()
+            .unwrap()
+            .chain;
+        assert_eq!(
+            parked
+                .context
+                .forwarded_result_context
+                .as_ref()
+                .unwrap()
+                .object_incarnations,
+            [ObjectIncarnationRef::from_object(&state.objects[&chosen])]
+        );
+        apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 }).unwrap();
+        assert!(state.resolution_stack.is_empty());
+        assert!(state.objects[&chosen].tapped);
+        assert!(!state.objects[&source].tapped);
+    }
+
+    /// CR 701.39a + CR 609.3: no choice and a choice with no counters
+    /// placed are distinct outcomes. Neither names an inherited target.
+    #[test]
+    fn bolster_choice_is_independent_of_counter_delivery() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Source".into(),
+            Zone::Battlefield,
+        );
+        let ability = bolster_then_tap(source);
+        crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut vec![], 0).unwrap();
+        assert!(!state.objects[&source].tapped);
+        let chosen = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Melira's Keepers".into(),
+            Zone::Battlefield,
+        );
+        make_two_power_creature(&mut state, chosen);
+        install_no_counters_replacement(&mut state, chosen);
+        crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut vec![], 0).unwrap();
+        assert_eq!(counter_count(&state, chosen, &CounterType::Plus1Plus1), 0);
+        assert!(state.objects[&chosen].tapped);
+        assert!(!state.objects[&source].tapped);
+    }
+
     #[test]
     fn add_counter_replacement_choice_stashes_remaining_targets_and_completion() {
         let mut state = GameState::new_two_player(42);

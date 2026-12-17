@@ -20956,6 +20956,27 @@ fn parse_damage_source_subject(input: &str) -> OracleResult<'_, TargetFilter> {
     .parse(input)
 }
 
+/// CR 603.7b + CR 603.7c: require a complete event referring to the
+/// earlier object. The general trigger parser also accepts partial heads,
+/// so check both ends of this narrower grammar before delegating to it.
+pub(super) fn parse_delayed_damage_event(
+    head: &str,
+    ctx: &mut ParseContext,
+) -> Option<TriggerDefinition> {
+    let (rest, _) = (tag("that "), parse_object_head_noun, tag(" deals "))
+        .parse(head)
+        .ok()?;
+    let (recipient, _) = parse_damage_predicate_tail(rest).ok()?;
+    all_consuming(parse_damage_to_qualifier_with_rest)
+        .parse(recipient)
+        .ok()?;
+    let (mode, trigger) = parse_trigger_condition(head, ctx);
+    (mode == TriggerMode::DamageDone
+        && trigger.valid_source == Some(TargetFilter::ParentTarget)
+        && trigger.valid_target.is_some())
+    .then_some(trigger)
+}
+
 /// CR 120.2a + CR 120.2b: Parse the damage-kind adjective (`"combat "` / `"noncombat "`).
 /// Each branch consumes its trailing space so the caller can chain directly
 /// into `tag("damage")`.

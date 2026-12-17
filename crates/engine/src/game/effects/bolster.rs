@@ -8,7 +8,7 @@ use crate::types::ability::{
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, PendingContinuation, WaitingFor};
+use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
@@ -34,58 +34,50 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let count_expr = match &ability.effect {
-        Effect::Bolster { count } => count.clone(),
+        Effect::Bolster { count } => count,
         _ => return Ok(()),
     };
 
-    let source_id = ability.source_id;
-    let controller = ability.controller;
-
-    let n = resolve_quantity(state, &count_expr, controller, source_id).max(0) as u32;
-
-    // CR 701.39a + CR 608.2d: the controller broke a tie; the counters go on
-    // the creature they chose.
-    if let Some(chosen) = chosen_creature(ability) {
-        return put_bolster_counters(state, ability, chosen, n, events);
+    let Ok(chosen) = choose(state, ability, count_expr) else {
+        return Ok(());
+    };
+    if let Some(creature) = chosen {
+        let n = resolve_quantity(state, count_expr, ability.controller, ability.source_id).max(0);
+        put_bolster_counters(state, ability, creature, n as u32, events)?;
     }
+    Ok(())
+}
 
-    let tied = least_toughness_creatures(state, controller);
+/// CR 701.39a + CR 608.2d: an answered tie already names the chosen
+/// creature. An inherited spell target (Pinion Feast) never does.
+pub(super) fn choose(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    count: &QuantityExpr,
+) -> Result<Option<ObjectId>, super::ResolutionProgress> {
+    if is_resolution_choice(ability) {
+        return Ok(chosen_creature(ability));
+    }
+    let tied = least_toughness_creatures(state, ability.controller);
     match tied.as_slice() {
-        // CR 701.39a: If no creatures, do nothing.
-        [] => Ok(()),
-        // CR 701.39a: Unique minimum — auto-choose and add counters.
-        [only] => put_bolster_counters(state, ability, *only, n, events),
-        // CR 701.39a: Multiple creatures tied — controller chooses. The
-        // continuation is this instruction with N fixed, so the answer handler
-        // binds the chosen creature as its object target.
+        [] => Ok(None),
+        [only] => Ok(Some(*only)),
         _ => {
-            let mut continuation = ResolvedAbility::new(
-                Effect::Bolster {
-                    count: QuantityExpr::Fixed { value: n as i32 },
-                },
-                vec![],
-                source_id,
-                controller,
-            );
-            // CR 701.39a + CR 608.2d: the tie is broken by a choice made while
-            // the bolster resolves. Only this continuation reads its object
-            // target as that choice; a bolster reached through a spell's
-            // chain may carry the spell's own target (Pinion Feast's
-            // destroyed flyer), which is not a creature it chose.
+            let mut continuation = ability.clone();
+            continuation.clear_targets();
             continuation.target_choice_timing = TargetChoiceTiming::Resolution;
-            state
-                .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
-                prior_choices: Default::default(),
-                player: controller,
-                cards: tied,
-                count: 1,
-                up_to: false,
-                constraint: None,
-                source_id,
-                reciprocal_role: None,
-            });
-            Ok(())
+            continuation.effect = Effect::Bolster {
+                count: QuantityExpr::Fixed {
+                    value: resolve_quantity(state, count, ability.controller, ability.source_id)
+                        .max(0),
+                },
+            };
+            Err(super::park_resolution_object_choice(
+                state,
+                ability,
+                continuation,
+                tied,
+            ))
         }
     }
 }
@@ -127,22 +119,18 @@ pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId)
 /// CR 701.39a + CR 608.2d: whether `chain` is a Bolster's tie-break still
 /// waiting for its controller to choose a creature.
 pub(crate) fn awaits_tie_break(chain: &ResolvedAbility) -> bool {
-    is_tie_break(chain) && chosen_creature(chain).is_none()
+    is_resolution_choice(chain) && chosen_creature(chain).is_none()
 }
 
-/// Whether `ability` is the tie-break continuation [`resolve`] parks: a
-/// Bolster whose choice is made during its resolution.
-fn is_tie_break(ability: &ResolvedAbility) -> bool {
+/// A bolster bound at resolution, either automatically or by the chooser.
+fn is_resolution_choice(ability: &ResolvedAbility) -> bool {
     matches!(ability.effect, Effect::Bolster { .. })
         && ability.target_choice_timing == TargetChoiceTiming::Resolution
 }
 
-/// The creature the controller chose to break a tie, bound as the tie-break
-/// continuation's object target by the answer handler. Any other bolster
-/// chooses nothing through its targets: an object target it inherited from
-/// its spell names that spell's referent, not a creature to bolster.
+/// The local choice, independent of any inherited spell target.
 fn chosen_creature(ability: &ResolvedAbility) -> Option<ObjectId> {
-    if !is_tie_break(ability) {
+    if !is_resolution_choice(ability) {
         return None;
     }
     ability.targets.iter().find_map(|target| match target {
@@ -189,6 +177,7 @@ mod tests {
     use super::*;
     use crate::game::zones;
     use crate::types::card_type::CoreType;
+    use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::CardId;
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
