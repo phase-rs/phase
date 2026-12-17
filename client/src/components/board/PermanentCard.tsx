@@ -1314,6 +1314,7 @@ export const PermanentCard = memo(function PermanentCard({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
+      {isAttacking && <AttackArrow upward={attackDirection < 0} reachPx={attackRoom - attackStep} />}
       {tapFlashActive && expiredTapFlash !== tapEdge?.sequence && (
         <motion.div
           key={`tap-flash-${tapEdge?.sequence}`}
@@ -1408,7 +1409,7 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} overlay={isAttacking && <AttackArrow upward={attackDirection < 0} />} />
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
           {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
               matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
           {isPhasedOut && (
@@ -1431,8 +1432,6 @@ export const PermanentCard = memo(function PermanentCard({
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
             <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
-            {/* Inside the face's layer, so the P/T, loyalty and counter badges beside it stay on top. */}
-            {isAttacking && <AttackArrow upward={attackDirection < 0} fullCard />}
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -1820,29 +1819,28 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   );
 });
 
-/** A full card whose art is missing names itself in its own heading, lower than a printed title bar and scaled with the screen:
- * there the upward chevrons start under that heading. A card with art keeps the usual place. */
-const UNDER_FALLBACK_NAME = "[*:has([data-testid=card-art-fallback])>&]:top-[max(23%,min(calc(12px_+_1rem*var(--screen-scale,1)),calc(36%_+_1rem*(var(--screen-scale,1)_-_1))))]";
-
-/** Two sharp chevrons inside the attacking card's leading half, pointing the way it attacks: upward ones start under the title bar,
- * so the card's name stays readable. Nothing of them reaches past the card: a front-row card sits against the line between the
- * seats. They are drawn inside the face's own layer, so the card's power and toughness, loyalty and counters stay on top of them. */
-function AttackArrow({ upward, fullCard = false }: { upward: boolean; fullCard?: boolean }) {
+/** Two sharp chevrons pointing out of the attacking card's leading edge, under the card's face. They reach up to a third of the card
+ * past it, but no further than the room left in front of the stepped card (`reachPx`: to the line between the seats, or to a card in
+ * the next line of a wrapped row), so they cross into another seat or over another card only by the short floor that keeps them
+ * readable when there is no room at all. */
+function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();
   const quality = usePreferencesStore((s) => s.vfxQuality);
   const animateEnergy = !reduceMotion && quality !== "minimal";
+  // Unmeasured, or nothing in the way: the full reach.
+  const reach = Number.isFinite(reachPx) ? `clamp(12%, ${Math.max(0, reachPx)}px, 34%)` : "34%";
   return (
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] top-[clamp(23%,12px,36%)] ${fullCard ? UNDER_FALLBACK_NAME : ""}` : "bottom-0 top-[76%]"}`}
+      className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "bottom-[94%]" : "top-[94%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
-      style={{ transformOrigin: upward ? "bottom" : "top" }}
+      style={{ transformOrigin: upward ? "bottom" : "top", [upward ? "top" : "bottom"]: `calc(-1 * ${reach})` }}
       transition={{ duration: 0.2, ease: "easeOut" }}
     >
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={`block h-full w-full ${upward ? "" : "rotate-180"}`}>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={`block h-full w-full overflow-visible ${upward ? "" : "rotate-180"}`}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="#d9fbff" stopOpacity="0.9" />
