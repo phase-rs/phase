@@ -35,6 +35,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -1680,6 +1681,343 @@ fn kicked_only_mana_casts_blood_beckoning_with_two_graveyard_targets() {
             "the kicked spell returned both chosen creature cards to hand"
         );
     }
+}
+
+const SHIVAN_FIRE_ORACLE: &str = "Kicker {4} (You may pay an additional {4} as you cast this spell.)\n\
+Shivan Fire deals 2 damage to target creature. If this spell was kicked, it deals 4 damage instead.";
+
+/// Throne of Makindi with one charge counter, Shivan Fire in hand, three
+/// Forests, and two kicked-only red mana floating. `with_creature` controls
+/// whether the battlefield has a legal creature target.
+fn shivan_fire_throne_board(
+    with_creature: bool,
+) -> (GameRunner, ObjectId, ObjectId, Option<ObjectId>) {
+    let mut scenario = main_phase();
+    let throne = scenario
+        .add_land_from_oracle(P0, "Throne of Makindi", THRONE_OF_MAKINDI_ORACLE)
+        .id();
+    scenario.with_counter(throne, CounterType::Generic("charge".to_string()), 1);
+    let shivan = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shivan Fire", true, SHIVAN_FIRE_ORACLE)
+        .from_oracle_text_with_keywords(&["Kicker"], SHIVAN_FIRE_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let creature =
+        with_creature.then(|| scenario.add_creature(P0, "Shivan Fire Target", 0, 5).id());
+    let forests: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
+        .collect();
+    let mut runner = scenario.build();
+
+    activate_and_choose(&mut runner, throne, 2, ManaType::Red);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    for forest in forests {
+        activate_fixed(&mut runner, forest, 0);
+    }
+    (runner, throne, shivan, creature)
+}
+
+/// CR 601.2c + CR 702.33g: Shivan Fire's kicked override changes only the
+/// damage amount and inherits the base "target creature" through ParentTarget.
+/// The paid preview must preserve that target requirement, so the kicked-only
+/// pool does not offer Shivan Fire on an empty board, offers it once a legal
+/// creature exists, and the kicked cast deals 4 damage using Throne's mana.
+#[test]
+fn kicked_only_mana_preserves_shivan_fire_inherited_target_requirement() {
+    let (empty_runner, _throne, shivan, creature) = shivan_fire_throne_board(false);
+    assert!(creature.is_none());
+    assert!(
+        !can_cast_object_now(empty_runner.state(), P0, shivan),
+        "without a legal creature neither the unkicked nor kicked Shivan Fire declaration can be completed"
+    );
+
+    let (mut runner, throne, shivan, creature) = shivan_fire_throne_board(true);
+    let creature = creature.expect("the control board has a legal creature");
+    assert!(
+        can_cast_object_now(runner.state(), P0, shivan),
+        "a legal creature satisfies the inherited target requirement, and Throne pays the kicked cost"
+    );
+    runner
+        .cast(shivan)
+        .accept_optional()
+        .target_object(creature)
+        .commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "the kicked {{4}}{{R}} cost consumed the whole five-mana pool"
+    );
+    assert!(
+        spent_sources(&runner, shivan).contains(&throne),
+        "the kicked cast's payment must name Throne of Makindi"
+    );
+    assert!(
+        !runner.state().objects[&shivan].kickers_paid.is_empty(),
+        "reach guard: the cast actually declared its kicker"
+    );
+
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        4,
+        "the kicked Shivan Fire must deal 4 damage to the creature"
+    );
+}
+
+/// Throne of Makindi with one charge counter, Blood Beckoning in hand, the
+/// requested number of creature cards in the graveyard, one Swamp, one Forest,
+/// and two kicked-only black mana floating. Swamp pays the unkicked {B}, while
+/// the kicked {3}{B} requires Throne's kicked-only units.
+fn blood_beckoning_live_prompt_board(
+    graveyard_creatures: usize,
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = main_phase();
+    let throne = scenario
+        .add_land_from_oracle(P0, "Throne of Makindi", THRONE_OF_MAKINDI_ORACLE)
+        .id();
+    scenario.with_counter(throne, CounterType::Generic("charge".to_string()), 1);
+    let blood = scenario
+        .add_spell_to_hand_from_oracle(P0, "Blood Beckoning", false, BLOOD_BECKONING_ORACLE)
+        .from_oracle_text_with_keywords(&["Kicker"], BLOOD_BECKONING_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let graveyard: Vec<ObjectId> = (0..graveyard_creatures)
+        .map(|index| {
+            scenario
+                .add_creature_to_graveyard(P0, &format!("Graveyard Creature {index}"), 2, 2)
+                .id()
+        })
+        .collect();
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+
+    activate_and_choose(&mut runner, throne, 2, ManaType::Black);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    activate_fixed(&mut runner, swamp, 0);
+    activate_fixed(&mut runner, forest, 0);
+    (runner, throne, blood, graveyard)
+}
+
+/// CR 702.33g + CR 601.2c: with one graveyard creature and the Swamp/Forest +
+/// Throne pool, the priority offer admits the unkicked cast, but the live
+/// kicker prompt must not offer a two-target kicked declaration. The unkicked
+/// cast proceeds straight to its single target and completes with Swamp mana.
+#[test]
+fn live_kicker_prompt_skips_blood_beckoning_with_one_graveyard_target() {
+    let (mut runner, _throne, blood, graveyard) = blood_beckoning_live_prompt_board(1);
+    assert!(
+        can_cast_object_now(runner.state(), P0, blood),
+        "Swamp black pays for the unkicked cast"
+    );
+    let card_id = runner.state().objects[&blood].card_id;
+    let result = runner
+        .act(GameAction::CastSpell {
+            object_id: blood,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("start the unkicked Blood Beckoning cast");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::Priority { .. }),
+        "without the impossible kicker the unkicked cast auto-selects its sole target and completes, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(runner.state().objects[&blood].zone, Zone::Stack);
+    assert!(
+        runner.state().objects[&blood].kickers_paid.is_empty(),
+        "the unkicked cast must not carry a kicker declaration"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        3,
+        "only the Swamp's {{B}} was spent; Forest and Throne's two units remain"
+    );
+
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&blood].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&graveyard[0]].zone,
+        Zone::Hand,
+        "the unkicked spell returned the one graveyard creature to hand"
+    );
+}
+
+/// CR 702.33g + CR 601.2c: with two eligible graveyard creatures the same pool
+/// offers the kicker in the live prompt, and accepting it pays the kicked
+/// {3}{B} with Throne of Makindi's kicked-only units plus the Swamp and Forest.
+#[test]
+fn live_kicker_prompt_offers_blood_beckoning_with_two_graveyard_targets() {
+    let (mut runner, throne, blood, graveyard) = blood_beckoning_live_prompt_board(2);
+    let card_id = runner.state().objects[&blood].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: blood,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("start the Blood Beckoning cast");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Kicker { .. },
+                ..
+            }
+        ),
+        "two graveyard creatures make the kicked declaration's targets feasible, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("accept the kicker");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: graveyard.iter().copied().map(TargetRef::Object).collect(),
+        })
+        .expect("select both graveyard creatures");
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay for the kicked cast");
+            }
+            other => panic!("unexpected prompt while completing the kicked cast: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the kicked cast completes and returns priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&blood].zone,
+        Zone::Stack,
+        "the kicked Blood Beckoning completes its cast and reaches the stack"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "the kicked {{3}}{{B}} cost consumed the whole four-mana pool"
+    );
+    assert!(
+        spent_sources(&runner, blood).contains(&throne),
+        "the kicked cast's payment must name Throne of Makindi"
+    );
+    assert!(
+        !runner.state().objects[&blood].kickers_paid.is_empty(),
+        "reach guard: the cast actually declared its kicker"
+    );
+
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&blood].zone, Zone::Graveyard);
+    for card in graveyard {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Hand,
+            "the kicked spell returned both chosen creature cards to hand"
+        );
+    }
+}
+
+/// CR 601.2b + CR 700.2a: Inscription of Abundance's modal placeholder carries
+/// only its first mode ("Put two +1/+1 counters on target creature"), which has
+/// no legal target on an empty battlefield. The live kicker prompt must still
+/// be offered before mode selection; accepting it and choosing the target-player
+/// mode then completes the kicked cast.
+#[test]
+fn live_kicker_prompt_offers_modal_inscription_on_empty_board() {
+    let mut scenario = main_phase();
+    let inscription = scenario.add_real_card(P0, "Inscription of Abundance", Zone::Hand, db());
+    let forests: Vec<ObjectId> = (0..5)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
+        .collect();
+    let mut runner = scenario.build();
+    for forest in forests {
+        activate_fixed(&mut runner, forest, 0);
+    }
+    let card_id = runner.state().objects[&inscription].card_id;
+    let result = runner
+        .act(GameAction::CastSpell {
+            object_id: inscription,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("start the modal kicker cast");
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Kicker { .. },
+                ..
+            }
+        ),
+        "the kicker prompt must precede mode selection even when the first mode has no target, got {:?}",
+        result.waiting_for
+    );
+    let result = runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("accept the kicker");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ModeChoice { .. }),
+        "the kicked modal spell proceeds to mode selection, got {:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("choose the target-player life mode");
+    let mut selected_target = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    })
+                    .expect("target P1 with the life-gain mode");
+                selected_target = true;
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay for the kicked modal cast");
+            }
+            other => panic!("unexpected prompt while completing the kicked modal cast: {other:?}"),
+        }
+    }
+    assert!(
+        selected_target,
+        "the target-player mode must present its player target"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the kicked modal cast completes, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&inscription].zone, Zone::Stack);
+    assert!(
+        !runner.state().objects[&inscription].kickers_paid.is_empty(),
+        "reach guard: the kicked declaration was paid"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "the kicked {{3}}{{G}}{{G}} cost consumed the five green mana"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&inscription].zone, Zone::Graveyard);
 }
 
 /// CR 400.7 + CR 702.33d: a released v0.145.0 save taken after a kicked Kavu

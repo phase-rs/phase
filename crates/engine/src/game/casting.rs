@@ -24762,6 +24762,29 @@ fn modal_requires_additional_cost_declaration(modal: &crate::types::ability::Mod
     })
 }
 
+/// CR 601.2b + CR 601.2c + CR 702.33g: the target constraints of the paid
+/// "instead" override that owns a stack target declaration. Mirrors
+/// [`requires_additional_cost_declaration_before_targets`]'s chain walk so the
+/// castability preview and live declaration judge the same target set.
+pub(crate) fn additional_cost_paid_declaration_target_constraints(
+    ability: &ResolvedAbility,
+) -> &[crate::types::game_state::TargetSelectionConstraint] {
+    let mut node = Some(ability);
+    while let Some(current) = node {
+        if let Some(sub_ability) = current.sub_ability.as_deref() {
+            if matches!(
+                sub_ability.condition,
+                Some(AbilityCondition::AdditionalCostPaidInstead)
+            ) && super::ability_utils::node_has_stack_target_declaration(sub_ability)
+            {
+                return &sub_ability.target_constraints;
+            }
+        }
+        node = current.sub_ability.as_deref();
+    }
+    &ability.target_constraints
+}
+
 pub(crate) fn requires_additional_cost_declaration_before_targets(
     ability: &ResolvedAbility,
 ) -> bool {
@@ -25508,19 +25531,22 @@ fn spell_has_legal_targets_in_flushed_state_for(
                 || chosen_x_fallback(&resolved)
         }
         SpellTargetDeclaration::Paid => {
-            let resolved = build_resolved(true);
-            let constraints = resolved
-                .sub_ability
-                .as_deref()
-                .filter(|sub| {
-                    matches!(
-                        sub.condition,
-                        Some(AbilityCondition::AdditionalCostPaidInstead)
-                    )
-                })
-                .map(|sub| &sub.target_constraints)
-                .unwrap_or(&ability_def.target_constraints);
-            has_legal_assignment(&resolved, constraints) || chosen_x_fallback(&resolved)
+            let base_resolved = build_resolved(false);
+            if requires_additional_cost_declaration_before_targets(&base_resolved) {
+                let resolved = build_resolved(true);
+                let constraints =
+                    additional_cost_paid_declaration_target_constraints(&base_resolved);
+                has_legal_assignment(&resolved, constraints) || chosen_x_fallback(&resolved)
+            } else {
+                // CR 601.2b + CR 601.2c + CR 702.33g: when the paid override
+                // inherits the parent's target instead of declaring its own
+                // ("it deals 4 damage instead"), the live cast declares the
+                // base target before offering the kicker. The paid preview must
+                // preserve that inherited requirement rather than reading the
+                // override's context-ref target as an empty slot list.
+                has_legal_assignment(&base_resolved, &ability_def.target_constraints)
+                    || chosen_x_fallback(&base_resolved)
+            }
         }
         SpellTargetDeclaration::Any => {
             let resolved = build_resolved(false);
@@ -26382,16 +26408,26 @@ fn optional_kicker_declaration_is_payable(
     {
         let mut scratch = probe.kicker_probe_scratch.borrow_mut();
         let scratch = scratch.get_or_insert_with(|| Box::new(state.clone()));
-        return casting_costs::next_offerable_kicker_option(scratch, player, &mut pending)
-            .ok()
-            .flatten()
-            .is_some();
-    }
-    let mut scratch = state.clone();
-    casting_costs::next_offerable_kicker_option(&mut scratch, player, &mut pending)
+        return casting_costs::next_offerable_kicker_option(
+            scratch,
+            player,
+            &mut pending,
+            casting_costs::KickerOfferContext::PaymentProbe,
+        )
         .ok()
         .flatten()
-        .is_some()
+        .is_some();
+    }
+    let mut scratch = state.clone();
+    casting_costs::next_offerable_kicker_option(
+        &mut scratch,
+        player,
+        &mut pending,
+        casting_costs::KickerOfferContext::PaymentProbe,
+    )
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 /// CR 118.9a + CR 601.2b: the granted alternative cost `player` can pay for
