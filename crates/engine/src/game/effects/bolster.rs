@@ -38,6 +38,8 @@ pub fn resolve(
         _ => return Ok(()),
     };
 
+    // A tie parks this instruction for the controller's choice; the resumed
+    // continuation resolves it.
     let Ok(chosen) = choose(state, ability, count_expr) else {
         return Ok(());
     };
@@ -60,8 +62,13 @@ pub(super) fn choose(
     }
     let tied = least_toughness_creatures(state, ability.controller);
     match tied.as_slice() {
+        // CR 701.39a: If no creatures, do nothing.
         [] => Ok(None),
+        // CR 701.39a: Unique minimum — auto-choose.
         [only] => Ok(Some(*only)),
+        // CR 701.39a: Multiple creatures tied — the controller chooses. The
+        // continuation is this instruction with N fixed, so the answer binds
+        // the chosen creature as its object target.
         _ => {
             let mut continuation = ability.clone();
             continuation.clear_targets();
