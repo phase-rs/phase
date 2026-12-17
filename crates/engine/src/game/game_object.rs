@@ -23,7 +23,8 @@ use crate::types::counter::{counter_map_serde, CounterType};
 use crate::types::definitions::Definitions;
 use crate::types::display_only::DisplayOnly;
 use crate::types::game_state::{
-    AttackDeclarationRecord, CastOccurrence, GameState, LKISnapshot, TriggerSourceContext,
+    AttackDeclarationRecord, CastOccurrence, FaceState, GameState, LKISnapshot,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, PartnerType};
@@ -3459,7 +3460,11 @@ impl GameObject {
             // departed source's intervening-if recheck ("isn't prepared")
             // reads the exit-time value through the LKI record.
             was_prepared: self.prepared.is_some(),
-            departed_face_down: Some(self.face_down),
+            departed_face_down: Some(if self.face_down {
+                FaceState::FaceDown
+            } else {
+                FaceState::FaceUp
+            }),
             // CR 800.4a: stamped by the player-leaves-game procedure, which owns
             // that fact; every other move is an ordinary move.
             departure: crate::types::game_state::ZoneDeparture::Moved,

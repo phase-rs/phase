@@ -46,16 +46,22 @@ fn entries_naming(entries: &[GameLogEntry], id: ObjectId) -> Vec<&GameLogEntry> 
     entries.iter().filter(|entry| names(entry, id)).collect()
 }
 
-fn is_move_line(entry: &GameLogEntry, id: ObjectId, from: Zone, to: Zone) -> bool {
+fn is_move_line(
+    entry: &GameLogEntry,
+    id: ObjectId,
+    from: Zone,
+    to: Zone,
+    expected_name: Option<&str>,
+) -> bool {
     matches!(
         entry.segments.as_slice(),
         [
-            LogSegment::CardName { object_id, .. },
+            LogSegment::CardName { object_id, name },
             LogSegment::Text(moves),
             LogSegment::Zone(logged_from),
             LogSegment::Text(_),
             LogSegment::Zone(logged_to),
-        ] if *object_id == id && moves == " moves from " && *logged_from == from && *logged_to == to
+        ] if *object_id == id && moves == " moves from " && *logged_from == from && *logged_to == to && expected_name.map_or(true, |n| name == n)
     )
 }
 
@@ -185,7 +191,8 @@ fn library_departures_into_public_zones_are_logged() {
         milled_entries[0],
         milled,
         Zone::Library,
-        Zone::Graveyard
+        Zone::Graveyard,
+        None
     ));
 
     let mut scenario = GameScenario::new();
@@ -208,7 +215,8 @@ fn library_departures_into_public_zones_are_logged() {
         entry,
         found,
         Zone::Library,
-        Zone::Battlefield
+        Zone::Battlefield,
+        None
     )));
 }
 
@@ -352,7 +360,13 @@ fn face_up_library_exile_stays_named() {
         assert!(!state.objects[&id].face_down);
         let naming = entries_naming(entries, id);
         assert_eq!(naming.len(), 1, "{entries:?}");
-        assert!(is_move_line(naming[0], id, Zone::Library, Zone::Exile));
+        assert!(is_move_line(
+            naming[0],
+            id,
+            Zone::Library,
+            Zone::Exile,
+            None
+        ));
     }
 }
 
@@ -387,7 +401,8 @@ fn eliminated_players_hidden_cards_stay_unnamed() {
         entry,
         graveyard,
         Zone::Graveyard,
-        Zone::Exile
+        Zone::Exile,
+        None
     )));
     for id in [hand, library, face_down] {
         assert!(entries_naming(entries, id).is_empty(), "{entries:?}");
@@ -432,7 +447,13 @@ fn leavers_same_batch_face_up_exile_is_logged() {
     let entries = &result.log_entries;
     let kept_entries = entries_naming(entries, kept);
     assert_eq!(kept_entries.len(), 1, "{entries:?}");
-    assert!(is_move_line(kept_entries[0], kept, Zone::Hand, Zone::Exile));
+    assert!(is_move_line(
+        kept_entries[0],
+        kept,
+        Zone::Hand,
+        Zone::Exile,
+        None
+    ));
     assert!(entries_naming(entries, drawn).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, deep).is_empty(), "{entries:?}");
     assert!(has_elimination_line(entries, P2));
@@ -595,7 +616,7 @@ fn adventure_resolution_names_the_adventure_face() {
         .and_then(card_name);
     let exile = entries
         .iter()
-        .find(|entry| is_move_line(entry, card, Zone::Stack, Zone::Exile))
+        .find(|entry| is_move_line(entry, card, Zone::Stack, Zone::Exile, None))
         .and_then(card_name);
     assert_eq!(
         damage.as_deref(),
@@ -972,7 +993,7 @@ fn face_up_search_exile_stays_public() {
         assert!(
             entries
                 .iter()
-                .any(|entry| is_move_line(entry, id, Zone::Library, Zone::Exile)),
+                .any(|entry| is_move_line(entry, id, Zone::Library, Zone::Exile, None)),
             "{entries:?}"
         );
     }
@@ -2850,15 +2871,23 @@ fn face_down_return_from_a_public_zone_stays_public() {
     // pre-flag (CR 708.3) must not rewrite the public departure state.
     let entries = resolve_log_entries(&events, &before, state);
     assert!(
-        entries
-            .iter()
-            .any(|entry| is_move_line(entry, bear, Zone::Battlefield, Zone::Graveyard)),
+        entries.iter().any(|entry| is_move_line(
+            entry,
+            bear,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Some("Probe Bear")
+        )),
         "dies line must be named: {entries:?}"
     );
     assert!(
-        entries
-            .iter()
-            .any(|entry| is_move_line(entry, bear, Zone::Graveyard, Zone::Battlefield)),
+        entries.iter().any(|entry| is_move_line(
+            entry,
+            bear,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            Some("Probe Bear")
+        )),
         "Yedora's face-down return from the public graveyard must be named in the log: {entries:?}"
     );
 }
@@ -2896,15 +2925,19 @@ fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
         );
     }
     let entries = resolve_log_entries(outcome.events(), &before, state);
-    for id in [grave_a, grave_b] {
+    for (id, name) in [(grave_a, "Grave A"), (grave_b, "Grave B")] {
         assert!(
-            !entries
-                .iter()
-                .any(|entry| is_move_line(entry, id, Zone::Exile, Zone::Battlefield)),
+            !entries.iter().any(|entry| is_move_line(
+                entry,
+                id,
+                Zone::Exile,
+                Zone::Battlefield,
+                Some(name)
+            )),
             "manifest from a face-down exile pile must stay unnamed in the log: {entries:?}"
         );
         assert!(
-            !viewer_named_moves(outcome.events(), state, P1, id, &state.objects[&id].name)
+            !viewer_named_moves(outcome.events(), state, P1, id, name)
                 .contains(&(Zone::Exile, Zone::Battlefield)),
             "manifest move must stay hidden from the opponent on the event channel"
         );

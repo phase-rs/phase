@@ -9,7 +9,7 @@ pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
     BattlefieldEntryRecord, ClosedInstruction, DepartureCombatSnapshot, DepartureCopyObservation,
-    GameState, InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot,
+    FaceState, GameState, InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot,
     OpenInstruction, ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus,
     ZoneChangeRecord,
 };
@@ -3085,7 +3085,7 @@ pub(crate) fn stamp_departed_face_down(
     state: &mut GameState,
     events: &mut [GameEvent],
     object_id: ObjectId,
-    departed_face_down: bool,
+    departed_face_down: FaceState,
 ) {
     let exact_ledger_entry = events.iter_mut().rev().find_map(|event| {
         let GameEvent::ZoneChanged {

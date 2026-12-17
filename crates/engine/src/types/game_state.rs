@@ -2755,7 +2755,7 @@ pub struct ZoneChangeRecord {
     /// predating the stamp; readers fall back to
     /// `trigger_source_context.face_down`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub departed_face_down: Option<bool>,
+    pub departed_face_down: Option<FaceState>,
     /// CR 800.4a + CR 603.6c: whether the object moved to `to_zone` or left the
     /// game with its owner. `Moved` unless the player-leaves-game procedure
     /// stamps it. Omitted on the wire when `Moved`.
@@ -2878,7 +2878,7 @@ struct ZoneChangeRecordWire {
     #[serde(default)]
     was_prepared: bool,
     #[serde(default)]
-    departed_face_down: Option<bool>,
+    departed_face_down: Option<FaceState>,
     #[serde(default)]
     departure: ZoneDeparture,
 }
@@ -3884,7 +3884,8 @@ pub enum EntryTokenStatus {
 
 /// CR 110.5 + CR 708.2: Face state of a permanent at battlefield entry time.
 /// CR 110.5 places "face up/face down" in the status category; status is not a
-/// characteristic (CR 110.5a).
+/// characteristic (CR 110.5a). Also used for the departure face state captured
+/// on a zone-change record (CR 400.2 + CR 406.3 + CR 708.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FaceState {
     #[default]

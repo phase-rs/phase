@@ -6,7 +6,7 @@ use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{GameEvent, PlayerActionKind};
-use crate::types::game_state::{GameState, StackObjectClass, ZoneChangeRecord};
+use crate::types::game_state::{FaceState, GameState, StackObjectClass, ZoneChangeRecord};
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
     GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogSegment, LogTone,
@@ -237,7 +237,8 @@ fn departed_face_down(record: &ZoneChangeRecord) -> bool {
     // the pre-flag rewrote to the arrival face. Records restored from saves
     // predating the stamp fall back to the context.
     match record.departed_face_down {
-        Some(face_down) => face_down,
+        Some(FaceState::FaceDown) => true,
+        Some(FaceState::FaceUp) => false,
         None => record
             .trigger_source_context()
             .is_some_and(|context| context.face_down),
@@ -1415,14 +1416,44 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             object_id,
             from: Some(from),
             to,
-            ..
-        } => vec![
-            card_seg(state, *object_id),
-            text(" moves from "),
-            LogSegment::Zone(*from),
-            text(" to "),
-            LogSegment::Zone(*to),
-        ],
+            record,
+        } => {
+            // CR 400.2 + CR 406.3: if the card left a public zone face up, its
+            // identity was public. However, if the card arrives face up (e.g. an
+            // adventure spell exiled as a creature), the log should show the name
+            // it has in the destination zone (the after-state name). If it arrives
+            // face down (e.g. Yedora's graveyard return), the after-state name is
+            // empty, so we must use the move's recorded name. As a defense against
+            // snapshots taken after the face-down profile cleared the name, fall
+            // back to the trigger-source LKI snapshot when the record name is empty.
+            let arrived_face_down = state
+                .objects
+                .get(object_id)
+                .is_some_and(|obj| obj.face_down);
+            let name_seg = if departed_face_up(*from, record) && arrived_face_down {
+                let name = if record.name.is_empty() {
+                    record
+                        .trigger_source_context()
+                        .and_then(|ctx| (!ctx.lki.name.is_empty()).then_some(ctx.lki.name.clone()))
+                        .unwrap_or_default()
+                } else {
+                    record.name.clone()
+                };
+                LogSegment::CardName {
+                    name,
+                    object_id: *object_id,
+                }
+            } else {
+                card_seg(state, *object_id)
+            };
+            vec![
+                name_seg,
+                text(" moves from "),
+                LogSegment::Zone(*from),
+                text(" to "),
+                LogSegment::Zone(*to),
+            ]
+        }
         GameEvent::ZoneChanged {
             object_id,
             from: None,
@@ -4369,13 +4400,13 @@ mod tests {
         set_face_down(&mut state, returned, true);
         let mut return_move = snapshot_move(&state, returned, Zone::Graveyard, Zone::Battlefield);
         if let GameEvent::ZoneChanged { record, .. } = &mut return_move {
-            record.departed_face_down = Some(false);
+            record.departed_face_down = Some(FaceState::FaceUp);
         }
         // Ghastly shape: context reads face up, but the stamp says the card
         // really left a face-down pile; the after-state is face down on arrival.
         let mut manifest_move = snapshot_move(&state, manifested, Zone::Exile, Zone::Battlefield);
         if let GameEvent::ZoneChanged { record, .. } = &mut manifest_move {
-            record.departed_face_down = Some(true);
+            record.departed_face_down = Some(FaceState::FaceDown);
         }
         set_face_down(&mut state, returned, false);
         set_face_down(&mut state, manifested, true);

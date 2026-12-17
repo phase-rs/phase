@@ -20,7 +20,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, GameState, HeldDecisionPrompt, HeldReplacementDecision,
+    ExileLinkKind, FaceState, GameState, HeldDecisionPrompt, HeldReplacementDecision,
     LibraryPlacementContinuation, LiminalEntrant, LiminalEntry, LiminalEntryKind,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MassLibraryOrderBatch,
     MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
@@ -12283,10 +12283,28 @@ fn deliver_replaced_batch_member(
                 // face down without the live `face_down` flag carrying it — a
                 // tracked face-down pile (Ghastly Conscription) is shuffled and
                 // manifested as a set, so an Exile-origin entry cannot prove a
-                // face-up departure from the flag alone. Stamp it face down:
-                // a pile identity must never surface, while a graveyard (always
-                // face up, CR 400.2) departure stamps the flag as-is.
-                let departed_face_down = prior || from == Zone::Exile;
+                // face-up departure from the flag alone. Use the explicit exile
+                // concealment recorded on the object (`face_down_cause`) rather
+                // than a zone heuristic. A card exiled face down for manifest
+                // (CR 701.40a) carries `face_down_cause == Manifest`; the
+                // Ghastly Conscription pile is moved to the library as an
+                // implementation detail, where the card has `face_down = false`
+                // but `face_down_cause` still indicates it was from a manifest
+                // face-down pile.
+                let from_face_down_pile = from == Zone::Library
+                    && !prior
+                    && state.objects.get(&object_id).is_some_and(|obj| {
+                        obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
+                    });
+                let exiled_face_down = from == Zone::Exile
+                    && state.objects.get(&object_id).is_some_and(|obj| {
+                        obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
+                    });
+                let departed_face_down = if prior || exiled_face_down || from_face_down_pile {
+                    FaceState::FaceDown
+                } else {
+                    FaceState::FaceUp
+                };
                 zones::stamp_departed_face_down(
                     state,
                     &mut events[delivery_start..],

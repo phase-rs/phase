@@ -27,9 +27,10 @@ use crate::types::ability::{
     AttachmentKind, AttachmentReferent, AttackerBlockStatus, BlockPairDirection, CardTypeSetSource,
     CastManaSpentMetric, ChoiceValue, ChosenAttribute, ChosenColorBy, ChosenCreatureTypeBy,
     CombatRelation, CombatRelationSubject, ContinuousModification, ControllerRef, CountScope,
-    CrewRelation, FilterGrammarNode, FilterProp, Parity, ParitySource, PlayerFilter, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
-    SharedQualityRelation, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    CrewRelation, ExileConcealment, FilterGrammarNode, FilterProp, Parity, ParitySource,
+    PlayerFilter, PtStat, PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, Supertype};
@@ -37,8 +38,9 @@ use crate::types::counter::CounterMatch;
 use crate::types::events::EventObjectSnapshot;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, AttackDeclarationRecord,
-    BattlefieldDepartureSourceContext, CounterAddedRecord, DamageEventKey, DamageRecord, GameState,
-    LKISnapshot, SpellCastRecord, StackEntryKind, TriggerSourceContext, ZoneChangeRecord,
+    BattlefieldDepartureSourceContext, CounterAddedRecord, DamageEventKey, DamageRecord, FaceState,
+    GameState, LKISnapshot, SpellCastRecord, StackEntryKind, TriggerSourceContext,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggeringObjectRef};
 use crate::types::keywords::Keyword;
@@ -6170,6 +6172,10 @@ struct EntrantStaging<'a> {
     controller_override: Option<PlayerId>,
     face: EntryFace,
     face_down_profile: Option<&'a crate::types::ability::FaceDownProfile>,
+    /// Carried from the ProposedEvent for potential future use by projection logic.
+    /// Currently not read because projection uses the object's `face_down_cause` instead.
+    #[allow(dead_code)]
+    face_down_in_exile: crate::types::ability::ExileConcealment,
     chain_referent: crate::types::zones::ChainReferentIntent,
     enter_with_choices: Option<&'a crate::types::proposed_event::EntryChoices>,
     enter_as_copy: Option<&'a crate::types::proposed_event::CopyTokenSpec>,
@@ -6182,6 +6188,7 @@ impl<'a> EntrantStaging<'a> {
             controller_override,
             enter_transformed,
             face_down_profile,
+            face_down_in_exile,
             chain_referent,
             enter_as_copy,
             enter_with_choices,
@@ -6194,6 +6201,7 @@ impl<'a> EntrantStaging<'a> {
             controller_override: *controller_override,
             face: EntryFace::from_enter_transformed(*enter_transformed),
             face_down_profile: face_down_profile.as_deref(),
+            face_down_in_exile: *face_down_in_exile,
             chain_referent: *chain_referent,
             enter_with_choices: enter_with_choices.as_deref(),
             enter_as_copy: enter_as_copy.as_deref(),
@@ -6227,6 +6235,7 @@ impl BattlefieldEntrantProjection {
                 controller_override,
                 face: EntryFace::from_enter_transformed(enter_transformed),
                 face_down_profile: None,
+                face_down_in_exile: ExileConcealment::Public,
                 chain_referent: crate::types::zones::ChainReferentIntent::Silent,
                 enter_with_choices: None,
                 enter_as_copy: None,
@@ -6417,7 +6426,28 @@ impl BattlefieldEntrantProjection {
             None,
         );
         if let Some(prior) = prior_face_down {
-            let departed_face_down = prior || entrant_origin == Some(Zone::Exile);
+            // CR 406.3: Use the explicit exile concealment recorded on the
+            // object (`face_down_cause`) rather than a zone heuristic. A card
+            // exiled face down for manifest (CR 701.40a) carries
+            // `face_down_cause == Manifest`; the Ghastly Conscription pile is
+            // moved to the library as an implementation detail, where the card
+            // has `face_down = false` but `face_down_cause` still indicates it
+            // was from a manifest face-down pile.
+            let from_face_down_pile = entrant_origin == Some(Zone::Library)
+                && !prior
+                && scratch.objects.get(&entrant).is_some_and(|obj| {
+                    obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
+                });
+            let exiled_face_down = entrant_origin == Some(Zone::Exile)
+                && scratch.objects.get(&entrant).is_some_and(|obj| {
+                    obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
+                });
+            let departed_face_down =
+                if prior || exiled_face_down || from_face_down_pile {
+                    FaceState::FaceDown
+                } else {
+                    FaceState::FaceUp
+                };
             crate::game::zones::stamp_departed_face_down(
                 &mut scratch,
                 &mut events,
@@ -17481,6 +17511,7 @@ mod tests {
             controller_override: None,
             face: EntryFace::Front,
             face_down_profile,
+            face_down_in_exile: ExileConcealment::Public,
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
             enter_with_choices: None,
             enter_as_copy: None,
