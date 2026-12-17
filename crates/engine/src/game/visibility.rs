@@ -2085,6 +2085,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // payloads; the separately projected `WaitingFor` prompt is the complete
     // viewer-facing interaction surface.
     *filtered.resolution_stack = Default::default();
+    filtered.arranged_libraries_this_resolution = Default::default();
     filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
@@ -6507,7 +6508,7 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
     *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.read_mut(Reader::Bookkeeping).clear();
+    counters.read_mut(Reader::Outside).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -6629,8 +6630,8 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();
-    *source_power = None;
-    *source_toughness = None;
+    *source_power = None.into();
+    *source_toughness = None.into();
     source_colors.clear();
     *source_mana_value = 0;
 }
@@ -6680,7 +6681,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     keywords.clear();
     colors.clear();
     chosen_attributes.clear();
-    counters.read_mut(Reader::Bookkeeping).clear();
+    counters.read_mut(Reader::Outside).clear();
     attachments.clear();
 }
 
@@ -15687,6 +15688,7 @@ mod tests {
                 occurrence_owner: Some(
                     crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());

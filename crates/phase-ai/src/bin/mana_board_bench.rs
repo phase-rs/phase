@@ -140,7 +140,7 @@ fn build_state(db: &CardDatabase) -> GameState {
         let obj = state.objects.get_mut(&id).expect("battlefield object");
         obj.summoning_sick = false;
         if obj.name == "Vivid Marsh" {
-            obj.counters_mut(Reader::Bookkeeping)
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), 2);
         }
     }

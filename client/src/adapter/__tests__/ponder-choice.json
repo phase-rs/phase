@@ -1,0 +1,42 @@
+{
+  "default_answer": {
+    "type": "Decline"
+  },
+  "interaction_id": "ponder.0.1",
+  "outcomes": [
+    {
+      "answer": {
+        "type": "Decline"
+      },
+      "label": {
+        "type": "KeepLibraryOrder"
+      },
+      "remembered_label": null,
+      "tone": "safe"
+    },
+    {
+      "answer": {
+        "type": "Accept"
+      },
+      "label": {
+        "library": {
+          "type": "You"
+        },
+        "type": "ShuffleLibrary"
+      },
+      "remembered_label": null,
+      "tone": "discards"
+    }
+  ],
+  "question": {
+    "library": {
+      "type": "You"
+    },
+    "type": "ShuffleLibrary"
+  },
+  "source": {
+    "name": "Ponder",
+    "object_id": 1
+  },
+  "trigger_events": []
+}

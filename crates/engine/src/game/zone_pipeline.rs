@@ -1930,9 +1930,9 @@ fn install_intrinsic_characteristic_counters(
     let controller = obj.controller;
     let counters = crate::game::printed_cards::intrinsic_face_entry_counters(
         obj.printed_loyalty,
-        obj.loyalty(Reader::Bookkeeping),
+        obj.loyalty(Reader::Rule),
         None,
-        obj.defense(Reader::Bookkeeping),
+        obj.defense(Reader::Rule),
     );
     for (counter_type, count) in counters {
         crate::game::effects::counters::apply_counter_addition(
@@ -12517,14 +12517,12 @@ fn deliver_replaced_batch_member(
                 if let Some(obj) = state.objects.get_mut(&object_id) {
                     let withheld = crate::game::printed_cards::intrinsic_face_entry_counters(
                         obj.printed_loyalty,
-                        obj.loyalty(Reader::Bookkeeping),
+                        obj.loyalty(Reader::Rule),
                         None,
-                        obj.defense(Reader::Bookkeeping),
+                        obj.defense(Reader::Rule),
                     );
                     for (kind, _) in withheld {
-                        obj.counters_mut(Reader::Bookkeeping)
-                            .entry(kind)
-                            .or_insert(0);
+                        obj.counters_mut(Reader::Rule).entry(kind).or_insert(0);
                     }
                 }
             }
@@ -21499,6 +21497,8 @@ mod staged_batch_tests {
             occurrence_owner: Some(
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
+            min_count: 0,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         };
         let mut events = Vec::new();
         crate::game::effects::resume_resolution_frames(&mut state, &mut events);

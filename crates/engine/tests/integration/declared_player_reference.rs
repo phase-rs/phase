@@ -400,6 +400,7 @@ fn illegal_declared_player_discards_nothing() {
             selection: Default::default(),
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
         true,
     );

@@ -7886,6 +7886,8 @@ mod tests {
             occurrence_owner: Some(
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
+            min_count: 0,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         };
         state.waiting_for = live_prompt.clone();
 

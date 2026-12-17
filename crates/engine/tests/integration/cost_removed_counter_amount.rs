@@ -4484,6 +4484,7 @@ fn a_discard_trigger_from_a_discard_child_goes_on_the_stack_once_above_the_activ
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
             )),
         ),

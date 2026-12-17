@@ -1870,6 +1870,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             unless_filter,
             filter,
             selection: _,
+            min_count: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_quantity_expr(count, mode));

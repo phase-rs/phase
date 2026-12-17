@@ -15,8 +15,8 @@ use crate::game::filter;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::keywords;
 use crate::game::quantity::{
-    resolve_quantity_with_targets, resolve_quantity_with_targets_and_recipient,
-    resolve_quantity_with_targets_slice,
+    resolve_amount_with_targets, resolve_quantity_with_targets,
+    resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::AttackRelationReading;
@@ -1073,11 +1073,13 @@ pub(crate) fn apply_damage_after_replacement(
                     .get(obj_id)
                     .map(|obj| obj.damage_marked(Reader::Bookkeeping))
                 {
-                    // CR 120.3e: Damage to a creature marks damage.
+                    // CR 120.3e: damage dealt to a creature is marked on it. The
+                    // engine saturates the marked total at u32::MAX instead of
+                    // overflowing.
                     crate::game::object_state::resolve_and_apply_marked_damage(
                         state,
                         *obj_id,
-                        marked + primary_amount,
+                        marked.saturating_add(primary_amount),
                     )
                     .expect("a present creature accepts its marked damage");
                     // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
@@ -1733,8 +1735,8 @@ fn emit_damage_dealt_at_recipient(
             record.source_subtypes = obj.card_types.subtypes.clone();
             record.source_supertypes = obj.card_types.supertypes.clone();
             record.source_keywords = obj.keywords.clone();
-            record.source_power = obj.power(Reader::Bookkeeping);
-            record.source_toughness = obj.toughness(Reader::Bookkeeping);
+            record.source_power = obj.power(Reader::Bookkeeping).into();
+            record.source_toughness = obj.toughness(Reader::Bookkeeping).into();
             // CR 202.3d + CR 702.102b: snapshot the source's colors / mana value
             // through the split-aware authority so a FUSED split spell freezes its
             // COMBINED colors and mana value for damage-history source filters. For
@@ -1757,8 +1759,8 @@ fn emit_damage_dealt_at_recipient(
                 record.source_subtypes = lki.subtypes.clone();
                 record.source_supertypes = lki.supertypes.clone();
                 record.source_keywords = lki.keywords.clone();
-                record.source_power = lki.power.read(Reader::Bookkeeping);
-                record.source_toughness = lki.toughness.read(Reader::Bookkeeping);
+                record.source_power = lki.power.read(Reader::Bookkeeping).into();
+                record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
                 record.source_colors = lki.colors.clone();
                 record.source_mana_value = lki.mana_value;
                 record.source_controller_snapshot = lki.controller;
@@ -6365,7 +6367,9 @@ fn collect_joined_damage_portions(
     match &ability.effect {
         Effect::DealDamage { amount, excess, .. } => {
             ctx.excess_recipient = active_excess_recipient(state, &ctx, *excess);
-            let amount = resolve_quantity_with_targets(state, amount, ability).max(0) as u32;
+            // CR 120.1 + CR 107.1b: the damage amount (a power/toughness Sum is
+            // exact; see resolve_amount_with_targets), floored at 0.
+            let amount = resolve_amount_with_targets(state, amount, ability);
             Some(collect_deal_damage_portions(
                 ability,
                 &ctx,
@@ -6710,7 +6714,9 @@ fn resolve_with_splice(
                 target,
                 excess: _,
             } => (
-                resolve_quantity_with_targets(state, amount, ability).max(0) as u32,
+                // CR 120.1 + CR 107.1b: the damage amount (a power/toughness Sum is
+                // exact; see resolve_amount_with_targets), floored at 0.
+                resolve_amount_with_targets(state, amount, ability),
                 *damage_source,
                 target,
             ),

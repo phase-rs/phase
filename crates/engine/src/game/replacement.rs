@@ -15628,8 +15628,7 @@ fn extract_etb_counters_from_effect(
                     // replacement, as it would exist on the battlefield; for a floating
                     // rider, the installing ability's controller latched as
                     // `source_controller`).
-                    crate::game::quantity::resolve_quantity_with_ctx(state, other, controller, ctx)
-                        .max(0) as u32
+                    crate::game::quantity::resolve_amount_with_ctx(state, other, controller, ctx)
                 }
             };
             vec![(counter_type.clone(), n)]

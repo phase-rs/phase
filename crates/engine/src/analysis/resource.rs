@@ -7425,14 +7425,14 @@ fn equalize_generic_counters(prior: &GameState, current: &GameState) -> GameStat
     let mut eq = current.clone();
     for (id, co) in eq.objects.iter_mut() {
         if let Some(po) = prior.objects.get(id) {
-            co.counters_mut(Reader::Bookkeeping)
+            co.counters_mut(Reader::Outside)
                 .retain(|ct, _| !matches!(ct, CounterType::Generic(_)));
             for (ct, n) in po
                 .counters(Reader::Outside)
                 .iter()
                 .filter(|(ct, _)| matches!(ct, CounterType::Generic(_)))
             {
-                co.counters_mut(Reader::Bookkeeping).insert(ct.clone(), *n);
+                co.counters_mut(Reader::Outside).insert(ct.clone(), *n);
             }
         }
     }
@@ -9875,7 +9875,7 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // consuming one of these is a real board change, not a monotone pump, so it must
     // remain visible to `objects_content_eq` (game_state.rs counter comparison).
     object
-        .counters_mut(Reader::Bookkeeping)
+        .counters_mut(Reader::Outside)
         .retain(|ct, _| !ct.is_monotone_loop_resource());
     // This family is ERASED, not derived from the counters above. For the P/T pair the writer
     // class is the one `game::layers::modification_characteristic_writes` already enumerates as
@@ -13203,7 +13203,7 @@ mod tests {
             let mut row = a.damage_dealt_this_turn[0].clone();
             row.target_incarnation = Some(epoch);
             row.source_name = format!("discarded history {epoch}");
-            row.source_power = Some(epoch as i32);
+            row.source_power = Some(epoch as i32).into();
             pumped.damage_dealt_this_turn.push_back(row.clone());
             pumped.damage_dealt_this_turn.push_back(row);
         }

@@ -134,6 +134,7 @@ fn self_discard_effect() -> Effect {
         selection: CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     }
 }
 
@@ -289,6 +290,7 @@ fn opponent_discard_is_not_self_enabler() {
         selection: CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     }));
     assert!(!is_graveyard_enabler(&face));
 }

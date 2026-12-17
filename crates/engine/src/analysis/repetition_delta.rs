@@ -848,6 +848,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         named_card_name_this_resolution,
         placed_sticker_this_resolution,
         noted_numbers_this_resolution,
+        // DisplayOnly: evidence of a chosen library order affects prompt wording only.
+        arranged_libraries_this_resolution: _,
         last_chosen_damage_source,
         all_creature_types,
         all_card_names,
@@ -3269,8 +3271,14 @@ impl AdvanceOperands for DamageRecord {
             f,
             *source_id,
             [
-                (source_power, Characteristic::Power),
-                (source_toughness, Characteristic::Toughness),
+                (
+                    source_power.read_mut(Reader::Outside),
+                    Characteristic::Power,
+                ),
+                (
+                    source_toughness.read_mut(Reader::Outside),
+                    Characteristic::Toughness,
+                ),
             ],
         );
         // CR 120.10: excess damage is the part of the amount past lethal damage, loyalty or
@@ -4557,7 +4565,7 @@ impl AdvanceOperands for KeywordAction {
                         *paid_creature_id,
                         Characteristic::Power,
                     )),
-                    ReadingRef::I32(snapshot_power),
+                    ReadingRef::U32(snapshot_power),
                 );
             }
         }

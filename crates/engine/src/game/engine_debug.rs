@@ -270,7 +270,7 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if delta > 0 {
-                *obj.counters_mut(Reader::Bookkeeping)
+                *obj.counters_mut(Reader::Outside)
                     .entry(counter_type.clone())
                     .or_insert(0) += delta as u32;
             } else if delta < 0 {
@@ -282,7 +282,7 @@ pub fn apply_debug_action(
                         false
                     };
                 if remove_counter {
-                    obj.counters_mut(Reader::Bookkeeping).remove(&counter_type);
+                    obj.counters_mut(Reader::Outside).remove(&counter_type);
                 }
             }
             // Sync derived fields with counter map

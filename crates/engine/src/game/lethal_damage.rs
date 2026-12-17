@@ -94,7 +94,8 @@ fn lethal_damage_threshold_after(
     obj: &GameObject,
     departed: &[ObjectId],
 ) -> u32 {
-    // CR 120.6: lethal damage is measured against this characteristic.
+    // CR 120.6: toughness is the default lethal-damage threshold.
+    // CR 613.11: a rule-changing effect such as Zilortha's measures it by power.
     let characteristic = match lethal_damage_basis_after(state, obj.id, departed) {
         LethalDamageBasis::Toughness => obj.toughness(Reader::Rule),
         LethalDamageBasis::Power => obj.power(Reader::Rule),
