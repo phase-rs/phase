@@ -176,6 +176,10 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
             "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
         }));
+    // The resolution_stack row owns the rules operands of frame transitions.
+    // The nested pending_look, predecessor_look and completed_look are derived
+    // DisplayOnly values. record_frame_transition omits them from the journal
+    // (see private_look_is_live_only_in_the_frame_that_owns_it).
     matrix
 }
 

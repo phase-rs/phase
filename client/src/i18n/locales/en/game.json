@@ -2623,6 +2623,16 @@
     "holdForFullCard": "Hold to see the full card"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Look at {{count}}",
+      "lookAtTop_few": "Look at {{count}}",
+      "lookAtTop_many": "Look at {{count}}",
+      "lookAtTop_other": "Look at {{count}}",
+      "lookAtTopPlayer_one": "Look at the top {{count}} of {{player}}'s library",
+      "lookAtTopPlayer_few": "Look at the top {{count}} of {{player}}'s library",
+      "lookAtTopPlayer_many": "Look at the top {{count}} of {{player}}'s library",
+      "lookAtTopPlayer_other": "Look at the top {{count}} of {{player}}'s library"
+    },
     "shuffleQuestion": "Shuffle your library?",
     "shufflePlayerQuestion": "Shuffle {{player}}'s library?",
     "keepOrder": "Keep this order",

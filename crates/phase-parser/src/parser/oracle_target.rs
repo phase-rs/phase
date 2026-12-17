@@ -5397,11 +5397,14 @@ fn parse_type_phrase_folding_unbound<'a>(
     let mut counters_put_this_way = false;
     let remaining_counters = lower[pos..].trim_start();
     let counters_offset = lower[pos..].len() - remaining_counters.len();
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("that had counters put on it this way"),
-        tag::<_, _, OracleError<'_>>("that had a counter put on it this way"),
-    ))
-    .parse(remaining_counters)
+    if let Ok((rest, _)) = (
+        tag::<_, _, OracleError<'_>>("that had "),
+        alt((tag("a counter"), tag("counters"))),
+        tag(" put on "),
+        alt((tag("it"), tag("them"))),
+        tag(" this way"),
+    )
+        .parse(remaining_counters)
     {
         counters_put_this_way = true;
         pos += counters_offset + (remaining_counters.len() - rest.len());
