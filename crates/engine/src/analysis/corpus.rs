@@ -1588,7 +1588,7 @@ pub(crate) fn drive_offline_heliod_ballista(db: &CardDatabase) -> Option<LoopCer
             // Start with 2 counters: removing one to ping leaves Ballista a live
             // 1/1 (not a 0/0 that dies to CR 704.5f before the Heliod trigger can
             // return the counter), and Heliod's trigger refills it to 2.
-            obj.counters_mut(Reader::Bookkeeping)
+            obj.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
             // Grant lifelink on the BASE keywords so `evaluate_layers` (which
             // rebuilds `keywords` from `base_keywords` + layer effects) preserves
@@ -1828,7 +1828,7 @@ pub(crate) fn drive_offline_spike_archangel(db: &CardDatabase) -> Option<LoopCer
         // as-enters replacement does not run for a directly-installed permanent).
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&spike) {
-            o.counters_mut(Reader::Bookkeeping)
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
         }
         settle_layers(state);
@@ -2001,7 +2001,7 @@ pub(crate) fn drive_offline_pentad_prism_seeded(
         let state = board.runner.state_mut();
         if seed_charge > 0 {
             if let Some(o) = state.objects.get_mut(&pentad) {
-                o.counters_mut(Reader::Bookkeeping).insert(
+                o.counters_mut(Reader::Outside).insert(
                     crate::types::counter::CounterType::Generic("charge".to_string()),
                     seed_charge,
                 );
@@ -2075,7 +2075,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_ballista(
                 // CR 122.1a: +1/+1 counters (the X counters a cast Ballista enters with)
                 // set its P/T; seeded directly since a directly-installed permanent runs
                 // no enters replacement.
-                o.counters_mut(Reader::Bookkeeping).insert(
+                o.counters_mut(Reader::Outside).insert(
                     crate::types::counter::CounterType::Plus1Plus1,
                     seed_counters,
                 );
@@ -2160,7 +2160,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_one_ring(
                 // CR 122.1: burden is a Generic counter; seeded directly (a
                 // directly-installed permanent runs no enters replacement) — the
                 // established Pentad/Ballista driver idiom.
-                o.counters_mut(Reader::Bookkeeping).insert(
+                o.counters_mut(Reader::Outside).insert(
                     crate::types::counter::CounterType::Generic("burden".to_string()),
                     seed_burden,
                 );
@@ -2225,7 +2225,7 @@ pub(crate) fn drive_offline_marwyn_sword(db: &CardDatabase) -> Option<LoopCertif
     {
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&marwyn) {
-            o.counters_mut(Reader::Bookkeeping)
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 6);
         }
         settle_layers(state);

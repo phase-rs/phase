@@ -20,7 +20,10 @@ pub enum Reader {
     Keyword,
     /// Any other game rule: combat damage, SBA, cleanup, untap, loyalty costs.
     Rule,
-    /// Carries or derives the value into other state and decides nothing.
+    /// Carries or derives the value into other state. A read that sets the
+    /// amount of a game action or event, or chooses between game outcomes, is
+    /// never `Bookkeeping`: its function takes the kind of the rule or ability
+    /// it serves.
     Bookkeeping,
     /// Not a game observer: AI, analysis, display, adapters, scenario builders, tests.
     Outside,

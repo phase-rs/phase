@@ -534,6 +534,9 @@ pub fn intrinsic_entry_counters_for_face(
     counters
 }
 
+/// CR 306.5b + CR 310.4b + CR 702.156a: the counters a permanent enters with
+/// from its intrinsic replacement effects (printed loyalty, printed defense,
+/// Ravenous X).
 pub fn intrinsic_etb_counters(
     obj: &GameObject,
     resolving_spell_x: Option<u32>,
@@ -541,8 +544,8 @@ pub fn intrinsic_etb_counters(
     let loyalty = obj
         .printed_loyalty
         .map(|value| value.entry_counter_count(resolving_spell_x))
-        .or(obj.loyalty(Reader::Bookkeeping));
-    let mut counters = intrinsic_face_counters(loyalty, obj.defense(Reader::Bookkeeping));
+        .or(obj.loyalty(Reader::Rule));
+    let mut counters = intrinsic_face_counters(loyalty, obj.defense(Reader::Rule));
     // CR 702.156a + CR 107.3m: Ravenous is an intrinsic ETB replacement
     // effect. The paid X is stamped on the object when the spell leaves the
     // stack, before the ZoneChange replacement pipeline applies counters.

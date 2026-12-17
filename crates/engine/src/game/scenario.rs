@@ -333,7 +333,7 @@ impl GameScenario {
                 .objects
                 .get_mut(&object_id)
                 .expect("object must exist")
-                .counters_mut(Reader::Bookkeeping)
+                .counters_mut(Reader::Outside)
                 .entry(counter)
                 .or_insert(0) += count;
         }
@@ -857,7 +857,7 @@ impl GameScenario {
         // permanent loss.
         let obj = builder.state.objects.get_mut(&id).unwrap();
         obj.set_loyalty(Some(loyalty));
-        obj.counters_mut(Reader::Bookkeeping)
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         builder
     }
@@ -1494,7 +1494,7 @@ impl<'a> CardBuilder<'a> {
         obj.set_loyalty(Some(loyalty));
         obj.base_loyalty = Some(loyalty);
         if obj.zone == Zone::Battlefield {
-            obj.counters_mut(Reader::Bookkeeping)
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Loyalty, loyalty);
         }
         self.sync_base_card_types();
@@ -1621,7 +1621,7 @@ impl<'a> CardBuilder<'a> {
         let counter = crate::types::counter::CounterType::Plus1Plus1;
         *self
             .obj()
-            .counters_mut(Reader::Bookkeeping)
+            .counters_mut(Reader::Outside)
             .entry(counter)
             .or_insert(0) += count;
         self
@@ -1632,7 +1632,7 @@ impl<'a> CardBuilder<'a> {
         let counter = crate::types::counter::CounterType::Minus1Minus1;
         *self
             .obj()
-            .counters_mut(Reader::Bookkeeping)
+            .counters_mut(Reader::Outside)
             .entry(counter)
             .or_insert(0) += count;
         self

@@ -456,7 +456,7 @@ fn project_hand_card(
         if amount > 0 {
             if let Some(object) = state.objects.get_mut(&id) {
                 *object
-                    .counters_mut(Reader::Bookkeeping)
+                    .counters_mut(Reader::Outside)
                     .entry(counter_type.clone())
                     .or_insert(0) += amount;
             }

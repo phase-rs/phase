@@ -243,8 +243,8 @@ fn run_state_based_action_iterations(
                 let obj = state.objects.get(&id)?;
                 Some((
                     id,
-                    obj.power(Reader::Bookkeeping)?,
-                    obj.toughness(Reader::Bookkeeping)?,
+                    obj.power(Reader::Outside)?,
+                    obj.toughness(Reader::Outside)?,
                 ))
             })
             .collect();
@@ -254,10 +254,9 @@ fn run_state_based_action_iterations(
         // Emit events for P/T changes (creatures only — skip objects that lost P/T).
         for (id, old_p, old_t) in &pt_snapshot {
             if let Some(obj) = state.objects.get(id) {
-                if let (Some(new_p), Some(new_t)) = (
-                    obj.power(Reader::Bookkeeping),
-                    obj.toughness(Reader::Bookkeeping),
-                ) {
+                if let (Some(new_p), Some(new_t)) =
+                    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+                {
                     if new_p != *old_p || new_t != *old_t {
                         events.push(GameEvent::power_toughness_change(
                             *id,

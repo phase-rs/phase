@@ -6507,7 +6507,7 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
     *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.read_mut(Reader::Bookkeeping).clear();
+    counters.read_mut(Reader::Outside).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -6680,7 +6680,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     keywords.clear();
     colors.clear();
     chosen_attributes.clear();
-    counters.read_mut(Reader::Bookkeeping).clear();
+    counters.read_mut(Reader::Outside).clear();
     attachments.clear();
 }
 

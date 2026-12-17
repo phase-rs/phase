@@ -1716,8 +1716,9 @@ pub fn apply_resolved_counter_edit(
     Ok(())
 }
 
-/// CR 122.1: Apply an already-accepted counter removal, clamping to the number
-/// actually present and keeping derived counter-backed characteristics in sync.
+/// CR 122.1 + CR 609.3: Apply an already-accepted counter removal, removing at
+/// most the number actually present and keeping derived counter-backed
+/// characteristics in sync.
 pub(crate) fn apply_counter_removal(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1735,7 +1736,7 @@ pub(crate) fn apply_counter_removal(
         (
             ObjectIncarnationRef::from_object(object),
             object
-                .counters(Reader::Bookkeeping)
+                .counters(Reader::Rule)
                 .get(&counter_type)
                 .copied()
                 .unwrap_or(0),
