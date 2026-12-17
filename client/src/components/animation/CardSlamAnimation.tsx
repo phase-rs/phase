@@ -237,8 +237,10 @@ export function applyCardSlam(
   const ownFilter = original.filter === "none" ? "" : original.filter;
   let impactFired = false;
 
-  // Elevate above other cards during animation
+  // Elevate above other cards during animation. The marker lifts the battlefield row over the player row
+  // (the hand and the viewer's plate) while the swing runs, and tells the seat watcher a swing moves no layout.
   sprite.style.zIndex = "100";
+  sprite.setAttribute("data-slamming", "");
 
   // The card pitches about the axis across its direction of travel, so the
   // leading edge dips.
@@ -263,6 +265,7 @@ export function applyCardSlam(
     sprite.style.rotate = original.rotate;
     sprite.style.filter = original.filter;
     sprite.style.zIndex = original.zIndex;
+    sprite.removeAttribute("data-slamming");
     surface.release();
     activeSlams.delete(element);
     if (swing) liveSwings.delete(swing);
