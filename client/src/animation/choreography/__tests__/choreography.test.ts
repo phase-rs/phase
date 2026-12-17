@@ -555,7 +555,7 @@ describe("a combat pair's returning hit", () => {
     cardElement: (objectId: number) => HTMLElement | null,
     effects: StepEffect[] = [strike(X, Y), strike(Y, X)],
   ) {
-    const [out, back] = effects;
+    const [out, back] = effects as [StepEffect, StepEffect?];
     const calls: string[] = [];
     const scheduled: { callback: () => void; delay: number }[] = [];
     const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
@@ -576,7 +576,7 @@ describe("a combat pair's returning hit", () => {
     };
     presentEffect(out, context);
     const afterSlamStart = calls.length;
-    presentEffect(back, context);
+    if (back) presentEffect(back, context);
     sfx.mockRestore();
     const floats = () => calls.slice(afterSlamStart).filter((call) => /^(landDamageHit|float):/.test(call));
     return { calls, scheduled, floats };
