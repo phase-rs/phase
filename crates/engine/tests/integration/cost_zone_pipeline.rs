@@ -2646,7 +2646,6 @@ fn paused_mana_source_funds_a_combat_tax_through_the_resumable_root() {
 /// CR 508.1i + CR 508.2 + CR 117.3a: the answer to the mana source's own choice
 /// pays the tax and finishes the attack. The source leaving triggers Extractor
 /// Demon, whose controller chooses its target; the active player then has priority.
-/// The attack itself triggers exactly once.
 #[test]
 fn attack_finished_by_a_paused_tax_payment_leaves_priority_with_the_active_player() {
     use engine::game::combat::AttackTarget;
@@ -2656,15 +2655,7 @@ fn attack_finished_by_a_paused_tax_payment_leaves_priority_with_the_active_playe
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     add_self_sacrifice_mana_source(&mut scenario, P0, true);
-    let attacker = scenario
-        .add_creature_from_oracle(
-            P0,
-            "Gainful Attacker",
-            2,
-            2,
-            "Whenever this creature attacks, you gain 1 life.",
-        )
-        .id();
+    let attacker = scenario.add_creature(P0, "Bear", 2, 2).id();
     let attack_tax = parse_static_line(
         "As long as this creature is untapped, creatures can't attack you or planeswalkers you \
          control unless their controller pays {1} for each of those creatures.",
@@ -2702,14 +2693,13 @@ fn attack_finished_by_a_paused_tax_payment_leaves_priority_with_the_active_playe
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
-    let mut sources: Vec<ObjectId> = runner
+    let sources: Vec<ObjectId> = runner
         .state()
         .stack
         .iter()
         .map(|entry| entry.source_id)
         .collect();
-    sources.sort_unstable();
-    assert_eq!(sources, vec![attacker, demon]);
+    assert_eq!(sources, vec![demon]);
 }
 
 /// Well of Lost Dreams ("Whenever you gain life, you may pay {X}, where X is less

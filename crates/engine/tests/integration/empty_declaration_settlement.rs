@@ -570,14 +570,18 @@ fn block_chosen_after_a_declined_tax_leaves_priority_with_the_active_player() {
 /// exert (CR 701.43d) or enlist (CR 702.154a), settles the same way.
 #[test]
 fn attack_finished_by_an_optional_cost_leaves_priority_with_the_active_player() {
-    for (name, text, decline) in [
+    for (name, power, toughness, text, decline) in [
         (
             "Glory-Bound Initiate",
+            3,
+            1,
             GLORY_BOUND_INITIATE,
             GameAction::ChooseExert { exert: false },
         ),
         (
             "Coalition Skyknight",
+            2,
+            2,
             COALITION_SKYKNIGHT,
             GameAction::ChooseEnlist { target: None },
         ),
@@ -586,7 +590,9 @@ fn attack_finished_by_an_optional_cost_leaves_priority_with_the_active_player() 
         scenario.at_phase(Phase::PreCombatMain);
         let demon = add_extractor_demon(&mut scenario, P1);
         scenario.add_vanilla(P2, 1, 1);
-        let attacker = scenario.add_creature_from_oracle(P0, name, 2, 2, text).id();
+        let attacker = scenario
+            .add_creature_from_oracle(P0, name, power, toughness, text)
+            .id();
         scenario.add_vanilla(P0, 1, 1);
         let mut runner = scenario.build();
         pass_until(&mut runner, |wait| {
