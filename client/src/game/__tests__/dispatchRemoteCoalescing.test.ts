@@ -514,6 +514,33 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(playSfx.mock.calls.map(([type]) => type)).not.toContain("SpellCast");
   });
 
+  it("keeps combat and death visible behind a burst of remote priority passes", async () => {
+    const commits = recordCommits();
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const waiting = processRemoteUpdate(snapshot(1), lifeEvent());
+    const passes: GameEvent[] = Array.from({ length: 8 }, (_, index) =>
+      ({ type: "PriorityPassed", data: { player_id: index % 2 } }));
+    const pendingPasses = passes.map((event, index) =>
+      processRemoteUpdate(snapshot(index + 2), [event], [logEntry(`pass-${index}`)]));
+    const damage: GameEvent = {
+      type: "DamageDealt", data: { source_id: 1, target: { Object: 2 }, amount: 2, is_combat: true },
+    };
+    const death: GameEvent = { type: "CreatureDestroyed", data: { object_id: 2, source_id: 1 } };
+    const combat = processRemoteUpdate(snapshot(10), [damage, death]);
+
+    await vi.runAllTimersAsync();
+    await Promise.all([waiting, ...pendingPasses, combat]);
+
+    const presented = enqueue.mock.calls.flatMap(([steps]) =>
+      steps.flatMap((step) => step.effects.map((effect) => effect.event)));
+    expect(presented).toContainEqual(damage);
+    expect(presented).toContainEqual(death);
+    expect(commits).toEqual([1, 9, 10]);
+    expect(useGameStore.getState().eventHistory.filter((event) => event.type === "PriorityPassed")).toEqual(passes);
+    expect(logLabels()).toEqual(passes.map((_, index) => `pass-${index}`));
+    expect(isDispatchIdle()).toBe(true);
+  });
+
   it("settles a visible merge tap without a flash and presents the next ordinary tap", async () => {
     const { container } = renderMountain();
     const card = () => container.querySelector('[data-permanent-card="7"]');

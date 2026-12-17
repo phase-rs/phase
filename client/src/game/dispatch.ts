@@ -186,6 +186,7 @@ interface PendingRemoteUpdate {
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
+  onlyPriorityPasses: boolean;
   /** Newest source sequence per cue type for foreground catch-up. */
   summonCues?: Map<SummonCue, number>;
   /** Every caller merged into this entry; settled together, in arrival order. */
@@ -1818,8 +1819,9 @@ function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], se
 }
 
 /**
- * Queue a remote update behind the work in flight, coalescing it into the
- * queue's last remote entry when both arrivals were hidden or the backlog is full.
+ * Queue a remote update behind the work in flight. Consecutive priority-only
+ * updates can merge without using another slot for an animation. Other updates
+ * merge when both arrived while hidden or the backlog is full.
  *
  * Remote updates are full engine snapshots, so only the newest one matters for
  * state; the older ones contribute history. The merged entry therefore keeps
@@ -1841,8 +1843,10 @@ function enqueueRemoteUpdate(
   return new Promise<void>((resolve, reject) => {
     const last = pendingQueue[pendingQueue.length - 1];
     const hiddenAtArrival = isDocumentHidden();
+    const onlyPriorityPasses = events.every((event) => event.type === "PriorityPassed");
     if (last?.kind !== "remote"
-      || (!(hiddenAtArrival && last.hiddenAtArrival) && pendingQueue.length < MAX_ANIMATED_BACKLOG)) {
+      || (!(onlyPriorityPasses && last.onlyPriorityPasses)
+        && !(hiddenAtArrival && last.hiddenAtArrival) && pendingQueue.length < MAX_ANIMATED_BACKLOG)) {
       const waiters: RemoteWaiter[] = [{ resolve, reject }];
       pendingQueue.push({
         kind: "remote",
@@ -1852,6 +1856,7 @@ function enqueueRemoteUpdate(
         rewindTargets,
         merged: false,
         hiddenAtArrival,
+        onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
       });
@@ -1892,6 +1897,7 @@ function enqueueRemoteUpdate(
       ? (rewindTargets ?? last.rewindTargets)
       : (last.rewindTargets ?? rewindTargets);
     last.merged = true;
+    last.onlyPriorityPasses &&= onlyPriorityPasses;
     last.waiters.push({ resolve, reject });
   });
 }
