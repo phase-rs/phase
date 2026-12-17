@@ -11,6 +11,7 @@ interface SavedCard {
   power: number | null;
   toughness: number | null;
   loyalty: number | null;
+  tapped?: boolean;
 }
 
 // Reuse printed permanents from a committed WASM save, but restore a neutral
@@ -30,7 +31,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number, handSize = 10) {
+function boardState(seats: number, handSize = 10, multicolor = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -45,6 +46,10 @@ function boardState(seats: number, handSize = 10) {
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     if (seat === 0) add(sorin, seat, "Battlefield");
+    if (multicolor) {
+      add(commander, seat, "Battlefield");
+      add({ ...commander, tapped: true }, seat, "Battlefield");
+    }
     add(commander, seat, "Command");
     return {
       ...defaults.players[0], id: seat, life: 40,
@@ -63,7 +68,7 @@ function boardState(seats: number, handSize = 10) {
   };
 }
 
-async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop", handSize = 10) {
+async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop", handSize = 10, multicolor = false) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -83,7 +88,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, handSize)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, handSize, multicolor)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -118,7 +123,12 @@ const measure = (page: Page) => page.evaluate(() => {
     handWidth: hand.length ? hand[0].width : 0,
     covered: hand.flatMap((card, index) => controls.some((control) => overlap(card, control) > 0.5) ? [index] : []),
     railWidth: document.querySelector("[data-flex-zone='actionRail']")?.getBoundingClientRect().width ?? 0,
-    headerHeight: header?.getBoundingClientRect().height ?? null,
+    header: header && land ? {
+      height: header.getBoundingClientRect().height,
+      share: header.getBoundingClientRect().height / land.getBoundingClientRect().height,
+      padding: Number.parseFloat(getComputedStyle(header).paddingLeft),
+      fontSize: Number.parseFloat(getComputedStyle(header.querySelector("span")!).fontSize),
+    } : null,
   };
 });
 
@@ -151,11 +161,52 @@ test("3840x2160: the corner column still grows when the fan leaves it room", asy
   expect((await measure(page)).covered).toEqual([]);
 });
 
-for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]] as const) {
-  test(`${width}x${height}: the art-crop header keeps main's 20px`, async ({ page }) => {
+// The name bar's 1080p sizes (20px tall, 11.5px text, 6px padding) are its
+// ceilings there, and they grow with the screen: 26.7px at 1440p, 40px at 4K.
+for (const [width, height, scale] of [[1920, 1080, 1], [2560, 1440, 4 / 3], [3840, 2160, 2]] as const) {
+  test(`${width}x${height}: the art-crop name bar is the 1080p one times ${scale.toFixed(2)}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, 2, "art_crop");
     await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
-    await expect.poll(async () => (await measure(page)).headerHeight).toBeCloseTo(20, 0);
+    await expect.poll(async () => (await measure(page)).header?.height).toBeCloseTo(20 * scale, 0);
+    const header = (await measure(page)).header!;
+    expect(header.fontSize).toBeCloseTo(11.5 * scale, 1);
+    expect(header.padding).toBeCloseTo(6 * scale, 1);
+    // It never takes a larger share of the card than the 18% it is sized from.
+    expect(header.share).toBeLessThanOrEqual(0.181);
+  });
+}
+
+// How far a capital's accent and a letter's tail reach past each name's clip
+// edges, from the font's own metrics in layout pixels, so a tapped card's turn
+// does not change the reading. The sample stands in for names in any language.
+const nameClips = (page: Page) => page.evaluate(() => {
+  const context = document.createElement("canvas").getContext("2d")!;
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card] div.shrink-0.z-10 > span")).map((name) => {
+    const style = getComputedStyle(name);
+    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const text = context.measureText("\u00c9\u00c4\u00d1gyp");
+    const lineHeight = Number.parseFloat(style.lineHeight);
+    const baseline = (lineHeight - text.fontBoundingBoxAscent - text.fontBoundingBoxDescent) / 2 + text.fontBoundingBoxAscent;
+    return {
+      name: name.textContent,
+      accentCut: text.actualBoundingBoxAscent - baseline - Number.parseFloat(style.paddingTop),
+      tailCut: baseline + text.actualBoundingBoxDescent - lineHeight - Number.parseFloat(style.paddingBottom),
+    };
+  });
+});
+
+// The rows at 568x320 hold the smallest names the board draws (6.5px).
+for (const [width, height, seats] of [[568, 320, 2], [1920, 1080, 2], [1920, 1080, 6], [3840, 2160, 2]] as const) {
+  test(`${width}x${height} ${seats} seats: art-crop names keep their accents and the tails of g, y and p`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, seats, "art_crop", 3, true);
+    await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
+    // One colour, colourless and multicolour bars.
+    await expect.poll(async () => (await nameClips(page)).map(({ name }) => name))
+      .toEqual(expect.arrayContaining(["Grizzly Bears", "Pithing Needle", "Progenitus"]));
+    const names = await nameClips(page);
+    expect(names.filter(({ tailCut }) => !(tailCut <= 0))).toEqual([]);
+    expect(names.filter(({ accentCut }) => !(accentCut <= 0))).toEqual([]);
   });
 }
