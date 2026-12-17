@@ -15196,7 +15196,7 @@ fn plural_recall_rebind_marks_the_delayed_payload_as_a_tracked_set_consumer() {
 /// plural demonstrative "those <noun>" names the set the chain's exile
 /// published, exactly like the pronoun "them". Ghostway and Yorion exile a
 /// non-targeted population, so a `ParentTarget` payload had no referent and
-/// returned nothing. The singular "that card" (Venser, the Sojourner) keeps its
+/// returned nothing. The singular "it" (Venser, the Sojourner's +2) keeps its
 /// parent-object binding.
 #[test]
 fn plural_demonstrative_delayed_recall_binds_the_published_set() {
