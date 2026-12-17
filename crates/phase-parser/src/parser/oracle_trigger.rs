@@ -5627,8 +5627,9 @@ fn lower_first_time_own_turn(
         // CR 701.26a + CR 603.2e: the tap history counts every time the event's
         // object became tapped this turn, whatever tapped it.
         TriggerMode::Taps => TriggerCondition::FirstTimeObjectTappedThisTurn,
-        // No first-occurrence history exists for any other event (Cat Collector's
-        // "gain life" included); a firing-count limit would read the wrong fact.
+        // Only taps are wired for this own-turn first-time qualifier. Cat Collector's
+        // "gain life" needs player-scoped life-gain history, and a firing-count
+        // limit would read the wrong fact.
         _ => return Err(()),
     };
     def.constraint = match def.constraint.take() {
