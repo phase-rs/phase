@@ -2,9 +2,12 @@
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::ClientGameStateRef;
+use engine::game::engine::apply;
 use engine::game::interaction::bind_interaction_authority;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::turn_control::authorized_submitters;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{
     AbilityCost, ControllerRef, Effect, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
@@ -12,7 +15,8 @@ use engine::types::actions::GameAction;
 use engine::types::display_only::rules_projection;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
-    ActivePlayerControl, AutoMayChoice, GameState, MayTriggerAutoChoiceScope, WaitingFor,
+    ActivePlayerControl, AutoMayChoice, CastPaymentMode, GameState, MayTriggerAutoChoiceScope,
+    PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::interaction::InteractionSessionId;
@@ -300,15 +304,85 @@ fn control_turn(r: &mut GameRunner) {
 }
 #[test]
 fn turn_control_names_the_library_relative_to_the_submitter() {
-    let (mut r, _) = ponder(4, false);
-    control_turn(&mut r);
-    let seat = json!({"type":"Player","id":0});
-    steps(&choice(&r, P1), Some((seat.clone(), 3)), Some(seat));
-    shuffle(
-        &choice(&r, P1),
-        json!({"type":"Player","id":0}),
-        ["safe", "discards"],
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P1, &["Plains", "Forest", "Mountain", "Swamp", "Island"]);
+    let slaver = card(&mut s, P0, "Mindslaver", Zone::Battlefield);
+    mana(&mut s, ManaType::Colorless, 4);
+    card(&mut s, P1, "Island", Zone::Battlefield);
+    let spell = card(&mut s, P1, "Ponder", Zone::Hand);
+    let mut r = build(s);
+    r.activate(slaver, 0)
+        .target_player(P1)
+        .pay_with(&[slaver])
+        .resolve();
+    for _ in 0..64 {
+        if r.state().active_player == P1 && r.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(
+        (r.state().active_player, r.state().phase),
+        (P1, Phase::PreCombatMain)
     );
+    assert_eq!(r.state().turn_decision_controller, Some(P0));
+
+    // CR 723.4 + CR 723.5: P0 sees P1's private look and makes P1's decisions.
+    let card_id = r.state().objects[&spell].card_id;
+    apply(
+        r.state_mut(),
+        P0,
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .unwrap();
+    r.advance_until_stack_empty();
+    assert_eq!(authorized_submitters(r.state()), [P0]);
+    let visible = filter_state_for_viewer(r.state(), P0);
+    let WaitingFor::DigChoice {
+        player: P1,
+        mut cards,
+        ..
+    } = visible.waiting_for
+    else {
+        panic!("expected P1's DigChoice in P0's view");
+    };
+    assert_eq!(
+        cards
+            .iter()
+            .map(|id| visible.objects[id].name.as_str())
+            .collect::<Vec<_>>(),
+        ["Forest", "Mountain", "Swamp"]
+    );
+    cards.reverse();
+    apply(
+        r.state_mut(),
+        P0,
+        GameAction::SelectCards {
+            cards: cards.clone(),
+        },
+    )
+    .unwrap();
+    assert!(r.state().library_of(P1).iter().take(3).eq(&cards));
+    assert_eq!(authorized_submitters(r.state()), [P0]);
+    let view = choice(&r, P0);
+    let seat = json!({"type":"Player","id":1});
+    steps(&view, Some((seat.clone(), 3)), Some(seat.clone()));
+    shuffle(&view, seat, ["safe", "discards"]);
+    apply(
+        r.state_mut(),
+        P0,
+        GameAction::DecideOptionalEffect { accept: false },
+    )
+    .unwrap();
+    assert!(r.state().players[1].hand.contains(&cards[0]));
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
 }
 #[test]
 fn phelddagrif_target_is_the_drawer_and_cannot_see_the_returned_source() {
@@ -1503,10 +1577,22 @@ fn cast_ponder() -> GameRunner {
     r
 }
 
-fn restore(state: &GameState) -> GameRunner {
-    let mut restored: GameState =
-        serde_json::from_slice(&serde_json::to_vec(state).unwrap()).unwrap();
-    engine::game::rehydrate_game_from_card_db(&mut restored, shared_card_db().unwrap());
+fn checkpoint(state: &GameState) -> Value {
+    let mut state = state.clone();
+    state.capture_rng_word_pos();
+    serde_json::to_value(PersistedGameState::capture(state)).unwrap()
+}
+
+fn restore(checkpoint: Value) -> GameRunner {
+    let restored = serde_json::from_value::<PersistedGameState>(checkpoint)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|state| {
+            engine::game::rehydrate_game_from_card_db(state, shared_card_db().unwrap());
+            Ok(())
+        })
+        .unwrap();
     GameRunner::from_state(restored)
 }
 
@@ -1531,7 +1617,7 @@ fn assert_neutral(state: &GameState, plain: &GameState) {
 
 #[test]
 fn fresh_pending_and_bound_saves_keep_one_look_and_legacy_saves_keep_only_draw() {
-    let mut r = restore(cast_ponder().state());
+    let mut r = restore(checkpoint(cast_ponder().state()));
     assert!(!has_look(r.state(), "pending_look"));
     r.advance_until_stack_empty();
     assert!(matches!(
@@ -1544,13 +1630,28 @@ fn fresh_pending_and_bound_saves_keep_one_look_and_legacy_saves_keep_only_draw()
             .get("choice_presentation")
             .is_none());
     }
-    let mut legacy = r.state().clone();
-    legacy
-        .active_ability_continuation_frame_mut()
+    let current = checkpoint(r.state());
+    let mut legacy = current.clone();
+    let pending = legacy["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
         .unwrap()
-        .pending
-        .pending_look = Default::default();
-    assert_neutral(r.state(), &legacy);
+        .iter_mut()
+        .find(|frame| frame["type"] == "AbilityContinuation")
+        .unwrap();
+    pending["data"]["pending"]
+        .as_object_mut()
+        .unwrap()
+        .remove("pending_look")
+        .unwrap();
+    let mut settled = restore(current);
+    let mut legacy_dig = restore(legacy);
+    let legacy = legacy_dig.state();
+    let restored_dig = settled.state().clone();
+    let cards = arrange(&mut settled);
+    own_steps(&choice(&settled, P0), 3);
+    assert!(has_look(settled.state(), "completed_look"));
+
+    assert_neutral(&restored_dig, legacy);
     let mut promoted = legacy.clone();
     promoted
         .active_ability_continuation_frame_mut()
@@ -1561,23 +1662,29 @@ fn fresh_pending_and_bound_saves_keep_one_look_and_legacy_saves_keep_only_draw()
         .active_ability_continuation()
         .unwrap()
         .pending_look;
-    assert_neutral(&promoted, &legacy);
-    let mut legacy_dig = restore(&legacy);
-    arrange(&mut legacy_dig);
+    assert_neutral(&promoted, legacy);
+    let legacy_cards = arrange(&mut legacy_dig);
     own_steps(&choice(&legacy_dig, P0), 0);
 
-    let mut settled = restore(r.state());
-    let cards = arrange(&mut settled);
-    own_steps(&choice(&settled, P0), 3);
-    assert!(has_look(settled.state(), "completed_look"));
+    decide(&mut legacy_dig, false);
+    assert!(legacy_dig.state().players[0]
+        .hand
+        .iter()
+        .eq(&legacy_cards[..1]));
+    assert!(legacy_dig.state().stack.is_empty());
+    assert!(matches!(
+        legacy_dig.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
     let mut legacy = settled.state().clone();
     legacy
         .active_optional_effect_frame_mut()
         .unwrap()
         .completed_look = Default::default();
     assert_neutral(settled.state(), &legacy);
-    own_steps(&choice(&restore(&legacy), P0), 0);
-    let mut resumed = restore(settled.state());
+    own_steps(&choice(&restore(checkpoint(&legacy)), P0), 0);
+    let mut resumed = restore(checkpoint(settled.state()));
     own_steps(&choice(&resumed, P0), 3);
     decide(&mut resumed, false);
     assert_eq!(resumed.state().players[0].hand.len(), 1);
