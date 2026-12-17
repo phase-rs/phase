@@ -1006,6 +1006,46 @@ test("4K: a full creature row makes room for the fan it paints, and no card leav
   expect(beside.takesItsClick).toBe(true);
 });
 
+// Nightveil Specter attacked and connected, so it is tapped and holds an exiled card; two Pacifisms were then cast on it.
+for (const { side, seat } of [{ side: "the viewer's", seat: 0 }, { side: "the opponent's", seat: 1 }]) {
+  test(`4K: ${side} tapped Nightveil Specter keeps its fanned Auras and its exiled card in the row`, async ({ page }) => {
+    const state = boardState(2, false, undefined, 0);
+    const exiled = boardObject("forest", 890, 1 - seat, "Exile");
+    const specter = boardObject("nightveil specter", 800, seat, "Battlefield", { tapped: true, attachments: [811, 812] });
+    const auras = [811, 812].map((id) => boardObject("pacifism", id, 0, "Battlefield", { attached_to: { type: "Object", data: 800 } }));
+    for (const object of [specter, ...auras, exiled]) state.objects[object.id] = object;
+    state.battlefield.push(800, 811, 812);
+    state.exile.push(890);
+    Object.assign(state, { exile_links: [{ exiled_id: 890, source_id: 800, kind: "TrackedBySource" }], next_object_id: 900 });
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, { seats: 2, display: "art_crop", tapRotation: "classic", restoredState: state });
+    const host = page.locator('[data-permanent-card="800"]');
+    await expect(host).toHaveAttribute("data-tap-angle", "90", { timeout: 30_000 });
+    await expect(page.locator('[data-exile-ghost="890"]')).toBeVisible();
+    /** How far each paints below the turned card, and how much of the row is left below the lowest of them, in screen px. */
+    const below = () => host.evaluate((element) => {
+      const bottom = (target: Element) => target.getBoundingClientRect().bottom;
+      const face = bottom(element);
+      const fan = Math.max(face, ...Array.from(element.querySelectorAll("[data-attach-peek] [data-permanent-card]"), (card) => bottom(card))) - face;
+      const exiled = bottom(element.querySelector("[data-exile-ghost]")!) - face;
+      return { fan, exiled, spare: bottom(element.closest("[data-battlefield-row]")!) - face - Math.max(fan, exiled) };
+    });
+    await page.waitForTimeout(1500);
+    const closed = await below();
+    expect(closed.exiled).toBeGreaterThan(10);
+    expect(closed.spare).toBeGreaterThanOrEqual(0);
+    await host.click();
+    await page.mouse.move(0, 0);
+    await expect(host).toHaveAttribute("data-fan", "true");
+    await page.waitForTimeout(1500);
+    const open = await below();
+    // The quarter turn swings the fan's sideways peek down, past the exiled card that peeks out below.
+    expect(open.fan).toBeGreaterThan(open.exiled);
+    // The row keeps its room for the tap's swing below whichever paints lowest, as it did before the fan opened.
+    expect(open.spare).toBeGreaterThanOrEqual(closed.spare - 0.5);
+  });
+}
+
 for (const [width, height, scale] of [[1920, 1080, 1], [3840, 2160, 2]] as const) {
   test(`${width}x${height}: a creature's attachment count stays between its smallest and largest size`, async ({ page }) => {
     await page.setViewportSize({ width, height });

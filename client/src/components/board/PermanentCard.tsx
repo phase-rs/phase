@@ -997,6 +997,12 @@ export const PermanentCard = memo(function PermanentCard({
   const exileLinksExpanded = exileLinks.length <= 1 || isHovered || isSelected || isInspected;
   const visibleExileLinks = exileLinksExpanded ? exileLinks : exileLinks.slice(0, 1);
   const hiddenExileCount = exileLinks.length - visibleExileLinks.length;
+  // Room below for the exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by. Both paint
+  // down from the same edge, so the host keeps the larger of the two.
+  const roomBelowPx = Math.max(
+    visibleExileLinks.length * EXILE_GHOST_OFFSET_PX,
+    reservesTilt && tapAngle > 45 ? Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180)) : 0,
+  );
 
   // Combat state — check both UI selection and committed combat state
   const isSelectingAttacker =
@@ -1295,13 +1301,7 @@ export const PermanentCard = memo(function PermanentCard({
               : `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)))`,
           }
           : {}),
-        // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
-        marginBottom:
-          visibleExileLinks.length > 0
-            ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--deco-scale, var(--screen-scale)))`
-            : reservesTilt && fanReserve > 0 && tapAngle > 45
-              ? `calc(${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px * var(--deco-scale, var(--screen-scale)))`
-              : undefined,
+        marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
       }}
       animate={{
         rotate: declarativeRotate,
