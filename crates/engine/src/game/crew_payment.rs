@@ -261,7 +261,7 @@ pub struct PreparedContributionSnapshot {
 impl PreparedContributionSnapshot {
     /// Total captured power across all payers (pre-mutation values).
     pub fn total_contribution(&self) -> i32 {
-        self.contributions.iter().map(|(_, p)| *p).sum()
+        crate::game::arithmetic::sum_saturating_i32(self.contributions.iter().map(|(_, p)| *p))
     }
 
     /// CR 702.122a: whether the captured total meets the required power. Reads only

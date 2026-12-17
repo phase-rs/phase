@@ -730,6 +730,7 @@ fn two_die_branches_finish_each_discard_draw_before_outer_aggregate_reader() {
         selection: engine::types::ability::CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
     .sub_ability(def(Effect::Draw {
         count: QuantityExpr::Fixed { value: 1 },
@@ -1176,6 +1177,7 @@ fn die_keep_restores_the_selected_ignore_set_before_interactive_branches() {
         selection: engine::types::ability::CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
     .sub_ability(def(Effect::Draw {
         count: QuantityExpr::Fixed { value: 1 },
@@ -1374,6 +1376,7 @@ fn nested_die_child_stack_finishes_before_each_outer_survivor() {
         selection: engine::types::ability::CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
     .sub_ability(def(Effect::Draw {
         count: QuantityExpr::Fixed { value: 1 },

@@ -23797,7 +23797,8 @@ fn handle_crew_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < crew_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -23914,11 +23915,12 @@ fn handle_crew_announcement(
             ));
         }
         // CR 702.122a: apply any crew power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Crew,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Crew,
+            ));
     }
 
     // CR 702.122a: Total power must meet threshold
@@ -24037,7 +24039,7 @@ fn handle_station_activation(
 }
 
 /// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its power per CR 113.7a, and pushes a
+/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
 /// `KeywordAction::Station` stack entry. Charge counters are applied at
 /// stack resolution, after a priority window (CR 113.3b).
 fn handle_station_announcement(
@@ -24095,13 +24097,14 @@ fn handle_station_announcement(
         ));
     }
 
-    // CR 702.184a + CR 113.7a: Snapshot the creature's power BEFORE tapping —
-    // the counter count is determined at cost-payment time and survives the
-    // creature leaving the battlefield before resolution. CR 702.184c:
-    // static abilities may modify the contributed value ("stations
-    // permanents as though its power were N greater"); the helper applies any
-    // such modifier and otherwise reads `power`, the default per the rule.
-    let snapshot_power = super::static_abilities::object_crew_power_contribution(
+    // CR 702.184a + CR 702.184c: the number of charge counters is the tapped
+    // creature's power, or the characteristic a static ability names, plus
+    // every delta. CR 608.2h: the rules determine that number once, when the
+    // effect is applied at resolution, from the creature's current or last
+    // known information. Engine limitation: the value is captured here, at
+    // announcement before the creature is tapped, and resolution places
+    // exactly this snapshot, so a change in the priority window is not seen.
+    let snapshot_power = super::static_abilities::object_crew_power_contribution_exact(
         state,
         creature_id,
         crate::types::statics::CrewAction::Station,
@@ -24203,7 +24206,8 @@ fn handle_saddle_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < saddle_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -24284,11 +24288,12 @@ fn handle_saddle_announcement(
             ));
         }
         // CR 702.171a: apply any saddle power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Saddle,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Saddle,
+            ));
     }
 
     if total_power < saddle_power as i32 {
@@ -27898,6 +27903,11 @@ mod stage2_injector_tests {
     /// invisible to this census by construction). The producer multiset is byte-identical
     /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
     /// partition is `4 / 11 / 49`.
+    ///
+    /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
+    /// for display and finds the decided ability through the dispatcher's shared
+    /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
+    /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -27940,7 +27950,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            70,
+            71,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -27948,10 +27958,10 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 14, 52),
+            (4, 15, 52),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 14 PRODUCTION \
-             readers (including the two optional-subject projection reads, the two \
+             search's offer_acceptance), 15 PRODUCTION \
+             readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \

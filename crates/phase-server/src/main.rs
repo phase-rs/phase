@@ -55210,6 +55210,46 @@ mod auto_pass_refusal_wire_tests {
         (wire, derived)
     }
 
+    #[test]
+    fn ponder_choice_survives_a_state_update_only_for_the_choosing_seat() {
+        use engine::game::derived_views::ChoiceOutcomeTone;
+        use engine::types::game_state::AutoMayChoice;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(engine::types::phase::Phase::PreCombatMain)
+            .with_library_top(P0, &["Forest", "Island", "Mountain", "Plains"]);
+        let ponder = scenario.add_real_card(P0, "Ponder", engine::types::zones::Zone::Hand, &db);
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Blue);
+        let mut runner = scenario.build();
+        runner.cast(ponder).commit();
+        runner.advance_until_stack_empty();
+        let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for else {
+            panic!("expected to arrange Ponder's cards");
+        };
+        let cards = cards.iter().rev().copied().collect();
+        runner.act(GameAction::SelectCards { cards }).unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+
+        let (wire, derived) = sent_frame(runner.state(), P0);
+        let prompt = &wire["data"]["derived"]["choice_presentation"];
+        assert_eq!(prompt["default_answer"]["type"], "Decline");
+        assert_eq!(prompt["outcomes"][0]["tone"], "safe");
+        assert_eq!(prompt["outcomes"][1]["tone"], "discards");
+        let choice = derived.choice_presentation.unwrap();
+        assert_eq!(choice.default_answer, Some(AutoMayChoice::Decline));
+        assert_eq!(choice.outcomes[0].tone, ChoiceOutcomeTone::Safe);
+        assert_eq!(choice.outcomes[1].tone, ChoiceOutcomeTone::Discards);
+
+        let (wire, derived) = sent_frame(runner.state(), P1);
+        assert!(wire["data"]["derived"].get("choice_presentation").is_none());
+        assert!(derived.choice_presentation.is_none());
+    }
+
     /// CR 732.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
     /// Chain of Smog) refuses the obliged player's end-of-turn auto-pass, and
     /// the refusal survives the wire; the other player's frame carries none.

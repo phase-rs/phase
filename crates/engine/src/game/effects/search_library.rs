@@ -312,7 +312,10 @@ fn selection_has_distinct_quality(
                 Some(obj) => obj
                     .power
                     .zip(obj.toughness)
-                    .is_none_or(|(power, toughness)| seen.insert(power + toughness)),
+                    // CR 107.1: the exact total; see `shared_quality_values`.
+                    .is_none_or(|(power, toughness)| {
+                        seen.insert(i64::from(power) + i64::from(toughness))
+                    }),
                 None => false,
             })
         }

@@ -1187,6 +1187,7 @@ pub(super) fn parse_delayed_player_instruction<'a>(
                         up_to: false,
                         unless_filter: None,
                         filter: None,
+                        min_count: _,
                     }
                 )
             {
@@ -2111,13 +2112,8 @@ pub(super) fn parse_one_or_more_sacrifice(
     ctx: &mut ParseContext,
 ) -> Option<(QuantityExpr, TargetFilter, usize)> {
     let lower = text.to_lowercase();
-    let (min_count, filter_text) = nom_on_lower(text, &lower, |input| {
-        alt((
-            value(1usize, tag("one or more ")),
-            value(0usize, tag("any number of ")),
-        ))
-        .parse(input)
-    })?;
+    let (min_count, filter_text) =
+        nom_on_lower(text, &lower, nom_quantity::parse_selection_floor_quantifier)?;
     let target_text = strip_sacrifice_count_suffix(&strip_sacrifice_choice_marker(
         strip_article(filter_text.trim_start()).trim_end_matches('.'),
     ));
@@ -2494,6 +2490,8 @@ pub(super) fn parse_counted_discard<'a>(
                 up_to,
                 unless_filter,
                 filter,
+                // "up to N" caps the count with no floor (card text).
+                min_count: 0,
             },
             slot.where_x,
         ),
@@ -2865,6 +2863,7 @@ pub(super) fn parse_targeted_action_ast(
                 up_to,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             });
         }
         // CR 701.9a + CR 608.2c: "discards all <filter> cards" discards every card in the
@@ -2920,14 +2919,25 @@ pub(super) fn parse_targeted_action_ast(
                 up_to: false,
                 unless_filter: None,
                 filter: Some(filter),
+                min_count: 0,
             });
         }
-        // CR 701.9a: "discard any number of [filter] cards" — opt-choice
-        // discard where the player picks any 0..hand-size. Encoded as
-        // count = HandSize with up_to = true so the controller chooses how
-        // many to actually discard. Mind Maggots ("discard any number of
-        // creature cards"), Fervent Mastery, Sirocco-class chains.
-        if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("any number of ").parse(after_discard) {
+        // CR 701.9a + CR 701.9b: "discard any number of [filter] cards" /
+        // "discard one or more [filter] cards" — a chosen discard where the
+        // player picks how many. Encoded as count = HandSize with up_to = true
+        // so the player chooses how many to actually discard; `min_count`
+        // carries the quantifier's floor (0 for "any number of", CR 107.1c;
+        // 1 for "one or more"). Mind Maggots ("discard any number of creature
+        // cards"), Fervent Mastery, Sirocco-class chains, Loamcrafter Faun
+        // ("discard one or more land cards").
+        if let Ok((rest, min_count)) = nom_quantity::parse_selection_floor_quantifier(after_discard)
+        {
+            // CR 701.9b: A random discard has no player choice for a floor to
+            // bound; no printed card says "one or more ... at random", so that
+            // shape fails closed.
+            if random && min_count > 0 {
+                return None;
+            }
             let filter = parse_discard_card_filter(rest);
             return Some(TargetedImperativeAst::Discard {
                 count: QuantityExpr::Ref {
@@ -2939,6 +2949,7 @@ pub(super) fn parse_targeted_action_ast(
                 up_to: true,
                 unless_filter: None,
                 filter,
+                min_count,
             });
         }
         let original_after = &text[text.len() - after_discard.len()..];
@@ -3743,6 +3754,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             up_to,
             unless_filter,
             filter,
+            min_count,
         } => Effect::Discard {
             count: if up_to {
                 QuantityExpr::up_to(count)
@@ -3759,6 +3771,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             },
             unless_filter,
             filter,
+            min_count,
         },
         // CR 701.9a: Back-reference discard — "discard that card" / "discard those
         // cards" — discards specific cards via ParentTarget binding. Count is
@@ -6006,6 +6019,7 @@ fn parse_choose_discard_rest_of_hand(text: &str, lower: &str) -> Option<Targeted
         up_to: false,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
 }
 
@@ -19796,6 +19810,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
             )
             .sub_ability(token);
@@ -28539,8 +28554,10 @@ mod tests {
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             }) => {
                 assert!(!random && !up_to);
+                assert_eq!(min_count, 0);
                 assert!(unless_filter.is_none() && filter.is_none());
                 match count {
                     QuantityExpr::ClampMin { inner, minimum } => {

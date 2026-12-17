@@ -10,6 +10,21 @@ const MAX_FRACTION = 0.4;
 /** Within this many px of the default band height, a resize snaps back to it. */
 const SNAP_BAND_PX = 12;
 
+export interface BandLimits {
+  min: number;
+  max: number;
+  compact: boolean;
+}
+
+export function bandPixels(track: CappedTrack, height: number, scale: number, compact: boolean): number {
+  return Math.min(height * track.pct / 100, compact ? Infinity : track.pxCap * scale);
+}
+
+export function canResizeBand(limits: BandLimits, height: number): boolean {
+  return Math.max(MIN_PX, limits.min, limits.compact ? height * MIN_PCT / 100 : 0)
+    < Math.min(limits.max, height * MAX_PCT / 100);
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
@@ -26,6 +41,7 @@ export function resizeBand(
   viewportH: number,
   snapToDefault?: CappedTrack,
   scale = 1,
+  limits?: BandLimits,
 ): CappedTrack {
   // Degenerate viewport (zero / negative / NaN height — window.innerHeight can be
   // 0 transiently for a collapsed/pre-layout container): no meaningful resize is
@@ -33,18 +49,26 @@ export function resizeBand(
   // persists as null) or a negative pxCap. Return the current track unchanged,
   // mirroring ratioFromPointerX's degenerate-region guard.
   if (!(viewportH > 0)) return current;
-  const currentPx = Math.min((current.pct / 100) * viewportH, current.pxCap * scale);
-  const maxPx = viewportH * MAX_FRACTION;
-  const nextPx = clamp(currentPx + deltaPx, MIN_PX, maxPx);
+  if (limits && !canResizeBand(limits, viewportH)) return current;
+  const compact = limits?.compact ?? false;
+  const currentPx = bandPixels(current, viewportH, scale, compact);
+  const minPx = Math.max(MIN_PX, limits?.min ?? 0, compact ? viewportH * MIN_PCT / 100 : 0);
+  const maxPx = limits ? Math.min(limits.max, viewportH * MAX_PCT / 100) : viewportH * MAX_FRACTION;
+  const nextPx = clamp(currentPx + deltaPx, minPx, maxPx);
   // Magnetic snap to the default band height (its effective px at this viewport),
   // returning the default track verbatim so the home value is restored exactly.
   if (snapToDefault) {
-    const defaultPx = Math.min((snapToDefault.pct / 100) * viewportH, snapToDefault.pxCap * scale);
-    if (Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) return { ...snapToDefault };
+    const defaultPx = bandPixels(snapToDefault, viewportH, scale, compact);
+    if (defaultPx >= minPx && defaultPx <= maxPx && Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) {
+      return { ...snapToDefault };
+    }
   }
   const pct = clamp((nextPx / viewportH) * 100, MIN_PCT, MAX_PCT);
   // Round upward so the percentage cannot truncate the rounded pixel cap.
-  return { pct: Math.ceil(pct * 10) / 10, pxCap: Math.round(nextPx) / scale };
+  return {
+    pct: compact ? pct : Math.ceil(pct * 10) / 10,
+    pxCap: clamp(Math.round(nextPx), minPx, maxPx) / scale,
+  };
 }
 
 /**
