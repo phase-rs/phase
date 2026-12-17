@@ -4648,22 +4648,24 @@ fn defending_creatures(
 }
 
 /// CR 509.1f: how many of `taxed` (tax value, a block by that creature, its seat;
-/// cheapest first) `player` could pay for at once. Never too few: the cheapest are
-/// counted, and a tax with colored mana, where the cheapest may not be the easiest
-/// to pay, isn't limited.
+/// cheapest first) `player` could pay for at once. Never too few: counting the
+/// cheapest is exact when each creature adds its own generic tax, and any other tax
+/// isn't limited.
 fn affordable_blockers(
     state: &GameState,
     player: PlayerId,
     taxed: &[(u32, (ObjectId, ObjectId), HelperSeat)],
 ) -> usize {
     let blocks: Vec<(ObjectId, ObjectId)> = taxed.iter().map(|&(_, pair, _)| pair).collect();
-    let colored = compute_block_tax(state, &blocks).is_some_and(|(cost, _)| {
-        !matches!(
+    let separate: u32 = taxed.iter().map(|&(value, _, _)| value).sum();
+    let generic_and_separate = compute_block_tax(state, &blocks).is_some_and(|(cost, _)| {
+        matches!(
             cost,
-            crate::types::mana::ManaCost::Cost { ref shards, .. } if shards.is_empty()
+            crate::types::mana::ManaCost::Cost { ref shards, generic }
+                if shards.is_empty() && generic == separate
         )
     });
-    if colored {
+    if !generic_and_separate {
         return blocks.len();
     }
     (1..=blocks.len())

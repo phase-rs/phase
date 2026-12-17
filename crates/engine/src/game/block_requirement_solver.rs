@@ -341,6 +341,32 @@ impl BlockModel {
         score + any_of as u32
     }
 
+    /// CR 509.1b: could `attacker` get as many blockers as it needs, if everyone who
+    /// may block it did? An attacker a teammate already blocked has to.
+    fn can_be_blocked(&self, attacker: usize) -> bool {
+        let seat = &self.attackers[attacker];
+        let own: HashSet<usize> = self
+            .pairs
+            .iter()
+            .filter(|pair| pair.attacker == attacker)
+            .map(|pair| pair.blocker)
+            .collect();
+        let help: u32 = self
+            .helpers
+            .iter()
+            .map(|group| {
+                let able = group
+                    .seats
+                    .iter()
+                    .filter(|helper| helper.attackers.contains(&attacker))
+                    .count();
+                group.most.min(able as u32)
+            })
+            .sum();
+        let reachable = (own.len().min(self.blocker_cap) as u32 + help).min(seat.room);
+        seat.owed || (seat.floor <= reachable && seat.all_of.len() <= self.blocker_cap)
+    }
+
     /// Every declaration. `None` when a teammate's blocks already need a pair
     /// that isn't offered.
     fn first_step(&self) -> Option<Step> {
@@ -351,6 +377,13 @@ impl BlockModel {
             credited: vec![None; self.any_of.len()],
             at_least: 0,
         };
+        // An attacker that can't get enough blockers is never blocked, so its
+        // requirements are worth nothing to anyone.
+        for (index, pair) in self.pairs.iter().enumerate() {
+            if !self.can_be_blocked(pair.attacker) {
+                step.rules[index] = PairRule::Barred;
+            }
+        }
         self.attackers
             .iter()
             .filter(|attacker| attacker.owed)
@@ -936,17 +969,16 @@ mod tests {
         assert_eq!(search.best.expect("a declaration").score, 200);
     }
 
-    /// CR 702.111b: alone against 200 menace attackers it can block none, and the
-    /// solver rules them out one at a time instead of by combination.
+    /// CR 702.111b: alone against 200 menace attackers it can block none.
     #[test]
-    fn unreachable_floors_cost_steps_linear_in_attackers() {
+    fn unreachable_floors_are_ruled_out_at_once() {
         let menace = AttackerSeat {
             room: u32::MAX,
             floor: 2,
             ..Default::default()
         };
         let model = wide(200, menace, 1);
-        let search = model.solve(401, |pairs| pairs.is_empty());
+        let search = model.solve(1, |pairs| pairs.is_empty());
         assert!(!search.exhausted);
         assert_eq!(
             search.best,
@@ -960,12 +992,11 @@ mod tests {
     /// Running out of steps reports it and keeps the best legal declaration found.
     #[test]
     fn exhausted_search_reports_it() {
-        let menace = AttackerSeat {
+        let open = AttackerSeat {
             room: u32::MAX,
-            floor: 2,
             ..Default::default()
         };
-        let search = wide(8, menace, 1).solve(3, |pairs| pairs.is_empty());
+        let search = wide(8, open, 1).solve(3, |pairs| pairs.is_empty());
         assert!(search.exhausted);
         assert_eq!(
             search.best,
@@ -1042,6 +1073,53 @@ mod tests {
         }];
         let search = model.solve(1024, |pairs| obeys_restrictions(&alone, None, pairs));
         assert_eq!(search.best.expect("a declaration").score, 2);
+    }
+
+    /// CR 509.1b: with room for two blockers nothing can block an attacker that needs
+    /// three, so forty creatures that must block it are no better than others, and
+    /// the two creatures that twice must block the other attacker are the answer.
+    #[test]
+    fn requirements_to_block_the_unblockable_are_worth_nothing() {
+        let mut pairs: Vec<OfferedPair> = (0..40)
+            .flat_map(|blocker| {
+                (0..2).map(move |attacker| OfferedPair {
+                    blocker,
+                    attacker,
+                    gain: 1,
+                })
+            })
+            .collect();
+        pairs.extend((40..42).map(|blocker| OfferedPair {
+            blocker,
+            attacker: 0,
+            gain: 2,
+        }));
+        let open = AttackerSeat {
+            room: u32::MAX,
+            ..Default::default()
+        };
+        let model = BlockModel {
+            blockers: vec![
+                BlockerSeat {
+                    capacity: 2,
+                    any_block_gain: 0,
+                };
+                42
+            ],
+            attackers: vec![open.clone(), AttackerSeat { floor: 3, ..open }],
+            pairs,
+            blocker_cap: 2,
+            ..Default::default()
+        };
+        let search = model.solve(16, |pairs| obeys_restrictions(&model, None, pairs));
+        assert!(!search.exhausted);
+        assert_eq!(
+            search.best,
+            Some(BlockSolution {
+                pairs: vec![80, 81],
+                score: 4
+            })
+        );
     }
 
     /// CR 509.1b: under a cap on distinct blockers, sixty creatures that can each
