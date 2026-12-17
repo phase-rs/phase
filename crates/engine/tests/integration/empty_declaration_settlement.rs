@@ -17,6 +17,7 @@ use engine::types::game_state::{
     AutoPassRequest, FirstPass, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -381,6 +382,8 @@ fn pass_turn_on_an_emptied_attack_places_the_departure_trigger() {
     assert_trigger_on_stack(&runner, mage);
 }
 
+const GLORY_BOUND_INITIATE: &str = "You may exert this creature as it attacks. When you do, it gets +1/+3 and gains lifelink until end of turn.";
+const COALITION_SKYKNIGHT: &str = "Flying\nEnlist (As this creature attacks, you may tap a nonattacking creature you control without summoning sickness. When you do, add its power to this creature's until end of turn.)";
 const BLOOD_PET: &str = "Sacrifice this creature: Add {B}.";
 const PROPAGANDA: &str = "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you.";
 
@@ -521,47 +524,108 @@ fn death_after_a_chosen_block_leaves_priority_with_the_active_player() {
     assert_trigger_on_stack(&runner, demon);
 }
 
-/// CR 509.1d: declining the tax returns to a declaration with nothing left to
-/// choose, which still settles with the active player's priority.
+/// CR 509.1c: nobody has to pay the tax, so declining it returns to a declaration.
+/// P1 then makes it by hand, and it settles the same way.
 #[test]
-fn declined_block_tax_leaves_priority_with_the_active_player() {
+fn block_chosen_after_a_declined_tax_leaves_priority_with_the_active_player() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let demon = add_extractor_demon(&mut scenario, P1);
-    let spider = scenario
-        .add_creature(P2, "Giant Spider", 2, 4)
-        .from_oracle_text_with_keywords(
-            &["Reach"],
-            "Reach (This creature can block creatures with flying.)",
-        )
-        .controlled_by(P1)
-        .id();
+    let blocker = scenario.add_vanilla(P1, 2, 2);
+    scenario.add_vanilla(P1, 2, 2);
+    scenario.add_basic_land(P1, ManaColor::Green);
+    scenario.add_vanilla(P2, 1, 1);
     let archangel = scenario
         .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
         .id();
+    let bear = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
     tap(&mut runner, demon);
-    attack(&mut runner, &[(archangel, P1)]);
+    attack(&mut runner, &[(archangel, P1), (bear, P1)]);
     runner
         .act(GameAction::DeclareBlockers {
-            assignments: vec![(spider, archangel)],
+            assignments: vec![(blocker, bear)],
         })
         .expect("the block is offered with its tax");
     concede(&mut runner, P2);
     runner
         .act(GameAction::PayCombatTax { accept: false })
         .expect("the tax is declined");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![],
+        })
+        .expect("P1 declares no block");
     choose_player_target(&mut runner, P0);
 
     assert_active_player_priority(&runner);
     assert_trigger_on_stack(&runner, demon);
 }
 
+/// CR 508.1g + CR 508.2: an attack declaration finished by its last optional cost,
+/// exert (CR 701.43d) or enlist (CR 702.154a), settles the same way.
+#[test]
+fn attack_finished_by_an_optional_cost_leaves_priority_with_the_active_player() {
+    for (name, text, decline) in [
+        (
+            "Glory-Bound Initiate",
+            GLORY_BOUND_INITIATE,
+            GameAction::ChooseExert { exert: false },
+        ),
+        (
+            "Coalition Skyknight",
+            COALITION_SKYKNIGHT,
+            GameAction::ChooseEnlist { target: None },
+        ),
+    ] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let demon = add_extractor_demon(&mut scenario, P1);
+        scenario.add_vanilla(P2, 1, 1);
+        let attacker = scenario.add_creature_from_oracle(P0, name, 2, 2, text).id();
+        scenario.add_vanilla(P0, 1, 1);
+        let mut runner = scenario.build();
+        pass_until(&mut runner, |wait| {
+            matches!(wait, WaitingFor::DeclareAttackers { .. })
+        });
+        concede(&mut runner, P2);
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: vec![(attacker, AttackTarget::Player(P1))],
+                bands: vec![],
+            })
+            .expect("the attack is declared");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ExertChoice { .. } | WaitingFor::EnlistChoice { .. }
+            ),
+            "{name}: expected its optional cost, got {:?}",
+            runner.state().waiting_for
+        );
+        runner.act(decline).expect("P0 declines the cost");
+        choose_player_target(&mut runner, P0);
+
+        assert_active_player_priority(&runner);
+        assert_trigger_on_stack(&runner, demon);
+    }
+}
+
 /// CR 805.10d + CR 509.1f: in Two-Headed Giant a payment stays provisional until
 /// the whole team has declared. Its trigger is placed then, and priority goes to
-/// the active team.
+/// the active team, whether P3 has a block to choose or the engine submits it.
 #[test]
 fn shared_team_block_tax_trigger_leaves_priority_with_the_active_team() {
+    for teammate_chooses in [false, true] {
+        shared_team_block_tax(teammate_chooses);
+    }
+}
+
+fn shared_team_block_tax(teammate_chooses: bool) {
     let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let demon = add_extractor_demon(&mut scenario, P2);
@@ -576,7 +640,9 @@ fn shared_team_block_tax_trigger_leaves_priority_with_the_active_team() {
     let bear = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
     tap(&mut runner, demon);
-    tap(&mut runner, second);
+    if !teammate_chooses {
+        tap(&mut runner, second);
+    }
     for _ in 0..32 {
         match runner.state().waiting_for {
             WaitingFor::DeclareBlockers { .. } => break,
@@ -604,8 +670,11 @@ fn shared_team_block_tax_trigger_leaves_priority_with_the_active_team() {
     runner
         .act(GameAction::PayCombatTax { accept: true })
         .expect("Blood Pet pays");
-    if let WaitingFor::DeclareBlockers { player, .. } = runner.state().waiting_for {
-        assert_eq!(player, P3);
+    if teammate_chooses {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P3, .. }
+        ));
         runner
             .act(GameAction::DeclareBlockers {
                 assignments: vec![],

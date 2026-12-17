@@ -12593,15 +12593,16 @@ fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> boo
     }
 }
 
-/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player
-/// settles as a manual one does, so state-based actions and waiting triggered
+/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player, or a
+/// shared team's once its payments are committed (CR 805.10d), settles as a
+/// manual one does, so state-based actions and waiting triggered
 /// abilities, such as what a departure left owed (CR 800.4a), are dealt with
 /// before anyone receives priority. The declaration's own triggers were
 /// already scanned by its handler, which also publishes any prompt they open,
 /// so the pipeline does not scan them again. The active player is the pass's
 /// named priority recipient (CR 117.3a + CR 509.2): another player's trigger
 /// prompt opened by this pass hands priority back to the active player.
-fn settle_submitted_blocks(
+pub(super) fn settle_submitted_blocks(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     waiting_for: WaitingFor,
@@ -15295,7 +15296,7 @@ fn ordinary_priority_actor(
 /// player. `None` when the action finished no declaration.
 ///
 /// A declaration answers one of its own prompts, except that a tax payment can
-/// pause on a choice belonging to the mana source (CR 508.1j + CR 509.1f); the
+/// pause on a choice belonging to the mana source (CR 508.1i + CR 509.1e); the
 /// answer to that choice then pays the tax and finishes the declaration.
 fn finished_declaration_recipient(
     pre_action_play_window: PreActionPlayWindow,
