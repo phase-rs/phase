@@ -174,6 +174,8 @@ interface PendingLocalAction {
   reject: (err: unknown) => void;
 }
 
+type SummonCue = Extract<GameEvent["type"], "SpellCast" | "TokenCreated">;
+
 interface PendingRemoteUpdate {
   kind: "remote";
   snapshot: EngineSnapshot;
@@ -184,6 +186,8 @@ interface PendingRemoteUpdate {
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
+  /** Newest source sequence per cue type for foreground catch-up. */
+  summonCues?: Map<SummonCue, number>;
   /** Every caller merged into this entry; settled together, in arrival order. */
   waiters: RemoteWaiter[];
   resolve: () => void;
@@ -1224,7 +1228,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
         next.logEntries,
         generation,
         next.rewindTargets,
-        next.hiddenAtArrival || next.merged,
+        next,
       );
       next.resolve();
     } catch (err) {
@@ -1692,13 +1696,13 @@ async function processRemoteUpdateInner(
   logEntries: GameLogEntry[] = [],
   generation: DispatchGeneration,
   rewindTargets?: RewindOption[],
-  skipPresentation = false,
+  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
   const state = snapshot.state;
   const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
   // Hidden and merged batches have no intermediate snapshots to present.
-  const skipAnimation = isDocumentHidden() || skipPresentation || stale;
+  const skipAnimation = isDocumentHidden() || queued?.hiddenAtArrival || queued?.merged || stale;
 
   // 1. Capture positions before updating state (for lookups during animation)
   currentSnapshot = useAnimationStore.getState().captureSnapshot();
@@ -1745,6 +1749,7 @@ async function processRemoteUpdateInner(
   // A recovery restoring a save owns the board: this update was queued or
   // animated for the one it is replacing.
   if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
+  const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     presentEvents: !skipAnimation,
@@ -1760,6 +1765,12 @@ async function processRemoteUpdateInner(
     useGameStore.getState().setRewindTargets(rewindTargets);
   }
   if (!committed) return;
+
+  if (queued?.summonCues && !stale && !isDocumentHidden() && isCurrentDispatchGeneration(generation)) {
+    for (const [cue, seq] of queued.summonCues) {
+      if (seq >= committedSeqBefore) audioManager.playSfx(cue);
+    }
+  }
 
   // 6. Play victory/defeat stinger on GameOver
   const gameOverEvent = events.find((e) => e.type === "GameOver");
@@ -1795,6 +1806,12 @@ export async function processRemoteUpdate(
     await processRemoteUpdateInner(snapshot, events, logEntries, generation, rewindTargets);
   } finally {
     releaseDispatchMutex(generation);
+  }
+}
+
+function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], seq: number): void {
+  for (const event of events) {
+    if (event.type === "SpellCast" || event.type === "TokenCreated") cues.set(event.type, seq);
   }
 }
 
@@ -1839,8 +1856,22 @@ function enqueueRemoteUpdate(
       return;
     }
 
+    // The original tail loses its ordinary beats on the first merge, even if
+    // the arriving snapshot is older and contributes only history.
+    if (!last.merged && !last.hiddenAtArrival) {
+      collectSummonCues((last.summonCues ??= new Map()), last.events, last.snapshot.seq);
+    }
     const incomingIsNewest = snapshot.seq >= last.snapshot.seq;
-    if (incomingIsNewest) last.snapshot = snapshot;
+    if (incomingIsNewest) {
+      last.snapshot = snapshot;
+      // A foreground burst still gets its sound, without replaying skipped
+      // animations against the wrong board or playing a backlog of sounds.
+      if (hiddenAtArrival) {
+        last.summonCues = undefined;
+      } else {
+        collectSummonCues((last.summonCues ??= new Map()), events, snapshot.seq);
+      }
+    }
     // From its first merge the entry owns its sidecar arrays (the first
     // caller's arrays are not mutated); later merges append in place rather
     // than recopying the accumulated history on every update.

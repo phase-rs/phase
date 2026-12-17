@@ -451,6 +451,69 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
+  it.each([
+    { type: "SpellCast", position: "the original tail", turns: [6] },
+    { type: "SpellCast", position: "an overflow update", turns: [7] },
+    { type: "TokenCreated", position: "both tail and overflow", turns: [6, 7] },
+  ] as const)("plays $type from $position once through visible catch-up", async ({ type, turns }) => {
+    const summon = (id: number): GameEvent => type === "SpellCast"
+      ? { type, data: { card_id: id, controller: 1, object_id: id } }
+      : { type, data: { object_id: id, name: "Bear", source_id: 9 } };
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const playbackCount = () => playSfx.mock.calls.filter(([key]) => key === type).length;
+
+    const ordinary = processRemoteUpdate(snapshot(1), [summon(7)]);
+    await vi.runAllTimersAsync();
+    await ordinary;
+    expect(playbackCount()).toBe(1);
+    playSfx.mockClear();
+
+    const burstSummons = new Map<number, GameEvent>(turns.map((turn) => [turn, summon(turn + 2)]));
+    const calls = [2, 3, 4, 5, 6, 7, 8].map((turn) => {
+      const event = burstSummons.get(turn);
+      return processRemoteUpdate(snapshot(turn), event ? [event] : lifeEvent());
+    });
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(8);
+    for (const summon of burstSummons.values()) {
+      expect(useGameStore.getState().eventHistory).toContainEqual(summon);
+    }
+    expect(playbackCount()).toBe(1);
+  });
+
+  it.each([
+    { description: "drops a stale tail's cue", order: [1, 2, 3, 5, 4, 6], castTurn: 4, sounds: 0 },
+    { description: "keeps the winning tail's cue", order: [1, 2, 3, 4, 6, 5], castTurn: 6, sounds: 1 },
+  ])("$description when the burst arrives out of order", async ({ order, castTurn, sounds }) => {
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const revisions = [1, 2, 3, 4, 5, 6].map(snapshot);
+    const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 1, object_id: 7 } };
+    const calls = order.map((turn) => processRemoteUpdate(revisions[turn - 1], turn === castTurn ? [cast] : lifeEvent()));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(6);
+    expect(useGameStore.getState().eventHistory).toContainEqual(cast);
+    expect(playSfx.mock.calls.filter(([type]) => type === "SpellCast")).toHaveLength(sounds);
+  });
+
+  it("does not replay a hidden arrival when the remote burst drains in the foreground", async () => {
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const calls = [1, 2, 3, 4, 5].map((turn) => processRemoteUpdate(snapshot(turn), lifeEvent()));
+    const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 1, object_id: 7 } };
+    setDocumentHidden(true);
+    calls.push(processRemoteUpdate(snapshot(6), [cast]));
+    setDocumentHidden(false);
+    calls.push(processRemoteUpdate(snapshot(7), lifeEvent()));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().eventHistory).toContainEqual(cast);
+    expect(playSfx.mock.calls.map(([type]) => type)).not.toContain("SpellCast");
+  });
+
   it("settles a visible merge tap without a flash and presents the next ordinary tap", async () => {
     const { container } = renderMountain();
     const card = () => container.querySelector('[data-permanent-card="7"]');
