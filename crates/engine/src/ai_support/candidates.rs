@@ -7486,8 +7486,81 @@ fn survivable_fill_division(
 
 /// Maximum announced offers the chooser can simulate in one decision.
 pub const MAX_DIVISION_OFFERS: usize = 16;
-/// Total share budget for generation and simulation across all offers.
+/// Total share budget across published offers and their chooser simulations.
 pub const MAX_DIVISION_SHARES: usize = 128;
+/// A wide prompt can publish only one answer. Compare at most three whole
+/// allocations internally, independently of the per-share forecast budget.
+const MAX_WIDE_DIVISION_PREVIEWS: usize = 3;
+
+/// CR 704.5a + CR 704.5f + CR 704.5g + CR 704.5i: rank actual eliminations
+/// above creature losses, planeswalker losses, then net life and loyalty lost.
+/// Field order defines the tie-breaks, with friendly losses counting against us.
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
+struct AnnouncedResults {
+    eliminated: i64,
+    creatures: i64,
+    planeswalkers: i64,
+    losses: i64,
+}
+
+/// Score a complete division on its resolved board. Candidate generation
+/// and the chooser must use the same ordering, including on collateral losses.
+pub fn preview_announced_division_score(
+    before: &GameState,
+    distribution: &[(TargetRef, u32)],
+    chooser: PlayerId,
+) -> Option<impl Ord> {
+    use crate::game::game_object::ObjectIdentityBindingExt;
+    use crate::types::identifiers::ObjectIdentityBinding;
+
+    let after = crate::game::effects::preview_announced_damage_division(before, distribution)?;
+
+    let sign = |player| {
+        if crate::game::players::is_opponent(before, chooser, player) {
+            1i64
+        } else {
+            -1
+        }
+    };
+    let mut results = AnnouncedResults::default();
+    for (player, outcome) in before.players.iter().zip(after.players.iter()) {
+        let side = sign(player.id);
+        if !player.is_eliminated && outcome.is_eliminated {
+            results.eliminated += side;
+        }
+        results.losses += side * (i64::from(player.life) - i64::from(outcome.life));
+    }
+    // CR 400.7: a returned permanent isn't the original. Include redirected
+    // damage and collateral deaths anywhere on the battlefield.
+    for id in &before.battlefield {
+        let object = &before.objects[id];
+        let types = &object.card_types.core_types;
+        let creature = types.contains(&CoreType::Creature);
+        let planeswalker = types.contains(&CoreType::Planeswalker);
+        if !creature && !planeswalker {
+            continue;
+        }
+        let side = sign(object.controller);
+        let survived = ObjectIdentityBinding::from_object(object).is_current(&after);
+        if !survived {
+            if creature {
+                results.creatures += side;
+            } else {
+                results.planeswalkers += side;
+            }
+        }
+        if planeswalker {
+            let remaining = if survived {
+                after.objects[id].loyalty.unwrap_or(0)
+            } else {
+                0
+            };
+            results.losses +=
+                side * (i64::from(object.loyalty.unwrap_or(0)) - i64::from(remaining));
+        }
+    }
+    Some(results)
+}
 
 fn announced_division_limit(target_count: usize) -> usize {
     (MAX_DIVISION_SHARES / target_count).clamp(1, MAX_DIVISION_OFFERS)
@@ -7510,7 +7583,7 @@ fn announced_division_distributions(
     let extra = total.saturating_sub(even * count);
     let even_split = || {
         let recipient = targets.iter().min().expect("nonempty targets");
-        vec![targets
+        targets
             .iter()
             .map(|target| {
                 let share = if target == recipient {
@@ -7520,21 +7593,21 @@ fn announced_division_distributions(
                 };
                 (target.clone(), share)
             })
-            .collect()]
+            .collect::<Vec<_>>()
     };
-    if total == count
-        || (limit == 1
-            && !matches!(
-                state.waiting_for,
-                WaitingFor::DistributeAmong {
-                    unit: crate::types::game_state::DistributionUnit::Damage,
-                    ..
-                }
-            ))
-    {
-        return even_split();
+    if total <= count {
+        return vec![even_split()];
     }
-
+    let mut damage = match &state.waiting_for {
+        WaitingFor::DistributeAmong {
+            player,
+            unit: crate::types::game_state::DistributionUnit::Damage,
+            scope,
+            ..
+        } => Some((*player, DivisionDamage::pending(state, scope))),
+        _ if limit == 1 => return vec![even_split()],
+        _ => None,
+    };
     // Give the highest-value recipients one turn at each fill before moving
     // on. Identity breaks ties independently of the order of announcement.
     let mut recipients: Vec<_> = (0..targets.len()).collect();
@@ -7549,13 +7622,44 @@ fn announced_division_distributions(
         };
         (Reverse(value), target)
     });
-    let lethal = lethal_first_distribution(state, total, targets, &recipients);
-    if limit == 1 {
-        let Some((mut shares, remainder)) = lethal.filter(|(_, rest)| *rest < total - count) else {
-            return even_split();
+    let lethal = lethal_first_distribution(
+        state,
+        total,
+        targets,
+        &recipients,
+        damage.as_mut().map(|(_, damage)| damage),
+        None,
+    );
+    if let (1, Some((chooser, mut damage))) = (limit, damage) {
+        let complete = |(mut shares, remainder): (Vec<u32>, u32)| {
+            shares[recipients[0]] += remainder;
+            targets.iter().cloned().zip(shares).collect::<Vec<_>>()
         };
-        shares[recipients[0]] += remainder;
-        return vec![targets.iter().cloned().zip(shares).collect()];
+        // Preserve the previous fallback: lethal-first if a top-up was
+        // possible, otherwise even. Keep it first for ties and unknowns.
+        let mut options = Vec::with_capacity(MAX_WIDE_DIVISION_PREVIEWS);
+        if let Some(fill) = lethal.filter(|(_, rest)| *rest < total - count) {
+            options.push(complete(fill));
+        }
+        let even = even_split();
+        if !options.contains(&even) {
+            options.push(even);
+        }
+        if let Some(fill) = lethal_first_distribution(
+            state,
+            total,
+            targets,
+            &recipients,
+            Some(&mut damage),
+            Some(chooser),
+        ) {
+            let answer = complete(fill);
+            if !options.contains(&answer) {
+                options.push(answer);
+            }
+        }
+        let best = best_wide_division(state, chooser, &options).unwrap_or(0);
+        return vec![options.swap_remove(best)];
     }
     let mut fills = vec![(vec![even; targets.len()], extra)];
     fills.extend(lethal);
@@ -7586,18 +7690,38 @@ fn announced_division_distributions(
     distributions
 }
 
+/// A comparison requires complete previews for every distinct alternative.
+/// Each attempt consumes a slot even if resolution pauses.
+fn best_wide_division(
+    state: &GameState,
+    chooser: PlayerId,
+    options: &[Vec<(TargetRef, u32)>],
+) -> Option<usize> {
+    if options.len() <= 1 || options.len() > MAX_WIDE_DIVISION_PREVIEWS {
+        return None;
+    }
+    let mut best = None;
+    for (index, answer) in options.iter().enumerate() {
+        let score = preview_announced_division_score(state, answer, chooser)?;
+        if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
+            best = Some((score, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
 /// CR 601.2d + CR 704.5g: start each target at one, top up creatures
 /// to lethal in descending mana value, then return the unassigned pool.
 ///
-/// Mana value is the ordering proxy for "which body is worth killing first".
-/// `ai_support` lives in the engine and cannot reach `phase-ai`'s creature
-/// evaluation, the same constraint `balanced_pile_partition` works under; the
-/// candidate only has to EXIST for the tactical layer to pick it.
+/// Mana value orders creature top-ups. A wide division can also reserve
+/// lethal shares for opponents before filling creatures in that same order.
 fn lethal_first_distribution(
     state: &GameState,
     total: u32,
     targets: &[TargetRef],
     by_value: &[usize],
+    mut damage: Option<&mut DivisionDamage<'_>>,
+    prioritize_opponents_of: Option<PlayerId>,
 ) -> Option<(Vec<u32>, u32)> {
     let count = u32::try_from(targets.len()).ok()?;
     if targets.is_empty() || total < count {
@@ -7605,14 +7729,31 @@ fn lethal_first_distribution(
     }
     let mut shares = vec![1u32; targets.len()];
     let mut remainder = total - count;
-    let mut damage = match &state.waiting_for {
-        WaitingFor::DistributeAmong {
-            unit: crate::types::game_state::DistributionUnit::Damage,
-            scope,
-            ..
-        } => Some(DivisionDamage::pending(state, scope)),
-        _ => None,
-    };
+    if let Some(chooser) = prioritize_opponents_of {
+        // CR 120.3a + CR 704.5a: reserve lethal life loss before spending
+        // the remaining points on creatures. Share the same forecast budget.
+        let damage = damage.as_mut()?;
+        for &index in by_value {
+            let target = &targets[index];
+            let TargetRef::Player(player) = target else {
+                continue;
+            };
+            if remainder == 0 || damage.probe_budget_spent() {
+                break;
+            }
+            if !crate::game::players::is_opponent(state, chooser, *player) {
+                continue;
+            }
+            if let Some(needed) = damage.lethal_player_share(target, remainder + 1) {
+                let assigned = needed.saturating_sub(1);
+                shares[index] += assigned;
+                remainder -= assigned;
+            }
+        }
+        if remainder == total - count {
+            return None;
+        }
+    }
 
     let single_offer = announced_division_limit(targets.len()) == 1;
     for &index in by_value {
@@ -8753,11 +8894,11 @@ mod tests {
         // the pool on the casting and the triggered path alike — so the arm is
         // not asked to answer it.
         assert!(
-            lethal_first_distribution(&state, 1, &targets, &[0, 1]).is_none(),
+            lethal_first_distribution(&state, 1, &targets, &[0, 1], None, None).is_none(),
             "a pool smaller than the target count has no lethal-first split"
         );
         assert!(
-            lethal_first_distribution(&state, 1, &[], &[]).is_none(),
+            lethal_first_distribution(&state, 1, &[], &[], None, None).is_none(),
             "an empty target list has no lethal-first split"
         );
     }

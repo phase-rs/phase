@@ -1190,7 +1190,7 @@ impl<'de> Deserialize<'de> for RequiredDefender {
 }
 
 /// CR 120.3b + CR 120.3d: Source keywords that substitute counters for a damage result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::EnumCount)]
 pub enum DamageResultKeyword {
     Wither,
     Infect,
@@ -3205,13 +3205,19 @@ impl StaticMode {
 /// layers pipeline. Answers "does any functioning static of kind K exist?" without an
 /// O(battlefield) scan. Backed by a fixed-size `bool` array indexed by `kind as usize`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StaticModePresence([bool; StaticModeKind::COUNT]);
+pub struct StaticModePresence {
+    kinds: [bool; StaticModeKind::COUNT],
+    damage_keywords: [bool; DamageResultKeyword::COUNT],
+}
 
 impl StaticModePresence {
     /// All-false. Only used inside the layers-pipeline refresh fold, which rebuilds the index
     /// wholesale from the same iterator its consumers would scan.
     pub fn empty() -> Self {
-        StaticModePresence([false; StaticModeKind::COUNT])
+        Self {
+            kinds: [false; StaticModeKind::COUNT],
+            damage_keywords: [false; DamageResultKeyword::COUNT],
+        }
     }
 
     /// All-true conservative default. Used before the first layers flush makes the index
@@ -3220,17 +3226,32 @@ impl StaticModePresence {
     /// costs at most one redundant scan; a false negative would be a correctness bug and is
     /// impossible in the all-true state.
     pub fn all_present() -> Self {
-        StaticModePresence([true; StaticModeKind::COUNT])
+        Self {
+            kinds: [true; StaticModeKind::COUNT],
+            damage_keywords: [true; DamageResultKeyword::COUNT],
+        }
+    }
+
+    /// Record both the mode and the keyword that can affect damage results.
+    pub fn insert_mode(&mut self, mode: &StaticMode) {
+        self.insert(mode.kind());
+        if let StaticMode::DamageAsThoughSourceHad { keyword } = mode {
+            self.damage_keywords[*keyword as usize] = true;
+        }
+    }
+
+    pub fn contains_damage_keyword(&self, keyword: DamageResultKeyword) -> bool {
+        self.damage_keywords[keyword as usize]
     }
 
     /// Marks `kind` as present.
     pub fn insert(&mut self, kind: StaticModeKind) {
-        self.0[kind as usize] = true;
+        self.kinds[kind as usize] = true;
     }
 
     /// Returns whether any functioning static of `kind` is currently indexed as present.
     pub fn contains(&self, kind: StaticModeKind) -> bool {
-        self.0[kind as usize]
+        self.kinds[kind as usize]
     }
 }
 

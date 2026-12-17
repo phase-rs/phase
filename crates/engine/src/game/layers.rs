@@ -7508,7 +7508,7 @@ fn refresh_static_gate_truth(state: &mut GameState) {
 fn refresh_static_mode_presence(state: &mut GameState) {
     let mut presence = crate::types::statics::StaticModePresence::empty();
     for (_, def) in super::functioning_abilities::game_functioning_statics(state) {
-        presence.insert(def.mode.kind());
+        presence.insert_mode(&def.mode);
         // CR 701.15b: index goad by the matcher the combat goad gate guards.
         if super::combat::static_designates_goad(def) {
             presence.insert(crate::types::statics::StaticModeKind::Goaded);
@@ -36341,7 +36341,7 @@ mod tests {
         // Whole-array equivalence: recompute from the same iterator the consumers scan.
         let mut expected = StaticModePresence::empty();
         for (_, def) in crate::game::functioning_abilities::game_functioning_statics(&state) {
-            expected.insert(def.mode.kind());
+            expected.insert_mode(&def.mode);
             if crate::game::combat::static_designates_goad(def) {
                 expected.insert(StaticModeKind::Goaded);
             }

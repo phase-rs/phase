@@ -1525,6 +1525,15 @@ fn damage_results_in_counters_with_statics(
     })
 }
 
+/// CR 120.3a + CR 120.3b + CR 120.3d: only infect can replace player
+/// life loss with poison. Wither changes damage results only for creatures.
+fn damage_result_static_may_apply(state: &GameState, target: &TargetRef) -> bool {
+    let presence = &state.static_mode_presence;
+    presence.contains_damage_keyword(DamageResultKeyword::Infect)
+        || (matches!(target, TargetRef::Object(_))
+            && presence.contains_damage_keyword(DamageResultKeyword::Wither))
+}
+
 /// CR 609.4 + CR 120.3b + CR 120.3d: read functioning statics against the
 /// final recipient, using each static's own source to anchor its filter.
 fn classify_damage_result(
@@ -1554,6 +1563,9 @@ fn classify_damage_result(
         || (creature && source_has_keyword(DamageResultKeyword::Wither))
     {
         return true;
+    }
+    if !damage_result_static_may_apply(state, target) {
+        return false;
     }
 
     replacement::any_damage_static(
@@ -1700,7 +1712,11 @@ impl<'a> CombatDamageForecast<'a> {
         target: &TargetRef,
         projected: Option<&crate::game::game_object::GameObject>,
     ) -> Option<bool> {
-        let statics = self.replacements.damage_statics();
+        let statics = if damage_result_static_may_apply(self.replacements.board(), target) {
+            self.replacements.damage_statics()
+        } else {
+            &[]
+        };
         let costly = statics.len() > MAX_COMBAT_PROBES;
         let key = (costly && projected.is_none()).then(|| (source, target.clone()));
         if let Some(&result) = key.as_ref().and_then(|key| self.results.get(key)) {
@@ -7720,6 +7736,16 @@ impl<'a> DivisionDamage<'a> {
         self.forecast(target, share).kills_creature
     }
 
+    /// CR 704.5f + CR 704.5g + CR 704.5h: assess combined hits on the
+    /// same board as the individual forecasts, reusing its replacement index.
+    pub fn aggregate_kills(&mut self, id: ObjectId, damage: CreatureDamageForecast) -> bool {
+        let state = self.replacements.prepare();
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| damage.kills(state, object))
+    }
+
     /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
     /// each independent result. Credit only damage reaching this recipient.
     pub fn forecast(&mut self, target: &TargetRef, share: u32) -> DivisionDamageForecast {
@@ -7750,6 +7776,7 @@ impl<'a> DivisionDamage<'a> {
                     event,
                     ReplacementEvent::DamageDone
                         | ReplacementEvent::DealtDamage
+                        | ReplacementEvent::Destroy
                         | ReplacementEvent::LoseLife
                         | ReplacementEvent::LifeReduced
                         | ReplacementEvent::PayLife
@@ -7999,7 +8026,9 @@ impl<'a> DivisionDamage<'a> {
         else {
             return None;
         };
-        if self.replacements.damage_has_replacement(&proposed) {
+        if self.replacements.damage_has_replacement(&proposed)
+            || lethal_destruction_replaced(state, *id)
+        {
             return None;
         }
         Some((object.toughness?, object.damage_marked))
@@ -8027,15 +8056,33 @@ impl<'a> DivisionDamage<'a> {
         if !object.card_types.core_types.contains(&CoreType::Creature) {
             return None;
         }
-        // Search the whole affordable range. Partial prevention can push the
-        // lethal threshold above toughness, and amplification can lower it.
-        if !self.try_forecast(target, budget)?.kills_creature {
+        self.minimum_share(target, budget, |hit| hit.kills_creature)
+    }
+
+    /// CR 120.3a + CR 704.5a: only delivered life loss that would eliminate
+    /// this player qualifies for an opposing-player top-up.
+    pub(crate) fn lethal_player_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        if !matches!(target, TargetRef::Player(_)) {
+            return None;
+        }
+        self.minimum_share(target, budget, |hit| hit.lethal_to_player)
+    }
+
+    fn minimum_share(
+        &mut self,
+        target: &TargetRef,
+        budget: u32,
+        lethal: impl Fn(DivisionDamageForecast) -> bool,
+    ) -> Option<u32> {
+        // Search the affordable range. Partial prevention can raise the
+        // lethal threshold, and amplification can lower it.
+        if budget == 0 || !lethal(self.try_forecast(target, budget)?) {
             return None;
         }
         let (mut low, mut high) = (1, budget);
         while low < high {
             let mid = low + (high - low) / 2;
-            if self.try_forecast(target, mid)?.kills_creature {
+            if lethal(self.try_forecast(target, mid)?) {
                 high = mid;
             } else {
                 low = mid + 1;
@@ -8043,6 +8090,21 @@ impl<'a> DivisionDamage<'a> {
         }
         Some(low)
     }
+}
+
+/// CR 704.5g + CR 704.5h + CR 702.89a: destruction from lethal damage
+/// has no source. Include virtual candidates such as attached umbra armor
+/// even when the indexed Destroy bucket is empty.
+fn lethal_destruction_replaced(state: &GameState, object_id: ObjectId) -> bool {
+    event_has_replacement(
+        state,
+        &ProposedEvent::Destroy {
+            object_id,
+            source: None,
+            cant_regenerate: false,
+            applied: HashSet::new(),
+        },
+    )
 }
 
 impl CreatureDamageForecast {
@@ -8072,6 +8134,7 @@ impl CreatureDamageForecast {
                 self.deathtouch,
                 &[],
             )
+            && !lethal_destruction_replaced(state, object.id)
     }
 }
 
@@ -9897,8 +9960,14 @@ mod tests {
         );
         assert_eq!(
             forecast.results_in_counters(source, &TargetRef::Player(P1), None),
-            None
+            Some(false)
         );
+        let (defender, work) = replacement::measure_replacement_work(|| {
+            crate::game::combat_damage::forecast_defender_damage(state, source, &[], P1)
+        });
+        let defender = defender.expect("ordinary unblocked damage is determinate");
+        assert_eq!((defender.life_loss, defender.poison), (2, 0));
+        assert_eq!(work.static_walks, 0);
         assert_eq!(
             forecast.counter_placement_can_change(P0, target, 2),
             Some(false)
@@ -9914,8 +9983,15 @@ mod tests {
         let [first, second] = std::array::from_fn(|_| {
             TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id())
         });
+        let protected = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let aura = scenario.add_enchantment_from_oracle(
+            P1, "Spider Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has reach. (It can block creatures with flying.)\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)",
+        ).with_subtypes(vec!["Aura"]).id();
         let mut runner = scenario.build();
+        crate::game::effects::attach::attach_to(runner.state_mut(), aura, protected);
         crate::game::layers::evaluate_layers(runner.state_mut());
+        assert_eq!(runner.state().objects[&protected].toughness, Some(3));
         let mut damage = DivisionDamage::from_source(runner.state(), dealer);
         assert_eq!(damage.shared_lethal_share(&first, 67), Some(3));
         let prior = damage.forecasts.len();
@@ -9924,6 +10000,12 @@ mod tests {
         assert_eq!(damage.shared_lethal_share(&second, 2), None);
         assert_eq!(damage.forecasts.len(), prior);
         assert_eq!(damage.probes_left, MAX_DIVISION_PROBES);
+        // CR 702.89a: the same toughness and damage are insufficient for
+        // reuse when umbra armor can replace this creature's destruction.
+        assert_eq!(
+            damage.shared_lethal_share(&TargetRef::Object(protected), 65),
+            None
+        );
     }
 
     #[test]

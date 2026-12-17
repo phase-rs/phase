@@ -55,7 +55,7 @@ use engine::types::ability::{
     TypedFilter,
 };
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{DistributionUnit, GameState, WaitingFor};
+use engine::types::game_state::{DistributionUnit, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 
@@ -197,20 +197,22 @@ pub(crate) struct DamageOutcome {
 }
 
 impl DamageOutcome {
-    fn kills(&self, state: &GameState, target: &GameObject) -> bool {
-        CreatureDamageForecast {
-            marked: self.marked,
-            minus_counters: Some(self.minus_counters),
-            deathtouch: self.deathtouch,
-        }
-        .kills(state, target)
+    fn kills(&self, damage: &mut DivisionDamage<'_>, target: ObjectId) -> bool {
+        damage.aggregate_kills(
+            target,
+            CreatureDamageForecast {
+                marked: self.marked,
+                minus_counters: Some(self.minus_counters),
+                deathtouch: self.deathtouch,
+            },
+        )
     }
 }
 
 /// What the pending spell or ability does to one candidate object, resolved
 /// against live game state (so `X` and dynamic amounts are concrete).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PendingDamage {
+pub(crate) enum PendingDamage<T = DamageOutcome> {
     /// No damage effect on the pending spell reaches this object — the signal
     /// the caller uses to stay inert for non-damage removal.
     None,
@@ -218,7 +220,7 @@ pub(crate) enum PendingDamage {
     /// placement subject to replacements or prohibitions. The caller stays neutral.
     Unresolved,
     /// Known damage results, sufficient to prove lethality if counters are uncertain.
-    Dealt(DamageOutcome),
+    Dealt(T),
 }
 
 /// CR 120.3: resolve one `DealDamage` effect's amount against live game state.
@@ -260,13 +262,14 @@ fn resolve_damage_amount(
 ///
 /// CR 120.3d / CR 120.3e: each effect's amount is routed to -1/-1 counters or
 /// to marked damage according to the source and recipient of each hit.
-pub(crate) fn pending_damage_to_object_in_sweep(
+fn pending_damage_to_object_in_sweep(
     ctx: &PolicyContext<'_>,
     sweep: &mut PolicySweep<'_>,
     target_id: ObjectId,
-) -> PendingDamage {
+) -> PendingDamage<(DamageOutcome, bool)> {
     let mut outcome = DamageOutcome::default();
     let mut found = false;
+    let mut lethal = None;
     let mut uncertain_counters = false;
 
     for effect in ctx.effects() {
@@ -292,11 +295,9 @@ pub(crate) fn pending_damage_to_object_in_sweep(
                 }
                 // CR 120.4b + CR 120.4c: aggregate only results the engine
                 // forecasts at this recipient after replacements.
-                let Some(hit) = sweep
-                    .damage(source_id)
-                    .forecast(&TargetRef::Object(target_id), amount)
-                    .creature_damage
-                else {
+                let damage = sweep.damage(source_id);
+                let forecast = damage.forecast(&TargetRef::Object(target_id), amount);
+                let Some(hit) = forecast.creature_damage else {
                     return PendingDamage::Unresolved;
                 };
                 outcome.deathtouch |= hit.deathtouch;
@@ -306,6 +307,13 @@ pub(crate) fn pending_damage_to_object_in_sweep(
                 } else {
                     uncertain_counters = true;
                 }
+                // A single hit already has an engine verdict. Only combined
+                // damage needs another check on the same prepared board.
+                lethal = Some(if lethal.is_none() {
+                    forecast.kills_creature
+                } else {
+                    outcome.kills(damage, target_id)
+                });
             }
             // CR 120.1: multi-source batches and mass damage put damage on this
             // object from sources this policy does not model per-source. Bail
@@ -319,16 +327,11 @@ pub(crate) fn pending_damage_to_object_in_sweep(
         }
     }
 
-    if uncertain_counters
-        && !ctx
-            .state
-            .objects
-            .get(&target_id)
-            .is_some_and(|target| outcome.kills(ctx.state, target))
-    {
+    let lethal = lethal.unwrap_or(false);
+    if uncertain_counters && !lethal {
         PendingDamage::Unresolved
     } else if found {
-        PendingDamage::Dealt(outcome)
+        PendingDamage::Dealt((outcome, lethal))
     } else {
         PendingDamage::None
     }
@@ -396,12 +399,13 @@ pub(crate) fn lethality_bonus_in_sweep(
     target_id: ObjectId,
     target: &GameObject,
 ) -> f64 {
-    let PendingDamage::Dealt(outcome) = pending_damage_to_object_in_sweep(ctx, sweep, target_id)
+    let PendingDamage::Dealt((outcome, lethal)) =
+        pending_damage_to_object_in_sweep(ctx, sweep, target_id)
     else {
         return 0.0;
     };
     let has_damage_or_counters = outcome.marked > 0 || outcome.minus_counters > 0;
-    if outcome.kills(ctx.state, target) {
+    if lethal {
         return LETHAL_BONUS;
     }
     if !has_damage_or_counters {
@@ -736,21 +740,21 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
             // (anti-self-harm, handled separately). Mirror the gating
             // `has_targetable_opponent_creature` via `players::is_opponent`
             // (CR 102.2 / CR 102.3: team-aware — a teammate is not an opponent).
-            let Some(object) = ctx.state.objects.get(&object_id).filter(|object| {
+            if !ctx.state.objects.get(&object_id).is_some_and(|object| {
                 is_opponent(ctx.state, ctx.ai_player, object.controller)
                     && object.card_types.core_types.contains(&CoreType::Creature)
-            }) else {
+            }) {
                 continue;
             };
             match pending_damage_to_object_in_sweep(ctx, &mut sweep, object_id) {
                 // CR 120.3: source not resolvable at cast-commit, or this is
                 // non-damage removal — inconclusive, no veto.
                 PendingDamage::Unresolved | PendingDamage::None => return true,
-                PendingDamage::Dealt(outcome) => {
+                PendingDamage::Dealt((_, lethal)) => {
                     modelled_any_target = true;
                     // CR 704.5f/g/h: even one legal target this spell can kill
                     // means the cast is not a total whiff.
-                    if outcome.kills(ctx.state, object) {
+                    if lethal {
                         return true;
                     }
                 }
@@ -943,11 +947,15 @@ pub(crate) fn pending_damage_to_object(
     ctx: &PolicyContext<'_>,
     target_id: ObjectId,
 ) -> PendingDamage {
-    pending_damage_to_object_in_sweep(
+    match pending_damage_to_object_in_sweep(
         ctx,
         &mut PolicySweep::new(ctx.state, ctx.decision),
         target_id,
-    )
+    ) {
+        PendingDamage::Dealt((outcome, _)) => PendingDamage::Dealt(outcome),
+        PendingDamage::None => PendingDamage::None,
+        PendingDamage::Unresolved => PendingDamage::Unresolved,
+    }
 }
 
 #[cfg(test)]

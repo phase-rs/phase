@@ -11912,14 +11912,18 @@ Whenever this creature attacks while you have the most life or are tied for most
         }
     }
 
-    fn combat_work_board(torment: bool) -> (engine::game::scenario::GameRunner, Vec<ObjectId>) {
+    fn combat_work_board(
+        count: usize,
+        torment: bool,
+    ) -> (engine::game::scenario::GameRunner, Vec<ObjectId>) {
         use engine::game::scenario::{GameScenario, P0, P1};
 
         let mut scenario = GameScenario::new();
-        let attackers = (0..24)
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let attackers = (0..count)
             .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
             .collect();
-        for _ in 0..24 {
+        for _ in 0..count {
             scenario.add_creature(P1, "Hill Giant", 3, 3);
         }
         if torment {
@@ -11929,7 +11933,11 @@ Whenever this creature attacks while you have the most life or are tied for most
             );
         }
         let mut runner = scenario.build();
-        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner.advance_to_combat();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player: P0, .. }
+        ));
         (runner, attackers)
     }
 
@@ -11938,19 +11946,46 @@ Whenever this creature attacks while you have the most life or are tied for most
         use engine::game::replacement::measure_replacement_work;
         use engine::game::scenario::P1;
 
-        let measure = |torment| {
-            let (runner, attackers) = combat_work_board(torment);
+        let measure = |count, torment| {
+            let (mut runner, attackers) = combat_work_board(count, torment);
+            let attacks: Vec<_> = attackers
+                .iter()
+                .map(|&id| (id, AttackTarget::Player(P1)))
+                .collect();
+            runner
+                .declare_attackers(&attacks)
+                .expect("declare the full attack");
+            for _ in 0..4 {
+                if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                    break;
+                }
+                runner
+                    .pass_holding_team()
+                    .expect("pass through attack priority");
+            }
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareBlockers { player: P1, .. }
+                ),
+                "expected P1 to declare blocks, got {:?}",
+                runner.state().waiting_for
+            );
             let (blocks, work) =
                 measure_replacement_work(|| choose_blockers(runner.state(), P1, &attackers));
-            eprintln!("blockers torment={torment}: {work:?}");
             assert_eq!(blocks.len(), attackers.len());
+            runner
+                .declare_blockers(&blocks)
+                .expect("the AI's blocks must be legal");
             work
         };
-        let baseline = measure(false);
-        let work = measure(true);
-        assert_eq!(work.static_walks, baseline.static_walks + 1);
-        assert_eq!(work.index_rebuilds, 1);
-        assert_eq!(work.legacy_object_scans, 0);
+        for count in [8, 24, 40] {
+            let baseline = measure(count, false);
+            let work = measure(count, true);
+            assert_eq!(work.static_walks, baseline.static_walks + 1);
+            assert_eq!(work.index_rebuilds, 1);
+            assert_eq!(work.legacy_object_scans, 0);
+        }
     }
 
     #[test]
@@ -11959,13 +11994,9 @@ Whenever this creature attacks while you have the most life or are tied for most
         use engine::game::replacement::measure_replacement_work;
         use engine::game::scenario::P0;
 
-        let measure = |torment| {
-            let (mut runner, attackers) = combat_work_board(torment);
-            let state = runner.state_mut();
-            state.phase = engine::types::phase::Phase::DeclareAttackers;
-            state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(state);
-            let (views, work) = measure_replacement_work(|| derive_views(state, Some(P0)));
-            eprintln!("previews torment={torment}: {work:?}");
+        let measure = |count, torment| {
+            let (runner, attackers) = combat_work_board(count, torment);
+            let (views, work) = measure_replacement_work(|| derive_views(runner.state(), Some(P0)));
             assert_eq!(views.unblocked_attack_previews.len(), attackers.len());
             for id in attackers {
                 let preview = &views.unblocked_attack_previews[&id];
@@ -11974,11 +12005,13 @@ Whenever this creature attacks while you have the most life or are tied for most
             }
             work
         };
-        let baseline = measure(false);
-        let work = measure(true);
-        assert_eq!(work.static_walks, baseline.static_walks + 1);
-        assert_eq!(work.index_rebuilds, 0);
-        assert_eq!(work.legacy_object_scans, 0);
+        for count in [8, 24, 40] {
+            let baseline = measure(count, false);
+            let work = measure(count, true);
+            assert_eq!(work.static_walks, baseline.static_walks);
+            assert_eq!(work.index_rebuilds, 0);
+            assert_eq!(work.legacy_object_scans, 0);
+        }
     }
 
     #[test]

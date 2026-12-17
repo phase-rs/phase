@@ -5685,67 +5685,6 @@ fn validated_declare_attackers(
 /// in a different entry order may differ by an ulp, and must still tie.
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
-/// CR 704.5a + CR 704.5f + CR 704.5g + CR 704.5i: rank actual eliminations
-/// above creature losses, planeswalker losses, then net life and loyalty lost.
-/// Field order defines the tie-breaks, with friendly losses counting against us.
-#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
-struct AnnouncedResults {
-    eliminated: i64,
-    creatures: i64,
-    planeswalkers: i64,
-    losses: i64,
-}
-
-fn announced_results(before: &GameState, after: &GameState, chooser: PlayerId) -> AnnouncedResults {
-    use engine::game::game_object::ObjectIdentityBindingExt;
-
-    let sign = |player| {
-        if engine::game::players::is_opponent(before, chooser, player) {
-            1i64
-        } else {
-            -1
-        }
-    };
-    let mut results = AnnouncedResults::default();
-    for (player, outcome) in before.players.iter().zip(after.players.iter()) {
-        let side = sign(player.id);
-        if !player.is_eliminated && outcome.is_eliminated {
-            results.eliminated += side;
-        }
-        results.losses += side * (i64::from(player.life) - i64::from(outcome.life));
-    }
-    // CR 400.7: a returned permanent isn't the original. Include redirected
-    // damage and collateral deaths anywhere on the battlefield.
-    for id in &before.battlefield {
-        let object = &before.objects[id];
-        let types = &object.card_types.core_types;
-        let creature = types.contains(&CoreType::Creature);
-        let planeswalker = types.contains(&CoreType::Planeswalker);
-        if !creature && !planeswalker {
-            continue;
-        }
-        let side = sign(object.controller);
-        let survived = ObjectIdentityBinding::from_object(object).is_current(after);
-        if !survived {
-            if creature {
-                results.creatures += side;
-            } else {
-                results.planeswalkers += side;
-            }
-        }
-        if planeswalker {
-            let remaining = if survived {
-                after.objects[id].loyalty.unwrap_or(0)
-            } else {
-                0
-            };
-            results.losses +=
-                side * (i64::from(object.loyalty.unwrap_or(0)) - i64::from(remaining));
-        }
-    }
-    results
-}
-
 /// CR 601.2d + CR 608.2d: break ties between offered damage divisions.
 /// Keep emission order on equal scores, unknown outcomes or excess work.
 fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option<GameAction> {
@@ -5777,12 +5716,13 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
                     return Some(first.clone());
                 }
                 shares_left -= distribution.len();
-                let Some(after) =
-                    engine::game::effects::preview_announced_damage_division(state, distribution)
-                else {
+                let Some(score) = engine::ai_support::preview_announced_division_score(
+                    state,
+                    distribution,
+                    *chooser,
+                ) else {
                     continue;
                 };
-                let score = announced_results(state, &after, *chooser);
                 if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
                     best = Some((score, action));
                 }
@@ -19216,7 +19156,7 @@ mod tests {
         let master = scenario.add_creature_from_oracle(
             controller, "Master of the Wild Hunt", 3, 3,
             "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
-        ).id();
+        ).with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{G}{G}")).id();
         (scenario, master)
     }
 
@@ -19249,18 +19189,10 @@ mod tests {
         panic!("did not reach the requested Wolf board");
     }
 
-    /// CR 601.2d + CR 704.5g: the 32 points left after covering every
-    /// target can finish 32 Wolves even when only one division fits.
-    #[test]
-    fn rolling_thunder_kills_32_wolves_after_65_upkeeps() {
-        use engine::ai_support::{
-            candidate_actions, legal_actions_full, CandidateFilter, SimulationFilter,
-        };
-        use engine::game::replacement::measure_replacement_work;
+    fn add_rolling_thunder(scenario: &mut GameScenario) -> ObjectId {
         use engine::types::mana::parse_mtgjson_mana_cost;
 
-        let (mut scenario, master) = master_scenario(P1, 66);
-        let spell = scenario
+        scenario
             .add_spell_to_hand_from_oracle(
                 P0,
                 "Rolling Thunder",
@@ -19268,27 +19200,39 @@ mod tests {
                 "Rolling Thunder deals X damage divided as you choose among any number of targets.",
             )
             .with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}"))
-            .id();
-        let mut runner = scenario.build();
-        play_until_wolves(&mut runner, |runner| {
-            runner.battlefield_count(P1) == 66
-                && runner.state().active_player == P0
+            .id()
+    }
+
+    fn wolf_targets(runner: &mut GameRunner, count: usize) -> Vec<TargetRef> {
+        let wolves = |runner: &GameRunner| {
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| runner.state().objects[id].name == "Wolf")
+                .map(TargetRef::Object)
+                .collect::<Vec<_>>()
+        };
+        play_until_wolves(runner, |runner| {
+            runner.state().active_player == P0
                 && runner.state().phase == Phase::PreCombatMain
                 && matches!(
                     runner.state().waiting_for,
                     WaitingFor::Priority { player: P0, .. }
                 )
+                && wolves(runner).len() == count
         });
-        let targets: Vec<_> = runner
-            .state()
-            .battlefield
-            .iter()
-            .copied()
-            .filter(|id| *id != master)
-            .map(TargetRef::Object)
-            .collect();
-        assert_eq!(targets.len(), 65);
-        add_mana(runner.state_mut(), P0, ManaType::Red, 99);
+        wolves(runner)
+    }
+
+    fn announce_rolling_thunder(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        x: u32,
+        targets: &[TargetRef],
+    ) {
+        add_mana(runner.state_mut(), P0, ManaType::Red, x as usize + 2);
         runner
             .act(GameAction::CastSpell {
                 object_id: spell,
@@ -19298,18 +19242,34 @@ mod tests {
             })
             .expect("announce Rolling Thunder");
         runner
-            .act(GameAction::ChooseX { value: 97 })
+            .act(GameAction::ChooseX { value: x })
             .expect("choose X");
         runner
             .act(GameAction::SelectTargets {
-                targets: targets.clone(),
+                targets: targets.to_vec(),
             })
-            .expect("declare all Wolves");
+            .expect("declare Rolling Thunder targets");
         let state = runner.state();
         assert!(matches!(&state.waiting_for, WaitingFor::DistributeAmong {
-            player: P0, total: 97, targets: declared, unit: DistributionUnit::Damage,
+            player: P0, total, targets: declared, unit: DistributionUnit::Damage,
             scope: DistributionScope::AnnouncedTargets,
-        } if declared == &targets));
+        } if *total == x && declared == targets));
+    }
+
+    fn resolve_wide_rolling_thunder(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        x: u32,
+        targets: &[TargetRef],
+    ) -> Vec<(TargetRef, u32)> {
+        use engine::ai_support::{
+            candidate_actions, legal_actions_full, CandidateFilter, SimulationFilter,
+        };
+        use engine::game::replacement::measure_replacement_work;
+
+        assert_eq!(targets.len(), 65);
+        announce_rolling_thunder(runner, spell, x, targets);
+        let state = runner.state();
 
         let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
         let candidates = candidate_actions(state);
@@ -19318,9 +19278,6 @@ mod tests {
                 assert!(SimulationFilter.accept(state, candidate));
             }
         });
-        assert_eq!(full.pipeline_entries, validation.pipeline_entries);
-        assert!(full.static_walks <= validation.static_walks + 1);
-        assert!(full.index_rebuilds <= validation.index_rebuilds + 1);
         let offers: Vec<_> = published
             .iter()
             .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
@@ -19340,7 +19297,62 @@ mod tests {
         let GameAction::DistributeAmong { distribution } = &choice else {
             panic!("expected a division");
         };
-        assert_eq!(distribution.len(), 65);
+        // CR 601.2d: one complete, positive allocation in declaration order.
+        assert!(distribution.iter().map(|(target, _)| target).eq(targets));
+        assert!(distribution.iter().all(|(_, share)| *share > 0));
+        assert_eq!(distribution.iter().map(|(_, share)| share).sum::<u32>(), x);
+        let distribution = distribution.clone();
+        let ((), previews) = measure_replacement_work(|| {
+            use engine::game::effects::preview_announced_damage_division;
+            if x == 97 {
+                // The 65-Wolf control compares the lethal fill to an even
+                // split, with all spare points going to the first target.
+                preview_announced_damage_division(state, &distribution).expect("chosen preview");
+                let mut even: Vec<_> = targets.iter().cloned().map(|t| (t, 1)).collect();
+                even[0].1 += 32;
+                preview_announced_damage_division(state, &even).expect("even preview");
+            } else {
+                // Budget against a nonterminal preview with all 64 deaths.
+                // Winning the game can skip the destruction checks entirely.
+                let mut all_wolves: Vec<_> = targets.iter().cloned().map(|t| (t, 2)).collect();
+                all_wolves[0].1 = 3;
+                all_wolves[64].1 = 1;
+                preview_announced_damage_division(state, &all_wolves).expect("64-Wolf preview");
+            }
+        });
+        if x == 97 {
+            assert_eq!(
+                full.pipeline_entries,
+                validation.pipeline_entries + previews.pipeline_entries
+            );
+            assert!(full.static_walks <= validation.static_walks + previews.static_walks + 1);
+            assert!(full.index_rebuilds <= validation.index_rebuilds + previews.index_rebuilds + 1);
+        } else {
+            assert!(
+                full.pipeline_entries
+                    <= validation.pipeline_entries + 3 * previews.pipeline_entries
+            );
+            assert!(full.static_walks <= validation.static_walks + 3 * previews.static_walks + 1);
+            assert!(
+                full.index_rebuilds <= validation.index_rebuilds + 3 * previews.index_rebuilds + 1
+            );
+        }
+        runner.act(choice).expect("divide damage");
+        assert_eq!(runner.state().stack.last().unwrap().id, spell);
+        runner.resolve_top();
+        assert!(runner.state().stack.is_empty());
+        distribution
+    }
+
+    /// CR 601.2d + CR 704.5g: the 32 points left after covering every
+    /// target can finish 32 Wolves even when only one division fits.
+    #[test]
+    fn rolling_thunder_kills_32_wolves_after_65_upkeeps() {
+        let (mut scenario, master) = master_scenario(P1, 66);
+        let spell = add_rolling_thunder(&mut scenario);
+        let mut runner = scenario.build();
+        let targets = wolf_targets(&mut runner, 65);
+        let distribution = resolve_wide_rolling_thunder(&mut runner, spell, 97, &targets);
         assert_eq!(
             distribution.iter().filter(|(_, share)| *share == 2).count(),
             32
@@ -19349,11 +19361,7 @@ mod tests {
             distribution.iter().filter(|(_, share)| *share == 1).count(),
             33
         );
-        runner.act(choice).expect("divide damage");
-        assert_eq!(runner.state().stack.last().unwrap().id, spell);
-        runner.resolve_top();
         let state = runner.state();
-        assert!(state.stack.is_empty());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert!(state.battlefield.contains(&master));
         assert_eq!(runner.battlefield_count(P1), 34);
@@ -19361,6 +19369,82 @@ mod tests {
         for id in state.battlefield.iter().filter(|id| **id != master) {
             assert_eq!(state.objects[id].damage_marked, 1);
         }
+    }
+
+    /// CR 120.3a + CR 704.5a: even damage wins at two life. At three
+    /// life, only topping up the player before the Wolves wins.
+    #[test]
+    fn rolling_thunder_wins_through_64_wolves() {
+        for first_x in [18, 17] {
+            let (mut scenario, _) = master_scenario(P1, 65);
+            let first = add_rolling_thunder(&mut scenario);
+            let second = add_rolling_thunder(&mut scenario);
+            let mut runner = scenario.build();
+            let mut targets = wolf_targets(&mut runner, 64);
+            announce_rolling_thunder(&mut runner, first, first_x, &[TargetRef::Player(P1)]);
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: vec![(TargetRef::Player(P1), first_x)],
+                })
+                .expect("divide the first Rolling Thunder");
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert_eq!(runner.life(P1), 20 - first_x as i32);
+            targets.push(TargetRef::Player(P1));
+            resolve_wide_rolling_thunder(&mut runner, second, 130, &targets);
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(P0) }
+                ),
+                "P1 survived at {} life",
+                runner.life(P1)
+            );
+        }
+    }
+
+    /// CR 704.5g + CR 702.89a: Spider Umbra can replace destruction of
+    /// the Master. The full allocation can still kill all 64 Wolves.
+    #[test]
+    fn rolling_thunder_kills_64_wolves_around_spider_umbra() {
+        use engine::game::effects::deal_damage::DivisionDamage;
+
+        let (mut scenario, master) = master_scenario(P1, 65);
+        let spell = add_rolling_thunder(&mut scenario);
+        let aura = scenario.add_enchantment_from_oracle(
+            P1, "Spider Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has reach. (It can block creatures with flying.)\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)",
+        ).with_subtypes(vec!["Aura"]).id();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), aura, master);
+        let mut targets = wolf_targets(&mut runner, 64);
+        assert_eq!(runner.state().objects[&master].toughness, Some(4));
+        let mut damage = DivisionDamage::from_source(runner.state(), spell);
+        assert!(damage.kills(&targets[0], 2));
+        let credits_master = damage.kills(&TargetRef::Object(master), 4);
+        targets.push(TargetRef::Object(master));
+        resolve_wide_rolling_thunder(&mut runner, spell, 130, &targets);
+        let state = runner.state();
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.battlefield.contains(&master));
+        assert_eq!(
+            state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| state.objects[id].name == "Wolf")
+                .count(),
+            0
+        );
+        assert!(state.battlefield.contains(&aura));
+        assert!(
+            !credits_master,
+            "four damage cannot kill the armored Master"
+        );
     }
 
     /// CR 608.2d: the defending creature's controller can divide its return
