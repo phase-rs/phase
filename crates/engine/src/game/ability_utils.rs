@@ -28651,6 +28651,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert!(quantity_expr_references_target_creature(&damage));
@@ -28809,6 +28810,7 @@ mod tests {
             damage_kind: DamageKindFilter::Any,
 
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         let spec = quantity_ref_target_slot_spec(&targeted_damage)
             .expect("targeted DamageDealtThisTurn must surface a slot")
@@ -28834,6 +28836,7 @@ mod tests {
             damage_kind: DamageKindFilter::Any,
 
             channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
         };
         assert_eq!(
             quantity_ref_target_slot_spec(&opponents_damage),
