@@ -4,6 +4,7 @@
 
 use engine::game::ability_utils::chain_retarget_slots;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{RetargetScope, WaitingFor};
@@ -113,8 +114,14 @@ fn trick_shot_hits_the_token_it_chose() {
         .commit();
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
-    assert_eq!(runner.state().objects[&brontodon].damage_marked, 6);
-    assert_eq!(runner.state().objects[&token].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&brontodon].damage_marked(Reader::Outside),
+        6
+    );
+    assert_eq!(
+        runner.state().objects[&token].damage_marked(Reader::Outside),
+        2
+    );
 }
 
 #[test]
@@ -125,8 +132,14 @@ fn trick_shot_with_no_second_target_damages_only_the_first() {
     runner.cast(spell).target_object(brontodon).commit();
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
-    assert_eq!(runner.state().objects[&brontodon].damage_marked, 6);
-    assert_eq!(runner.state().objects[&token].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&brontodon].damage_marked(Reader::Outside),
+        6
+    );
+    assert_eq!(
+        runner.state().objects[&token].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// The second segment must not fall back to the first segment's player.
@@ -167,7 +180,7 @@ fn firewheeler_with_no_second_target_damages_only_the_opponent() {
             .state()
             .objects
             .get(&bear)
-            .map(|bear| bear.damage_marked);
+            .map(|bear| bear.damage_marked(Reader::Outside));
         if choose_creature {
             assert!(
                 runner.state().players[1].graveyard.contains(&bear),
@@ -218,8 +231,14 @@ fn drakuseth_damages_up_to_two_other_targets() {
         ]
     });
     assert_eq!(runner.state().players[1].life, 20 - 4);
-    assert_eq!(runner.state().objects[&first].damage_marked, 3);
-    assert_eq!(runner.state().objects[&second].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&first].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(
+        runner.state().objects[&second].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// With no other targets, only the first target is dealt damage.
@@ -228,8 +247,14 @@ fn drakuseth_with_no_other_targets_damages_only_the_first() {
     let (runner, first, second) =
         drakuseth_attacks(|first, _| vec![Some(TargetRef::Object(first)), None]);
     assert_eq!(runner.state().players[1].life, 20);
-    assert_eq!(runner.state().objects[&first].damage_marked, 4);
-    assert_eq!(runner.state().objects[&second].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&first].damage_marked(Reader::Outside),
+        4
+    );
+    assert_eq!(
+        runner.state().objects[&second].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 115.3: "other" — the first target can't be chosen again.
@@ -316,7 +341,10 @@ fn drakuseth_can_choose_itself_as_an_other_target() {
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
     assert_eq!(runner.state().players[1].life, 20 - 4);
-    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&drakuseth].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 const DEFLECTING_SWAT: &str =
@@ -429,7 +457,10 @@ fn drakuseth_retarget_rejects_duplicates_and_accepts_a_swap() {
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
     assert_eq!(runner.life(P1), 20 - 3);
-    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&drakuseth].damage_marked(Reader::Outside),
+        4
+    );
 }
 
 #[test]
@@ -444,11 +475,17 @@ fn drakuseth_retarget_changes_only_the_second_damage_recipient() {
     assert_resolved(&runner);
 
     assert_eq!(runner.life(P1), 20 - 4);
-    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&drakuseth].damage_marked(Reader::Outside),
+        3
+    );
     let TargetRef::Object(brontodon) = second else {
         unreachable!("the original second target was Ancient Brontodon");
     };
-    assert_eq!(runner.state().objects[&brontodon].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&brontodon].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 #[test]
@@ -539,7 +576,10 @@ fn drakuseth_copy_retarget_offers_a_swap_of_distinct_targets() {
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(runner.state().stack[0].id, trigger);
     assert_eq!(runner.life(P1), 20 - 3);
-    assert_eq!(runner.state().objects[&drakuseth].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&drakuseth].damage_marked(Reader::Outside),
+        4
+    );
 
     runner.advance_until_stack_empty();
     assert_resolved(&runner);

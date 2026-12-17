@@ -4,6 +4,7 @@
 //! the hand-entry rebind.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{CastChoice, GameAction};
@@ -1076,7 +1077,10 @@ fn v8_mul_daya_channelers_reads_the_pile_top_type() {
             let object = &runner.state().objects[&channelers];
             let expected = if bonus { (5, 5) } else { (2, 2) };
             assert_eq!(
-                (object.power, object.toughness),
+                (
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside)
+                ),
                 (Some(expected.0), Some(expected.1)),
                 "{shared} {actor:?}: top {top}"
             );

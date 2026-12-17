@@ -4,6 +4,12 @@ import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPlayerView, SharedStackPileView, SharedStackView } from "../draft-adapter";
 import * as draftPersistence from "../../services/draftPersistence";
 import { draftProcedureFixture } from "./draftProcedureFixture";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /**
  * The P2P pick clock must DRIVE a stalled shared-stack seat, and must keep

@@ -32,6 +32,7 @@ use engine::game::effects::attach::attach_to_player;
 use engine::game::effects::remove_from_combat::remove_object_from_combat;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::game::zones::move_to_zone;
@@ -314,8 +315,8 @@ fn curse_of_disturbance_fires_and_creates_zombie_token() {
                 obj.zone == Zone::Battlefield
                     && obj.controller == P0
                     && obj.is_token
-                    && obj.power == Some(2)
-                    && obj.toughness == Some(2)
+                    && obj.power(Reader::Outside) == Some(2)
+                    && obj.toughness(Reader::Outside) == Some(2)
                     && obj.card_types.subtypes.iter().any(|s| s == "Zombie")
                     && obj.color.contains(&ManaColor::Black)
             })
@@ -1170,7 +1171,7 @@ fn opulence_table_with_ace_and_act(
 }
 
 fn power_of(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn has_deathtouch(runner: &GameRunner, id: ObjectId) -> bool {
@@ -1366,8 +1367,14 @@ fn intrepid_ace_stays_a_blocker_when_its_attacker_is_stolen() {
         !damage_sources.contains(&ace),
         "CR 510.1d: a blocking creature blocking no creature assigns no combat damage"
     );
-    assert_eq!(runner.state().objects[&ace].damage_marked, 0);
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&ace].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 506.4 + CR 509.1h: the paired case — P3 steals Intrepid Ace itself while

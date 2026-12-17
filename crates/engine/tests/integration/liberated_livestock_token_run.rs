@@ -371,6 +371,9 @@ fn drive(runner: &mut GameRunner, source: ObjectId, script: &mut Script) -> Driv
                     ReplacementChoiceKind::SearchFoundDestination => {
                         panic!("no search on these boards")
                     }
+                    ReplacementChoiceKind::DamageBatch => {
+                        panic!("no damage replacement on these boards")
+                    }
                 };
                 act(runner, GameAction::ChooseReplacement { index }, &mut events);
             }

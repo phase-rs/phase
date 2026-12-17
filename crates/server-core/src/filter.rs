@@ -107,6 +107,7 @@ mod tests {
         state.push_proliferate_frame(PendingProliferateActions {
             actor: PlayerId(0),
             source_id: ObjectId(9_505),
+            referent_set: None,
             remaining: 1,
         });
 
@@ -399,6 +400,7 @@ mod tests {
 
         state.waiting_for = WaitingFor::EffectZoneChoice {
             performed_by: None,
+            prior_choices: Default::default(),
             // CR 402.3: the producer captured the Hand scan scope; the prompt
             // owns it so restore and projection agree on what is private.
             privacy_zones: Some(vec![Zone::Hand]),
@@ -469,6 +471,7 @@ mod tests {
         state.waiting_for = WaitingFor::EffectZoneChoice {
             library_shuffle: engine::types::ability::LibraryShuffleMode::PerObject,
             performed_by: Some(PlayerId(1)),
+            prior_choices: Default::default(),
             // CR 402.3: the producer captured the Hand scan scope.
             privacy_zones: Some(vec![Zone::Hand]),
             player: PlayerId(1),
@@ -558,6 +561,7 @@ mod tests {
 
         state.waiting_for = WaitingFor::EffectZoneChoice {
             performed_by: None,
+            prior_choices: Default::default(),
             // CR 401.4: the producer captured the Library scan scope.
             privacy_zones: Some(vec![Zone::Library]),
             player: PlayerId(0),

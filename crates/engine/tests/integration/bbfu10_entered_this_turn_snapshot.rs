@@ -20,6 +20,7 @@ use super::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::restrictions::{check_activation_restrictions, record_battlefield_entry};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -42,6 +43,7 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use engine::types::ResolvedRulesJournalError;
 
 const HOBGOBLIN: &str = "Other Goblins you control get +1/+1.\n{R}, {T}: This creature deals \
 damage equal to the number of Goblins that entered the battlefield under your control this turn \
@@ -534,7 +536,7 @@ fn bbfu10_kinbinding_token_entry_updates_existing_creatures() {
     // and it is the CONTROLLER-scoped tally (1), not the all-players tally (2).
     let by = &runner.state().objects[&bystander];
     assert_eq!(
-        (by.power, by.toughness),
+        (by.power(Reader::Outside), by.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "(1) CR 611.3a: the pre-existing bystander must be 2/2 + X where X = 1 \
          (only P0's Kithkin entry counts)"
@@ -543,7 +545,7 @@ fn bbfu10_kinbinding_token_entry_updates_existing_creatures() {
     // (2) affected-set guard — the anthem is `controller: You`, so P1 is untouched.
     let opp = &runner.state().objects[&opponent_creature];
     assert_eq!(
-        (opp.power, opp.toughness),
+        (opp.power(Reader::Outside), opp.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "(2) affected-set guard: Kinbinding's anthem must not spray across controllers"
     );
@@ -596,7 +598,7 @@ fn bbfu10_bioengineered_future_departed_land_counts() {
              the battlefield"
         );
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -605,7 +607,7 @@ fn bbfu10_bioengineered_future_departed_land_counts() {
              whether or not it is still on the battlefield"
         );
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(3), Some(3)),
             "(depart={depart}) the +1/+1 counter must be reflected in P/T"
         );
@@ -1606,6 +1608,27 @@ fn legacy_payment_checkpoint_refuses_unrecoverable_entry_token_status() {
         Err(PersistedRestoreError::UnrecoverableBattlefieldEntryTokenStatus { object_id })
             if object_id == missing
     ));
+}
+
+/// The recovery checkpoint becomes the game when its payment settles, so its own
+/// exhausted journal refuses the save although the outer journal is usable.
+#[test]
+fn legacy_payment_checkpoint_refuses_an_exhausted_checkpoint_journal() {
+    let (mut save, _, _, _) = legacy_payment_checkpoint_save();
+    let next_command = save["state"]["payment_transaction"]["recovered"]["state"]
+        .get_mut("resolved_rules_journal")
+        .and_then(|journal| journal.get_mut("next_command_ordinal"))
+        .expect("the checkpoint saves its journal");
+    *next_command = serde_json::json!(u64::MAX);
+    let result = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state();
+    assert_eq!(
+        result.err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            ResolvedRulesJournalError::CommandOrdinalOverflow
+        ))
+    );
 }
 
 #[test]

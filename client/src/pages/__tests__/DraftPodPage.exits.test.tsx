@@ -134,6 +134,8 @@ vi.mock("../../adapter/p2p-draft-host", async () => {
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
     draftProcedure = mocks.draftProcedure;
     checkRestorableSession = mocks.checkRestorableSession;

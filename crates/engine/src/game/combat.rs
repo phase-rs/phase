@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
@@ -4054,7 +4055,9 @@ impl BlockDeclarationConstraints {
                 attackers.sort_unstable();
                 attackers.dedup();
                 let object = state.objects.get(&blocker)?;
-                let maximum = extra_block_limit(state, object).min(attackers.len() as u32) as usize;
+                let maximum =
+                    block_draft_slots(block_capacity(state, object), 0, attackers.len() as u32)
+                        as usize;
                 Some(blocker_assignment_choices(blocker, &attackers, maximum))
             })
             .collect::<Vec<_>>();
@@ -5991,14 +5994,15 @@ fn validate_blockers_core(
 
         // CR 702.118b: Skulk — cannot be blocked by creatures with strictly greater power.
         if attacker.has_keyword(&Keyword::Skulk)
-            && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+            && blocker.power(Reader::Keyword).unwrap_or(0)
+                > attacker.power(Reader::Keyword).unwrap_or(0)
         {
             return Err(format!(
                 "{:?} cannot block {:?} (skulk: blocker power {} > attacker power {})",
                 blocker_id,
                 attacker_id,
-                blocker.power.unwrap_or(0),
-                attacker.power.unwrap_or(0)
+                blocker.power(Reader::Keyword).unwrap_or(0),
+                attacker.power(Reader::Keyword).unwrap_or(0)
             ));
         }
 
@@ -6069,7 +6073,8 @@ fn validate_blockers_core(
     // is a companion, and a later teammate can still supply one.
 
     // CR 509.1a + CR 101.1: Enforce per-blocker limit on how many attackers it can block
-    // (extra_block_limit / block_capacity own the ExtraBlockers arithmetic).
+    // (block_capacity owns the ExtraBlockers grant; block_draft_slots owns the
+    // arithmetic the published block-draft rooms also use).
     {
         for (&blocker_id, &num_blocked) in &attackers_per_blocker {
             if num_blocked <= 1 {
@@ -6079,11 +6084,13 @@ fn validate_blockers_core(
                 .objects
                 .get(&blocker_id)
                 .ok_or_else(|| format!("Blocker {:?} not found during limit check", blocker_id))?;
-            let max_allowed = extra_block_limit(state, blocker);
-            if num_blocked > max_allowed {
+            let capacity = block_capacity(state, blocker);
+            if block_draft_slots(capacity, 0, num_blocked) < num_blocked {
                 return Err(format!(
                     "{:?} is blocking {} attackers but can only block {}",
-                    blocker_id, num_blocked, max_allowed
+                    blocker_id,
+                    num_blocked,
+                    capacity.unwrap_or(u32::MAX)
                 ));
             }
         }
@@ -10318,7 +10325,7 @@ fn capture_block_declaration_backup(
             (
                 *id,
                 object
-                    .counters
+                    .counters(Reader::Bookkeeping)
                     .iter()
                     .map(|(k, v)| (k.clone(), *v))
                     .collect(),
@@ -10989,6 +10996,7 @@ pub fn build_declare_blockers_waiting_for(
     let must_be_blocked_targets =
         must_be_blocked_targets_for_player(state, player, &valid_block_targets);
     let block_capacities = block_capacities(state, &valid_block_targets);
+    let block_draft_rooms = block_draft_room_rows(&block_capacities, &valid_block_targets);
     crate::types::game_state::WaitingFor::DeclareBlockers {
         player,
         valid_blocker_ids,
@@ -10997,6 +11005,7 @@ pub fn build_declare_blockers_waiting_for(
         blocker_constraints,
         must_be_blocked_targets,
         block_capacities,
+        block_draft_rooms,
     }
 }
 
@@ -11020,8 +11029,11 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             let rebuilt = build_declare_blockers_waiting_for(state, player);
             state.set_waiting_for(rebuilt);
         }
-        _ => {}
+        _ => return,
     }
+    // The rebuilt declaration can name another seat than a saved one did; the
+    // authorized submitter follows the prompt that is actually published.
+    super::public_state::sync_priority_player_from_waiting_for(state);
 }
 
 /// CR 702.14c: A creature with landwalk can't be blocked as long as the defending
@@ -11257,8 +11269,10 @@ pub fn can_block_pair_with_precomputed(
     {
         return false;
     }
+    // CR 702.118b: Skulk — cannot be blocked by creatures with greater power.
     if attacker.has_keyword(&Keyword::Skulk)
-        && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+        && blocker.power(Reader::Keyword).unwrap_or(0)
+            > attacker.power(Reader::Keyword).unwrap_or(0)
     {
         return false;
     }
@@ -11305,7 +11319,7 @@ fn ring_bearer_unblockable_by_greater_power(
     // CR 701.54c: The Ring emblem says "Your Ring-bearer is legendary and
     // can't be blocked by creatures with greater power."
     super::effects::ring::is_current_ring_bearer(state, attacker.controller, attacker.id)
-        && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+        && blocker.power(Reader::Rule).unwrap_or(0) > attacker.power(Reader::Rule).unwrap_or(0)
 }
 
 /// CR 509.1a + CR 101.1: A creature blocks one attacker unless an effect (a
@@ -11313,8 +11327,10 @@ fn ring_bearer_unblockable_by_greater_power(
 /// `ExtraBlockers { count: Some(n) }` raises the limit by `n`; `count: None`
 /// lets it block any number, so there is no numeric ceiling. The counts of
 /// every active `ExtraBlockers` static are summed; an unlimited one wins.
-/// Single authority for both `extra_block_limit` (the declaration-validator's
-/// numeric form) and `block_capacities` (the prompt's display projection).
+/// Single authority for a blocker's limit: the declaration validator and the
+/// block-choice enumerator read it through `block_draft_slots`,
+/// `extra_block_limit` is its numeric form, and `block_capacities` publishes
+/// it as the prompt rows the published block-draft rooms are built from.
 fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     let mut total: u32 = 1;
     // CR 702.26b + CR 604.1: `active_static_definitions` owns the gating.
@@ -11327,6 +11343,53 @@ fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     Some(total)
 }
 
+/// CR 509.1a + CR 101.1: how many more of `candidates` offered attackers a
+/// blocker may take on once `retained` of its direct declarations are already
+/// held. The one arithmetic behind both the declaration validator and the
+/// published block-draft rooms, so they cannot disagree.
+///
+/// CR 702.22h: a block propagated to a band-mate is not an additional
+/// declaration by the blocker, so only direct edges count as `retained`.
+fn block_draft_slots(capacity: Option<u32>, retained: u32, candidates: u32) -> u32 {
+    capacity
+        .unwrap_or(candidates)
+        .min(candidates)
+        .saturating_sub(retained)
+}
+
+/// Remaining slots indexed by the number of retained direct edges: entry `n`
+/// is what the blocker may still add when it already holds `n` of the offered
+/// attackers. Trailing zero entries are omitted, so the length is the most
+/// attackers it can hold.
+///
+/// `capacity` is one blocker's row of
+/// `WaitingFor::DeclareBlockers::block_capacities`: `None` is the explicit
+/// "any number" grant. A blocker with no row has no grant, so it gets no room
+/// (see [`block_draft_room_rows`]).
+pub fn block_draft_rooms(capacity: Option<u32>, candidates: u32) -> Vec<u32> {
+    (0..block_draft_slots(capacity, 0, candidates))
+        .map(|retained| block_draft_slots(capacity, retained, candidates))
+        .collect()
+}
+
+/// CR 509.1a + CR 101.1: the prompt's `block_draft_rooms` rows: for each
+/// blocker that has a capacity row, [`block_draft_rooms`] over the attackers it
+/// is offered. Built beside `block_capacities` (the one builder, and the
+/// restore re-issue) so the rooms a client drafts against always come from the
+/// same grant the declaration validator checks.
+pub(crate) fn block_draft_room_rows(
+    block_capacities: &HashMap<ObjectId, Option<u32>>,
+    valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
+) -> HashMap<ObjectId, Vec<u32>> {
+    block_capacities
+        .iter()
+        .filter_map(|(blocker, capacity)| {
+            let candidates = u32::try_from(valid_block_targets.get(blocker)?.len()).ok()?;
+            Some((*blocker, block_draft_rooms(*capacity, candidates)))
+        })
+        .collect()
+}
+
 /// The numeric form of [`block_capacity`] the declaration checks use:
 /// `u32::MAX` stands in for "any number" so callers can compare without
 /// unwrapping an `Option`.
@@ -11335,11 +11398,11 @@ fn extra_block_limit(state: &GameState, blocker: &GameObject) -> u32 {
 }
 
 /// CR 509.1a + CR 101.1: for each key of `valid_block_targets`, that
-/// creature's block limit — `None` for any number. Display-only: the client
-/// renders it directly as the block-count stepper's ceiling; the declaration
-/// validator's own authority is `extra_block_limit`, computed from the same
-/// [`block_capacity`].
-fn block_capacities(
+/// creature's block limit — `None` for any number. A present row (even
+/// `None`) is the grant; a creature with no row has no grant. The prompt's
+/// rooms come from a row through [`block_draft_room_rows`]; the declaration
+/// validator reads the same [`block_capacity`] through [`block_draft_slots`].
+pub(crate) fn block_capacities(
     state: &GameState,
     valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
 ) -> HashMap<ObjectId, Option<u32>> {
@@ -15774,8 +15837,8 @@ mod tests {
         {
             let o = proh.objects.get_mut(&stuck).expect("fixture object");
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
         }
         // EVERY attackable defender must control the named object, or the pairing
         // against the one that doesn't stays legal and the creature keeps a target —
@@ -16281,19 +16344,21 @@ mod tests {
             .objects
             .get_mut(&c)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         crate::game::layers::evaluate_layers(&mut state);
         for (id, label) in [(a, "A"), (b, "B"), (c, "C"), (d, "D")] {
             dp_assert_survived(&state, id, &StaticMode::CanAttackWithDefender, label);
         }
         assert_eq!(
-            state.objects[&c].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             Some(&1),
             "fixture: wall C must still hold its counter after the flush"
         );
         assert!(
-            state.objects[&d].counters.is_empty(),
+            state.objects[&d].counters(Reader::Outside).is_empty(),
             "fixture: wall D must hold NO counter"
         );
 
@@ -17353,7 +17418,7 @@ mod tests {
                     .objects
                     .get_mut(&wall)
                     .unwrap()
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, 1);
             }
             crate::game::layers::evaluate_layers(&mut state);
@@ -17935,8 +18000,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1); // entered last turn, not summoning sick
         id
     }
@@ -20133,7 +20198,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(
             validate_attackers(&state, &[id]).is_ok(),
@@ -20141,12 +20206,17 @@ mod tests {
         );
 
         // Generic counter type should also satisfy CounterMatch::Any.
-        state.objects.get_mut(&id).unwrap().counters.clear();
         state
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
+            .clear();
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("page".to_string()), 1);
         assert!(
             validate_attackers(&state, &[id]).is_ok(),
@@ -22374,7 +22444,7 @@ mod tests {
                 .objects
                 .get(&cannoneer)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1),
             "Kappa Cannoneer's trigger should put the counter on itself"
@@ -22448,8 +22518,8 @@ mod tests {
         assert!(!can_block_pair(&state, blocker, attacker));
 
         let attacker_obj = state.objects.get_mut(&attacker).unwrap();
-        attacker_obj.power = Some(4);
-        attacker_obj.base_power = Some(4);
+        attacker_obj.set_power(Some(4));
+        attacker_obj.set_copiable_base_power(Some(4));
         assert!(can_block_pair(&state, blocker, attacker));
     }
 
@@ -23711,7 +23781,7 @@ mod tests {
             .objects
             .get_mut(&blocker)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert!(
@@ -27958,13 +28028,13 @@ mod tests {
             .objects
             .get_mut(&a1)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         state
             .objects
             .get_mut(&a2)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
 
         let attacks = vec![
@@ -28487,7 +28557,7 @@ mod tests {
                     .objects
                     .get_mut(&attacker)
                     .unwrap()
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, (index % 4 + 1) as u32);
             }
             attacks.push((attacker, AttackTarget::Player(defender)));

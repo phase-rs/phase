@@ -89,6 +89,18 @@ export interface FanGeometry {
   arc: (k: number) => number;
 }
 
+/** Axis-aligned bounds of a card rotated and scaled about its centre. Inputs
+ * are layout lengths (CSS px), never the device's backing-store dimensions. */
+export function rotatedCardSize(width: number, height: number, degrees: number, scale = 1) {
+  const radians = degrees * Math.PI / 180;
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  return {
+    width: (width * cos + height * sin) * scale,
+    height: (height * cos + width * sin) * scale,
+  };
+}
+
 // Geometry for a whole displayed row as one fan. Overlap, per-card tilt and arc
 // are all sized by the TOTAL number of displayed cards, so a 3-card row tucks
 // into the same tight, angle-clamped arc a 16-card row would, instead of

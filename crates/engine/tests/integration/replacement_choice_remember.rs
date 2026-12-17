@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::engine::{apply, apply_interaction};
@@ -1065,7 +1066,10 @@ fn interactive_leading_damage_continuation_is_ineligible_and_keeps_ordinary_sele
         .act(GameAction::DecideOptionalEffect { accept: false })
         .unwrap();
     assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&target].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        4
+    );
     assert!(!matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { .. }

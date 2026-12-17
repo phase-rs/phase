@@ -7,6 +7,7 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::effects::attach::attach_to;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     play_trace_counters, snapshot as perf_snapshot, PlayTraceCounters,
 };
@@ -2833,7 +2834,7 @@ fn play_trace_drops_a_cancelled_mana_activations_own_answers() {
         let pools = runner.state_mut().objects.get_mut(&pools).unwrap();
         pools.tapped = true;
         pools
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("storage".to_string()), 2);
     }
     let storage = mana_ability_costing(runner.state(), pools, |cost| {
@@ -4431,6 +4432,9 @@ mod recorded_niv_table {
                     pins,
                 },
             },
+            // A shortcut materialization carries no spoken cost, so the host
+            // ingress instant is never consulted; 0 is the conventional stamp.
+            0,
         )
         .expect("the declaration is dispatched");
         assert_eq!(

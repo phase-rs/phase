@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -65,7 +66,7 @@ fn lost_in_the_maze_stuns_only_targeted_creatures_not_controlled_by_its_controll
     }
     assert_eq!(
         runner.state().objects[&opponent]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or_default(),
@@ -73,7 +74,7 @@ fn lost_in_the_maze_stuns_only_targeted_creatures_not_controlled_by_its_controll
     );
     assert_eq!(
         runner.state().objects[&own]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or_default(),
@@ -81,7 +82,7 @@ fn lost_in_the_maze_stuns_only_targeted_creatures_not_controlled_by_its_controll
     );
     assert_eq!(
         runner.state().objects[&stolen]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or_default(),
@@ -90,7 +91,7 @@ fn lost_in_the_maze_stuns_only_targeted_creatures_not_controlled_by_its_controll
     assert!(!runner.state().objects[&untargeted].tapped);
     assert_eq!(
         runner.state().objects[&untargeted]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or_default(),

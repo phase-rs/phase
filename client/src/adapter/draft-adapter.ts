@@ -1,5 +1,5 @@
 import type * as DraftWasm from "@wasm/draft";
-import type { CardPrinting, DeckPrinting, MatchConfig } from "./types";
+import type { CardPrinting, CardType, DeckPrinting, MatchConfig } from "./types";
 import type {
   LlmDraftOutcome,
   LlmDraftPickRequest,
@@ -1421,6 +1421,147 @@ export type RestorableDraftSessionVerdict =
   | { type: "Incompatible" }
   | { type: "Unreadable" };
 
+// ── Deck workspace policy and analysis ──────────────────────────────────
+
+// @sync-with: crates/draft-core/src/workspace.rs
+/** Where a virtual addition sits: the Deck, the Pool (sideboard), or a saved
+ *  copy whose placement is missing. */
+export type DraftWorkspaceZone = "deck" | "pool" | "unplaced";
+
+export interface DraftWorkspaceVirtualCopy {
+  instance_id: string;
+  name: string;
+  zone: DraftWorkspaceZone;
+}
+
+export interface DraftWorkspacePolicyRequest {
+  addable_cards: string[];
+  grantable_commander_fillers: GrantableCommanderFiller[];
+  virtual_copies: DraftWorkspaceVirtualCopy[];
+}
+
+export interface DraftWorkspaceAdditionCapacity {
+  name: string;
+  /** Already bounded by `remaining_materialization`. */
+  remaining: number;
+}
+
+/**
+ * The engine's addition capabilities for one workspace, measured after the
+ * repair it names. The display reads these and applies `remove_virtual_ids`;
+ * it never counts copies against a cap itself.
+ */
+export interface DraftWorkspacePolicy {
+  addable: DraftWorkspaceAdditionCapacity[];
+  remaining_materialization: number;
+  virtual_deck_only_ids: string[];
+  remove_virtual_ids: string[];
+}
+
+export type DraftWorkspaceSuggestionMode = "FullDeck" | "AutoLands";
+
+export interface DraftWorkspaceSuggestionRequest {
+  policy: DraftWorkspacePolicyRequest;
+  mode: DraftWorkspaceSuggestionMode;
+  requested: Record<string, number>;
+}
+
+export interface DraftWorkspaceAdditionQuantity {
+  name: string;
+  count: number;
+}
+
+export interface DraftWorkspaceSuggestionPlan {
+  remove_virtual_ids: string[];
+  additions: DraftWorkspaceAdditionQuantity[];
+}
+
+/** How a deck submission registers its main deck: by exact drafted copy, or by name. */
+export type DeckRegistrationRoute = "exact-copies" | "names";
+
+export interface DraftRegistrationCopy {
+  instance_id: string;
+  name: string;
+}
+
+export type DraftRegistrationSlot =
+  | { kind: "drafted"; instance_id: string }
+  | { kind: "added"; instance_id: string; name: string }
+  | { kind: "named"; name: string };
+
+export interface DraftRegistrationRequest {
+  route: DeckRegistrationRoute;
+  pool: DraftRegistrationCopy[];
+  main_deck: DraftRegistrationSlot[];
+}
+
+export interface DraftRegistrationStandIn {
+  added_instance_id: string;
+  drafted_instance_id: string;
+}
+
+/** The deck a submission registers (CR 100.4b: its sideboard is the drafted copies outside it). */
+export interface DraftRegistration {
+  main_deck: string[];
+  sideboard: string[];
+  sideboard_instance_ids: string[];
+  /** Names route only: the drafted copy each added main-deck copy registers as. */
+  stand_ins: DraftRegistrationStandIn[];
+}
+
+export interface DraftWorkspaceDeckRequest {
+  physical_deck: DraftCardInstance[];
+  virtual_deck: DraftWorkspaceVirtualCopy[];
+  authorized_addition_names: string[];
+}
+
+/** An authorized addition's engine classification; `null` throughout when the
+ *  card database does not know the name. */
+export interface DraftWorkspaceAddition {
+  name: string;
+  card_type: CardType | null;
+  basic_land: boolean | null;
+  land: boolean | null;
+  snow: boolean | null;
+}
+
+export type DraftWorkspaceTypeRowKind =
+  | "Land"
+  | "Sorcery"
+  | "Creature"
+  | "Planeswalker"
+  | "Artifact"
+  | "Enchantment"
+  | "Instant";
+
+export interface DraftWorkspaceTypeRow {
+  core_type: DraftWorkspaceTypeRowKind;
+  count: number;
+}
+
+export interface DraftWorkspaceDeckStatistics {
+  lands: number;
+  spells: number;
+  basic_lands: number;
+  /** Nonland cards by mana value 0, 1, 2, 3, 4, 5 and 6+. */
+  curve: number[];
+  mean_mana_value: number;
+  type_rows: DraftWorkspaceTypeRow[];
+  /** Mana symbols per color, WUBRG. */
+  color_pips: number[];
+}
+
+export interface DraftWorkspaceDeckAnalysis {
+  additions: DraftWorkspaceAddition[];
+  total: number;
+  basic_land_ids: string[];
+  nonbasic_physical_deck_ids: string[];
+  removable_virtual_ids: string[];
+  unresolved_ids: string[];
+  /** Absent whenever a Deck card is unresolved. */
+  statistics: DraftWorkspaceDeckStatistics | null;
+}
+
 // ── Lazy WASM singleton ─────────────────────────────────────────────────
 
 let wasmModule: typeof DraftWasm | null = null;
@@ -1475,6 +1616,95 @@ function encodeDraftSeat(seat: number): number {
     throw new Error("Invalid draft seat");
   }
   return seat;
+}
+
+/**
+ * Load the draft engine before any workspace is delivered, so the workspace
+ * policy (`resolveWorkspacePolicy`, `planWorkspaceSuggestion`) can answer
+ * synchronously wherever a workspace is reconciled.
+ */
+export async function prepareWorkspacePolicy(): Promise<void> {
+  await ensureDraftWasm();
+}
+
+/** Whether `prepareWorkspacePolicy` has completed, so a caller can skip awaiting it. */
+export function workspacePolicyPrepared(): boolean {
+  return wasmModule !== null;
+}
+
+/**
+ * The engine's workspace policy for `request`, or `null` while the draft engine
+ * is not prepared. Stateless: it reads no session and no card database, so it
+ * runs outside the operation queue.
+ */
+export function resolveWorkspacePolicy(
+  request: DraftWorkspacePolicyRequest,
+): DraftWorkspacePolicy | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.resolve_workspace_policy !== "function") return null;
+  return wasm.resolve_workspace_policy(JSON.stringify(request)) as DraftWorkspacePolicy;
+}
+
+/**
+ * The deck a submission registers (`draft_core::workspace::resolve_deck_registration`),
+ * or `null` while the draft engine is not prepared. Stateless: the P2P host
+ * launches with it, and every export, saved deck and Bo3 sideboarding seed
+ * reads it.
+ */
+export function resolveDeckRegistration(request: DraftRegistrationRequest): DraftRegistration | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.resolve_deck_registration !== "function") return null;
+  return wasm.resolve_deck_registration(JSON.stringify(request)) as DraftRegistration;
+}
+
+/** The engine's edit applying a suggestion, or `null` while it is not prepared. */
+export function planWorkspaceSuggestion(
+  request: DraftWorkspaceSuggestionRequest,
+): DraftWorkspaceSuggestionPlan | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.plan_workspace_suggestion !== "function") return null;
+  return wasm.plan_workspace_suggestion(JSON.stringify(request)) as DraftWorkspaceSuggestionPlan;
+}
+
+let cardDatabaseFetch: Promise<Uint8Array> | null = null;
+
+/**
+ * The card export's bytes for the draft engine. Concurrent callers share one
+ * fetch; nothing is retained once it settles, so a failure is retried by the
+ * next caller and the bytes are not held after they are loaded.
+ */
+export function fetchDraftCardDatabase(): Promise<Uint8Array> {
+  if (cardDatabaseFetch === null) {
+    const fetching = (async () => {
+      const response = await fetch(__CARD_DATA_URL__);
+      return new Uint8Array(await response.arrayBuffer());
+    })();
+    cardDatabaseFetch = fetching;
+    const release = () => {
+      if (cardDatabaseFetch === fetching) cardDatabaseFetch = null;
+    };
+    fetching.then(release, release);
+  }
+  return cardDatabaseFetch;
+}
+
+/**
+ * The engine's classification and statistics for a workspace's Deck. Loads the
+ * card export into the draft engine first when no database is installed; the
+ * fetch happens outside the operation queue and readiness is re-checked inside it.
+ */
+export async function analyzeWorkspaceDeck(
+  request: DraftWorkspaceDeckRequest,
+): Promise<DraftWorkspaceDeckAnalysis> {
+  const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
+  const database = loaded ? null : await fetchDraftCardDatabase();
+  return withDraftEngineOperation((lease) => {
+    if (!lease.cardDatabaseLoaded()) {
+      if (database === null) throw new Error("Card database is not loaded");
+      lease.loadCardDatabase(database);
+    }
+    return lease.analyzeWorkspaceDeck(request);
+  });
 }
 
 export class DraftEngineOperationLease {
@@ -1659,6 +1889,16 @@ export class DraftEngineOperationLease {
       }
       throw error;
     }
+  }
+
+  cardDatabaseLoaded(): boolean {
+    this.assertActive();
+    return this.wasm.card_database_loaded();
+  }
+
+  analyzeWorkspaceDeck(request: DraftWorkspaceDeckRequest): DraftWorkspaceDeckAnalysis {
+    this.assertActive();
+    return this.wasm.analyze_workspace_deck(JSON.stringify(request)) as DraftWorkspaceDeckAnalysis;
   }
 
   /** Opt the draft bots in or out of the built-in draft-guide pick enhancements. */

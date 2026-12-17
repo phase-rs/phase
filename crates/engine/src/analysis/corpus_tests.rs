@@ -35,6 +35,7 @@ use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
 use crate::analysis::{detect_loop, BoardDelta, LoopCertificate, LoopProbe, WinKind};
 use crate::database::CardDatabase;
 use crate::game::derived_views::derive_views;
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter, TargetRef,
@@ -369,6 +370,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -387,6 +389,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -415,6 +418,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -434,6 +438,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(matches!(
         corpus::classify_status(row, Some(ends_nothing(ResourceAxis::Mana(ManaType::Green)))),
@@ -979,7 +984,7 @@ fn drive_combo_14_marwyn_sword_requires_untap() {
     {
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&marwyn) {
-            o.counters
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 6);
         }
         corpus::settle_layers(state);

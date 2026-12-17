@@ -104,10 +104,10 @@ fn creature_on_battlefield(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     obj.base_characteristics_initialized = true;
     id
 }
@@ -1909,8 +1909,8 @@ fn cr603_10d_delayed_specific_object_shape_still_attributes_to_its_own_source() 
         obj.card_types = engine::types::card_type::CardType::default();
         obj.card_types.core_types.push(CoreType::Artifact);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
     }
     {
         let st = runner.state_mut();
@@ -2607,10 +2607,10 @@ mod paused_permanent_spell_keeps_the_cast_time_controller_for_keep_riders {
             let obj = state.objects.get_mut(&spell).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.keywords.push(Keyword::Warp(ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],
                 generic: 0,

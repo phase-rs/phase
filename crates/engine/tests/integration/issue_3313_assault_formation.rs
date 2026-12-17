@@ -7,6 +7,7 @@
 //!   didn't have defender.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -37,8 +38,8 @@ fn assault_formation_assigns_combat_damage_from_toughness() {
         obj.assigns_damage_from_toughness,
         "Assault Formation should make creatures assign damage from toughness"
     );
-    assert_eq!(obj.power, Some(1));
-    assert_eq!(obj.toughness, Some(4));
+    assert_eq!(obj.power(Reader::Outside), Some(1));
+    assert_eq!(obj.toughness(Reader::Outside), Some(4));
 
     run_combat(&mut runner, vec![attacker], vec![]);
 

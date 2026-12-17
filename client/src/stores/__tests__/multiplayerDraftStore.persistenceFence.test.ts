@@ -282,7 +282,22 @@ const wasmMock = vi.hoisted(() => ({
   apply_draft_action: vi.fn(() => viewFromSessionJson(wasmState.sessionJson)),
 }));
 
-vi.mock("@wasm/draft", () => wasmMock);
+vi.mock("@wasm/draft", async () => {
+  const {
+    analyzeWorkspaceDeckFake,
+    planWorkspaceSuggestionFake,
+    resolveDeckRegistrationFake,
+    resolveWorkspacePolicyFake,
+  } = await import("../../test/helpers/draftWorkspaceEngineFake");
+  return {
+    ...wasmMock,
+    card_database_loaded: vi.fn(() => true),
+    resolve_workspace_policy: vi.fn((json: string) => resolveWorkspacePolicyFake(JSON.parse(json))),
+    plan_workspace_suggestion: vi.fn((json: string) => planWorkspaceSuggestionFake(JSON.parse(json))),
+    resolve_deck_registration: vi.fn((json: string) => resolveDeckRegistrationFake(JSON.parse(json))),
+    analyze_workspace_deck: vi.fn((json: string) => analyzeWorkspaceDeckFake(JSON.parse(json))),
+  };
+});
 
 vi.mock("../../network/connection", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../network/connection")>();

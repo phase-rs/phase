@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Kolejność umieszczania",
+    "top": "Karta na pozycji 1 trafi na wierzch biblioteki.",
+    "bottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód biblioteki swojego właściciela.",
+    "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
+  },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",
     "declined": "Nie wybrano obiektu",
@@ -48,6 +54,18 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Jedno powtórzenie:",
+    "periodTitleSuggested": "Jedno powtórzenie, dla sugerowanych celów:",
+    "periodTitleSuggestedDefender": "Jedno powtórzenie, dla sugerowanych obrońców:",
+    "periodNoChange": "Brak zmiany netto.",
+    "periodDamageMarked": "{{name}}: oznaczone obrażenia: {{amount}}",
+    "periodCounters_one": "{{name}}: {{count}} znacznik {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} znaczniki {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} znaczników {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} znaczników {{counter}}",
+    "periodRemade": "{{name}} zostaje zużyty i utworzony ponownie",
+    "periodSources": "Składa się z:",
+    "manaColor": "Kolor many:",
     "allocationTitle": "Rozdziel powtórzenia pomiędzy cele:",
     "allocationTitleDefender": "Rozdziel deklaracje ataku skrótu pomiędzy obrońców:",
     "allocationAria": "Powtórzenia dla {{subject}}",
@@ -1414,6 +1432,9 @@
       "connectionFailed": "Połączenie nie powiodło się. Spróbuj ponownie lub zmień serwer w Ustawieniach.",
       "eliminatedSpectating": "Zostałeś wyeliminowany. Teraz obserwujesz.",
       "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego",
+      "hostCheckpointMismatch": "Utworzona gra i jej punkt zapisu nie pasują do siebie. Spróbuj ponownie otworzyć grę.",
+      "turnHistoryUnavailable": "Nie udało się odczytać zapisanej historii tur. Spróbuj ponownie otworzyć grę.",
+      "concedeDiscardFailed": "Nie udało się usunąć poddanej gry. Spróbuj ponownie wyjść.",
       "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
@@ -1562,7 +1583,7 @@
     "dig": {
       "titleReorder": "Zmień kolejność kart",
       "title": "Wybierz karty",
-      "subtitleReorder": "Wybierz wszystkie {{count}} kart w kolejności od wierzchu do spodu",
+      "subtitleReorder": "Ułóż karty od góry do dołu",
       "subtitleExact_one": "Wybierz {{count}} kartę, aby położyć {{destination}}",
       "subtitleExact_other": "Wybierz {{count}} kart, aby położyć {{destination}}",
       "subtitleUpTo_one": "Wybierz do {{count}} karty, aby położyć {{destination}}",
@@ -1902,6 +1923,8 @@
       "titleConnive_one": "Connive — Odrzuć kartę",
       "titleConnive_other": "Connive — Odrzuć {{count}} kart",
       "titleUpTo": "Odrzuć do {{count}} kart",
+      "titleMin_one": "Odrzuć co najmniej {{count}} kartę",
+      "titleMin_other": "Odrzuć co najmniej {{count}} kart",
       "titleExact_one": "Odrzuć kartę",
       "titleExact_other": "Odrzuć {{count}} kart",
       "titleWard": "Ward — Odrzuć kartę",
@@ -1914,6 +1937,8 @@
       },
       "subtitleUpTo_one": "Wybierz do {{count}} karty do odrzucenia",
       "subtitleUpTo_other": "Wybierz do {{count}} kart do odrzucenia",
+      "subtitleMin_one": "Wybierz co najmniej {{count}} kartę do odrzucenia",
+      "subtitleMin_other": "Wybierz co najmniej {{count}} kart do odrzucenia",
       "subtitleUnless": "Wybierz {{count}} kart lub 1 pasującą kartę do odrzucenia",
       "subtitleExact_one": "Wybierz {{count}} kartę do odrzucenia",
       "subtitleExact_other": "Wybierz {{count}} kart do odrzucenia",
@@ -2404,6 +2429,18 @@
     "pay": "Zapłać",
     "creatureFallback": "Stwór {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Wybierz efekt, który ma zostać zastosowany jako następny.",
+    "redirect": "Obrażenia do przekierowania: {{total}}",
+    "destination": "Przekieruj na {{target}}",
+    "remaining": "Wybierz, które obrażenia przekierować. Pozostało: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Trafienie nr {{occurrence}} · {{recipient}}",
+    "amount": "Obrażenia: {{incoming}} · Źródło: {{source}} · Maks. {{max}}",
+    "unknownSource": "nieznane źródło",
+    "origin": "Pierwotny odbiorca obrażeń · {{target}}",
+    "via": "Źródło przekierowania · {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Przydziel pozostałe {{count}} punkty celowi {{target}}",
@@ -2544,6 +2581,54 @@
   "choiceModal": {
     "holdForFullCard": "Przytrzymaj, aby zobaczyć całą kartę"
   },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Spójrz na {{count}} kartę",
+      "lookAtTop_few": "Spójrz na {{count}} karty",
+      "lookAtTop_many": "Spójrz na {{count}} kart",
+      "lookAtTop_other": "Spójrz na {{count}} karty",
+      "lookAtTopPlayer_one": "Spójrz na {{count}} wierzchnią kartę z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_few": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_many": "Spójrz na {{count}} wierzchnich kart z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_other": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}"
+    },
+    "shuffleQuestion": "Potasować twoją bibliotekę?",
+    "shufflePlayerQuestion": "Potasować bibliotekę gracza {{player}}?",
+    "keepOrder": "Zachowaj tę kolejność",
+    "shuffle": "Potasuj bibliotekę",
+    "shufflePlayer": "Potasuj bibliotekę gracza {{player}}",
+    "alwaysShuffle": "Zawsze tasuj",
+    "alwaysShufflePlayer": "Zawsze tasuj bibliotekę gracza {{player}}",
+    "neverShuffle": "Nigdy nie tasuj",
+    "dontDraw": "Nie dobieraj",
+    "neverDraw": "Nigdy nie dobieraj",
+    "alwaysAccept": "Zawsze akceptuj",
+    "alwaysDecline": "Zawsze odrzucaj",
+    "draw_one": "Dobierz kartę",
+    "drawQuestion_one": "Dobrać kartę?",
+    "draw_few": "Dobierz {{count}} karty",
+    "drawQuestion_few": "Dobrać {{count}} karty?",
+    "draw_many": "Dobierz {{count}} kart",
+    "drawQuestion_many": "Dobrać {{count}} kart?",
+    "draw_other": "Dobierz {{count}} karty",
+    "drawQuestion_other": "Dobrać {{count}} karty?",
+    "drawPlayer_one": "Niech {{player}} dobierze kartę",
+    "drawPlayerQuestion_one": "Czy {{player}} ma dobrać kartę?",
+    "drawPlayer_few": "Niech {{player}} dobierze {{count}} karty",
+    "drawPlayerQuestion_few": "Czy {{player}} ma dobrać {{count}} karty?",
+    "drawPlayer_many": "Niech {{player}} dobierze {{count}} kart",
+    "drawPlayerQuestion_many": "Czy {{player}} ma dobrać {{count}} kart?",
+    "drawPlayer_other": "Niech {{player}} dobierze {{count}} karty",
+    "drawPlayerQuestion_other": "Czy {{player}} ma dobrać {{count}} karty?",
+    "alwaysDraw_one": "Zawsze dobieraj",
+    "alwaysDraw_few": "Zawsze dobieraj {{count}} karty",
+    "alwaysDraw_many": "Zawsze dobieraj {{count}} kart",
+    "alwaysDraw_other": "Zawsze dobieraj {{count}} karty",
+    "alwaysDrawPlayer_one": "Niech {{player}} zawsze dobiera kartę",
+    "alwaysDrawPlayer_few": "Niech {{player}} zawsze dobiera {{count}} karty",
+    "alwaysDrawPlayer_many": "Niech {{player}} zawsze dobiera {{count}} kart",
+    "alwaysDrawPlayer_other": "Niech {{player}} zawsze dobiera {{count}} karty"
+  },
   "optionalEffect": {
     "sourceFallback": "Efekt",
     "title": "{{name}} - Efekt opcjonalny",
@@ -2670,9 +2755,7 @@
     "appliedEarlier": "Zastosowany wcześniej",
     "appliedLater": "Zastosowany później",
     "composesNote": "Każdy efekt zostaje zastosowany — kolejność zmienia sposób ich połączenia.",
-    "moveUpNamed": "Przenieś {{name}} wcześniej",
-    "moveDownNamed": "Przenieś {{name}} później",
-    "dragHandleNamed": "Przeciągnij {{name}}, aby zmienić kolejność",
+    "dragHandleAtPosition": "Przeciągnij {{card}} na pozycji {{position}}, aby zmienić kolejność",
     "positionAnnounce": "Pozycja {{position}} z {{total}}"
   },
   "retargetChoice": {
@@ -2726,8 +2809,6 @@
     "confirmOrder": "Potwierdź kolejność",
     "resolvesLast": "Rozpatrywany jako ostatni (spód stosu)",
     "resolvesFirst": "Rozpatrywany jako pierwszy (wierzch stosu)",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "triggerFallback": "Wyzwalacz {{number}}"
   },
   "costReductionOrder": {
@@ -2745,8 +2826,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Potwierdź kolejność",
     "cancel": "Anuluj",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "reductionFallback": "Obniżka {{number}}",
     "floor": "Nie może obniżyć kosztu poniżej {{count}} many"
   },
@@ -3175,7 +3254,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Powiedz „{{phrase}}”",
+      "sayTimes": "Powiedz „{{phrase}}” {{count}} razy",
+      "progress": "{{said}} z {{required}} powiedziane",
+      "quickly": "Bez pauz i zająknięć — każde kliknięcie musi przyjść w ciągu sekundy!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

@@ -1794,6 +1794,7 @@ mod tests {
     use super::*;
     use crate::game::layers::evaluate_layers;
     use crate::game::morph::apply_face_down_creature_characteristics;
+    use crate::game::object_reads::Reader;
     use crate::game::printed_cards::is_runtime_target_die_exile_replacement;
     use crate::game::zones::create_object;
     use crate::parser::oracle::parse_oracle_text;
@@ -1824,15 +1825,15 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.base_name = name.to_string();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
             subtypes: vec![],
         };
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.card_types = obj.base_card_types.clone();
         id
     }
@@ -2034,8 +2035,8 @@ mod tests {
 
         let s = &state.objects[&survivor];
         assert!(s.face_down, "topmost is the face-down survivor (CR 730.2e)");
-        assert_eq!(s.power, Some(2));
-        assert_eq!(s.toughness, Some(2));
+        assert_eq!(s.power(Reader::Outside), Some(2));
+        assert_eq!(s.toughness(Reader::Outside), Some(2));
         assert!(
             s.abilities.is_empty(),
             "a face-down permanent has no abilities (CR 708.2a); Layer 1b drops the unioned mutant ability"

@@ -27,6 +27,7 @@ use engine::game::effects::change_zone::resolve_all;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::apply_as_current;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -388,7 +389,10 @@ fn c5_targeted_change_zone_counts_actual_arrivals() {
             &[engine::types::mana::ManaColor::Green]
         );
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(4), Some(2)),
             "the tokens are 4/2"
         );
@@ -472,7 +476,7 @@ fn d2_prevention_controls_regen_shield_counter_and_cant_regenerate() {
     );
     assert_eq!(
         outcome.state().objects[&shielded]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield)
             .copied()
             .unwrap_or_default(),
@@ -512,7 +516,7 @@ fn d2_prevention_controls_regen_shield_counter_and_cant_regenerate() {
     );
     assert_eq!(
         outcome.state().objects[&other]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield)
             .copied()
             .unwrap_or_default(),
@@ -1083,7 +1087,9 @@ fn c4_targeted_later_member_pause_keeps_every_return() {
         );
     }
     assert_eq!(
-        state.objects[&first].counters.get(&CounterType::Plus1Plus1),
+        state.objects[&first]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1),
         "the accepted replacement, not Regrowth's tapped entry, added the counter"
     );
@@ -1109,7 +1115,13 @@ fn c4_targeted_later_member_pause_keeps_every_return() {
     );
     for token in tokens {
         assert_eq!(token.controller, PlayerId(0));
-        assert_eq!((token.power, token.toughness), (Some(4), Some(2)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(2))
+        );
         assert!(token.keywords.contains(&Keyword::Reach));
     }
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -1391,7 +1403,7 @@ fn c2_structural_mass_entry_applies_counters_and_profile_once() {
         );
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -1866,7 +1878,7 @@ fn c12_forwarded_zone_result_binds_staged_arrivals_after_pause() {
         assert_eq!(state.objects[&id].zone, Zone::Battlefield);
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -2215,7 +2227,7 @@ fn staged_destroy_reasks_the_surviving_controller_and_resolves_the_rest() {
         assert_eq!(state.objects[&host].zone, Zone::Battlefield);
         assert_eq!(
             state.objects[&host]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Shield)
                 .copied()
                 .unwrap_or(0),
@@ -2284,7 +2296,7 @@ fn staged_destroy_keeps_the_choice_when_its_chooser_does_not_concede() {
     assert_eq!(runner.state().objects[&umbra].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield),
         Some(&1)
     );
@@ -2344,7 +2356,9 @@ fn singleton_destroy_reasks_the_surviving_controller_and_applies_armor() {
     assert_eq!(state.objects[&host].controller, p2);
     assert_eq!(state.objects[&host].zone, Zone::Battlefield);
     assert_eq!(
-        state.objects[&host].counters.get(&CounterType::Shield),
+        state.objects[&host]
+            .counters(Reader::Outside)
+            .get(&CounterType::Shield),
         Some(&1)
     );
     assert_eq!(state.objects[&umbra].zone, Zone::Graveyard);
@@ -2754,7 +2768,7 @@ fn reconsult_preserves_modified_counter_event_after_controller_departure() {
             })
             .unwrap();
         let state = runner.state();
-        assert_eq!(state.objects[&host].counters.get(&CounterType::Plus1Plus1), Some(&5),
+        assert_eq!(state.objects[&host].counters(Reader::Outside).get(&CounterType::Plus1Plus1), Some(&5),
             "preserve Scales' earlier +1, then apply Branching and the current controller's Constrictor");
         assert_eq!(state.objects[&travel].zone, Zone::Graveyard);
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -2859,7 +2873,7 @@ fn staged_destroy_can_reask_after_two_successive_controller_departures() {
     assert_eq!(state.objects[&host].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield)
             .copied()
             .unwrap_or(0),
@@ -3639,7 +3653,7 @@ fn bane_armor_counts_once_in_both_legal_orders() {
         assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == bane)));
         assert_eq!(
             runner.state().objects[&bane]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1)
         );
@@ -4403,7 +4417,7 @@ fn d18_pausable_singleton_is_staged_and_no_pause_singleton_is_not() {
         if shield {
             assert_eq!(
                 outcome.state().objects[&victim]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Shield)
                     .copied()
                     .unwrap_or_default(),
@@ -4653,14 +4667,14 @@ fn paused_sba_pair(zero: bool, watcher: bool) -> (GameRunner, [ObjectId; 2], Vec
             .objects
             .get_mut(&a)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
     }
     runner
         .state_mut()
         .objects
         .get_mut(&b)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let mut events = vec![];
     check_state_based_actions(runner.state_mut(), &mut events);
     assert!(matches!(
@@ -4688,7 +4702,7 @@ fn d12_sba_lethal_death_emits_source_none_once() {
         .objects
         .get_mut(&victim)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let mut events = vec![];
     check_state_based_actions(runner.state_mut(), &mut events);
     assert!(matches!(
@@ -4853,8 +4867,10 @@ fn unpaused_sba_iteration_stamp(with_delayed_watcher: bool) {
         ));
     }
     let object = runner.state_mut().objects.get_mut(&walker).unwrap();
-    object.loyalty = Some(1);
-    object.counters.insert(CounterType::Loyalty, 1);
+    object.set_loyalty(Some(1));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 1);
     let life = runner.state().players[0].life;
     let mut events = runner
         .cast(trail)
@@ -4981,7 +4997,7 @@ fn d27_sba_battlefield_redirect_scrubs_damage_and_settles_once() {
         .id();
     let mut runner = s.build();
     let object = runner.state_mut().objects.get_mut(&victim).unwrap();
-    object.damage_marked = 2;
+    object.set_damage_marked(2);
     object.dealt_deathtouch_damage = true;
     let mut events = vec![];
     let (_, work) = engine::game::replacement::measure_replacement_work(|| {
@@ -4989,7 +5005,10 @@ fn d27_sba_battlefield_redirect_scrubs_damage_and_settles_once() {
     });
     assert_eq!(work.destroy_stagings, 1);
     assert_eq!(destroyed_reports_of(&events, victim), 1);
-    assert_eq!(runner.state().objects[&victim].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        0
+    );
     assert!(!runner.state().objects[&victim].dealt_deathtouch_damage);
     assert!(!events
         .iter()
@@ -5045,7 +5064,7 @@ fn d29_delayed_dies_watcher_fires_once_across_pause_save_and_resume() {
         .objects
         .get_mut(&victim)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let life = runner.state().players[0].life;
     let mut events = vec![];
     check_state_based_actions(runner.state_mut(), &mut events);
@@ -5189,7 +5208,7 @@ fn bane_count_case(rest_in_peace: bool) {
     let expected = if rest_in_peace { 7 } else { 6 };
     assert_eq!(
         runner.state().objects[&bane]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(expected)
@@ -5331,7 +5350,10 @@ fn gitrog_batches_land_deaths_while_death_frenzy_counts_each_after_restore() {
             .delayed_triggers
             .iter()
             .any(|d| d.source_id == frenzy));
-        assert_eq!(runner.state().objects[&giant].toughness, Some(1));
+        assert_eq!(
+            runner.state().objects[&giant].toughness(Reader::Outside),
+            Some(1)
+        );
         runner.activate(a, 1).resolve();
         if hostile {
             runner.state_mut().priority_player = P1;
@@ -5340,7 +5362,7 @@ fn gitrog_batches_land_deaths_while_death_frenzy_counts_each_after_restore() {
         runner.activate(b, 1).resolve();
         for id in [a, b] {
             let object = &runner.state().objects[&id];
-            assert_eq!(object.toughness, Some(2));
+            assert_eq!(object.toughness(Reader::Outside), Some(2));
             assert!(object.card_types.core_types.contains(&CoreType::Creature));
         }
         if hostile {

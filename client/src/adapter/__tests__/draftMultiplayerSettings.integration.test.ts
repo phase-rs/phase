@@ -528,7 +528,8 @@ describe("multiplayer draft settings and explicit-time WASM integration", () => 
     expect(persistenceId).toBeTruthy();
     expect(useMultiplayerDraftStore.getState().phase).toBe("lobby");
 
-    await expect(useMultiplayerDraftStore.getState().startDraft(true)).rejects.toThrow(
+    await expect(useMultiplayerDraftStore.getState().startDraft(true)).resolves.toBeUndefined();
+    expect(useMultiplayerDraftStore.getState().error).toContain(
       "FIFO drafting is not supported by this runtime",
     );
     expect(useMultiplayerDraftStore.getState().phase).toBe("lobby");

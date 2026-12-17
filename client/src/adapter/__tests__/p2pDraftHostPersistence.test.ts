@@ -26,6 +26,8 @@ vi.mock("../draft-adapter", async (importOriginal) => {
   );
   return {
     ...actual,
+    // draft-core's workspace operations: contract-faithful fakes.
+    ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
     DraftAdapter: DraftAdapterMock,
   };
 });

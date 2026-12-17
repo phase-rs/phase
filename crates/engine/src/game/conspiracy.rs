@@ -115,10 +115,10 @@ pub fn apply_face_down_conspiracy_characteristics(obj: &mut GameObject) {
     obj.base_static_definitions = Arc::new(Vec::new());
     obj.color = Vec::new();
     obj.base_color = Vec::new();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     obj.printed_ref = None;
     obj.base_printed_ref = None;
     // CR 315.5b: the face-down conspiracy has no printed identity, so it forgets the

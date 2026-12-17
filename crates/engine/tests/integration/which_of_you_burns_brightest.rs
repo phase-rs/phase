@@ -18,6 +18,7 @@
 
 use engine::database::synthesis::synthesize_archenemy;
 use engine::game::deck_loading::create_scheme_deck_card;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::parse_oracle_text;
@@ -94,7 +95,7 @@ fn life_of(runner: &GameRunner, player: PlayerId) -> i32 {
 }
 
 fn loyalty_of(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 struct BurnsBoard {

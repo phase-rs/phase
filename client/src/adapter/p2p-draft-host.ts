@@ -1,3 +1,4 @@
+import { workspaceStatesEqual } from "../components/draft/workspace/types";
 /**
  * P2P Draft Tournament Host.
  *
@@ -9,7 +10,7 @@
  * Requirements: P2P-01, P2P-03, P2P-05, P2P-06, P2P-07.
  */
 
-import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution } from "./draft-adapter";
+import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, resolveDeckRegistration, workspacePolicyPrepared } from "./draft-adapter";
 import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, MultiplayerDraftSettings, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
@@ -59,7 +60,7 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
-import { reconcileWorkspaceState } from "../components/draft/workspace/workspacePlacement";
+import { reconcileDraftWorkspace } from "../components/draft/workspace/workspacePlacement";
 import { projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
 import { assertNever } from "../utils/assertNever";
 
@@ -462,7 +463,7 @@ interface PickOptions {
 }
 
 interface ExportedDraftSession {
-  pools?: Array<Array<{ name: string }>>;
+  pools?: Array<Array<{ instance_id: string; name: string }>>;
   submitted_decks?: Record<
     string,
     {
@@ -520,29 +521,6 @@ function deckSubmission(deck: DraftDeckPayload): { main: DeckCardCount[]; sidebo
   };
 }
 
-function workspaceStatesEqual(
-  left: DraftWorkspaceState,
-  right: DraftWorkspaceState,
-): boolean {
-  const leftPlacements = Object.entries(left.placements);
-  const rightPlacements = Object.entries(right.placements);
-  return left.schemaVersion === right.schemaVersion
-    && leftPlacements.length === rightPlacements.length
-    && leftPlacements.every(([instanceId, placement]) => {
-      const candidate = right.placements[instanceId];
-      return candidate !== undefined
-        && candidate.zone === placement.zone
-        && candidate.row === placement.row
-        && candidate.column === placement.column
-        && candidate.order === placement.order;
-    })
-    && left.virtualBasics.length === right.virtualBasics.length
-    && left.virtualBasics.every((basic, index) => {
-      const candidate = right.virtualBasics[index];
-      return candidate.instanceId === basic.instanceId && candidate.name === basic.name;
-    });
-}
-
 /** Sideboarding may move cards between zones, but cannot change a player's pool. */
 function preservesDeckPool(
   deck: DraftDeckPayload,
@@ -570,24 +548,24 @@ function hashStringToSeed(value: string): number {
   return hash >>> 0;
 }
 
+/**
+ * CR 100.4b: a names-only registration's sideboard, as the draft engine
+ * resolves it (`resolveDeckRegistration` on the names route) -- the same
+ * registration every names-only export, saved deck and Bo3 seed reads. The
+ * host runs the draft engine, so it is always prepared here.
+ */
 function sideboardFromPool(
   session: ExportedDraftSession,
   seat: number,
   mainDeck: string[],
 ): string[] {
-  const counts = new Map<string, number>();
-  for (const card of session.pools?.[seat] ?? []) {
-    counts.set(card.name, (counts.get(card.name) ?? 0) + 1);
-  }
-  for (const name of mainDeck) {
-    const count = counts.get(name);
-    if (count === undefined) continue;
-    if (count <= 1) counts.delete(name);
-    else counts.set(name, count - 1);
-  }
-  return [...counts.entries()].flatMap(([name, count]) =>
-    Array<string>(count).fill(name),
-  );
+  const registration = resolveDeckRegistration({
+    route: "names",
+    pool: (session.pools?.[seat] ?? []).map(({ instance_id, name }) => ({ instance_id, name })),
+    main_deck: mainDeck.map((name) => ({ kind: "named" as const, name })),
+  });
+  if (registration === null) throw new Error("The draft engine is not ready to register this deck");
+  return registration.sideboard;
 }
 
 // ── P2PDraftHost ───────────────────────────────────────────────────────
@@ -1319,6 +1297,10 @@ export class P2PDraftHost {
 
   async initialize(): Promise<void> {
     if (this.persistenceClosed) throw new Error("Draft host is closed");
+    // The workspace policy reconciles every seat's workspace synchronously, so
+    // it is ready before any guest can deliver one.
+    if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
+    if (this.persistenceClosed) throw new Error("Draft host is closed");
     // FIRST, before `onGuestConnected` registers the handler behind two of
     // `buildLobbyView()`'s three callers (the welcome view and the reconnect
     // ack). That ordering is the binding-time guarantee for those two paths.
@@ -1688,7 +1670,7 @@ export class P2PDraftHost {
         if (!live || this.guestSessions.get(reconnectSeat) !== session) {
           throw new Error("Reconnect session ended before acknowledgement");
         }
-        const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view.pool);
+        const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view);
         if (reconciliation.changed) await this.persistSessionStrict();
         await session.send({
           type: "draft_reconnect_ack",
@@ -2196,7 +2178,7 @@ export class P2PDraftHost {
     if (view.status !== "Deckbuilding") {
       throw new Error("Land suggestions are available only during deckbuilding");
     }
-    const reconciliation = this.reconcileRetainedWorkspace(seat, view.pool);
+    const reconciliation = this.reconcileRetainedWorkspace(seat, view);
     if (!reconciliation.workspaceState) {
       throw new Error("No retained workspace is available for this seat");
     }
@@ -2224,14 +2206,14 @@ export class P2PDraftHost {
       maxPlacementCount: view.pool.length + MAX_MATERIALIZED_VIRTUAL_BASICS,
     });
     if ("error" in validated) throw new Error(validated.error);
-    const reconciled = reconcileWorkspaceState(validated, view.pool);
+    const reconciled = reconcileDraftWorkspace(validated, view).workspace;
     this.perSeatWorkspaceSnapshots.set(seat, reconciled);
     await this.persistSessionStrict();
   }
 
   private reconcileRetainedWorkspace(
     seat: number,
-    pool: DraftPlayerView["pool"],
+    view: DraftPlayerView,
   ): { workspaceState: DraftWorkspaceState | null; changed: boolean } {
     const state = this.perSeatWorkspaceSnapshots.get(seat);
     if (!state) return { workspaceState: null, changed: false };
@@ -2240,7 +2222,7 @@ export class P2PDraftHost {
       this.perSeatWorkspaceSnapshots.delete(seat);
       return { workspaceState: null, changed: true };
     }
-    const reconciled = reconcileWorkspaceState(validated, pool);
+    const reconciled = reconcileDraftWorkspace(validated, view).workspace;
     if (!workspaceStatesEqual(reconciled, state)) {
       this.perSeatWorkspaceSnapshots.set(seat, reconciled);
       return { workspaceState: reconciled, changed: true };
@@ -5431,6 +5413,8 @@ export class P2PDraftHost {
 
     const draftSessionJson = session.draftSessionJson;
     if (draftSessionJson) {
+      // Ready before the retained workspaces below are reconciled or delivered.
+      if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
       const view = await this.awaitAdmittedHostView(() => this.adapter.importSession(draftSessionJson, 2));
       this.restoredDeckSubmission = view.p2p_deck_submission;
       const missingOwners = [...new Set([...this.deckSubmissionReceipts.values()].map(({ seat }) => seat))]
@@ -5454,7 +5438,7 @@ export class P2PDraftHost {
       for (const seat of this.expiredDisconnectedSeats) {
         await this.awaitAdmittedHostView(() => this.adapter.setSeatConnected(seat, false));
       }
-      if (this.reconcileRetainedWorkspace(0, view.pool).changed) await this.persistSessionStrict();
+      if (this.reconcileRetainedWorkspace(0, view).changed) await this.persistSessionStrict();
       await this.recoverSettlementOutbox(view);
       if (this.rotateLegacyBotMatchAuthorities(view)) {
         await this.persistSessionStrict();

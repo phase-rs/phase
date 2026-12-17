@@ -30,6 +30,7 @@ export function CellAlignControl({ cell }: { cell: MiddleCell }) {
 
   return (
     <div
+      data-cell-align={cell}
       onPointerDown={(e) => e.stopPropagation()}
       className="pointer-events-auto absolute -top-2.5 right-1 z-20 flex items-center gap-0.5 rounded bg-slate-900/90 p-0.5 shadow ring-1 ring-white/15"
     >

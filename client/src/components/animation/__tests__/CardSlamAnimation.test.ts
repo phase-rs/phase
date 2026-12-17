@@ -7,6 +7,7 @@ import {
   applyCardKnockback,
   applyCardSlam,
   cancelCardSlams,
+  paintedSwing,
   CARD_KNOCKBACK_MS,
 } from "../CardSlamAnimation.tsx";
 
@@ -158,8 +159,12 @@ describe("applyCardSlam", () => {
     raf.mockRestore();
   });
 
-  it("lifts the card out of a clipping scroll box so the swing is not clipped", () => {
-    const el = clippedCard();
+  it.each(["data-card-swing-clip", "data-battlefield-clip"])("lifts a swing out of %s and restores its source", (marker) => {
+    const clip = document.createElement("div");
+    clip.setAttribute(marker, "");
+    const el = card();
+    clip.append(el);
+    document.body.append(clip);
     el.setAttribute("data-object-id", "1");
     el.setAttribute("data-grouped-ids", "1 2");
     el.style.transform = "rotate(17deg)";
@@ -175,6 +180,8 @@ describe("applyCardSlam", () => {
     const surface = document.querySelector<HTMLElement>("[data-card-swing-surface]");
     expect(surface).not.toBeNull();
     expect(surface!.style.position).toBe("fixed");
+    expect(clip.contains(surface)).toBe(false);
+    expect(paintedSwing(el)).toBe(surface);
     // The copy must not answer for any surface it copies, at any depth.
     for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) {
       expect(surface!.hasAttribute(attribute)).toBe(false);
@@ -186,6 +193,7 @@ describe("applyCardSlam", () => {
 
     vi.advanceTimersByTime(band.flightMs + band.returnMs + FRAME_MS);
     expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(paintedSwing(el)).toBe(el);
     expect(el.style.visibility).toBe("");
   });
 

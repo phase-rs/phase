@@ -7,8 +7,8 @@ use super::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
 use crate::types::ability::{
     ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec, ObjectScope,
-    OpponentMayScope, PlayerFilter, PtValue, QuantityExpr, QuantityRef, TargetChoiceTiming,
-    TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
+    OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
+    TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::CoreType;
 use crate::types::identifiers::TrackedSetId;
@@ -115,6 +115,8 @@ impl RelativeOpponent {
 /// means no antecedent is in scope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PlayerAntecedents {
+    /// CR 119.9 + CR 608.2c: the player whose gain the enclosing condition names.
+    pub life_gain_player: Option<PlayerScope>,
     /// CR 608.2c + CR 115.1a: the player the effect chain itself declared, the
     /// nearer antecedent of "that player" than `third_person`.
     pub declared_that_player: Option<ControllerRef>,
@@ -142,6 +144,7 @@ impl PlayerAntecedents {
     /// here.
     pub(crate) fn for_each_iteration(ctx: &ParseContext) -> Self {
         PlayerAntecedents {
+            life_gain_player: ctx.life_gain_player.clone(),
             third_person: ctx
                 .relative_player_scope
                 .clone()
@@ -357,7 +360,7 @@ pub struct PriorZoneChoicePartition {
 /// SAFE BY CONTRACT, NOT BY `Clone`. Ordinary `Clone` PRESERVES this value,
 /// because `ParseContext` has an established clone-and-commit idiom: a
 /// speculative parse clones the context, and on success writes it back with
-/// `*ctx = <derived>` (`try_parse_radiance_color_fanout_damage`'s
+/// `*ctx = <derived>` (`try_parse_targeted_damage_fanout`'s
 /// `tentative_ctx`, the `body_ctx`/`candidate_ctx` token paths). A `Clone` that
 /// silently dropped state would make every one of those commits erase the
 /// enclosing trigger's authority — the same defect
@@ -735,6 +738,8 @@ pub struct ParseContext {
     /// A declared "target creature" subject inside a trigger body fails closed
     /// to `Unimplemented` (Ria Ivor's shield is not yet supported).
     pub in_trigger: bool,
+    /// CR 119.9 + CR 608.2c: the player whose gain the enclosing condition names.
+    pub life_gain_player: Option<PlayerScope>,
     /// What a bare "that spell" anaphor in this effect body names when the body
     /// is not itself an `in_trigger` body (CR 608.2c + CR 608.2k).
     ///
@@ -992,7 +997,7 @@ pub struct ParseContext {
     /// both directions:
     /// - The speculative recognizers that can abandon a parse mid-way
     ///   (`try_parse_multi_target_damage_chain`,
-    ///   `try_parse_radiance_color_fanout_damage`) run against a cloned
+    ///   `try_parse_targeted_damage_fanout`) run against a cloned
     ///   `ParseContext` and commit with `*ctx = tentative_ctx` only on success,
     ///   so an abandoned attempt cannot leak a count forward.
     /// - `try_split_damage_compound` re-enters `lower_imperative_clause` for the
@@ -1562,6 +1567,7 @@ impl ParseContext {
     /// accepting player only in that player's own frame.
     pub(crate) fn player_antecedents(&self) -> PlayerAntecedents {
         PlayerAntecedents {
+            life_gain_player: self.life_gain_player.clone(),
             declared_that_player: self.declared_player_scope.clone(),
             declared_they: self
                 .declared_player_scope
@@ -1628,6 +1634,7 @@ impl ParseContext {
     /// caller's general object anaphors or other mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
+            life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
             declared_player_scope: self.declared_player_scope.clone(),
@@ -1668,6 +1675,7 @@ impl ParseContext {
     /// spellings are the two intents, and `clone_throwaway` is greppable.
     pub fn clone_throwaway(&self) -> Self {
         Self {
+            life_gain_player: None,
             chosen_color_qualifier: ChosenColorQualifierScope::Unbound,
             // CR 603.7 + CR 603.12: a discarded sub-parse still KEEPS its parsed
             // value, so a probe or branch alternative must not be able to emit a
@@ -1689,6 +1697,7 @@ impl ParseContext {
     /// and therefore keeps that authority (see [`TriggerZoneChangeProvenance`]).
     pub fn clone_for_independent_body(&self) -> Self {
         Self {
+            life_gain_player: None,
             trigger_zone_change: TriggerZoneChangeProvenance::none(),
             // CR 603.12: the independent body's trigger event is not the
             // enclosing condition, so that condition's object classification
@@ -1719,6 +1728,7 @@ impl ParseContext {
     /// in the body. In place rather than a clone: the delayed body is parsed on
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
+        self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
         self.departure_subject_noun = None;

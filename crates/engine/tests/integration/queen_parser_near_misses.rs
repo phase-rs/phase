@@ -1,5 +1,6 @@
 //! Production regressions for shared parser grammar surfaced by Queen-set cards.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -389,7 +390,7 @@ fn assimilate_essence_paid_unless_creates_controller_incubator_with_two_counters
     assert_eq!(incubators[0].controller, P0);
     assert_eq!(
         incubators[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2)
@@ -435,7 +436,7 @@ fn excise_the_imperfect_exiled_permanents_controller_incubates_its_mana_value() 
     );
     assert_eq!(
         incubators[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(4),

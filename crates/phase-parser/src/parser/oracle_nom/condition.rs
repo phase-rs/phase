@@ -31,14 +31,15 @@ use crate::parser::oracle_target::{
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
-    CommanderOwnership, Comparator, ControllerRef, CountScope, CyclingHistoryWindow, DamageChannel,
-    DamageGroupKey, DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
-    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
-    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
+    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
+    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -235,7 +236,7 @@ fn parse_current_turn_cycling_condition(input: &str) -> OracleResult<'_, StaticC
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::CardsCycled {
                     scope: CountScope::Controller,
-                    window: CyclingHistoryWindow::ThisTurn,
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     name: None,
                 },
             },
@@ -8036,8 +8037,8 @@ fn parse_youve_life_history_condition(input: &str) -> OracleResult<'_, StaticCon
     alt((
         value(
             make_quantity_ge(
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
                 1,
             ),
@@ -8663,10 +8664,10 @@ fn parse_life_history_condition(input: &str) -> OracleResult<'_, StaticCondition
         // alt-cost gate and any future opponent-gain-gated trap/condition.
         value(
             make_quantity_ge(
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Opponent {
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Opponent {
                         aggregate: AggregateFunction::Sum,
-                    },
+                    }),
                 },
                 1,
             ),
@@ -9795,7 +9796,7 @@ fn parse_defending_player_controls(input: &str) -> OracleResult<'_, StaticCondit
 /// is `StaticCondition::And { conditions: [lhs >= 1, rhs >= 1] }`.
 ///
 /// "you [verb1] (and|or) [verb2] life this turn" where each verb is gained/lost.
-/// Example: "you gained and lost life this turn" → And(LifeGainedThisTurn >= 1,
+/// Example: "you gained and lost life this turn" → And(LifeGained >= 1,
 /// LifeLost >= 1); "you gained or lost life this turn" → Or(...) (Star
 /// Charter, Starseer Mentor, Starlit Soothsayer).
 fn parse_compound_verb_condition(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -9803,8 +9804,8 @@ fn parse_compound_verb_condition(input: &str) -> OracleResult<'_, StaticConditio
     fn life_verb(i: &str) -> OracleResult<'_, QuantityRef> {
         alt((
             value(
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
                 tag("gained"),
             ),
@@ -9853,8 +9854,8 @@ fn parse_you_gained_life_this_turn(input: &str) -> OracleResult<'_, StaticCondit
             return Ok((
                 rest,
                 make_quantity_ge(
-                    QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    QuantityRef::LifeGained {
+                        basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                     },
                     n,
                 ),
@@ -9866,8 +9867,8 @@ fn parse_you_gained_life_this_turn(input: &str) -> OracleResult<'_, StaticCondit
     Ok((
         rest,
         make_quantity_ge(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
             },
             1,
         ),
@@ -19349,17 +19350,20 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::LifeGainedThisTurn { .. },
+                        qty:
+                            QuantityRef::LifeGained {
+                                basis: crate::types::ability::LifeGainBasis::ThisTurn(_),
+                            },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 1 },
             } => {}
-            other => panic!("expected LifeGainedThisTurn GE 1, got {other:?}"),
+            other => panic!("expected LifeGained GE 1, got {other:?}"),
         }
     }
 
     /// CR 119.4 + CR 603.4 (Π-4): "an opponent gained life this turn" must
-    /// parse to `LifeGainedThisTurn { Opponent { Sum } } ≥ 1` — the
+    /// parse to `LifeGained { Opponent { Sum } } ≥ 1` — the
     /// opponent-axis dual to the existing `you've gained` controller-axis
     /// reading. Unlocks Needlebite Trap class.
     #[test]
@@ -19370,10 +19374,12 @@ mod tests {
             c,
             StaticCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Opponent {
-                            aggregate: AggregateFunction::Sum,
-                        },
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Opponent {
+                                aggregate: AggregateFunction::Sum,
+                            }
+                        )
                     },
                 },
                 comparator: Comparator::GE,
@@ -27058,8 +27064,10 @@ mod tests {
             TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
                 comparator: Comparator::LE,
                 value: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller
+                        )
                     },
                 },
             }]))
@@ -30141,8 +30149,6 @@ mod intervening_if_state_condition_tests {
 #[cfg(test)]
 #[test]
 fn named_cycling_guard_requires_a_complete_whole_game_minimum() {
-    use crate::types::ability::CyclingHistoryWindow;
-
     for (guard, name, minimum) in [
         (
             "you've cycled a card named Yidaro, Wandering Monster four or more times this game",
@@ -30165,7 +30171,7 @@ fn named_cycling_guard_requires_a_complete_whole_game_minimum() {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::CardsCycled {
                         scope: CountScope::Controller,
-                        window: CyclingHistoryWindow::ThisGame,
+                        window: crate::types::ability::HistoryWindow::ThisGame,
                         name: Some(name.into()),
                     },
                 },
@@ -30215,7 +30221,7 @@ fn unrestricted_cycling_guard_requires_a_complete_current_turn_minimum() {
                     lhs: QuantityExpr::Ref {
                         qty: QuantityRef::CardsCycled {
                             scope: CountScope::Controller,
-                            window: CyclingHistoryWindow::ThisTurn,
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             name: None,
                         },
                     },

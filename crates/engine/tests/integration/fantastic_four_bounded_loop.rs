@@ -39,6 +39,7 @@ use engine::analysis::decision_template::{
 };
 use engine::analysis::resource::{AnnouncedLead, ChargeBound, PeriodicDelta, ResourceVector};
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, PersistedGameState, StackEntryKind, WaitingFor};
@@ -210,7 +211,7 @@ fn commit_axes(state: &GameState) -> (Vec<i32>, Vec<usize>, u32, usize) {
         .iter()
         .filter_map(|id| state.objects.get(id))
         .find(|o| o.name == THING)
-        .map(|o| o.counters.values().copied().sum::<u32>())
+        .map(|o| o.counters(Reader::Outside).values().copied().sum::<u32>())
         .unwrap_or(u32::MAX);
     let tokens = state
         .battlefield
@@ -3294,8 +3295,10 @@ fn u2_the_recorded_take_performs_its_re_aim_whatever_the_published_victim_domain
         if stage_to_proposer {
             match &mut state.waiting_for {
                 WaitingFor::LoopShortcut { certificate, .. } => {
-                    let Some(engine::analysis::resource::PeriodSignature::EveryRepetition(pc)) =
-                        certificate.per_cycle.as_mut()
+                    let Some(engine::analysis::resource::PeriodSignature {
+                        period: pc,
+                        scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+                    }) = certificate.per_cycle.as_mut()
                     else {
                         panic!("the signature the reach-guards above just read");
                     };

@@ -6,6 +6,12 @@ import * as persistence from "../../services/draftPersistence";
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPlayerView, PairingView } from "../draft-adapter";
 import type { DraftMatchLaunch, DraftP2PMessage } from "../../network/draftProtocol";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /**
  * U17 — the commander designation's submission channel at the P2P host seam.
