@@ -16,6 +16,7 @@
 //! abilities can be constructed directly.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -254,7 +255,7 @@ fn mothman_distinct_targets_land_one_counter_each() {
     for id in &creatures {
         let object = &runner.state().objects[id];
         let plus = object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);

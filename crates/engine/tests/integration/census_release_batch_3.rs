@@ -11,6 +11,7 @@
 //! but its effect not applied accepts an empty block declaration.
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::{validate_blockers_for_player, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -234,7 +235,10 @@ fn assert_expires_with_the_turn(
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let o = &runner.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn db() -> Option<&'static CardDatabase> {
@@ -646,7 +650,10 @@ fn raphael_enrage_adds_that_much_red_mana() {
     drive_until(&mut b.runner, "second main phase", |r| {
         r.state().phase == Phase::PostCombatMain
     });
-    assert_eq!(b.runner.state().objects[&raphael].damage_marked, 3);
+    assert_eq!(
+        b.runner.state().objects[&raphael].damage_marked(Reader::Outside),
+        3
+    );
     assert_eq!(
         b.runner.state().players[0]
             .mana_pool

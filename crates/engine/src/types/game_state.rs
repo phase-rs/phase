@@ -1,3 +1,4 @@
+use crate::game::object_reads::{Reader, SnapshotCounters, SnapshotPt};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
@@ -42,7 +43,7 @@ use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
 use super::card_type::{CoreType, Supertype};
-use super::counter::{counter_map_serde, CounterMatch, CounterType};
+use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
@@ -1124,18 +1125,18 @@ pub struct LKISnapshot {
     /// token image without falling back to name-based lookup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_image_ref: Option<TokenImageRef>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as it last existed in the public zone
     /// (layer-7b value). Threaded so that an LKI snapshot converted to a
     /// `ZoneChangeRecord` (see `matches_target_filter_on_lki_snapshot`)
     /// evaluates `PtComparison { scope: Base }` against the base value rather
     /// than defaulting to 0.
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as it last existed in the public zone.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
@@ -1162,8 +1163,8 @@ pub struct LKISnapshot {
     pub chosen_attributes: Vec<ChosenAttribute>,
     /// CR 400.7: Counters as they last existed on the object.
     /// Used by `TriggerCondition::HadCounters` for "if it had counters on it" patterns.
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
     /// CR 110.5 + CR 110.5d: Tap status as it last existed on the battlefield.
     /// A permanent's tapped/untapped status is battlefield-only — once the object
     /// leaves a public zone it is neither tapped nor untapped, so a look-back rider
@@ -1692,7 +1693,7 @@ impl TriggerSourceContext {
             String::new(),
             Zone::Battlefield,
         );
-        blank.counters = counters;
+        *blank.counters_mut(Reader::Bookkeeping) = counters;
         blank
             .snapshot_for_zone_change(ObjectId(0), Some(Zone::Battlefield), Zone::Battlefield)
             .trigger_source_context()
@@ -1747,10 +1748,10 @@ impl TriggerSourceContext {
     /// zone-change record after the zone authority captures them.
     fn sync_zone_change_projections(&mut self, record: &ZoneChangeRecord) {
         self.lki.name.clone_from(&record.name);
-        self.lki.power = record.power;
-        self.lki.toughness = record.toughness;
-        self.lki.base_power = record.base_power;
-        self.lki.base_toughness = record.base_toughness;
+        self.lki.power = (record.power.read(Reader::Bookkeeping)).into();
+        self.lki.toughness = (record.toughness.read(Reader::Bookkeeping)).into();
+        self.lki.base_power = (record.base_power.read(Reader::Bookkeeping)).into();
+        self.lki.base_toughness = (record.base_toughness.read(Reader::Bookkeeping)).into();
         self.lki.mana_value = record.mana_value;
         self.lki.controller = record.controller;
         self.lki.owner = record.owner;
@@ -2592,19 +2593,19 @@ pub struct ZoneChangeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 208.1: Power as of the zone change.
-    pub power: Option<i32>,
+    pub power: SnapshotPt,
     /// CR 208.1: Toughness as of the zone change.
-    pub toughness: Option<i32>,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as of the zone change (the layer-7b
     /// value, ignoring +1/+1 counters and non-setting P/T modifiers in layer
     /// 7c). Read by `PtComparison` filters with `scope = Base` on the look-back
     /// (leaves-the-battlefield / dies) path so base-vs-current is honored after
     /// the object has left the battlefield (CR 603.10a).
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as of the zone change.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     /// CR 105.1 / CR 202.2: Colors as of the zone change.
     pub colors: Vec<ManaColor>,
     /// CR 202.3: Mana value as of the zone change.
@@ -2921,10 +2922,10 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
-            power,
-            toughness,
-            base_power,
-            base_toughness,
+            power: power.into(),
+            toughness: toughness.into(),
+            base_power: base_power.into(),
+            base_toughness: base_toughness.into(),
             colors,
             mana_value,
             controller,
@@ -3781,10 +3782,10 @@ impl ZoneChangeRecord {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
@@ -4419,9 +4420,9 @@ pub struct DamageRecord {
     #[serde(default)]
     pub source_keywords: Vec<Keyword>,
     #[serde(default)]
-    pub source_power: Option<i32>,
+    pub source_power: SnapshotPt,
     #[serde(default)]
-    pub source_toughness: Option<i32>,
+    pub source_toughness: SnapshotPt,
     #[serde(default)]
     pub source_colors: Vec<ManaColor>,
     #[serde(default)]
@@ -4661,8 +4662,8 @@ impl Default for DamageRecord {
             source_subtypes: Vec::new(),
             source_supertypes: Vec::new(),
             source_keywords: Vec::new(),
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: Vec::new(),
             source_mana_value: 0,
             source_controller_snapshot: PlayerId(0),
@@ -4698,14 +4699,14 @@ pub struct CounterAddedRecord {
     pub subtypes: Vec<String>,
     pub supertypes: Vec<Supertype>,
     pub keywords: Vec<Keyword>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     pub colors: Vec<ManaColor>,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
 }
 
 #[cfg(feature = "test-support")]
@@ -45901,15 +45902,15 @@ impl GameState {
                 supertypes: object.card_types.supertypes.clone(),
                 colors: object.effective_colors(),
                 keywords: object.keywords.clone(),
-                power: object.power,
-                toughness: object.toughness,
+                power: (object.power(Reader::Bookkeeping)).into(),
+                toughness: (object.toughness(Reader::Bookkeeping)).into(),
                 // CR 208.4b + CR 613.4a-b: preserve current base P/T after
                 // characteristic-defining and setting effects for this event
                 // snapshot; counters and later modifiers are excluded.
-                base_power: object.layer_base_power.or(object.base_power),
-                base_toughness: object.layer_base_toughness.or(object.base_toughness),
+                base_power: (object.effective_base_power(Reader::Bookkeeping)).into(),
+                base_toughness: (object.effective_base_toughness(Reader::Bookkeeping)).into(),
                 mana_value: object.effective_mana_value(),
-                counters: object.counters.clone(),
+                counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
                 is_commander: object.is_commander,
                 tapped: object.tapped,
@@ -46098,12 +46099,12 @@ impl GameState {
                 supertypes: lki.supertypes.clone(),
                 colors: lki.colors.clone(),
                 keywords: lki.keywords.clone(),
-                power: lki.power,
-                toughness: lki.toughness,
-                base_power: lki.base_power,
-                base_toughness: lki.base_toughness,
+                power: (lki.power.read(Reader::Bookkeeping)).into(),
+                toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
+                base_power: (lki.base_power.read(Reader::Bookkeeping)).into(),
+                base_toughness: (lki.base_toughness.read(Reader::Bookkeeping)).into(),
                 mana_value: lki.mana_value,
-                counters: lki.counters.clone(),
+                counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
                 // CR 903.3: commander status is a property of the card, but the
                 // departure evidence does not record it; absent, not inferred.
@@ -50373,7 +50374,7 @@ impl GameState {
             let mut object_hash = rustc_hash::FxHasher::default();
             id.0.hash(&mut object_hash);
             object.tapped.hash(&mut object_hash);
-            object.damage_marked.hash(&mut object_hash);
+            object.damage_marked(Reader::Outside).hash(&mut object_hash);
             objects_rollup ^= object_hash.finish();
         }
         objects_rollup.hash(&mut h);
@@ -54468,7 +54469,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // must not compare equal — else a loop that phases a permanent in and out
         // is a wrongful CR 104.4b draw.
         && x.phase_status == y.phase_status
-        && x.damage_marked == y.damage_marked
+        && x.damage_marked(Reader::Outside) == y.damage_marked(Reader::Outside)
         && x.dealt_deathtouch_damage == y.dealt_deathtouch_damage
         // CR 120.2a/120.2b + CR 732.2a: combat vs noncombat history decides "hasn't dealt
         // combat damage yet" hexproof, i.e. which targets are legal; two frames differing in
@@ -54477,11 +54478,11 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.attached_to == y.attached_to
         && x.attachments == y.attachments
         && x.paired_with == y.paired_with
-        && x.counters == y.counters
-        && x.power == y.power
-        && x.toughness == y.toughness
-        && x.loyalty == y.loyalty
-        && x.defense == y.defense
+        && x.counters(Reader::Outside) == y.counters(Reader::Outside)
+        && x.power(Reader::Outside) == y.power(Reader::Outside)
+        && x.toughness(Reader::Outside) == y.toughness(Reader::Outside)
+        && x.loyalty(Reader::Outside) == y.loyalty(Reader::Outside)
+        && x.defense(Reader::Outside) == y.defense(Reader::Outside)
         && x.name == y.name
         // Firewall-blind numeric/growable accumulators and
         // oscillating designations that a loop body can drift on a stable object.
@@ -67127,13 +67128,13 @@ mod tests {
             subtypes: Vec::new(),
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: Some(2),
-            toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
         }
     }
 
@@ -67293,7 +67294,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .objects
             .get_mut(&runner)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .extend(counters.iter().cloned());
         let context = crate::game::triggers::trigger_source_context_for_latch(
             &state,
@@ -67413,7 +67414,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .as_ref()
             .expect("a counter-reading ability of a departed source keeps its read");
         assert_eq!(
-            projection.lki.counters,
+            projection.lki.counters.read(Reader::Outside).clone(),
             HashMap::from([(CounterType::Plus1Plus1, 2)])
         );
         assert_eq!(
@@ -68116,10 +68117,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -68129,7 +68130,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -68241,10 +68242,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -68254,7 +68255,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -68659,10 +68660,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Prodigal Pyromancer".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 3,
                 controller,
                 owner: PlayerId(0),
@@ -68672,7 +68673,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: vec![ManaColor::Red],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
@@ -68995,7 +68996,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 target_incarnation: Some(target + shift),
                 amount: 1,
                 source_name: "Dealer".to_string(),
-                source_power: Some(2),
+                source_power: Some(2).into(),
                 ..Default::default()
             });
         }
@@ -69070,7 +69071,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         for changed in 0..6 {
             let mut other = state.clone();
             match changed {
-                0 => other.damage_dealt_this_turn[0].source_power = Some(8),
+                0 => other.damage_dealt_this_turn[0].source_power = Some(8).into(),
                 1 => other.damage_dealt_this_turn[0].source_controller_snapshot = PlayerId(1),
                 2 => other.damage_dealt_this_turn[0].amount = 2,
                 3 => {
@@ -71352,7 +71353,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..CombatState::default()
             });
             let mut departed = state.objects[&x].snapshot_public_characteristics();
-            departed.power = Some(power);
+            departed.power = (Some(power)).into();
             state
                 .lki_by_incarnation
                 .entry(x)
@@ -71372,7 +71373,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         .lki_by_incarnation
                         .get(&reference.object_id)
                         .and_then(|history| history.get(&reference.incarnation))
-                        .and_then(|row| row.power)
+                        .and_then(|row| row.power.read(Reader::Outside))
                 })
                 .collect();
             assert_eq!(
@@ -71952,10 +71953,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let x = state.stack[0].source_id;
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
-            selected.power = Some(5);
-            selected.toughness = Some(6);
-            selected.base_power = Some(2);
-            selected.base_toughness = Some(3);
+            selected.power = (Some(5)).into();
+            selected.toughness = (Some(6)).into();
+            selected.base_power = (Some(2)).into();
+            selected.base_toughness = (Some(3)).into();
             selected.mana_value = 4;
             selected.card_types = vec![CoreType::Creature];
             selected.colors = vec![ManaColor::Red];
@@ -71969,7 +71970,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }];
             let mut latest = selected.clone();
             latest.controller = PlayerId(0);
-            latest.power = Some(9);
+            latest.power = (Some(9)).into();
             let newer = state.objects[&x].incarnation - 1;
             assert_ne!(named, newer, "the selected and latest snapshots differ");
             let history = state.lki_by_incarnation.entry(x).or_default();
@@ -72163,7 +72164,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             second.name = "Other Damage Source".to_string();
             second.controller = PlayerId(0);
             second.owner = PlayerId(1);
-            second.power = Some(3);
+            second.power = (Some(3)).into();
             state
                 .lki_by_incarnation
                 .entry(y)
@@ -72247,11 +72248,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let (mut state, x) = records_naming(live, &[]);
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
-            selected.power = Some(5);
-            selected.toughness = Some(4);
+            selected.power = (Some(5)).into();
+            selected.toughness = (Some(4)).into();
             let mut unreferenced = selected.clone();
             unreferenced.controller = PlayerId(0);
-            unreferenced.power = Some(9);
+            unreferenced.power = (Some(9)).into();
             let newer = live - 1;
             assert_ne!(
                 named, newer,
@@ -72389,8 +72390,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.objects.get_mut(&remembered).unwrap().incarnation = remembered_live;
         let mut selected = state.objects[&source].snapshot_public_characteristics();
         selected.controller = PlayerId(1);
-        selected.power = Some(5);
-        selected.toughness = Some(6);
+        selected.power = (Some(5)).into();
+        selected.toughness = (Some(6)).into();
         selected.colors = vec![ManaColor::Red];
         selected.chosen_attributes = vec![ChosenAttribute::Number(17)];
         if let Some(pin) = remembered_pin {
@@ -72849,10 +72850,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             LKISnapshot {
                 name: "Prodigal Pyromancer".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 3,
                 controller,
                 owner: PlayerId(0),
@@ -72862,7 +72863,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 keywords: Vec::new(),
                 colors: vec![ManaColor::Red],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
@@ -73180,10 +73181,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let snapshot = LKISnapshot {
             name: "Prodigal Pyromancer".to_string(),
             token_image_ref: None,
-            power: Some(1),
-            toughness: Some(1),
-            base_power: Some(1),
-            base_toughness: Some(1),
+            power: (Some(1)).into(),
+            toughness: (Some(1)).into(),
+            base_power: (Some(1)).into(),
+            base_toughness: (Some(1)).into(),
             mana_value: 3,
             controller: PlayerId(1),
             owner: PlayerId(0),
@@ -73193,7 +73194,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             keywords: Vec::new(),
             colors: vec![ManaColor::Red],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: true,
             is_suspected: false,
             was_prepared: false,
@@ -73702,7 +73703,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             // replacement at the same key is a genuine content change
             // (`object_content_eq` compares it) — load-bearing for the
             // "changed reachable record" assertion below.
-            object.power = Some(power);
+            object.set_power(Some(power));
             DepartedStackSpell {
                 entry: StackEntry {
                     id: ObjectId(41),
@@ -75844,8 +75845,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(nc.objects_that_dealt_damage, cb.objects_that_dealt_damage);
         let (x, y) = (&nc.objects[&ruric], &cb.objects[&ruric]);
         assert_eq!(
-            (x.zone, x.tapped, &x.counters),
-            (y.zone, y.tapped, &y.counters)
+            (x.zone, x.tapped, x.counters(Reader::Outside)),
+            (y.zone, y.tapped, y.counters(Reader::Outside))
         );
         assert!(!x.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
         assert!(y.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
@@ -86334,10 +86335,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&performer).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(2);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86367,10 +86368,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         let stalker_incarnation = {
             let obj = state.objects.get_mut(&stalker).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.incarnation
@@ -86523,10 +86524,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&performer).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(2);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86539,10 +86540,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&stalker).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(5));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
             obj.keywords.push(Keyword::Lifelink);
@@ -86663,10 +86664,10 @@ mod legacy_damage_each_player_source_restore_tests {
         );
         {
             let obj = state.objects.get_mut(&nighthawk).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(3);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
@@ -86687,8 +86688,8 @@ mod legacy_damage_each_player_source_restore_tests {
             source_subtypes: vec![],
             source_supertypes: vec![],
             source_keywords: vec![],
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: vec![],
             source_mana_value: 1,
             source_controller_snapshot: PlayerId(0),
@@ -86717,8 +86718,8 @@ mod legacy_damage_each_player_source_restore_tests {
             source_subtypes: vec![],
             source_supertypes: vec![],
             source_keywords: vec![],
-            source_power: None,
-            source_toughness: None,
+            source_power: None.into(),
+            source_toughness: None.into(),
             source_colors: vec![],
             source_mana_value: 1,
             source_controller_snapshot: PlayerId(0),

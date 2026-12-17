@@ -165,7 +165,7 @@ describe("PackDisplay pod controller", () => {
     fireEvent.click(screen.getByRole("button", { name: "Island" }));
     expect(screen.getByRole("button", { name: "Confirm Pick" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["card-1", "card-2"], "deck");
+    expect(pickCardStep).toHaveBeenCalledWith(["card-1", "card-2"], "sideboard");
   });
 });
 

@@ -1,6 +1,7 @@
 use crate::game::effects;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::evaluate_layers;
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameScenario, P0, P1};
 use crate::game::stickers::{
     apply_selected_sticker, available_sticker_candidates, set_player_sticker_sheets,
@@ -104,8 +105,8 @@ fn stickers_modify_battlefield_object_and_public_zone_retention() {
 
     let creature = state.objects.get(&creature_id).unwrap();
     assert_eq!(creature.name, "Bear Hot Dog");
-    assert_eq!(creature.power, Some(8));
-    assert_eq!(creature.toughness, Some(6));
+    assert_eq!(creature.power(Reader::Outside), Some(8));
+    assert_eq!(creature.toughness(Reader::Outside), Some(6));
     assert!(creature.has_keyword(&Keyword::Flying));
     assert_eq!(creature.stickers.len(), 3);
 
@@ -114,8 +115,8 @@ fn stickers_modify_battlefield_object_and_public_zone_retention() {
     let graveyard_creature = state.objects.get(&creature_id).unwrap();
     assert_eq!(graveyard_creature.zone, Zone::Graveyard);
     assert_eq!(graveyard_creature.name, "Bear Hot Dog");
-    assert_eq!(graveyard_creature.power, Some(8));
-    assert_eq!(graveyard_creature.toughness, Some(6));
+    assert_eq!(graveyard_creature.power(Reader::Outside), Some(8));
+    assert_eq!(graveyard_creature.toughness(Reader::Outside), Some(6));
     assert!(graveyard_creature.has_keyword(&Keyword::Flying));
     assert_eq!(graveyard_creature.stickers.len(), 3);
 
@@ -124,8 +125,8 @@ fn stickers_modify_battlefield_object_and_public_zone_retention() {
     let returned_creature = state.objects.get(&creature_id).unwrap();
     assert_eq!(returned_creature.zone, Zone::Battlefield);
     assert_eq!(returned_creature.name, "Bear Hot Dog");
-    assert_eq!(returned_creature.power, Some(8));
-    assert_eq!(returned_creature.toughness, Some(6));
+    assert_eq!(returned_creature.power(Reader::Outside), Some(8));
+    assert_eq!(returned_creature.toughness(Reader::Outside), Some(6));
     assert!(returned_creature.has_keyword(&Keyword::Flying));
     assert_eq!(returned_creature.stickers.len(), 3);
 
@@ -133,8 +134,8 @@ fn stickers_modify_battlefield_object_and_public_zone_retention() {
     let hand_creature = state.objects.get(&creature_id).unwrap();
     assert_eq!(hand_creature.zone, Zone::Hand);
     assert_eq!(hand_creature.name, "Bear");
-    assert_eq!(hand_creature.power, Some(2));
-    assert_eq!(hand_creature.toughness, Some(2));
+    assert_eq!(hand_creature.power(Reader::Outside), Some(2));
+    assert_eq!(hand_creature.toughness(Reader::Outside), Some(2));
     assert!(!hand_creature.has_keyword(&Keyword::Flying));
     assert!(hand_creature.stickers.is_empty());
 }
@@ -165,8 +166,8 @@ fn put_sticker_effect_auto_applies_single_eligible_choice() {
     evaluate_layers(state);
 
     let creature = state.objects.get(&creature_id).unwrap();
-    assert_eq!(creature.power, Some(1));
-    assert_eq!(creature.toughness, Some(5));
+    assert_eq!(creature.power(Reader::Outside), Some(1));
+    assert_eq!(creature.toughness(Reader::Outside), Some(5));
     assert_eq!(creature.stickers.len(), 1);
 }
 
@@ -860,7 +861,10 @@ fn retained_sticker_timestamps_follow_each_real_public_move_and_skip_nontransiti
         crate::game::layers::flush_layers(state);
         let object = &state.objects[&first];
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(4), Some(4)),
             "{from:?} -> {zone:?}"
         );
@@ -999,7 +1003,13 @@ fn remove_stickers_from_copy_undoes_only_what_the_stickers_added() {
         "reach guard: printed + sticker Flying"
     );
     assert_eq!(original.abilities.len(), original.base_abilities.len() + 1);
-    assert_eq!((original.power, original.toughness), (Some(8), Some(6)));
+    assert_eq!(
+        (
+            original.power(Reader::Outside),
+            original.toughness(Reader::Outside)
+        ),
+        (Some(8), Some(6))
+    );
 
     let mut copy = original.clone();
     crate::game::stickers::remove_stickers_from_copy(&mut copy);
@@ -1007,7 +1017,10 @@ fn remove_stickers_from_copy_undoes_only_what_the_stickers_added() {
     assert_eq!(copy.name, "Bear");
     assert_eq!(flying(&copy), 1, "the printed Flying survives the revoke");
     assert_eq!(copy.abilities.len(), copy.base_abilities.len());
-    assert_eq!((copy.power, copy.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
     let untouched = &state.objects[&id];
     assert_eq!(untouched.stickers.len(), 4, "the original is untouched");
     assert_eq!(untouched.name, "Ancestral Bear");

@@ -41,10 +41,10 @@ fn setup_crew_scenario() -> (GameState, ObjectId, ObjectId, ObjectId) {
             power: 3,
             once_per_turn: None,
         });
-        obj.base_power = Some(6);
-        obj.base_toughness = Some(5);
-        obj.power = Some(6);
-        obj.toughness = Some(5);
+        obj.set_copiable_base_power(Some(6));
+        obj.set_copiable_base_toughness(Some(5));
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(5));
     }
 
     // Create a 3/3 creature
@@ -58,10 +58,10 @@ fn setup_crew_scenario() -> (GameState, ObjectId, ObjectId, ObjectId) {
     {
         let obj = state.objects.get_mut(&creature_a).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
     }
 
     // Create a 2/2 creature
@@ -75,10 +75,10 @@ fn setup_crew_scenario() -> (GameState, ObjectId, ObjectId, ObjectId) {
     {
         let obj = state.objects.get_mut(&creature_b).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     (state, vehicle_id, creature_a, creature_b)
@@ -158,8 +158,16 @@ fn cancel_crew_selection_returns_to_priority_without_tapping_creatures() {
 #[test]
 fn crew_activation_excludes_cant_tap_creatures_from_threshold() {
     let (mut state, vehicle_id, creature_a, _creature_b) = setup_crew_scenario();
-    state.objects.get_mut(&creature_a).unwrap().power = Some(2);
-    state.objects.get_mut(&creature_a).unwrap().base_power = Some(2);
+    state
+        .objects
+        .get_mut(&creature_a)
+        .unwrap()
+        .set_power(Some(2));
+    state
+        .objects
+        .get_mut(&creature_a)
+        .unwrap()
+        .set_copiable_base_power(Some(2));
     grant_cant_tap(&mut state, creature_a);
 
     let err = apply_as_current(
@@ -227,8 +235,16 @@ fn test_crew_resolution_multiple_creatures_sum_power() {
     let (mut state, vehicle_id, creature_a, creature_b) = setup_crew_scenario();
 
     // Make creature_a only power 2 so both are needed
-    state.objects.get_mut(&creature_a).unwrap().power = Some(2);
-    state.objects.get_mut(&creature_a).unwrap().base_power = Some(2);
+    state
+        .objects
+        .get_mut(&creature_a)
+        .unwrap()
+        .set_power(Some(2));
+    state
+        .objects
+        .get_mut(&creature_a)
+        .unwrap()
+        .set_copiable_base_power(Some(2));
 
     // Activate crew
     apply_as_current(
@@ -419,8 +435,8 @@ fn crew_contribution_toughness_substitution_and_action_scope() {
     let (mut state, _vehicle_id, _creature_a, creature_b) = setup_crew_scenario();
     {
         let obj = state.objects.get_mut(&creature_b).unwrap();
-        obj.power = Some(0);
-        obj.toughness = Some(4);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(4));
         obj.static_definitions.push(
             StaticDefinition::new(StaticMode::CrewContribution {
                 kind: CrewContributionKind::ToughnessInsteadOfPower,
@@ -570,8 +586,8 @@ fn test_crewed_vehicle_may_crew_another_vehicle() {
             power: 3,
             once_per_turn: None,
         });
-        obj.power = Some(6);
-        obj.toughness = Some(5);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(5));
     }
 
     apply_as_current(
@@ -650,10 +666,10 @@ fn make_printed_crew_vehicle(
     };
     obj.base_keywords.push(crew.clone());
     obj.keywords.push(crew);
-    obj.base_power = Some(6);
-    obj.base_toughness = Some(5);
-    obj.power = Some(6);
-    obj.toughness = Some(5);
+    obj.set_copiable_base_power(Some(6));
+    obj.set_copiable_base_toughness(Some(5));
+    obj.set_power(Some(6));
+    obj.set_toughness(Some(5));
     id
 }
 

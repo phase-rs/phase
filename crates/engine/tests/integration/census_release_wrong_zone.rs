@@ -21,6 +21,7 @@
 //!   row stays.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{LibraryPosition, TargetRef};
@@ -190,7 +191,7 @@ fn assert_connive_finished(choice: &TricksterChoice, own: ObjectId) {
     assert!(runner.state().players[P0.0 as usize].hand.is_empty());
     assert_eq!(
         runner.state().objects[&own]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -441,7 +442,13 @@ fn assert_spirit_trigger(choice: &mut WanChoice) {
     for id in spirits {
         let spirit = &choice.runner.state().objects[&id];
         assert_eq!((spirit.owner, spirit.controller), (P0, P0));
-        assert_eq!((spirit.power, spirit.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                spirit.power(Reader::Outside),
+                spirit.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(spirit.card_types.core_types, [CoreType::Creature]);
         assert_eq!(spirit.card_types.subtypes, ["Spirit"]);
         assert!(spirit.color.is_empty(), "the Spirit token is colorless");

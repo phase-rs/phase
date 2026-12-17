@@ -2,6 +2,7 @@
 //! runtime. Declared from `database/mod.rs` so the implementation module
 //! (`embalm_eternalize.rs`) stays free of inline test scaffolding.
 
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use super::embalm_eternalize::synthesize_embalm_eternalize;
@@ -236,10 +237,10 @@ fn setup_graveyard_source(state: &mut GameState, keyword: Keyword) -> ObjectId {
     );
     {
         let obj = state.objects.get_mut(&source).unwrap();
-        obj.power = Some(2);
-        obj.base_power = Some(2);
-        obj.toughness = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Cat".to_string());
@@ -336,8 +337,8 @@ fn embalm_activation_creates_white_zombie_copy_with_no_mana_cost() {
         "Zombie is added in addition to the copied types"
     );
     assert_eq!(tok.mana_cost, ManaCost::NoCost, "token has no mana cost");
-    assert_eq!(tok.power, Some(2));
-    assert_eq!(tok.toughness, Some(1));
+    assert_eq!(tok.power(Reader::Outside), Some(2));
+    assert_eq!(tok.toughness(Reader::Outside), Some(1));
 }
 
 /// CR 702.129a + CR 707.2: activating Eternalize creates a 4/4 black Zombie copy
@@ -361,8 +362,8 @@ fn eternalize_activation_creates_4_4_black_zombie_copy_with_no_mana_cost() {
     let tok = &state.objects[&token];
     assert!(state.battlefield.contains(&token));
     assert_eq!(tok.color, vec![ManaColor::Black]);
-    assert_eq!(tok.power, Some(4));
-    assert_eq!(tok.toughness, Some(4));
+    assert_eq!(tok.power(Reader::Outside), Some(4));
+    assert_eq!(tok.toughness(Reader::Outside), Some(4));
     assert!(tok.card_types.subtypes.iter().any(|i| i == "Zombie"));
     assert!(tok.card_types.subtypes.iter().any(|i| i == "Cat"));
     assert_eq!(tok.mana_cost, ManaCost::NoCost);

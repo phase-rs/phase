@@ -1,5 +1,6 @@
 //! CR 702.89a + CR 701.8a + CR 400.6: armor replaces its host's destruction;
 //! the Aura consults its own replacements and reports one actual destruction.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AttachmentReferent, ContinuousModification, ControllerRef, FilterProp, StaticDefinition,
@@ -564,14 +565,14 @@ fn one_reknit_shield_handles_lethal_and_deathtouch_in_one_check() {
     let mut runner = s.build();
     runner.cast(reknit).target_object(bear).resolve();
     let object = runner.state_mut().objects.get_mut(&bear).unwrap();
-    object.damage_marked = 2;
+    object.set_damage_marked(2);
     object.dealt_deathtouch_damage = true;
     let mut events = vec![];
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     assert_eq!(regenerated_reports(&events, bear), 1);
     assert_eq!(destroyed_reports(&events, bear), 0);
     let object = &runner.state().objects[&bear];
-    assert_eq!(object.damage_marked, 0);
+    assert_eq!(object.damage_marked(Reader::Outside), 0);
     assert!(!object.dealt_deathtouch_damage);
     assert!(!object
         .replacement_definitions
@@ -624,7 +625,7 @@ fn doom_blade_umbra_keeps_its_host_blocking() {
         .objects
         .get_mut(&host)
         .unwrap()
-        .damage_marked = 1;
+        .set_damage_marked(1);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { player } if player == P1
@@ -638,7 +639,10 @@ fn doom_blade_umbra_keeps_its_host_blocking() {
         .to_vec();
     assert_eq!(destroyed_reports(&events, aura), 1);
     assert_eq!(destroyed_reports(&events, host), 0);
-    assert_eq!(runner.state().objects[&host].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&host].damage_marked(Reader::Outside),
+        0
+    );
     assert!(!runner.state().objects[&host].tapped);
     assert!(runner.state().combat.as_ref().unwrap().blocker_to_attacker[&host].contains(&giant));
     assert!(matches!(

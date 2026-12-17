@@ -11,6 +11,7 @@
 //!   illegal because the change makes the unchanged land target illegal.
 //! - Keeping the opponent and changing to another land they control is legal.
 use engine::game::ability_utils::chain_retarget_slots;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -64,11 +65,7 @@ fn lives(runner: &GameRunner) -> Vec<i32> {
 }
 
 fn creature_damages(runner: &GameRunner, creatures: &[ObjectId; 3]) -> [u32; 3] {
-    [
-        runner.state().objects[&creatures[0]].damage_marked,
-        runner.state().objects[&creatures[1]].damage_marked,
-        runner.state().objects[&creatures[2]].damage_marked,
-    ]
+    creatures.map(|c| runner.state().objects[&c].damage_marked(Reader::Outside))
 }
 
 /// Three players (P0, P1, P2), two lands and one 2/3 creature each; P0 casts

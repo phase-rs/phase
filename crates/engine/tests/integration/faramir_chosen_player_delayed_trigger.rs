@@ -29,6 +29,7 @@
 //! tokens (row-3 assertion flips).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -351,8 +352,12 @@ fn faramir_creates_tokens_when_chosen_opponent_attacked_you_despite_hexproof() {
     );
     for id in &tokens {
         let token = &runner.state().objects[id];
-        assert_eq!(token.power, Some(1), "token must be 1/1");
-        assert_eq!(token.toughness, Some(1), "token must be 1/1");
+        assert_eq!(token.power(Reader::Outside), Some(1), "token must be 1/1");
+        assert_eq!(
+            token.toughness(Reader::Outside),
+            Some(1),
+            "token must be 1/1"
+        );
     }
     assert_eq!(
         p0_hand(&runner),

@@ -3,6 +3,7 @@ use crate::game::filter::{
     FilterContext,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::static_abilities::prohibition_scope_matches_player;
 use crate::types::ability::{
@@ -295,14 +296,18 @@ fn selection_has_distinct_quality(
         SharedQuality::Power => {
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
-                Some(obj) => obj.power.is_none_or(|power| seen.insert(power)),
+                Some(obj) => obj
+                    .power(Reader::Ability)
+                    .is_none_or(|power| seen.insert(power)),
                 None => false,
             })
         }
         SharedQuality::Toughness => {
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
-                Some(obj) => obj.toughness.is_none_or(|toughness| seen.insert(toughness)),
+                Some(obj) => obj
+                    .toughness(Reader::Ability)
+                    .is_none_or(|toughness| seen.insert(toughness)),
                 None => false,
             })
         }
@@ -310,8 +315,8 @@ fn selection_has_distinct_quality(
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
                 Some(obj) => obj
-                    .power
-                    .zip(obj.toughness)
+                    .power(Reader::Ability)
+                    .zip(obj.toughness(Reader::Ability))
                     // CR 107.1: the exact total; see `shared_quality_values`.
                     .is_none_or(|(power, toughness)| {
                         seen.insert(i64::from(power) + i64::from(toughness))
@@ -2963,9 +2968,9 @@ mod tests {
         let bear = add_library_creature(&mut state, 1, PlayerId(0), "Bear");
         let hound = add_library_creature(&mut state, 2, PlayerId(0), "Hound");
         let drake = add_library_creature(&mut state, 3, PlayerId(0), "Drake");
-        state.objects.get_mut(&bear).unwrap().power = Some(2);
-        state.objects.get_mut(&hound).unwrap().power = Some(2);
-        state.objects.get_mut(&drake).unwrap().power = Some(3);
+        state.objects.get_mut(&bear).unwrap().set_power(Some(2));
+        state.objects.get_mut(&hound).unwrap().set_power(Some(2));
+        state.objects.get_mut(&drake).unwrap().set_power(Some(3));
         let constraint = SearchSelectionConstraint::SharesQualities {
             qualities: vec![SharedQuality::Power],
             relation: SharedQualityRelation::DoesNotShare,
@@ -2996,15 +3001,15 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&artifact_creature).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = crate::types::mana::ManaCost::generic(2);
             obj.card_types.core_types.push(CoreType::Artifact);
         }
         {
             let obj = state.objects.get_mut(&sorcery).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.mana_cost = crate::types::mana::ManaCost::generic(3);
             obj.card_types.core_types = vec![CoreType::Sorcery];
         }
@@ -3024,7 +3029,7 @@ mod tests {
             &constraint
         ));
 
-        state.objects.get_mut(&sorcery).unwrap().power = Some(2);
+        state.objects.get_mut(&sorcery).unwrap().set_power(Some(2));
         assert!(!selection_satisfies_constraint(
             &state,
             &[artifact_creature, sorcery],
@@ -3045,8 +3050,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Artifact);
         }
         state

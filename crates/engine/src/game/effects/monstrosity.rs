@@ -80,6 +80,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones;
     use crate::types::ability::QuantityExpr;
     use crate::types::card_type::CoreType;
@@ -97,10 +98,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -124,7 +125,12 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.monstrous);
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(4));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(4)
+        );
     }
 
     #[test]
@@ -145,7 +151,12 @@ mod tests {
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.monstrous);
         // Still only 4 counters, not 8
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(4));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(4)
+        );
         // No EffectResolved event should have been emitted
         assert!(
             !events

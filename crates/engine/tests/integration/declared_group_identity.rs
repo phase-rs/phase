@@ -2,6 +2,7 @@
 //! delayed trigger's install (CR 608.2c, CR 115.1a, CR 603.7a). Three seats: caster P0,
 //! declared players P1 / P2.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ChosenGroupId, Comparator,
@@ -211,7 +212,7 @@ impl Announced {
                 (
                     name.clone(),
                     self.runner.state().objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -536,8 +537,8 @@ fn seed_records(state: &mut GameState) {
             subtypes: vec![],
             supertypes: vec![],
             keywords: vec![],
-            power: Some(2),
-            toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
             colors: vec![],
             mana_value: 0,
             controller: P1,

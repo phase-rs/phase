@@ -14,6 +14,7 @@
 //! subject to the land allowance and turn (CR 305.2a + CR 305.2b + CR 305.3).
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::CastingPermission;
 use engine::types::actions::GameAction;
@@ -598,7 +599,7 @@ fn isleback_board(
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let obj = &runner.state().objects[&id];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 /// CR 611.3a + CR 613.4c: Isleback Spawn's bonus is off while every library

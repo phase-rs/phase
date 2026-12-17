@@ -17,6 +17,7 @@
 //! - V9: Origin of Thor Chapter III (`DamageSource::Target`, 1 target slot, illegal-target fizzle)
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -1475,7 +1476,7 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         runner.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -1561,7 +1562,7 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         runner.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -1663,7 +1664,7 @@ fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered
         );
         assert_eq!(
             runner.state().objects[&eshki]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1671,7 +1672,7 @@ fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered
             "Eshki received a +1/+1 counter"
         );
         assert_eq!(
-            runner.state().objects[&eshki].power,
+            runner.state().objects[&eshki].power(Reader::Outside),
             Some(3),
             "Eshki is 3/3 after the +1/+1 counter"
         );
@@ -1743,7 +1744,7 @@ fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered
 
         assert_eq!(
             runner.state().objects[&eshki]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1868,7 +1869,10 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
             "reach-guard: TurnedFaceUp must stamp battlefield zone and turned-up permanent's incarnation"
         );
         assert!(!runner.state().objects[&stalker].face_down);
-        assert_eq!(runner.state().objects[&stalker].power, Some(4));
+        assert_eq!(
+            runner.state().objects[&stalker].power(Reader::Outside),
+            Some(4)
+        );
         assert_eq!(
             runner.state().stack.len(),
             1,
@@ -1879,7 +1883,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         runner.cast(giant_growth).target_object(stalker).commit();
         resolve_top_entry_collecting_events(&mut runner);
         assert_eq!(
-            runner.state().objects[&stalker].power,
+            runner.state().objects[&stalker].power(Reader::Outside),
             Some(7),
             "reach-guard: Giant Growth pumped Glacial Stalker to 7/8 before Murder"
         );
@@ -2737,7 +2741,7 @@ fn super_state_attributes_other_opponent_damage_to_enchanted_creature_not_aura()
         Some(engine::game::game_object::AttachTarget::Object(hawk))
     );
     assert_eq!(
-        runner.state().objects[&hawk].power,
+        runner.state().objects[&hawk].power(Reader::Outside),
         Some(9),
         "reach-guard: Super State sets enchanted Healer's Hawk to 9/9"
     );
@@ -2865,7 +2869,7 @@ fn arcbond_attributes_damage_to_damaged_creature_and_excludes_self_from_another(
         "CR 120.1: Arcbond's FilterProp::Another must exclude Nighthawk so it does not deal 2 to itself and die"
     );
     assert_eq!(
-        runner.state().objects[&nighthawk].damage_marked,
+        runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
         2,
         "Nighthawk must have exactly Shock's 2 damage marked (zero self-damage, zero re-trigger)"
     );
@@ -3088,7 +3092,7 @@ fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
         "reach-guard: Arcbond's delayed trigger is pending on the stack"
     );
     assert_eq!(
-        runner.state().objects[&nighthawk].damage_marked,
+        runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
         2,
         "reach-guard: Shock marked 2 damage on Nighthawk"
     );
@@ -3210,7 +3214,7 @@ fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
         "CR 120.2b: Nighthawk must survive on the battlefield after the first Arcbond firing"
     );
     assert_eq!(
-        restored_runner.state().objects[&nighthawk].damage_marked,
+        restored_runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
         2,
         "Nighthawk must stay at 2 marked damage (must not damage itself)"
     );
@@ -3480,7 +3484,10 @@ fn finish_restored_arcbond_cast(
         Zone::Battlefield,
         "Nighthawk must survive at 2 marked damage"
     );
-    assert_eq!(restored_runner.state().objects[&nighthawk].damage_marked, 2);
+    assert_eq!(
+        restored_runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(
         restored_runner.state().objects[&bears].zone,
         Zone::Graveyard,
