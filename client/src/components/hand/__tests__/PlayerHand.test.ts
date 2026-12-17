@@ -106,7 +106,8 @@ describe("player hand fan presentation", () => {
       // The only hand-count term: the budget less one minimum strip per further
       // card, over one card with its tilted ends. Never a spread divisor, so the
       // face keeps its size until that runs out.
-      const ends = (1 + 2 * slimHandTiltOverhang(handFanGeometry(cards).rotation(0)).x).toFixed(4);
+      const tilt = handFanGeometry(cards, "--hand-card-w", 1, 1, true).rotation(0);
+      const ends = (1 + 2 * slimHandTiltOverhang(tilt).x).toFixed(4);
       const fit = `max(1.5rem, calc((var(--hand-fan-width-budget, 92vw) - ${(cards - 1) * HAND_SLIM_MIN_SPACING_PX}px) / ${ends}))`;
       expect(width(cards), `${cards} cards`).toBe(`min(${base}, ${capped}, ${fit})`);
     }
