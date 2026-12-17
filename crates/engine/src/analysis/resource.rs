@@ -855,6 +855,36 @@ impl PeriodObjects {
             delta: None,
         }
     }
+
+    /// CR 401.2 + CR 732.2a: what an offer by `proposer` states the repetition `before → after`
+    /// names among `frame`'s objects: [`PeriodObjects::measure`] less the +1/+1 counters the
+    /// certificate relieves on each writer.
+    pub(crate) fn published(
+        frame: &GameState,
+        executed: &ExecutedSources,
+        before: &GameState,
+        after: &GameState,
+        proposer: PlayerId,
+    ) -> Self {
+        let mut objects = Self::measure(frame, executed, before, after);
+        let Some(certified) =
+            certify_instructed_library_departure(before, after, [before, after], proposer)
+        else {
+            return objects;
+        };
+        for change in &mut objects.changes {
+            if let ObjectChange::Counters {
+                counter_type: CounterType::Plus1Plus1,
+                amount,
+            } = &mut change.change
+            {
+                *amount -= (certified.relieved_writes.get(&change.object)).map_or(0, |n| *n);
+            }
+        }
+        (objects.changes)
+            .retain(|change| !matches!(change.change, ObjectChange::Counters { amount: 0, .. }));
+        objects
+    }
 }
 
 /// CR 514.1: how a turn-cycle period moves its caster's hand toward the cleanup discard.
@@ -4740,8 +4770,9 @@ pub(crate) struct CertifiedInstructedDeparture {
     /// CR 401.2: the proposer's life the admitted observers' firings on hidden departed cards
     /// are assumed to cost ([`identity_charge`]).
     pub(crate) identity_charge: i64,
-    /// The own-counter writers whose growth the departures cause.
-    pub(crate) relieved_writers: BTreeSet<ObjectId>,
+    /// CR 122.1a: per own-counter writer whose growth the departures cause, the +1/+1 counters
+    /// they cause it to be put.
+    pub(crate) relieved_writes: BTreeMap<ObjectId, i64>,
     /// The mill observers whose gains `relieved_life` sums.
     pub(crate) relieved_gain_observers: BTreeSet<ObjectId>,
 }
@@ -4877,6 +4908,7 @@ pub(crate) fn certify_instructed_library_departure(
     proposer: PlayerId,
 ) -> Option<CertifiedInstructedDeparture> {
     use crate::game::replacement::ReplacementResult;
+    use crate::types::events::GameEvent;
     use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
     // C1a, action conjunct.
     let drawn_this_period: HashSet<ObjectId> = drawn_between(prior, current)?
@@ -5009,17 +5041,45 @@ pub(crate) fn certify_instructed_library_departure(
             ReplacementResult::Execute(_) | ReplacementResult::NeedsChoice(_) => None,
         }
     };
+    // CR 603.2d: how many times `source`'s abilities trigger on one `event` at `frame`;
+    // collection writes ledgers, so it runs on a clone.
+    let instances = |frame: &GameState, source: ObjectId, event: GameEvent| -> i64 {
+        crate::game::triggers::collect_pending_triggers(
+            &mut frame.clone(),
+            std::slice::from_ref(&event),
+        )
+        .iter()
+        .filter(|context| context.pending.source_id == source)
+        .count() as i64
+    };
     let mut relieved_life: BTreeMap<PlayerId, i64> = BTreeMap::new();
-    // CR 119.9: per controller, the relieved gains, each one life-gain event.
-    let mut relieved_gains: BTreeMap<PlayerId, i64> = BTreeMap::new();
+    // CR 119.9: per controller and per-gain amount, the relieved gains, each one life-gain event.
+    let mut relieved_gains: BTreeMap<(PlayerId, i64), i64> = BTreeMap::new();
     let mut relieved_gain_observers: BTreeSet<ObjectId> = BTreeSet::new();
     for (source, def) in functioning_board_triggers(current) {
         if let Some(gain) = crate::game::triggers::milled_observer_life_gain(def) {
             relieved_gain_observers.insert(source.id);
-            let fired = departed
+            let fired_on: Vec<ObjectId> = departed
                 .iter()
-                .filter(|&&id| fires(source, def, id))
-                .count() as i64;
+                .copied()
+                .filter(|&id| fires(source, def, id))
+                .collect();
+            // CR 603.2d: no doubler keys on a milled card's identity, so one event measures them all.
+            let per_card = fired_on
+                .first()
+                .and_then(|id| current.objects.get(id))
+                .map_or(1, |card| {
+                    instances(
+                        current,
+                        source.id,
+                        GameEvent::Milled {
+                            player_id: card.owner,
+                            object_id: card.id,
+                            to: card.zone,
+                        },
+                    )
+                });
+            let fired = fired_on.len() as i64 * per_card;
             let gain = replaced_amount(
                 current,
                 ProposedEvent::LifeGain {
@@ -5031,7 +5091,7 @@ pub(crate) fn certify_instructed_library_departure(
             )?;
             // CR 603.3a: the trigger's controller, who gains the life, is its source's.
             *relieved_life.entry(source.controller).or_insert(0) += gain * fired;
-            *relieved_gains.entry(source.controller).or_insert(0) += fired;
+            *relieved_gains.entry((source.controller, gain)).or_insert(0) += fired;
         }
     }
     // CR 401.2 + CR 603.3a: per own-counter writer, the +1/+1 counters the departed cards cause
@@ -5045,9 +5105,10 @@ pub(crate) fn certify_instructed_library_departure(
             continue;
         }
         let firings = if !class.excludes(def) {
-            departed
+            let matched: Vec<ObjectId> = departed
                 .iter()
-                .filter(|&&id| {
+                .copied()
+                .filter(|&id| {
                     current.objects.get(&id).is_some_and(|card| {
                         departed_card_matches(
                             current,
@@ -5059,15 +5120,56 @@ pub(crate) fn certify_instructed_library_departure(
                         )
                     })
                 })
-                .count() as i64
+                .collect();
+            // CR 603.2d: each departure triggers it as many times as its library move does.
+            let per_card = matched
+                .first()
+                .and_then(|&id| {
+                    current.zone_changes_this_turn.iter().rev().find(|record| {
+                        record.object_id == id && record.from_zone == Some(Zone::Library)
+                    })
+                })
+                .map_or(1, |record| {
+                    instances(
+                        current_order,
+                        source.id,
+                        GameEvent::ZoneChanged {
+                            object_id: record.object_id,
+                            from: record.from_zone,
+                            to: record.to_zone,
+                            record: Box::new(record.clone()),
+                        },
+                    )
+                });
+            matched.len() as i64 * per_card
         } else if crate::game::trigger_index::keys_from_trigger_def(def)
             .0
             .contains(&crate::types::triggers::TriggerEventKey::LifeChanged)
         {
-            match relieved_gains.get(&source.controller) {
-                Some(&gains) => gains,
-                None => continue,
+            let mut gains = relieved_gains
+                .range((source.controller, i64::MIN)..=(source.controller, i64::MAX))
+                .peekable();
+            if gains.peek().is_none() {
+                continue;
             }
+            // CR 119.9 + CR 603.2d: each relieved gain of more than 0 is one life-gain event,
+            // triggering the writer as many times as that event does.
+            gains
+                .filter(|&(&(_, amount), &events)| amount > 0 && events > 0)
+                .map(|(&(player_id, amount), &events)| {
+                    events
+                        * instances(
+                            current_order,
+                            source.id,
+                            GameEvent::LifeChanged {
+                                player_id,
+                                amount: i32::try_from(amount).unwrap_or(i32::MAX),
+                                new_total: Default::default(),
+                                damage_source: Default::default(),
+                            },
+                        )
+                })
+                .sum()
         } else {
             continue;
         };
@@ -5176,7 +5278,7 @@ pub(crate) fn certify_instructed_library_departure(
         relieved_counters,
         proposer,
         identity_charge: charge,
-        relieved_writers: writes.into_keys().collect(),
+        relieved_writes: writes,
         relieved_gain_observers,
     })
 }

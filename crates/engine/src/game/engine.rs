@@ -7148,6 +7148,7 @@ fn materialize_fixed_shortcut(
                 &proposal.period,
                 proposal.proposer,
                 proposal.template.as_ref(),
+                proposal.per_cycle.as_ref(),
                 n,
                 derivation.predicted(),
                 &mut result.events,
@@ -7170,7 +7171,8 @@ fn materialize_fixed_shortcut(
 
 /// CR 732.2a: the `∞` display of a delivered take, read from the take's own before/after pair —
 /// the proposal's marked axes, the tapped members of every class the take minted, and the objects
-/// whose beneficial counters it grew. Cleared as the step ends (`turns`).
+/// whose beneficial counters it grew past what the certificate relieves. Cleared as the step ends
+/// (`turns`).
 fn write_unbounded_display(
     state: &mut GameState,
     before: &GameState,
@@ -7185,8 +7187,21 @@ fn write_unbounded_display(
         .flat_map(|(class, _)| tapped_fodder_members(state, proposer, &class))
         .collect();
     state.register_unbounded_loop_pile(proposer, pile);
+    let relieved = crate::analysis::resource::certify_instructed_library_departure(
+        before,
+        state,
+        [before, state],
+        proposer,
+    )
+    .map(|certified| certified.relieved_writes)
+    .unwrap_or_default();
+    // CR 401.2: +1/+1 growth no greater than what the hidden cards caused is not the loop's.
     let targets = grown_beneficial_counter_deltas(before, state)
         .into_iter()
+        .filter(|(object, counter, grown)| {
+            *counter != crate::types::counter::CounterType::Plus1Plus1
+                || i64::from(*grown) > relieved.get(object).copied().unwrap_or(0)
+        })
         .map(|(object, counter, _)| (object, counter))
         .collect();
     state.register_unbounded_counter_targets(proposer, targets);
@@ -8205,6 +8220,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     period: &super::period_confirm::ConfirmedPeriod,
     controller: PlayerId,
     declared: Option<&crate::analysis::decision_template::DecisionTemplate>,
+    statement: Option<&crate::analysis::resource::PeriodSignature>,
     n: u32,
     predicted: Option<&[crate::analysis::resource::PredictedDeparture]>,
     events: &mut Vec<GameEvent>,
@@ -8222,7 +8238,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     let journal_start = snapshot.resolved_rules_journal.entries().len();
     reseed_take(state, controller);
     let alive = super::period_confirm::seats(state);
-    let run = super::period_confirm::TakeRun::of(state, period, controller);
+    let run = super::period_confirm::TakeRun::of(state, period, controller, statement);
     let repetition = super::period_confirm::Repetition::of_period(
         period,
         &run,
@@ -8700,7 +8716,7 @@ fn representable_on_replay(
     priority::reset_priority(&mut work);
     work.set_waiting_for(WaitingFor::Priority { player: proposer });
     let mut cycles: [Vec<GameEvent>; 2] = Default::default();
-    let run = super::period_confirm::TakeRun::of(&work, period, proposer);
+    let run = super::period_confirm::TakeRun::of(&work, period, proposer, None);
     for (performed, events) in cycles.iter_mut().enumerate() {
         match super::period_confirm::perform_cycle(&mut work, period, &run, None, events) {
             super::period_confirm::CycleEnd::CameRound => {}
@@ -9256,8 +9272,13 @@ fn extend_shorten_run(
     };
     let derivation = shortcut_consumption_bound(state, proposal, place);
     let predicted = derivation.predicted();
-    let take =
-        super::period_confirm::TakeRun::resumed(state, &proposal.period, controller, related);
+    let take = super::period_confirm::TakeRun::resumed(
+        state,
+        &proposal.period,
+        controller,
+        proposal.per_cycle.as_ref(),
+        related,
+    );
     let repetition = super::period_confirm::Repetition::of_period(
         &proposal.period,
         &take,

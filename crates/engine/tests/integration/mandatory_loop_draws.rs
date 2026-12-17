@@ -5950,7 +5950,8 @@ fn a_mill_observer_that_only_grows_its_own_counters_is_offered_and_taken() {
 /// card, you gain 1 life.") and Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on
 /// this creature.") under P1 gain P1 1 life and the Pridemate one counter (it triggers once per
 /// life-gaining event) for each nonland card milled, so a take of 10 gains 30 and 30 on Bolts and
-/// nothing on Swamps.
+/// nothing on Swamps. Every such counter is the hidden cards' (CR 401.2), so the offer states no
+/// change on the Pridemate.
 #[test]
 fn a_life_gain_reader_that_only_grows_its_own_counters_is_offered_and_taken() {
     for (library, grown) in [(SIXTY_SWAMPS, 0), (SIXTY_BOLTS, 30)] {
@@ -5967,6 +5968,17 @@ fn a_life_gain_reader_that_only_grows_its_own_counters_is_offered_and_taken() {
             ..alone
         };
         let offered = offered_mill_loop(board, library).expect("the board builds");
+        let WaitingFor::LoopShortcut { certificate, .. } = &offered.waiting_for else {
+            panic!("{:?}", offered.waiting_for);
+        };
+        let pridemate = (offered.battlefield.iter())
+            .find(|id| offered.objects[*id].name == "Ajani's Pridemate")
+            .expect("the Pridemate");
+        assert!(
+            (certificate.period_objects.changes.iter()).all(|change| change.object != *pridemate),
+            "{library:?}: {:?}",
+            certificate.period_objects.changes
+        );
         assert_eq!(
             take_of_ten(&offered, "Ajani's Pridemate"),
             (30, 30, grown as i32, grown),

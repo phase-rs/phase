@@ -2030,16 +2030,20 @@ fn altar_and_marvel_resolve_first(state: &GameState) -> Option<GameAction> {
     Some(GameAction::OrderTriggers { order })
 }
 
-/// CR 603.3b + CR 104.3a + CR 800.4a + CR 122.1: Aetherworks Marvel ("Whenever a permanent you
-/// control is put into a graveyard, you get {E}") gives P0 one {E} each repetition, for Abdel
-/// Adrian, which Animate Dead's leaves trigger sacrifices. Solemnity ("Players can't get
-/// counters.") stops it (CR 101.2) until P1 concedes and Solemnity leaves the game with P1. From
-/// `u32::MAX - 5`, five repetitions fill P0's energy and a sixth {E} cannot be represented, so a
-/// take of 6 or 10 is refused and 5 is taken, however P0's saved orders are cleared while the
-/// offer is open: the certificate answers each repetition's orders. Without the concession the
-/// energy never moves, so 10 is taken.
+/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a + CR 101.2: each repetition Animate Dead ("When
+/// this Aura leaves the battlefield, that creature's controller sacrifices it.") puts Abdel Adrian,
+/// a permanent P0 controls, into P0's graveyard, and Abdel Adrian ("exile any number of other
+/// nonland permanents you control until Abdel Adrian leaves the battlefield. Create a 1/1 white
+/// Soldier creature token for each permanent exiled this way.") exiles Animate Dead and makes one
+/// Soldier. Aetherworks Marvel ("Whenever a permanent you control is put into a graveyard, you get
+/// {E} (an energy counter).") would give P0 one {E} a repetition, which Solemnity ("Players can't
+/// get counters.") stops, so the offer states none. P1's concession takes Solemnity, which P1
+/// owns, out of the game, so the first repetition of any take gives P0 an {E} the offer never
+/// stated and the take ends before it: a take of 5 makes no Soldier. Five {E} still fit above
+/// P0's `u32::MAX - 5`, and a sixth does not, so 10 and 6 are refused at the declaration. Without
+/// the concession a take of 10 makes ten Soldiers and P0's energy does not move.
 #[test]
-fn a_concession_that_frees_a_counter_keeps_the_capacity_the_take_can_perform() {
+fn a_concession_that_lifts_a_counter_prohibition_ends_the_take_before_the_unstated_counter() {
     use engine::game::scenario::P1;
     let offer = || -> Option<Drive> {
         let built = crate::abdel_adrian_animate_dead_altar_board::build_beside(&[
@@ -2080,6 +2084,12 @@ fn a_concession_that_frees_a_counter_keeps_the_capacity_the_take_can_perform() {
         engine::game::engine::apply(state, P0, clear_saved_orders())
             .expect("P0 clears its saved orders");
         assert!(saved_order_owners(state).is_empty(), "{leg}");
+        let soldiers = |state: &GameState| {
+            (state.battlefield.iter())
+                .filter(|id| state.objects[*id].is_token && state.objects[*id].name == "Soldier")
+                .count()
+        };
+        let before = soldiers(drive.state());
         drive.apply(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(count),
             template: None,
@@ -2112,7 +2122,8 @@ fn a_concession_that_frees_a_counter_keeps_the_capacity_the_take_can_perform() {
             matches!(drive.state().waiting_for, WaitingFor::Priority { .. }),
             "{leg}"
         );
-        let filled = if concede { u32::MAX } else { u32::MAX - 5 };
-        assert_eq!(drive.state().players[0].energy, filled, "{leg}");
+        let made = if concede { 0 } else { 10 };
+        assert_eq!(soldiers(drive.state()) - before, made, "{leg}");
+        assert_eq!(drive.state().players[0].energy, u32::MAX - 5, "{leg}");
     }
 }
