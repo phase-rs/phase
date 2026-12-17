@@ -1,12 +1,15 @@
 //! Gifts Given: the targeted opponent chooses which revealed cards go to their
-//! graveyard; the rest go to their hand (CR 400.3), and they shuffle.
+//! graveyard; the rest go to their hand (CR 400.3), and they shuffle. The same
+//! search/reveal-then-partition class: Gifts Ungiven, Intuition, Thran Tome,
+//! Elemental Teachings, Threats Undetected and Murmurs from Beyond.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -430,24 +433,85 @@ fn elemental_teachings_puts_the_rest_onto_the_battlefield_tapped() {
 }
 
 /// Verbatim Scryfall Oracle text.
-const INTUITION: &str = "Search your library for three cards. An opponent chooses one of those \
-cards. Put that card into your hand and the rest into your graveyard.";
+const INTUITION: &str = "Search your library for three cards and reveal them. Target opponent \
+chooses one. Put that card into your hand and the rest into your graveyard. Then shuffle.";
 
-/// CR 608.2c: Intuition's found cards wait in the library for the opponent's choice; the
-/// chosen card goes to hand and the rest go to graveyard.
-#[test]
-fn intuition_chosen_card_goes_to_hand_rest_to_graveyard() {
-    let mut scenario = GameScenario::new();
+fn revealed_ids(events: &[GameEvent]) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CardsRevealed { card_ids, .. } => Some(card_ids.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Index of the last event in `events` matching `pred`.
+fn last_index(events: &[GameEvent], pred: impl Fn(&GameEvent) -> bool) -> Option<usize> {
+    events.iter().rposition(pred)
+}
+
+/// Builds a three-player game in which P0 holds verbatim Intuition (an instant)
+/// over a five-card library.
+fn intuition_scenario() -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    for name in ["Card A", "Card B", "Card C", "Card D", "Card E"] {
-        scenario.add_spell_to_library_top(P0, name, false);
-    }
+    scenario.with_library_top(P0, &LIBRARY);
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Intuition", false, INTUITION)
+        .add_spell_to_hand_from_oracle(P0, "Intuition", true, INTUITION)
         .with_mana_cost(ManaCost::zero())
         .id();
+    (scenario, spell)
+}
+
+/// CR 115.1a + CR 601.2c: Intuition targets an opponent — announcing it offers
+/// exactly the caster's opponents, never the caster.
+#[test]
+fn intuition_announces_an_opponent_target() {
+    let (scenario, spell) = intuition_scenario();
     let mut runner = scenario.build();
-    runner.cast(spell).resolve();
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting Intuition reaches its target prompt");
+    let WaitingFor::TargetSelection { selection, .. } = &runner.state().waiting_for else {
+        panic!(
+            "Intuition must require a target opponent, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut legal = selection.current_legal_targets.clone();
+    legal.sort_by_key(|target| match target {
+        TargetRef::Player(player) => player.0,
+        TargetRef::Object(_) => u8::MAX,
+    });
+    assert_eq!(
+        legal,
+        vec![TargetRef::Player(P1), TargetRef::Player(PlayerId(2))]
+    );
+}
+
+/// CR 608.2c: Intuition's instructions in order — the found cards are revealed
+/// and wait in the library, the ANNOUNCED opponent (seat 2, not the first
+/// opponent) chooses one, that card goes to the caster's hand and the rest to
+/// the caster's graveyard, and only then does the caster shuffle.
+#[test]
+fn intuition_announced_opponent_chooses_and_the_partition_moves_once() {
+    let p2 = PlayerId(2);
+    let (scenario, spell) = intuition_scenario();
+    let mut runner = scenario.build();
+    let mut events = runner
+        .cast(spell)
+        .target_player(p2)
+        .resolve()
+        .events()
+        .to_vec();
 
     let WaitingFor::SearchChoice { cards, count, .. } = runner.state().waiting_for.clone() else {
         panic!(
@@ -457,12 +521,201 @@ fn intuition_chosen_card_goes_to_hand_rest_to_graveyard() {
     };
     assert_eq!(count, 3);
     let found: Vec<_> = cards.into_iter().take(3).collect();
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: found.clone(),
+            })
+            .expect("search selection resumes the spell")
+            .events,
+    );
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards: offered,
+        count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((player, count), (p2, 1));
+    let (mut offered, mut expected) = (offered, found.clone());
+    offered.sort();
+    expected.sort();
+    assert_eq!(offered, expected);
+    // CR 701.20a + CR 701.23a: the found cards are revealed and still in the library.
+    let mut revealed = revealed_ids(&events);
+    revealed.sort();
+    revealed.dedup();
+    assert_eq!(revealed, expected, "{events:?}");
+    for id in &found {
+        assert_eq!(runner.state().objects[id].zone, Zone::Library, "{id:?}");
+    }
+    assert_eq!(zone_changes_of(&events, &found).count(), 0, "{events:?}");
+
+    let chosen = vec![found[1]];
+    let rest = vec![found[0], found[2]];
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: chosen.clone(),
+            })
+            .expect("the choice resumes the spell")
+            .events,
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    assert_in_zone(&runner, &chosen, P0, Zone::Hand);
+    assert_in_zone(&runner, &rest, P0, Zone::Graveyard);
+    assert_eq!(
+        zone_changes_of(&events, &chosen).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Hand)]
+    );
+    assert_eq!(
+        zone_changes_of(&events, &rest).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Graveyard); 2]
+    );
+    assert_eq!(shuffled_players(&events), vec![P0]);
+    let last_move = last_index(&events, |event| {
+        matches!(event, GameEvent::ZoneChanged { object_id, .. } if found.contains(object_id))
+    })
+    .expect("the partition moves the found cards");
+    let shuffle = last_index(&events, |event| {
+        matches!(
+            event,
+            GameEvent::PlayerPerformedAction {
+                action: PlayerActionKind::ShuffledLibrary,
+                ..
+            }
+        )
+    })
+    .expect("Intuition shuffles");
+    assert!(
+        last_move < shuffle,
+        "CR 608.2c: the shuffle follows the moves"
+    );
+}
+
+/// CR 115.1a + CR 608.2c: Gifts Ungiven's choice belongs to the opponent
+/// announced as its target, not the first opponent in turn order.
+#[test]
+fn gifts_ungiven_binds_the_announced_opponent_among_several() {
+    let p2 = PlayerId(2);
+    let r = cast_and_choose(
+        GameScenario::new_n_player(3, 42),
+        "Gifts Ungiven",
+        GIFTS_UNGIVEN,
+        P0,
+        p2,
+        p2,
+        (1, 3),
+    );
+    assert_in_zone(&r.runner, &r.chosen, P0, Zone::Graveyard);
+    assert_in_zone(&r.runner, &r.rest, P0, Zone::Hand);
+    assert_eq!(r.shuffled, vec![P0]);
+}
+
+/// Verbatim Scryfall Oracle text.
+const THRAN_TOME: &str = "{5}, {T}: Reveal the top three cards of your library. Target \
+opponent chooses one of those cards. Put that card into your graveyard, then draw two cards.";
+
+/// CR 115.1a + CR 608.2c: Thran Tome's announced opponent chooses among the
+/// three revealed cards; that card goes to the graveyard and the controller
+/// then draws the other two.
+#[test]
+fn thran_tome_announced_opponent_chooses_the_card_to_bin() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &LIBRARY);
+    let tome = scenario
+        .add_artifact_from_oracle(P0, "Thran Tome", THRAN_TOME)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let top_three: Vec<ObjectId> = runner.state().players[0]
+        .library
+        .iter()
+        .take(3)
+        .copied()
+        .collect();
     let mut events = runner
-        .act(GameAction::SelectCards {
-            cards: found.clone(),
-        })
-        .expect("search selection resumes the spell")
-        .events;
+        .activate(tome, 0)
+        .target_player(p2)
+        .resolve()
+        .events()
+        .to_vec();
+
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards: offered,
+        count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((player, count), (p2, 1));
+    let (mut offered, mut expected) = (offered, top_three.clone());
+    offered.sort();
+    expected.sort();
+    assert_eq!(offered, expected);
+
+    let chosen = vec![top_three[2]];
+    let rest = vec![top_three[0], top_three[1]];
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: chosen.clone(),
+            })
+            .expect("the choice resumes the ability")
+            .events,
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_in_zone(&runner, &chosen, P0, Zone::Graveyard);
+    assert_in_zone(&runner, &rest, P0, Zone::Hand);
+}
+
+/// Verbatim Scryfall Oracle text.
+const MURMURS_FROM_BEYOND: &str = "Reveal the top three cards of your library. An opponent \
+chooses one of them. Put that card into your graveyard and the rest into your hand.";
+
+/// CR 608.2c: Murmurs from Beyond's opponent chooses among the three revealed
+/// cards; that card goes from the library to the graveyard and only the other
+/// two go to hand.
+#[test]
+fn murmurs_from_beyond_chosen_card_to_graveyard_rest_to_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &LIBRARY);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murmurs from Beyond", true, MURMURS_FROM_BEYOND)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let top_three: Vec<ObjectId> = runner.state().players[0]
+        .library
+        .iter()
+        .take(3)
+        .copied()
+        .collect();
+    let mut events = runner.cast(spell).resolve().events().to_vec();
+
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards: offered,
@@ -476,19 +729,18 @@ fn intuition_chosen_card_goes_to_hand_rest_to_graveyard() {
         );
     };
     assert_eq!((player, count), (P1, 1));
-    let mut offered_sorted = offered.clone();
-    offered_sorted.sort();
-    let mut found_sorted = found.clone();
-    found_sorted.sort();
-    assert_eq!(offered_sorted, found_sorted);
-    assert_eq!(zone_changes_of(&events, &found).count(), 0, "{events:?}");
+    let (mut offered, mut expected) = (offered, top_three.clone());
+    offered.sort();
+    expected.sort();
+    assert_eq!(offered, expected);
+    assert_eq!(
+        zone_changes_of(&events, &top_three).count(),
+        0,
+        "{events:?}"
+    );
 
-    let chosen = vec![found[0]];
-    let rest: Vec<_> = found
-        .iter()
-        .copied()
-        .filter(|id| !chosen.contains(id))
-        .collect();
+    let chosen = vec![top_three[0]];
+    let rest = vec![top_three[1], top_three[2]];
     events.extend(
         runner
             .act(GameAction::SelectCards {
@@ -498,15 +750,14 @@ fn intuition_chosen_card_goes_to_hand_rest_to_graveyard() {
             .events,
     );
     assert!(runner.state().stack.is_empty());
-
-    assert_in_zone(&runner, &chosen, P0, Zone::Hand);
-    assert_in_zone(&runner, &rest, P0, Zone::Graveyard);
+    assert_in_zone(&runner, &chosen, P0, Zone::Graveyard);
+    assert_in_zone(&runner, &rest, P0, Zone::Hand);
     assert_eq!(
         zone_changes_of(&events, &chosen).collect::<Vec<_>>(),
-        vec![(Some(Zone::Library), Zone::Hand)]
+        vec![(Some(Zone::Library), Zone::Graveyard)]
     );
     assert_eq!(
         zone_changes_of(&events, &rest).collect::<Vec<_>>(),
-        vec![(Some(Zone::Library), Zone::Graveyard); 2]
+        vec![(Some(Zone::Library), Zone::Hand); 2]
     );
 }
