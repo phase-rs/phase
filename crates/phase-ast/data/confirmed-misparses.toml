@@ -1639,7 +1639,6 @@ face = [
   { key = "radiant destiny", class = "missing_effect", clauses = ["As long as you have the city's blessing, they also have vigilance."] },
   { key = "radiant kavu", class = "dropped_qualifier", clauses = ["{R}{G}{W}: Prevent all combat damage blue creatures and black creatures would deal this turn."] },
   { key = "radiant lotus", class = "cost_wrong", clauses = ["{T}, Sacrifice one or more artifacts:", "Target player adds three mana of the chosen color for each artifact sacrificed this way."] },
-  { key = "radiant strike", class = "target_wrong", clauses = ["Destroy target artifact or tapped creature."] },
   { key = "raffine's guidance", class = "wrong_zone", clauses = ["You may cast this card from your graveyard by paying {2}{W} rather than paying its mana cost."] },
   { key = "rag man", class = "missing_effect", clauses = ["{B}{B}{B}, {T}: Target opponent reveals their hand and discards a creature card at random."] },
   { key = "rage extractor", class = "dropped_qualifier", clauses = ["Whenever you cast a spell with {H} in its mana cost, this artifact deals damage equal to that spell's mana value to any target."] },
