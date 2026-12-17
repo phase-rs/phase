@@ -4284,8 +4284,9 @@ impl ResolvedRulesJournal {
         &mut self,
         mut command: ResolvedFrameTransitionCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        // CR 733.1: replay needs the rules operands of a transition. A
-        // private look belongs only to its live frame, never to history.
+        // The journal keeps only the rules operands that replay and CR 733.1
+        // reversal need. A private look is presentation for its live frame and
+        // never enters history.
         match &mut command.transition {
             ResolvedFrameTransition::Push { frame }
             | ResolvedFrameTransition::InsertParentOfActive { frame }
