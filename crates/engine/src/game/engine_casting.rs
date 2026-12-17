@@ -2608,9 +2608,11 @@ pub(super) fn handle_collect_evidence_cancel(
                 .unwrap_or_else(|| pending_cast.clone());
             cancel_pending_cast(state, player, &pending_cast, events)
         }
-        // CR 605.3a + CR 733.1: withdrawing a mana ability at its unpaid cost
-        // prompt reverses only that inner activation through its saved resume;
-        // an enclosing payment window or activation continues unchanged.
+        // CR 605.3a permits the inner mana-ability activation during the
+        // enclosing payment. Phase lets the player withdraw at this unpaid cost
+        // prompt and reuses the CR 733.1 reversal path for that inner activation
+        // only, through its saved resume; the enclosing payment window or
+        // activation continues unchanged.
         CollectEvidenceResume::ManaAbility {
             pending_mana_ability,
         } => super::mana_abilities::cancel_mana_ability_activation(

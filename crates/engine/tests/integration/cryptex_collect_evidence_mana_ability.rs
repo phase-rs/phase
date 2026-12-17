@@ -217,9 +217,11 @@ fn cryptex_collect_evidence_prompt_publishes_and_accepts_withdrawal() {
     );
 }
 
-/// CR 605.3a + CR 733.1: withdrawing a mana ability at its evidence prompt
-/// reverses only that inner activation and resumes the enclosing mana-ability
-/// payment window; the enclosing activation then completes normally.
+/// CR 605.3a permits the inner mana-ability activation during the enclosing
+/// payment. Phase lets the player withdraw at the evidence prompt and reuses the
+/// CR 733.1 reversal path for that inner activation only, resuming the
+/// enclosing mana-ability payment window; the enclosing activation then
+/// completes normally.
 #[test]
 fn cryptex_withdrawal_inside_enclosing_mana_ability_payment_resumes_window() {
     let db = crate::support::shared_card_db().expect("integration fixture");
