@@ -609,8 +609,9 @@ impl SpellProperty {
             }
             SpellProperty::NoAbilities => meta.has_no_abilities,
             SpellProperty::WithoutXInManaCost => !meta.has_x_in_cost,
-            // CR 205.1: a spell is a creature spell only when its type line
-            // includes the creature card type; every other spell is noncreature.
+            // CR 708.4: creature status comes from the spell's current card
+            // types (a spell cast face down has only its face-down
+            // characteristics); a spell without the creature type is noncreature.
             SpellProperty::Noncreature => !meta
                 .types
                 .iter()
