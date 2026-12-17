@@ -37,6 +37,7 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -71,7 +72,7 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
 
 fn p1p1_count(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -79,7 +80,7 @@ fn p1p1_count(runner: &GameRunner, id: ObjectId) -> u32 {
 
 fn quest_count(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("quest".to_string()))
         .copied()
         .unwrap_or(0)
@@ -1402,7 +1403,7 @@ fn kharn_the_betrayer_fixture_backed_two_player_bolt_handoff() {
         "CR 615.1a: prevented Bolt damage leaves 5/1 Khârn alive on the battlefield"
     );
     assert_eq!(
-        runner.state().objects[&kharn].damage_marked,
+        runner.state().objects[&kharn].damage_marked(Reader::Outside),
         0,
         "CR 615.1a: The Betrayer prevents all damage to Khârn"
     );

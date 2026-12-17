@@ -1158,15 +1158,15 @@ fn domineering_will_rejects_attacking_creatures_and_hands_off_nonattackers() {
                 r.state().objects[&ally].tapped,
                 "CR 608.2b: Alarum must fizzle when target becomes an attacker before resolution"
             );
-            assert_eq!(r.state().objects[&ally].power, Some(2));
-            assert_eq!(r.state().objects[&ally].toughness, Some(2));
+            assert_eq!(r.state().objects[&ally].power(Reader::Outside), Some(2));
+            assert_eq!(r.state().objects[&ally].toughness(Reader::Outside), Some(2));
         } else {
             assert!(
                 !r.state().objects[&ally].tapped,
                 "reach guard: legal Alarum untaps the nonattacking creature"
             );
-            assert_eq!(r.state().objects[&ally].power, Some(3));
-            assert_eq!(r.state().objects[&ally].toughness, Some(5));
+            assert_eq!(r.state().objects[&ally].power(Reader::Outside), Some(3));
+            assert_eq!(r.state().objects[&ally].toughness(Reader::Outside), Some(5));
         }
     }
 }
