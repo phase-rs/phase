@@ -42,7 +42,9 @@ use super::super::oracle_util::{
 };
 use super::gap_diagnosis::clause_gap_unimplemented;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{HeadWindowProbe, ParseContext, PlayerAntecedents};
+use crate::parser::oracle_ir::context::{
+    DamageRecipientBinding, HeadWindowProbe, ParseContext, PlayerAntecedents,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::{
     AcceptingPlayerBinding, ClauseIr, EffectChainIr, RepeatCount,
@@ -12519,17 +12521,18 @@ fn rebind_dead_event_player_damage_recipient(
 /// deals damage equal to its power to that permanent."). Returns `None` when
 /// the phrase is not such an anaphor or the chain registry has no unique match;
 /// coordinated recipients ("that permanent or player") are declined by
-/// `resolve_damage_recipient_slot_anaphor`.
+/// `parse_damage_recipient_slot_anaphor`.
 fn resolve_chain_declared_slot_damage_recipient<'a>(
     recipient_text: &'a str,
     ctx: &ParseContext,
 ) -> Option<(TargetFilter, &'a str)> {
-    if !ctx.prefer_chain_slot_damage_recipient {
+    if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
         return None;
     }
     let lower = recipient_text.to_lowercase();
-    let (slot, rest) = super::resolve_damage_recipient_slot_anaphor(&lower, ctx)?;
-    let remainder = &recipient_text[lower.len() - rest.len()..];
+    let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_damage_recipient_slot_anaphor(input, ctx)
+    })?;
     Some((TargetFilter::ParentTargetSlot { index: slot }, remainder))
 }
 

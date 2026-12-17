@@ -74,7 +74,10 @@ fn declared_slot_anaphor_declines_coordinated_damage_recipient() {
 /// plural-power damage shapes too, not only the singular expression-first form.
 /// No printed card exhibits either word order with a chain-local "that
 /// permanent"; the nearest printed card is Flourishing Grapple, whose singular
-/// expression-first shape is covered by the full-card parser test.
+/// expression-first shape is covered by the full-card parser test. The
+/// fixed-amount each-source form is covered on the production cast path by
+/// `case_of_the_gateway_express_etb_trigger_prompts_and_deals_batch_to_chosen_creature`
+/// in the engine integration tests.
 #[test]
 fn chain_declared_slot_binds_recipient_first_and_plural_power_damage_shapes() {
     let prefix = "Target creature or planeswalker an opponent controls that's red or white loses all abilities until end of turn. ";
@@ -133,31 +136,6 @@ fn chain_declared_slot_binds_recipient_first_and_plural_power_damage_shapes() {
         ),
         "plural-power damage must bind slot 0 to the first target: {:?}",
         plural_damage.effect
-    );
-
-    // The dedicated each-source parser path returns EachSourceDealsDamage
-    // directly when the each-source clause has no per-source damage marker.
-    let fixed_each_source = parse_oracle_text(
-        &format!("{prefix}Each creature you control deals 2 damage to that permanent."),
-        "Synthetic Fixed Each-Source Grapple",
-        &[],
-        &["Instant".to_string()],
-        &[],
-    );
-    let fixed_damage = fixed_each_source.abilities[0]
-        .sub_ability
-        .as_deref()
-        .expect("fixed each-source damage instruction");
-    assert!(
-        matches!(
-            fixed_damage.effect.as_ref(),
-            Effect::EachSourceDealsDamage {
-                recipient: EachDamageRecipient::Shared(TargetFilter::ParentTargetSlot { index: 0 }),
-                ..
-            }
-        ),
-        "fixed each-source damage must bind slot 0 to the first target: {:?}",
-        fixed_damage.effect
     );
 }
 

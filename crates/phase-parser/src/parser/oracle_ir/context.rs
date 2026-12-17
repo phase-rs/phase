@@ -634,6 +634,20 @@ pub enum BodyScope {
     ModalMode,
 }
 
+/// CR 608.2c + CR 120.1: how a damage predicate being lowered binds its object
+/// demonstrative recipient. Ordinary contextual binding follows the surrounding
+/// event/trigger/parent-target rules; a subject clause that declares its own
+/// target (or each-source class) instead prefers an earlier declared target slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DamageRecipientBinding {
+    /// Preserve the existing event/trigger/parent-target binding.
+    #[default]
+    Contextual,
+    /// A subject-clause damage predicate whose recipient demonstrative names the
+    /// chain's uniquely matching numbered declared target slot.
+    PreferDeclaredSlot,
+}
+
 /// CR 608.2c + CR 608.2k: Provenance for the next chain of a printed
 /// activated ability. Its cost can introduce the source as an antecedent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1337,18 +1351,19 @@ pub struct ParseContext {
     /// delayed-trigger conditions or attachment anaphors. Same per-chunk
     /// lifecycle; empty on every standalone parse. Never serialized.
     pub chain_damage_declared_slots: DeclaredSlotRegistry,
-    /// CR 608.2c + CR 120.1: whether the damage predicate being parsed belongs
-    /// to a clause whose subject is itself a declared target ("Target creature
+    /// CR 608.2c + CR 120.1: how the damage predicate being parsed binds an
+    /// object demonstrative recipient. `PreferDeclaredSlot` is scoped to a
+    /// predicate whose subject is itself a declared target ("Target creature
     /// you control deals damage equal to its power to that permanent") or an
     /// each-source class ("Each creature you control deals damage equal to
-    /// their power to that permanent"). Only then does a singular object
+    /// their power to that permanent"): only then does a singular object
     /// demonstrative recipient bind a numbered earlier target slot instead of
-    /// collapsing to `ParentTarget`/`TriggeringSource`; self-named damage
+    /// collapsing to `ParentTarget`/`TriggeringSource`. Self-named damage
     /// continuations ("Tap target creature. This creature deals damage … to
     /// that creature") keep their established `ParentTarget` binding. Set and
-    /// restored around the one predicate parse; `false` everywhere else. Never
-    /// serialized.
-    pub prefer_chain_slot_damage_recipient: bool,
+    /// restored around the one predicate parse; `Contextual` everywhere else.
+    /// Never serialized.
+    pub damage_recipient_binding: DamageRecipientBinding,
     /// CR 700.2: whether the text being parsed is one mode of a modal spell or
     /// ability. Declared-slot numbering is mode-local at runtime
     /// (`targeting::parent_slot_base`), so declared-slot referents are not

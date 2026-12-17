@@ -212,9 +212,9 @@ use self::subject::{
 };
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DemonstrativeObjectPin,
-    PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot,
-    TrackedSetProducer, TriggerConditionObjects,
+    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DamageRecipientBinding,
+    DemonstrativeObjectPin, PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets,
+    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -34507,12 +34507,12 @@ fn unless_payer_controller_antecedent(clauses: &[ClauseIr]) -> Option<Controller
 /// a node that announces nothing.
 fn single_declared_slot_filter(
     effect: &Effect,
-    include_generic_effect_target: bool,
+    policy: DeclaredSlotPolicy,
 ) -> Result<Option<&TargetFilter>, ()> {
     let Some(filter) = extract_target_filter_from_effect(effect) else {
         return Ok(None);
     };
-    let plain_single_slot = (matches!(
+    let measured_single_slot = matches!(
         effect,
         Effect::DealDamage {
             damage_source: None,
@@ -34525,16 +34525,16 @@ fn single_declared_slot_filter(
             | Effect::SetTapState { .. }
             | Effect::LoseLife { .. }
             | Effect::Pump { .. }
-    ) || (include_generic_effect_target
+    );
+    let generic_effect_slot = matches!(policy, DeclaredSlotPolicy::DamageRecipient)
         && matches!(
             effect,
             Effect::GenericEffect {
                 target: Some(_),
                 ..
             }
-        )))
-        && !filter_names_target_player(filter);
-    if plain_single_slot {
+        );
+    if (measured_single_slot || generic_effect_slot) && !filter_names_target_player(filter) {
         Ok(Some(filter))
     } else {
         Err(())
@@ -34608,6 +34608,20 @@ fn clause_declares_object_target(clause: &ClauseIr) -> bool {
             .is_some_and(ability_declares_object)
 }
 
+/// CR 601.2c + CR 608.2c: which earlier clause shapes contribute numbered slots
+/// to the declared-slot registry. Named so each caller states whether
+/// single-target `GenericEffect` instructions join the numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeclaredSlotPolicy {
+    /// Ordinary declared-slot consumers (delayed-trigger conditions,
+    /// attachment anaphors): count only the measured single-slot effect class.
+    ObjectAnaphor,
+    /// Chain-local subject-clause damage recipients: also number single-target
+    /// `GenericEffect` instructions (e.g. "loses all abilities until end of
+    /// turn") so a later damage sentence can name that object by its slot.
+    DamageRecipient,
+}
+
 /// CR 601.2c + CR 608.2c: the typed declared-slot registry for the clauses
 /// pushed so far (see [`DeclaredSlotRegistry`]). Walks each clause's head node
 /// and its compound `sub_ability` line in declared order — the order
@@ -34618,7 +34632,7 @@ fn clause_declares_object_target(clause: &ClauseIr) -> bool {
 /// `Indeterminate`. A variable-count node (a non-fixed `multi_target`, or
 /// `optional_targeting`) ends the numbered prefix.
 fn chain_declared_slot_registry(clauses: &[ClauseIr]) -> DeclaredSlotRegistry {
-    chain_declared_slot_registry_with(clauses, false)
+    chain_declared_slot_registry_with(clauses, DeclaredSlotPolicy::ObjectAnaphor)
 }
 
 /// CR 608.2c + CR 120.1: the declared-slot registry read by chain-local
@@ -34628,12 +34642,12 @@ fn chain_declared_slot_registry(clauses: &[ClauseIr]) -> DeclaredSlotRegistry {
 /// damage sentence can name that object by its declared slot. Other consumers
 /// (delayed-trigger conditions, attachment anaphors) keep the narrower registry.
 fn chain_damage_recipient_slot_registry(clauses: &[ClauseIr]) -> DeclaredSlotRegistry {
-    chain_declared_slot_registry_with(clauses, true)
+    chain_declared_slot_registry_with(clauses, DeclaredSlotPolicy::DamageRecipient)
 }
 
 fn chain_declared_slot_registry_with(
     clauses: &[ClauseIr],
-    include_generic_effect_target: bool,
+    policy: DeclaredSlotPolicy,
 ) -> DeclaredSlotRegistry {
     let mut entries = Vec::new();
     let mut next_index = Some(0usize);
@@ -34667,7 +34681,7 @@ fn chain_declared_slot_registry_with(
             sub = def.sub_ability.as_deref();
         }
         for (effect, multi, optional_targeting, timing) in nodes {
-            let filter = match single_declared_slot_filter(effect, include_generic_effect_target) {
+            let filter = match single_declared_slot_filter(effect, policy) {
                 Ok(Some(filter)) => filter,
                 Ok(None) => continue,
                 Err(()) => return DeclaredSlotRegistry::Indeterminate,
@@ -34717,12 +34731,16 @@ pub(super) fn resolve_declared_slot_anaphor<'a>(
 
 /// CR 608.2c + CR 120.1: [`resolve_declared_slot_anaphor`] against the
 /// subject-clause damage-recipient registry, which also numbers single-target
-/// `GenericEffect` instructions.
-pub(super) fn resolve_damage_recipient_slot_anaphor<'a>(
+/// `GenericEffect` instructions. Returned in the nom-parser shape accepted by
+/// [`nom_on_lower`] so the bridge maps the consumed byte count back to the
+/// original-case remainder.
+pub(super) fn parse_damage_recipient_slot_anaphor<'a>(
     phrase_lower: &'a str,
     ctx: &ParseContext,
-) -> Option<(usize, &'a str)> {
+) -> OracleResult<'a, usize> {
     resolve_declared_slot_anaphor_in(phrase_lower, ctx, &ctx.chain_damage_declared_slots)
+        .map(|(slot, rest)| (rest, slot))
+        .ok_or_else(|| oracle_err(phrase_lower))
 }
 
 fn resolve_declared_slot_anaphor_in<'a>(
@@ -35331,7 +35349,10 @@ fn announced_target_antecedent(
     if clauses[k + 1..i].iter().any(|clause| {
         matches!(clause.disposition, ClauseDisposition::Emit { .. })
             && matches!(
-                single_declared_slot_filter(&clause.parsed.effect, false),
+                single_declared_slot_filter(
+                    &clause.parsed.effect,
+                    DeclaredSlotPolicy::ObjectAnaphor,
+                ),
                 Ok(Some(filter)) if anaphor.names_slot(filter)
             )
     }) {
@@ -35365,7 +35386,10 @@ fn announced_target_antecedent(
             known_declared_slot_count(&clauses[..p]) == Some(slot)
                 && known_declared_slot_count(&clauses[..=p]) == Some(slot + 1)
                 && matches!(
-                    single_declared_slot_filter(&clauses[p].parsed.effect, false),
+                    single_declared_slot_filter(
+                        &clauses[p].parsed.effect,
+                        DeclaredSlotPolicy::ObjectAnaphor,
+                    ),
                     Ok(Some(_))
                 )
         })
@@ -37086,7 +37110,7 @@ fn lower_subject_predicate_ast(
     original_clause: &str,
     damage_context: DamageTargetContext,
 ) -> ParsedEffectClause {
-    let previous_prefer_slot = ctx.prefer_chain_slot_damage_recipient;
+    let previous_binding = ctx.damage_recipient_binding;
     if subject.target.is_some()
         || subject.affected.as_ref().is_some_and(|filter| {
             matches!(
@@ -37095,11 +37119,11 @@ fn lower_subject_predicate_ast(
             )
         })
     {
-        ctx.prefer_chain_slot_damage_recipient = true;
+        ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
     }
     let result =
         lower_subject_predicate_ast_inner(subject, predicate, ctx, original_clause, damage_context);
-    ctx.prefer_chain_slot_damage_recipient = previous_prefer_slot;
+    ctx.damage_recipient_binding = previous_binding;
     result
 }
 

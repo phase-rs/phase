@@ -16,7 +16,7 @@ use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
 use super::{rebind_object_scope_amount, resolve_it_pronoun, ParseContext, SourceRefRebind};
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::DeclaredSlotRegistry;
+use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
@@ -9877,10 +9877,10 @@ pub(super) fn try_parse_each_source_deals_damage(
     // Delegate the predicate to the shared damage parser so the amount and the
     // recipient anaphora (`ParentTarget`, `TriggeringSource`, `Any`) resolve
     // identically to the `DealDamage` the misparse produced — no re-implementation.
-    let previous_prefer_slot = ctx.prefer_chain_slot_damage_recipient;
-    ctx.prefer_chain_slot_damage_recipient = true;
+    let previous_binding = ctx.damage_recipient_binding;
+    ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
     let parsed_damage = super::lower::try_parse_damage(&predicate_lower, predicate, ctx);
-    ctx.prefer_chain_slot_damage_recipient = previous_prefer_slot;
+    ctx.damage_recipient_binding = previous_binding;
     let (mut amount, target, damage_source) = match parsed_damage? {
         Effect::DealDamage {
             amount,
