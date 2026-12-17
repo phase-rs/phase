@@ -132,6 +132,7 @@ pub(super) fn check_state_based_actions_before_combat_batch(
     // SBAs may generate events (ZoneChanged for dying creatures) that need trigger
     // processing (dies triggers). Repeat until no new SBAs and no new triggers.
     let waiting_before_sba = state.waiting_for.clone();
+    let mut unreturned_from = 0;
     loop {
         let events_before = all_events.len();
         // CR 704.3 + CR 508.2b + CR 509.2a + CR 510.3a + CR 704.5v: SBAs run before this batch is put
@@ -172,7 +173,20 @@ pub(super) fn check_state_based_actions_before_combat_batch(
             // Do not let an open trigger-ordering prompt make the generic
             // action collector observe the same deaths again.
             claim_combat_batch_events_for_ordinary_collection(state, all_events, events_before);
-        } else {
+        }
+        // CR 610.3: what those actions, or the turn-based action's own costs, ended
+        // returns at once. The step can stop at a prompt below, after which no later
+        // pass reads these events.
+        let returns_before = all_events.len();
+        return_exiled_before_combat_batch(
+            state,
+            pending,
+            delayed_events,
+            all_events,
+            unreturned_from,
+        );
+        unreturned_from = returns_before;
+        if all_events.len() == events_before {
             break;
         }
         // CR 704.3 + CR 903.9a + CR 704.5j + CR 310.11: stop re-running SBAs
@@ -215,6 +229,54 @@ pub(super) fn check_state_based_actions_before_combat_batch(
         return Some(wf);
     }
     None
+}
+
+/// CR 610.3 + CR 603.3b: return the cards exiled until something in
+/// `all_events[ended_from..]` happened. `pending` waits in the queue meanwhile, where
+/// a waiting "until" ability also learns of that event (CR 610.3b), and what the
+/// returns trigger joins it.
+fn return_exiled_before_combat_batch(
+    state: &mut GameState,
+    pending: &mut Vec<triggers::PendingTriggerContext>,
+    delayed_events: &mut Vec<GameEvent>,
+    all_events: &mut Vec<GameEvent>,
+    ended_from: usize,
+) {
+    let ended = all_events[ended_from..].iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                from: Some(crate::types::zones::Zone::Battlefield),
+                ..
+            } | GameEvent::MonarchChanged { .. }
+        )
+    });
+    if !ended || state.game_end.is_some() {
+        return;
+    }
+    let returns_before = all_events.len();
+    let first_pending = state.deferred_triggers.len();
+    triggers::defer_pending(state, std::mem::take(pending));
+    super::engine::check_exile_returns(state, all_events);
+    *pending = triggers::withdraw_deferred(state, |index, _| index >= first_pending);
+    if all_events.len() == returns_before {
+        return;
+    }
+    let consumed = state.consumed_before_priority_trigger_events.clone();
+    let returned = triggers::filter_consumed_trigger_events_from(
+        all_events,
+        returns_before,
+        triggers::TriggerCollectionRequester::Ordinary,
+        &consumed,
+    );
+    delayed_events.extend(triggers::filter_consumed_trigger_events_from(
+        all_events,
+        returns_before,
+        triggers::TriggerCollectionRequester::Delayed,
+        &consumed,
+    ));
+    pending.extend(triggers::collect_triggers_for_batch(state, &returned));
+    claim_combat_batch_events_for_ordinary_collection(state, all_events, returns_before);
 }
 
 /// Resolve combat damage with first strike / double strike support (CR 510.1).

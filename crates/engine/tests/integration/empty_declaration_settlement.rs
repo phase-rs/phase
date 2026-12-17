@@ -6,7 +6,7 @@
 //!
 //! Oracle text of Dour Port-Mage, Glorious Anthem, Zulaport Cutthroat, Extractor
 //! Demon, Frenzy Sliver, Archangel of Tithes, Giant Spider, Blood Pet, Propaganda,
-//! Loyal Sentry, Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
+//! Loyal Sentry, Banisher Priest, Castle, Elvish Visionary, Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
 //! Heelcutter verified against
 //! `data/mtgjson/AtomicCards.json`.
 
@@ -16,7 +16,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoPassRequest, FirstPass, StackEntryKind, TurnBoundary, WaitingFor,
+    AutoPassRequest, ExileLink, ExileLinkKind, FirstPass, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -710,6 +710,8 @@ fn shared_team_block_tax(teammate_chooses: bool) {
 
 const GOBLIN_HEELCUTTER: &str = "Whenever this creature attacks, target creature can't block this turn.\nDash {2}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)";
 const GUARDIAN_OF_THE_GATELESS: &str = "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.";
+const BANISHER_PRIEST: &str = "When this creature enters, exile target creature an opponent controls until this creature leaves the battlefield.";
+const ELVISH_VISIONARY: &str = "When this creature enters, draw a card.";
 const LOYAL_SENTRY: &str =
     "When this creature blocks a creature, destroy that creature and this creature.";
 const ZULAPORT_CUTTHROAT: &str = "Whenever this creature or another creature you control dies, each opponent loses 1 life and you gain 1 life.";
@@ -997,4 +999,129 @@ fn death_behind_the_attacks_own_target_prompt_leaves_priority_with_the_active_pl
 
     assert_active_player_priority(&runner);
     assert_eq!(trigger_sources(&runner), vec![heelcutter, demon]);
+}
+
+/// P0's Banisher Priest with `damage` marked, holding P1's Elvish Visionary in exile.
+/// The link is set up directly; the Priest's own ability isn't under test.
+fn add_priest_holding_visionary(scenario: &mut GameScenario, damage: u32) -> (ObjectId, ObjectId) {
+    let priest = scenario
+        .add_creature_from_oracle(P0, "Banisher Priest", 2, 2, BANISHER_PRIEST)
+        .with_damage_marked(damage)
+        .id();
+    let visionary = scenario
+        .add_creature_to_exile(P1, "Elvish Visionary", 1, 1)
+        .from_oracle_text(ELVISH_VISIONARY)
+        .id();
+    (priest, visionary)
+}
+
+fn link_exile(runner: &mut GameRunner, priest: ObjectId, visionary: ObjectId) {
+    runner.state_mut().exile_links.push(ExileLink {
+        exiled_id: visionary,
+        source_id: priest,
+        kind: ExileLinkKind::UntilSourceLeaves {
+            return_zone: Zone::Battlefield,
+        },
+        supplier: None,
+    });
+}
+
+/// CR 610.3 + CR 508.2b: Castle stops helping Banisher Priest as it attacks, so it dies
+/// before the attack's triggers are placed. The card it held returns at once, although
+/// Goblin Heelcutter's target is still to be chosen, and its enters trigger joins the
+/// batch.
+#[test]
+fn exiled_card_returns_before_the_attacks_target_prompt() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Castle", "Untapped creatures you control get +0/+2.");
+    let (priest, visionary) = add_priest_holding_visionary(&mut scenario, 2);
+    let heelcutter = scenario
+        .add_creature_from_oracle(P0, "Goblin Heelcutter", 3, 2, GOBLIN_HEELCUTTER)
+        .id();
+    let mut runner = scenario.build();
+    link_exile(&mut runner, priest, visionary);
+    pass_until(&mut runner, |wait| {
+        matches!(wait, WaitingFor::DeclareAttackers { .. })
+    });
+    assert_eq!(runner.state().objects[&priest].zone, Zone::Battlefield);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: [priest, heelcutter]
+                .map(|attacker| (attacker, AttackTarget::Player(P1)))
+                .to_vec(),
+            bands: vec![],
+        })
+        .expect("the attack is declared");
+
+    assert_eq!(runner.state().objects[&priest].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&visionary].zone, Zone::Battlefield);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(visionary)),
+        })
+        .expect("P0 targets the returned creature");
+    assert_active_player_priority(&runner);
+    assert_eq!(trigger_sources(&runner), vec![heelcutter, visionary]);
+}
+
+/// CR 610.3 + CR 800.4a + CR 509.2a: the last player to declare blockers leaves instead,
+/// which finishes the declaration and removes what kept Banisher Priest alive.
+#[test]
+fn exiled_card_returns_when_the_last_defender_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P2, "Glorious Anthem", "Creatures you control get +1/+1.")
+        .controlled_by(P0);
+    let (priest, visionary) = add_priest_holding_visionary(&mut scenario, 2);
+    scenario.add_vanilla(P1, 2, 2);
+    scenario.add_vanilla(P2, 2, 2);
+    let attackers = [P1, P2].map(|defender| (scenario.add_vanilla(P0, 1, 1), defender));
+    let mut runner = scenario.build();
+    link_exile(&mut runner, priest, visionary);
+    attack(&mut runner, &attackers);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![],
+        })
+        .expect("P1 declares no block");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P2, .. }
+    ));
+    concede(&mut runner, P2);
+
+    assert_eq!(runner.state().objects[&priest].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&visionary].zone, Zone::Battlefield);
+    assert_active_player_priority(&runner);
+    assert_trigger_on_stack(&runner, visionary);
+}
+
+/// CR 610.3 + CR 510.3a: the same holds when Banisher Priest dies to combat damage and
+/// its death opens a target prompt.
+#[test]
+fn exiled_card_returns_before_the_damage_steps_target_prompt() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let (priest, visionary) = add_priest_holding_visionary(&mut scenario, 0);
+    let demon = add_extractor_demon(&mut scenario, P0);
+    let blocker = scenario.add_vanilla(P1, 2, 5);
+    let mut runner = scenario.build();
+    link_exile(&mut runner, priest, visionary);
+    attack(&mut runner, &[(priest, P1)]);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(blocker, priest)],
+        })
+        .expect("P1 blocks");
+    pass_until(&mut runner, |wait| {
+        matches!(wait, WaitingFor::TriggerTargetSelection { .. })
+    });
+
+    assert_eq!(runner.state().objects[&priest].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&visionary].zone, Zone::Battlefield);
+    choose_player_target_as(&mut runner, P0, P1);
+    assert_active_player_priority(&runner);
+    assert_eq!(trigger_sources(&runner), vec![demon, visionary]);
 }
