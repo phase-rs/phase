@@ -71,12 +71,12 @@ const STRIKE_SETTLE_FLOOR_MS = 80;
 
 /**
  * A strike step's duration before pace. `pacedBaseMs` is the base duration under
- * the combat pacing setting; the card slam does not follow that setting, so
- * neither does the time a heavier strike adds, and the step never ends before
- * the blow has landed.
+ * the combat pacing setting. The card follows the strike band's flight and
+ * return at the presentation pace, so the beat must cover the whole swing.
  */
 export function combatStrikeStepMs(band: CombatStrikeBand, pacedBaseMs: number): number {
-  return Math.max(pacedBaseMs + combatStrikeDurationBonusMs(band), band.flightMs + STRIKE_SETTLE_FLOOR_MS);
+  const swingAndSettleMs = band.flightMs + Math.max(band.returnMs, STRIKE_SETTLE_FLOOR_MS);
+  return Math.max(pacedBaseMs + combatStrikeDurationBonusMs(band), swingAndSettleMs);
 }
 
 /** The extra step duration a band adds, before pace: how much longer its
