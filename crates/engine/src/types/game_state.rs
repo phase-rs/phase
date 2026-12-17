@@ -31978,8 +31978,8 @@ impl WaitingFor {
     pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
         // Phase's withdrawal policy: a nested mana-ability withdrawal concerns
         // the inner prompt and resumes the enclosing payment, so the enclosing
-        // activation's commitment cannot decide it. CR 733.1 governs reversing
-        // that inner mana ability once it is withdrawn.
+        // activation's commitment cannot decide it. Phase reuses the CR 733.1
+        // reversal path for the withdrawn inner mana ability.
         if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
             return true;
         }
