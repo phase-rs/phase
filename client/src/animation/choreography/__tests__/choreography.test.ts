@@ -473,6 +473,79 @@ describe("event choreographies under both presenters", () => {
     }
   });
 
+  it.each([["member", Y], ["representative", X]] as const)("plays a regrouped %s's death at the pile, not at its captured slot", (_role, shown) => {
+    const member = { ...boardObject(X), name: "Bear", is_token: true, display_source: "Token" as const };
+    const survivor = { ...member, id: Y };
+    seed(gameState(member, survivor), gameState(survivor));
+    // The card had its own slot when the update began; its pile has closed since.
+    const oldSlot = new DOMRect(400, 20, 63, 88);
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(shown);
+    pile.dataset.groupedIds = `${shown} ${shown === X ? Y : X}`;
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    document.body.append(pile);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const recorded = recordingClassic([]);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => oldSlot,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      expect(explosion).toHaveBeenCalledOnce();
+      expect(explosion.mock.calls[0].slice(0, 2)).toEqual([41.5, 64]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        snapshot: expect.objectContaining({ objectId: X }),
+        position: { x: 10, y: 20, width: 63, height: 88 },
+      }));
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(Y)).toBe(false);
+    } finally {
+      pile.remove();
+    }
+  });
+
+  it("plays a death in a summarised zone at the summary, at the card's own size", () => {
+    seed(gameState(boardObject(X)), gameState());
+    const summary = document.createElement("span");
+    summary.dataset.zoneSummary = "";
+    const tile = document.createElement("button");
+    tile.dataset.groupedIds = String(X);
+    Object.defineProperty(tile, "offsetWidth", { value: 63 });
+    tile.getBoundingClientRect = () => new DOMRect(100, 200, 80, 40);
+    summary.append(tile);
+    document.body.append(summary);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const recorded = recordingClassic([]);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => new DOMRect(400, 20, 60, 90),
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(explosion).toHaveBeenCalledOnce();
+      expect(explosion.mock.calls[0].slice(0, 2)).toEqual([140, 220]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        position: { x: 110, y: 175, width: 60, height: 90 },
+      }));
+    } finally {
+      summary.remove();
+    }
+  });
+
   it.each([true, false])("shows a newly focused dying representative once and keeps the other pile independent (first: %s)", (first) => {
     const dying = [X, Y, TOKEN].map((id) => boardObject(id));
     const survivor = boardObject(10);

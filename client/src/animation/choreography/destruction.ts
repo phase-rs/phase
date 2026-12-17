@@ -1,4 +1,5 @@
 import { hexToRgb } from "../../components/animation/particleEffects.ts";
+import { swingHome } from "../../components/animation/CardSlamAnimation.tsx";
 import { battlefieldSummary, permanentSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -42,12 +43,20 @@ export const presentDestruction: Choreography = (effect, context) => {
   const summary = card ? null : battlefieldSummary(object_id);
   const surface = card ? Number(card.dataset.permanentCard) : summary;
   if (surface !== null && surface !== object_id && !claimPileDeath(surface, context.stepEffects)) return;
-  // A newly focused card or a collapsed member may have no pre-action box.
-  const rect = classic.snapshotRect(object_id) ?? classic.registryRect(object_id)
-    ?? card?.getBoundingClientRect();
+  // A card standing alone keeps its pre-action box, when it has one. A pile or
+  // summary stands where it is now: the viewer may have regrouped it since, so
+  // the box of any member, its representative's too, can be an empty slot. A pile
+  // that is mid-swing dies at its home. On a summary the image keeps the card's own size.
+  const liveRect = () => card && (swingHome(card) ?? card.getBoundingClientRect());
+  const captured = classic.snapshotRect(object_id) ?? classic.registryRect(object_id);
+  const summaryCentre = summary && classic.center(summary.getBoundingClientRect());
+  const rect = summaryCentre
+    ? captured && new DOMRect(
+      summaryCentre.x - captured.width / 2, summaryCentre.y - captured.height / 2, captured.width, captured.height,
+    )
+    : card?.dataset.groupedIds ? liveRect() : captured ?? liveRect();
   const imageSnapshot = visiblePreEventSnapshot(object_id);
-  const pos = summary ? classic.center(summary.getBoundingClientRect())
-    : rect ? classic.center(rect) : classic.objectPosition(object_id);
+  const pos = summaryCentre ?? (rect ? classic.center(rect) : classic.objectPosition(object_id));
   if (pos && vfxQuality !== "minimal") {
     const colors = imageSnapshot
       ? useGameStore.getState().gameState?.objects[object_id]?.color ?? []
