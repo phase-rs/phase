@@ -103,6 +103,7 @@
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::FilterProp;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AttachCardinality, AttachSelection, AttachmentReferent,
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
@@ -2454,7 +2455,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::TokensCreatedThisTurn { .. }
         | QuantityRef::CounterAddedThisTurn { .. }
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
@@ -5529,7 +5530,7 @@ fn rw_effect(
             target,
             unless_filter: _,
             filter: _,
-            selection: _,
+            selection: _, min_count: _,
         } => {
             let mut p = ext_write(StateKind::HandLibrary);
             // CR 401/402 (+ CR 400.3 owner-keyed hand): the discarding player's
@@ -7656,19 +7657,11 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
             player: _,
             window: _,
         }
-        | QuantityRef::LifeGainedThisTurn { player: _ } => reads_player_of(StateKind::JournalLife),
         // CR 608.2i: Both `ThisTurn` and `LastTurn` read the
         // look-back damage ledger (`reads_member_bound: false`,
         // `reads_event_live: false`, `writes_event_object: false`).
-        QuantityRef::DamageDealtThisTurn {
-            source: _,
-            target: _,
-            aggregate: _,
-            group_by: _,
-            damage_kind: _,
-            channel: _,
-            window: _,
-        } => reads_player_of(StateKind::JournalLife),
+        | QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(_) }
+        | QuantityRef::DamageDealtThisTurn { .. } => reads_player_of(StateKind::JournalLife),
         QuantityRef::CardsDrawnThisTurn { player: _ }
         | QuantityRef::CardsDrawnLastTurn { player: _ }
         | QuantityRef::CardsDiscardedThisTurn { .. } => reads_player_of(StateKind::JournalCards),
@@ -7698,6 +7691,8 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // TimesCostPaidThisResolution twin — event-live, NOT a frozen D5 carrier,
         // so no `legacy_batch_prompt` (that would be `legacy_ref()`).
         QuantityRef::EventContextSourceModesChosen => reads_event_live(),
+        // CR 119.9: this gain reads the event preserved for this trigger.
+        QuantityRef::LifeGained { basis: LifeGainBasis::TriggeringEvent } => reads_event_live(),
         // CR 615.5: the prevention application has already captured the amount.
         QuantityRef::PreventionDamageAmount { basis: _ } => frozen_source_read(),
         // D5 carriers.
@@ -10501,6 +10496,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: CardSelectionMode::Chosen,
+            min_count: 0,
         };
         let put_at_lib = |t: TargetFilter| Effect::PutAtLibraryPosition {
             target: t,
@@ -11676,6 +11672,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: crate::types::ability::CardSelectionMode::Chosen,
+            min_count: 0,
         }
     }
     fn handsize(player: PlayerScope) -> QuantityExpr {

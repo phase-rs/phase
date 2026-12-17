@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility, TargetRef};
 use crate::types::counter::{
@@ -56,7 +57,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
             state
                 .objects
                 .get(id)
-                .map(|obj| has_positive_counters(&obj.counters))
+                .map(|obj| has_positive_counters(obj.counters(Reader::Ability)))
                 .unwrap_or(false)
         })
         .map(|id| TargetRef::Object(*id))
@@ -338,7 +339,7 @@ pub fn apply_proliferate(
     for target in selected {
         if let TargetRef::Object(obj_id) = target {
             if let Some(obj) = state.objects.get_mut(obj_id) {
-                prune_zero_counters(&mut obj.counters);
+                prune_zero_counters(obj.counters_mut(Reader::Bookkeeping));
             }
         }
     }
@@ -370,7 +371,7 @@ fn proliferate_addition_plan(
                 let counter_types: Vec<CounterType> = state
                     .objects
                     .get(obj_id)
-                    .map(|obj| positive_counter_types(&obj.counters))
+                    .map(|obj| positive_counter_types(obj.counters(Reader::Ability)))
                     .unwrap_or_default();
 
                 for ct in counter_types {
@@ -556,7 +557,7 @@ mod tests {
             .objects
             .get_mut(&obj1)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let ability = make_proliferate_ability();
@@ -612,7 +613,7 @@ mod tests {
             .objects
             .get_mut(&obj1)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let mut events = Vec::new();
@@ -624,7 +625,10 @@ mod tests {
             &mut events,
         );
 
-        assert_eq!(state.objects[&obj1].counters[&CounterType::Plus1Plus1], 3);
+        assert_eq!(
+            state.objects[&obj1].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            3
+        );
     }
 
     #[test]
@@ -641,13 +645,13 @@ mod tests {
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
 
         let mut events = Vec::new();
@@ -659,9 +663,13 @@ mod tests {
             &mut events,
         );
 
-        assert_eq!(state.objects[&obj].counters[&CounterType::Plus1Plus1], 2);
         assert_eq!(
-            state.objects[&obj].counters[&CounterType::Generic("charge".to_string())],
+            state.objects[&obj].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
+        assert_eq!(
+            state.objects[&obj].counters(Reader::Outside)
+                [&CounterType::Generic("charge".to_string())],
             4
         );
     }
@@ -680,7 +688,7 @@ mod tests {
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let mut events = Vec::new();
@@ -932,8 +940,12 @@ mod tests {
             .card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        object.counters.insert(CounterType::Plus1Plus1, 1);
-        object.counters.insert(CounterType::Stun, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
 
         // The completion the `ProliferateChoice` handler actually supplies: the
         // player-action event and the remaining actions both ride
@@ -1025,7 +1037,9 @@ mod tests {
             .card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        object.counters.insert(CounterType::Plus1Plus1, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
 
         let mut events = Vec::new();
         apply_proliferate(
@@ -1036,7 +1050,10 @@ mod tests {
             &mut events,
         );
 
-        assert_eq!(state.objects[&obj].counters[&CounterType::Plus1Plus1], 1);
+        assert_eq!(
+            state.objects[&obj].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            1
+        );
         assert!(
             !events
                 .iter()
@@ -1135,7 +1152,7 @@ mod tests {
             .objects
             .get_mut(&stale)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let pumped = create_object(
@@ -1149,7 +1166,7 @@ mod tests {
             .objects
             .get_mut(&pumped)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = make_proliferate_ability();
@@ -1188,13 +1205,13 @@ mod tests {
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
         state
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 2);
 
         let mut events = Vec::new();
@@ -1208,12 +1225,13 @@ mod tests {
 
         assert!(
             !state.objects[&obj]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "proliferate must not add a counter type that was at zero"
         );
         assert_eq!(
-            state.objects[&obj].counters[&CounterType::Generic("charge".to_string())],
+            state.objects[&obj].counters(Reader::Outside)
+                [&CounterType::Generic("charge".to_string())],
             3
         );
         assert!(
@@ -1242,7 +1260,7 @@ mod tests {
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         super::super::counters::apply_counter_removal(
@@ -1253,7 +1271,7 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(
-            state.objects[&obj].counters.is_empty(),
+            state.objects[&obj].counters(Reader::Outside).is_empty(),
             "removal should prune the last +1/+1 counter"
         );
 
@@ -1267,7 +1285,7 @@ mod tests {
         );
 
         assert!(
-            state.objects[&obj].counters.is_empty(),
+            state.objects[&obj].counters(Reader::Outside).is_empty(),
             "proliferate must not add +1/+1 back after the permanent lost its last one"
         );
         assert!(
@@ -1292,7 +1310,7 @@ mod tests {
             .objects
             .get_mut(&stale)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 0);
 
         let ability = make_proliferate_ability();
@@ -1324,7 +1342,11 @@ mod tests {
             Zone::Battlefield,
         );
         {
-            let counters = &mut state.objects.get_mut(&obj).unwrap().counters;
+            let counters = state
+                .objects
+                .get_mut(&obj)
+                .unwrap()
+                .counters_mut(Reader::Outside);
             counters.insert(CounterType::Plus1Plus1, 2);
             counters.insert(CounterType::Generic("charge".to_string()), 1);
         }
@@ -1340,9 +1362,13 @@ mod tests {
         let mut events = Vec::new();
         resolve_target(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&obj].counters[&CounterType::Plus1Plus1], 3);
         assert_eq!(
-            state.objects[&obj].counters[&CounterType::Generic("charge".to_string())],
+            state.objects[&obj].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            3
+        );
+        assert_eq!(
+            state.objects[&obj].counters(Reader::Outside)
+                [&CounterType::Generic("charge".to_string())],
             2
         );
         assert!(

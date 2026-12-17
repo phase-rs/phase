@@ -3,6 +3,7 @@
 //! (Savage Order, Nahiri, the Harbinger's −8), not the spell or the planeswalker.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ContinuousModification, TargetFilter};
 use engine::types::actions::GameAction;
@@ -451,7 +452,10 @@ fn nahiri_ultimate_found_creature_gains_haste_attacks_and_returns() {
         .expect("Nahiri's −8 activates")
         .events;
     assert_eq!(runner.state().stack.len(), 1, "the −8 is on the stack");
-    assert_eq!(runner.state().objects[&nahiri].loyalty, Some(1));
+    assert_eq!(
+        runner.state().objects[&nahiri].loyalty(Reader::Outside),
+        Some(1)
+    );
     events.extend(pass_priority_round(&mut runner));
     // CR 701.23a: the Forest is not an artifact or creature card.
     assert_search_offers(&runner, P0, &[bears]);

@@ -31,6 +31,7 @@
 //! trigger's controller creates the tokens. CR 702.164a: Toxic.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::oracle::parse_oracle_text;
@@ -311,7 +312,7 @@ fn ria_prevents_targeted_creatures_player_damage_and_creates_that_many_mites() {
 
     declare_combat(&mut runner, &[(bear, AttackTarget::Player(P1))], &[]);
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(3),
         "Ria did not attack, so battle cry must not pump the Bear"
     );
@@ -344,7 +345,7 @@ fn ria_prevents_targeted_creatures_player_damage_and_creates_that_many_mites() {
     for id in &created {
         let obj = &runner.state().objects[id];
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(1), Some(1)),
             "Mite is 1/1"
         );
@@ -406,7 +407,10 @@ fn ria_shield_does_not_prevent_damage_to_a_blocker_and_ends_with_combat() {
         1,
         "shield present before damage"
     );
-    assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
+        0
+    );
     finish_combat(&mut runner);
 
     assert_eq!(
@@ -415,7 +419,7 @@ fn ria_shield_does_not_prevent_damage_to_a_blocker_and_ends_with_combat() {
         "the Bear's 3 combat damage to the blocker is NOT prevented — the 2/2 dies"
     );
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         2,
         "reach guard: combat damage was exchanged"
     );
@@ -710,7 +714,10 @@ fn source_scoped_player_prevention_cast_captures_only_the_creature_source() {
     // recipient is outside Player, and its excess to P1 is shielded. The
     // other creature's damage is outside the captured source and still lands.
     assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&chosen].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&chosen].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(
         runner.life(P1),
         p1_life - 2,

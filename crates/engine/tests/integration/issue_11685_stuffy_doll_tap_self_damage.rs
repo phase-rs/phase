@@ -17,6 +17,7 @@
 //! choice is answered through the public choice action, and the tap ability is
 //! activated through the public activation path.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turns::start_next_turn;
 use engine::types::actions::GameAction;
@@ -205,13 +206,13 @@ fn equipped_doll_tap_deals_infect_damage_to_itself() {
     // CR 702.90c: the infect damage reaches the Doll as a -1/-1 counter, not
     // as marked damage.
     let counters = runner.state().objects[&doll]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0);
     assert_eq!(counters, 1, "one -1/-1 counter from infect damage");
     assert_eq!(
-        runner.state().objects[&doll].damage_marked,
+        runner.state().objects[&doll].damage_marked(Reader::Outside),
         0,
         "infect damage is not marked on the creature"
     );
@@ -297,7 +298,10 @@ fn infect_gained_in_response_applies_to_the_self_damage() {
         "the resolving activation must put a -1/-1 counter on the Doll, got {:?}",
         resolved.events
     );
-    assert_eq!(runner.state().objects[&doll].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&doll].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 },
@@ -378,7 +382,7 @@ fn phased_out_doll_takes_no_self_damage() {
         "a phased-out permanent takes no damage from the resolving activation"
     );
     assert_eq!(
-        runner.state().objects[&doll].damage_marked,
+        runner.state().objects[&doll].damage_marked(Reader::Outside),
         0,
         "no damage is marked on the phased-out Doll"
     );
@@ -398,7 +402,7 @@ fn unphased_doll_still_marks_its_self_damage() {
     runner.activate(doll, 0).resolve();
 
     assert_eq!(
-        runner.state().objects[&doll].damage_marked,
+        runner.state().objects[&doll].damage_marked(Reader::Outside),
         1,
         "the plain Doll still takes its 1 damage"
     );
@@ -426,6 +430,12 @@ fn justice_strike_still_damages_the_chosen_creature() {
 
     runner.cast(strike).target_objects(&[chosen]).resolve();
 
-    assert_eq!(runner.state().objects[&chosen].damage_marked, 2);
-    assert_eq!(runner.state().objects[&bystander].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&chosen].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
+        0
+    );
 }

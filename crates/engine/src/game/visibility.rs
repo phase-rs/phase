@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -396,9 +397,9 @@ pub(crate) fn capture_library_search_card_view(
         colors: object.effective_colors(),
         card_type: object.card_types.clone(),
         keywords: object.keywords.clone(),
-        power: object.power,
-        toughness: object.toughness,
-        loyalty: object.loyalty,
+        power: object.power(Reader::Outside),
+        toughness: object.toughness(Reader::Outside),
+        loyalty: object.loyalty(Reader::Outside),
         printed_ref: object.printed_ref.clone(),
     };
     let front_face = LibrarySearchCardFaceView {
@@ -408,8 +409,8 @@ pub(crate) fn capture_library_search_card_view(
         colors: object.base_color.clone(),
         card_type: object.base_card_types.clone(),
         keywords: object.base_keywords.clone(),
-        power: object.base_power,
-        toughness: object.base_toughness,
+        power: object.copiable_base_power(Reader::Outside),
+        toughness: object.copiable_base_toughness(Reader::Outside),
         loyalty: object.base_loyalty,
         printed_ref: object.base_printed_ref.clone(),
     };
@@ -6516,11 +6517,11 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
     subtypes.clear();
     supertypes.clear();
     keywords.clear();
-    *power = None;
-    *toughness = None;
+    *power = None.into();
+    *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.clear();
+    counters.read_mut(Reader::Outside).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -6642,8 +6643,8 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();
-    *source_power = None;
-    *source_toughness = None;
+    *source_power = None.into();
+    *source_toughness = None.into();
     source_colors.clear();
     *source_mana_value = 0;
 }
@@ -6682,10 +6683,10 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     // identifies the card as much as its other characteristics do.
     produceable_mana_types.clear();
     *token_image_ref = None;
-    *power = None;
-    *toughness = None;
-    *base_power = None;
-    *base_toughness = None;
+    *power = None.into();
+    *toughness = None.into();
+    *base_power = None.into();
+    *base_toughness = None.into();
     *mana_value = 0;
     card_types.clear();
     subtypes.clear();
@@ -6693,7 +6694,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     keywords.clear();
     colors.clear();
     chosen_attributes.clear();
-    counters.clear();
+    counters.read_mut(Reader::Outside).clear();
     attachments.clear();
 }
 
@@ -6707,10 +6708,10 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.trigger_definitions.clear();
     record.trigger_source_context = None;
     record.departure_copy = None;
-    record.power = None;
-    record.toughness = None;
-    record.base_power = None;
-    record.base_toughness = None;
+    record.power = (None).into();
+    record.toughness = (None).into();
+    record.base_power = (None).into();
+    record.base_toughness = (None).into();
     record.colors.clear();
     record.mana_value = 0;
     record.cast_from_zone = None;
@@ -6735,10 +6736,10 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         redact_printed_identity(obj);
         // CR 708.2a + CR 708.4: base characteristics clear here, not in `redact_printed_identity`,
         // because a face-down permanent's or spell's base values are its public characteristics.
-        obj.base_power = None;
-        obj.base_toughness = None;
-        obj.layer_base_power = None;
-        obj.layer_base_toughness = None;
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_layer_base_power(None);
+        obj.set_layer_base_toughness(None);
         obj.base_loyalty = None;
         obj.base_printed_loyalty = None;
         obj.base_defense = None;
@@ -6752,11 +6753,11 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.base_color.clear();
         Arc::make_mut(&mut obj.abilities).clear();
         obj.clear_keywords();
-        obj.power = None;
-        obj.toughness = None;
-        obj.loyalty = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_loyalty(None);
         obj.printed_loyalty = None;
-        obj.defense = None;
+        obj.set_defense(None);
         obj.card_types = Default::default();
         obj.mana_cost = Default::default();
         obj.color.clear();
@@ -7521,13 +7522,13 @@ mod tests {
             subtypes: vec!["Bear".to_string()],
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: Some(3),
-            toughness: Some(3),
+            power: (Some(3)).into(),
+            toughness: (Some(3)).into(),
             colors: vec![crate::types::mana::ManaColor::Green],
             mana_value: 4,
             controller: owner,
             owner,
-            counters: HashMap::from([(CounterType::Plus1Plus1, 1)]),
+            counters: (HashMap::from([(CounterType::Plus1Plus1, 1)])).into(),
         };
         state
             .counter_added_this_turn
@@ -7683,8 +7684,14 @@ mod tests {
         assert!(counter.core_types.is_empty());
         assert!(counter.subtypes.is_empty());
         assert!(counter.colors.is_empty());
-        assert!(counter.counters.is_empty());
-        assert_eq!((counter.power, counter.toughness), (None, None));
+        assert!(counter.counters.read(Reader::Outside).is_empty());
+        assert_eq!(
+            (
+                counter.power.read(Reader::Outside),
+                counter.toughness.read(Reader::Outside)
+            ),
+            (None, None)
+        );
         assert_eq!(counter.mana_value, 0);
         assert_eq!(
             (
@@ -12005,10 +12012,10 @@ mod tests {
             obj.token_rules_text = Some("Secret token rules".to_string());
             obj.spellbook = vec!["Secret Spellbook Card".to_string()];
             obj.unimplemented_mechanics = vec!["Secret mechanic".to_string()];
-            obj.power = Some(7);
-            obj.toughness = Some(9);
-            obj.base_power = Some(7);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(7));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_power(Some(7));
+            obj.set_copiable_base_toughness(Some(9));
             obj.card_types = card_types.clone();
             obj.base_card_types = card_types;
             obj.mana_cost = ManaCost::generic(7);
@@ -12027,8 +12034,8 @@ mod tests {
             owned.unimplemented_mechanics,
             vec!["Secret mechanic".to_string()]
         );
-        assert_eq!(owned.base_power, Some(7));
-        assert_eq!(owned.base_toughness, Some(9));
+        assert_eq!(owned.copiable_base_power(Reader::Outside), Some(7));
+        assert_eq!(owned.copiable_base_toughness(Reader::Outside), Some(9));
         assert_ne!(owned.base_card_types, CardType::default());
         assert_eq!(owned.base_mana_cost, ManaCost::generic(7));
 
@@ -12040,10 +12047,10 @@ mod tests {
         assert!(hidden.token_rules_text.is_none());
         assert!(hidden.spellbook.is_empty());
         assert!(hidden.unimplemented_mechanics.is_empty());
-        assert_eq!(hidden.power, None);
-        assert_eq!(hidden.toughness, None);
-        assert_eq!(hidden.base_power, None);
-        assert_eq!(hidden.base_toughness, None);
+        assert_eq!(hidden.power(Reader::Outside), None);
+        assert_eq!(hidden.toughness(Reader::Outside), None);
+        assert_eq!(hidden.copiable_base_power(Reader::Outside), None);
+        assert_eq!(hidden.copiable_base_toughness(Reader::Outside), None);
         assert_eq!(hidden.card_types, CardType::default());
         assert_eq!(hidden.base_card_types, CardType::default());
         assert_eq!(hidden.mana_cost, ManaCost::default());
@@ -14438,8 +14445,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14462,8 +14469,8 @@ mod tests {
         let controller_obj = controller_view.objects.get(&secret).unwrap();
         assert!(controller_obj.face_down);
         assert_eq!(controller_obj.name, "Secret Manifest");
-        assert_eq!(controller_obj.power, Some(2));
-        assert_eq!(controller_obj.toughness, Some(2));
+        assert_eq!(controller_obj.power(Reader::Outside), Some(2));
+        assert_eq!(controller_obj.toughness(Reader::Outside), Some(2));
         let controller_back = controller_obj
             .back_face
             .as_ref()
@@ -14481,8 +14488,8 @@ mod tests {
             opponent_obj.back_face.is_none(),
             "opponent must not see the manifested card's hidden identity"
         );
-        assert_eq!(opponent_obj.power, Some(2));
-        assert_eq!(opponent_obj.toughness, Some(2));
+        assert_eq!(opponent_obj.power(Reader::Outside), Some(2));
+        assert_eq!(opponent_obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -14504,7 +14511,9 @@ mod tests {
             .expect("finality permanent exists");
         finality.face_down = true;
         finality.back_face = Some(finality_back_face);
-        finality.counters.insert(CounterType::Finality, 1);
+        finality
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Finality, 1);
 
         let redirect_source = create_object(
             &mut state,
@@ -14693,7 +14702,9 @@ mod tests {
             .expect("hidden replacement source exists");
         hidden_object.face_down = true;
         hidden_object.back_face = Some(hidden_back_face);
-        hidden_object.counters.insert(CounterType::Finality, 1);
+        hidden_object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Finality, 1);
 
         let redirect_source = create_object(
             &mut state,
@@ -14857,8 +14868,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14965,8 +14976,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(6);
-            obj.toughness = Some(3);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(3));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -15103,8 +15114,8 @@ mod tests {
         );
         for (id, p, t) in [(p1_secret, 6, 3), (p2_secret, 1, 1)] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(p);
-            obj.toughness = Some(t);
+            obj.set_power(Some(p));
+            obj.set_toughness(Some(t));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -15744,6 +15755,7 @@ mod tests {
                 occurrence_owner: Some(
                     crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());
@@ -19478,8 +19490,10 @@ mod tests {
             subtypes: vec!["Angel".to_string()],
         };
         obj.base_card_types = obj.card_types.clone();
-        (obj.power, obj.toughness) = (Some(4), Some(4));
-        (obj.base_power, obj.base_toughness) = (Some(4), Some(4));
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(4));
         obj.keywords = vec![Keyword::Flying, Keyword::Vigilance];
         obj.base_keywords = obj.keywords.clone();
         angel
@@ -19528,8 +19542,17 @@ mod tests {
 
         let view = after_layer_pass(proposer_hidden_view(&state, P1));
         let obj = &view.objects[&angel];
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(obj.base_card_types.core_types, vec![CoreType::Creature]);
     }
@@ -19568,7 +19591,10 @@ mod tests {
         for (label, view) in &views {
             let obj = &view.objects[&angel];
             assert_eq!(
-                (obj.base_power, obj.base_toughness),
+                (
+                    obj.copiable_base_power(Reader::Outside),
+                    obj.copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "{label}"
             );
@@ -19612,8 +19638,17 @@ mod tests {
 
         let view = after_layer_pass(proposer_hidden_view(&state, P1));
         let obj = &view.objects[&angel];
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(2)));
-        assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(3), Some(2))
+        );
         assert_eq!(obj.base_card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(obj.keywords, ward);
         assert_eq!(obj.base_keywords, ward);
@@ -19697,7 +19732,10 @@ mod tests {
         for (label, view) in &views {
             let obj = &view.objects[&slayer];
             assert_eq!(
-                (obj.base_power, obj.base_toughness),
+                (
+                    obj.copiable_base_power(Reader::Outside),
+                    obj.copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "{label}"
             );

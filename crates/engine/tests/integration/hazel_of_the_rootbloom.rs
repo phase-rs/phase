@@ -40,6 +40,7 @@
 //!     rule on a different noun, effect and reach (the leading-conditional
 //!     cascade rather than the instead path).
 
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::process_triggers;
@@ -197,7 +198,7 @@ fn kill_and_resolve(runner: &mut GameRunner, victim: ObjectId) {
         .objects
         .get_mut(&victim)
         .expect("victim exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);
     process_triggers(runner.state_mut(), &events);
@@ -206,7 +207,7 @@ fn kill_and_resolve(runner: &mut GameRunner, victim: ObjectId) {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -598,10 +599,10 @@ fn thieving_skydiver_equipment_rider_condition_becomes_live() {
             obj.card_types.core_types = vec![CoreType::Artifact];
             obj.card_types.subtypes = vec![subtype.to_string()];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
         }
 
         let card_id = runner.state().objects[&skydiver].card_id;

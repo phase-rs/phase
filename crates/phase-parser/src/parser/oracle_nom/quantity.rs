@@ -41,6 +41,7 @@ use crate::parser::oracle_target::{
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
@@ -981,6 +982,21 @@ pub fn parse_quantity_expr_number(input: &str) -> OracleResult<'_, QuantityExpr>
             },
         }),
         map(parse_number, |n| QuantityExpr::Fixed { value: n as i32 }),
+    ))
+    .parse(input)
+}
+
+/// Parse a choice quantifier that opens a chosen-object count ("one or more ",
+/// "any number of ") and return the fewest objects the chooser may select.
+/// Shared by "sacrifice one or more ..." and "discard one or more / any number
+/// of ..." so both consumers read the same floor.
+///
+/// Input must be lowercase; the trailing space is part of each tag.
+pub(crate) fn parse_selection_floor_quantifier(input: &str) -> OracleResult<'_, usize> {
+    alt((
+        value(1usize, tag("one or more ")),
+        // CR 107.1c: "any number" lets the player choose any positive number or zero.
+        value(0usize, tag("any number of ")),
     ))
     .parse(input)
 }
@@ -3254,7 +3270,7 @@ pub(crate) fn where_x_names_player_population(input: &str) -> bool {
     bind_where_x_player_population(input, &PlayerAntecedents::default()).is_some()
 }
 
-pub(crate) fn bind_where_x_player_population(
+fn bind_where_x_player_population(
     input: &str,
     antecedents: &PlayerAntecedents,
 ) -> Option<BoundPopulation<QuantityRef>> {
@@ -3279,7 +3295,7 @@ pub(crate) fn bind_where_x_player_population(
     .map(|(_, bound)| bound)
 }
 
-/// A recognized where-X population whose player antecedent could not be bound.
+/// A recognized where-X quantity whose player antecedent could not be bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidWhereXPlayerPopulation;
 
@@ -4955,7 +4971,7 @@ enum LifeChangeDirection {
 /// historical representation, byte-identical card data), while the
 /// all-players spelling composes the general per-candidate attribute
 /// predicate `PlayerFilter::PlayerAttribute` with
-/// `QuantityRef::LifeLost` / `LifeGainedThisTurn` compared `GE 1`
+/// `QuantityRef::LifeLost` / `LifeGained` compared `GE 1`
 /// ("lost/gained life this turn" is `> 0`). That is the same
 /// `PlayerRelation::All` census `parse_for_each_graveyard_size_clause` uses,
 /// and it correctly includes the ability's controller — "each player" is not
@@ -4993,8 +5009,8 @@ fn parse_for_each_life_change_players(input: &str) -> OracleResult<'_, QuantityR
                     player: PlayerScope::ScopedPlayer,
                     window: TurnWindow::ThisTurn,
                 },
-                LifeChangeDirection::Gained => QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::ScopedPlayer,
+                LifeChangeDirection::Gained => QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::ScopedPlayer),
                 },
             }),
             comparator: Comparator::GE,
@@ -5038,7 +5054,9 @@ fn parse_for_each_one_life_changed_this_turn(input: &str) -> OracleResult<'_, Qu
             tag("lost this turn"),
         ),
         value(
-            QuantityRef::LifeGainedThisTurn { player },
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            },
             tag("gained this turn"),
         ),
     ))
@@ -5051,7 +5069,7 @@ fn parse_for_each_one_life_changed_this_turn(input: &str) -> OracleResult<'_, Qu
 /// carries the gained/lost magnitude, which `EventContextAmount` resolves via
 /// `extract_amount_from_event` (`game/targeting.rs`: `LifeChanged` => `amount.abs()`).
 /// The leading "1 "/"one " disambiguates from the duration class "life you
-/// gained/lost this turn" (`LifeGainedThisTurn`/`LifeLost`), whose
+/// gained/lost this turn" (`LifeGained`/`LifeLost`), whose
 /// "for each 1 life ... this turn" form `parse_for_each_one_life_changed_this_turn`
 /// claims first, and from Blood Tyrant's "1 life lost or gained this way" (no
 /// "you"; handled by the `TrackedSetSize` "this way" block). The subject is
@@ -5615,7 +5633,7 @@ fn parse_life_lost_ref(input: &str) -> OracleResult<'_, QuantityRef> {
         // half their life" (Betor / Blood Tribute) `LifeTotal` rewrite. Emitting
         // `Target` here (not `Controller`) is what lets both the targeted and the
         // iterated context resolve to each affected player's OWN life lost this
-        // turn. (`LifeGainedThisTurn` has no third-person printing today; this is
+        // turn. (`LifeGained` has no third-person printing today; this is
         // its symmetric extension point should one appear.)
         value(
             QuantityRef::LifeLost {
@@ -5656,83 +5674,67 @@ fn parse_life_lost_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     .parse(input)
 }
 
-/// Parse life-gained references: "the life you've gained this turn", "life you've gained", etc.
-/// Includes duration-stripped forms (without "this turn") for post-duration-stripping contexts.
-/// Accepts an optional "(the) amount of " prefix so phrases like
-/// "the amount of life you gained this turn" (Hope Estheim class) parse uniformly.
-fn parse_life_gained_ref(input: &str) -> OracleResult<'_, QuantityRef> {
-    // CR 119.3: Optional "the amount of " / "amount of " prefix; see parse_life_lost_ref.
-    let (input, _) =
-        nom::combinator::opt(alt((tag("the amount of "), tag("amount of ")))).parse(input)?;
-    if let Ok((rest, ())) = parse_third_person_life_change(input, "gained") {
-        return Ok((
-            rest,
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Target,
-            },
-        ));
+fn life_amount_prefix(input: &str) -> OracleResult<'_, ()> {
+    value((), opt((opt(tag("the ")), tag("amount of ")))).parse(input)
+}
+
+fn controller_life_gain(input: &str) -> OracleResult<'_, Option<TurnWindow>> {
+    let (input, total) = opt(tag("total ")).parse(input)?;
+    let input = if total.is_some() {
+        input
+    } else {
+        opt(tag("the ")).parse(input)?.0
+    };
+    let (input, _) = (tag("life you"), opt(tag("'ve")), tag(" gained")).parse(input)?;
+    let window = value(TurnWindow::ThisTurn, tag(" this turn"));
+    if total.is_some() {
+        map(window, Some).parse(input)
+    } else {
+        opt(window).parse(input)
     }
+}
+
+/// CR 119.9 + CR 608.2c: an intact where-X clause distinguishes a turn
+/// total from a single gain. Commit a missing antecedent before either
+/// the count slot or the general interpreter can retry the legacy grammar.
+pub(crate) fn bind_where_x_player_quantity(
+    input: &str,
+    antecedents: &PlayerAntecedents,
+) -> Option<BoundPopulation<QuantityRef>> {
+    let input = input.trim().trim_end_matches('.');
+    if let Ok((_, window)) =
+        all_consuming(preceded(life_amount_prefix, controller_life_gain)).parse(input)
+    {
+        return Some(match window {
+            Some(_) => Ok(QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
+            }),
+            None if antecedents.life_gain_player == Some(PlayerScope::Controller) => {
+                Ok(QuantityRef::LifeGained {
+                    basis: LifeGainBasis::TriggeringEvent,
+                })
+            }
+            None => Err(InvalidWhereXPlayerPopulation),
+        });
+    }
+    bind_where_x_player_population(input, antecedents)
+}
+
+/// Legacy quantity callers also accept forms with the duration already stripped.
+fn parse_life_gained_ref(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (input, ()) = life_amount_prefix(input)?;
     alt((
         value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Target),
             },
-            tag("total life you gained this turn"),
+            |i| parse_third_person_life_change(i, "gained"),
         ),
         value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
             },
-            tag("total life you've gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you've gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you've gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you gained this turn"),
-        ),
-        // Duration-stripped forms
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you've gained"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you gained"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you've gained"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you gained"),
+            controller_life_gain,
         ),
     ))
     .parse(input)
@@ -9647,6 +9649,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selection_floor_quantifier_reads_each_floor() {
+        assert_eq!(
+            parse_selection_floor_quantifier("one or more land cards").unwrap(),
+            ("land cards", 1)
+        );
+        assert_eq!(
+            parse_selection_floor_quantifier("any number of cards").unwrap(),
+            ("cards", 0)
+        );
+        // "up to N" carries its own cap and is not a floor quantifier.
+        assert!(parse_selection_floor_quantifier("up to two cards").is_err());
+        // The trailing space is part of the quantifier.
+        assert!(parse_selection_floor_quantifier("one or more").is_err());
+        assert!(parse_selection_floor_quantifier("any number of").is_err());
+    }
+
     fn fixed_legs(values: &[i32]) -> Vec<QuantityExpr> {
         values
             .iter()
@@ -10688,8 +10707,8 @@ mod tests {
     }
 
     fn life_gained_this_turn_attr() -> QuantityRef {
-        QuantityRef::LifeGainedThisTurn {
-            player: PlayerScope::ScopedPlayer,
+        QuantityRef::LifeGained {
+            basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::ScopedPlayer),
         }
     }
 
@@ -12064,8 +12083,8 @@ mod tests {
         let (rest, q) = parse_quantity_ref("life you gained this turn").unwrap();
         assert_eq!(
             q,
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         );
         assert_eq!(rest, "");
@@ -12098,8 +12117,8 @@ mod tests {
                 ),
                 (
                     "life your opponents have gained this turn",
-                    QuantityRef::LifeGainedThisTurn {
-                        player: opponents.clone(),
+                    QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(opponents.clone()),
                     },
                 ),
                 (
@@ -12111,8 +12130,10 @@ mod tests {
                 ),
                 (
                     "life you gained this turn",
-                    QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 ),
             ] {
@@ -14417,8 +14438,8 @@ mod tests {
         let (rest, q) = parse_quantity_ref("the amount of life you gained this turn").unwrap();
         assert_eq!(
             q,
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         );
         assert_eq!(rest, "");
@@ -14527,26 +14548,26 @@ mod tests {
             ),
             (
                 "the amount of life they gained this turn",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
                 "the amount of life that player gained this turn",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
                 "the amount of life they gained",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
                 "the amount of life that player gained",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (

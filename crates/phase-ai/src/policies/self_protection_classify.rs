@@ -1393,6 +1393,7 @@ fn ability_grants_combat_step_protection(ability: &AbilityDefinition) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::object_reads::Reader;
     use engine::types::ability::{AbilityKind, ControllerRef, TypedFilter};
     use engine::types::card_type::CoreType;
     use engine::types::keywords::ProtectionTarget;
@@ -1855,7 +1856,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(&mut state, recipient, &[Keyword::Infect], false, 3);
         let effect = grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible);
 
@@ -1870,7 +1875,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(&mut state, recipient, &[Keyword::Wither], true, 3);
         let effect = grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible);
 
@@ -1885,7 +1894,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(
             &mut state,
             recipient,
@@ -1907,7 +1920,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ai = PlayerId(0);
         let recipient = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&recipient).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         push_opponent_damage(
             &mut state,
             recipient,
@@ -2085,10 +2102,14 @@ mod tests {
         let ai = PlayerId(0);
         let opp = PlayerId(1);
         let attacker = create_test_creature(&mut state, ai);
-        state.objects.get_mut(&attacker).unwrap().toughness = Some(3);
+        state
+            .objects
+            .get_mut(&attacker)
+            .unwrap()
+            .set_toughness(Some(3));
         let blocker = create_test_creature(&mut state, opp);
         let blocker_object = state.objects.get_mut(&blocker).unwrap();
-        blocker_object.power = Some(1);
+        blocker_object.set_power(Some(1));
         blocker_object.keywords.push(Keyword::Infect);
         state.phase = Phase::DeclareBlockers;
         let mut combat = CombatState {
@@ -2206,7 +2227,7 @@ mod tests {
         let attacker = create_test_creature(&mut state, ai);
         let blocker = create_test_creature(&mut state, opp);
         let blocker_object = state.objects.get_mut(&blocker).unwrap();
-        blocker_object.power = Some(3);
+        blocker_object.set_power(Some(3));
         blocker_object.keywords.push(Keyword::FirstStrike);
         state.phase = Phase::CombatDamage;
         let mut combat = CombatState {
@@ -2998,7 +3019,7 @@ mod tests {
         runner.state_mut().layers_dirty.mark_full();
         runner.advance_until_stack_empty();
         assert_eq!(
-            runner.state().objects[&attacker].power,
+            runner.state().objects[&attacker].power(Reader::Outside),
             Some(1),
             "engine: shroud does not stop the -1/-0"
         );

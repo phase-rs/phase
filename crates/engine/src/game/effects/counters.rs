@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::types::ability::{InstructionResultDeclaration, ReturnResultId};
 use crate::types::game_state::{InstructionResult, ReturnResultOccurrenceId};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -57,21 +58,21 @@ fn sync_derived_from_counters(obj: &mut GameObject, counter_type: &CounterType) 
     match counter_type {
         // CR 306.5c: A planeswalker's loyalty equals the number of loyalty counters on it.
         CounterType::Loyalty => {
-            obj.loyalty = Some(
-                obj.counters
+            obj.set_loyalty(Some(
+                obj.counters(Reader::Bookkeeping)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0),
-            );
+            ));
         }
         // CR 310.4c: A battle's defense equals the number of defense counters on it.
         CounterType::Defense => {
-            obj.defense = Some(
-                obj.counters
+            obj.set_defense(Some(
+                obj.counters(Reader::Bookkeeping)
                     .get(&CounterType::Defense)
                     .copied()
                     .unwrap_or(0),
-            );
+            ));
         }
         // CR 702.62a + CR 702.63a: Time counters live only in the counter map
         // (read by the suspend upkeep / vanishing triggers) — no derived field.
@@ -1470,7 +1471,11 @@ pub(crate) fn apply_counter_addition(
         };
         (
             ObjectIncarnationRef::from_object(object),
-            object.counters.get(&counter_type).copied().unwrap_or(0),
+            object
+                .counters(Reader::Rule)
+                .get(&counter_type)
+                .copied()
+                .unwrap_or(0),
         )
     };
     let command = ResolvedObjectCounterCommand {
@@ -1524,7 +1529,7 @@ pub fn apply_resolved_counter_edit(
         });
     }
     let found_count = object
-        .counters
+        .counters(Reader::Bookkeeping)
         .get(&command.counter_type)
         .copied()
         .unwrap_or(0);
@@ -1616,10 +1621,12 @@ pub fn apply_resolved_counter_edit(
         match &command.edit {
             ResolvedObjectCounterEdit::Add { actor, count } => {
                 object
-                    .counters
+                    .counters_mut(Reader::Bookkeeping)
                     .insert(command.counter_type.clone(), next_count);
                 sync_derived_from_counters(object, &command.counter_type);
-                crate::types::counter::prune_zero_counters(&mut object.counters);
+                crate::types::counter::prune_zero_counters(
+                    object.counters_mut(Reader::Bookkeeping),
+                );
                 Some(CounterAddedRecord {
                     actor: *actor,
                     object_id: object.id,
@@ -1631,33 +1638,38 @@ pub fn apply_resolved_counter_edit(
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
-                    power: object.power,
-                    toughness: object.toughness,
+                    power: (object.power(Reader::Bookkeeping)).into(),
+                    toughness: (object.toughness(Reader::Bookkeeping)).into(),
                     // CR 709.4b + CR 202.3d: combined colors / mana value for a
                     // split card off the stack remain part of the event-time fact.
                     colors: object.effective_colors(),
                     mana_value: object.effective_mana_value(),
                     controller: object.controller,
                     owner: object.owner,
-                    counters: object
-                        .counters
+                    counters: (object
+                        .counters(Reader::Bookkeeping)
                         .iter()
                         .map(|(counter_type, count)| (counter_type.clone(), *count))
-                        .collect(),
+                        .collect::<HashMap<_, _>>())
+                    .into(),
                 })
             }
             ResolvedObjectCounterEdit::Remove { .. } => {
                 object
-                    .counters
+                    .counters_mut(Reader::Bookkeeping)
                     .insert(command.counter_type.clone(), next_count);
                 sync_derived_from_counters(object, &command.counter_type);
 
                 // CR 122.1 + CR 306.5c: A drained tracked planeswalker keeps a
                 // present zero loyalty key so layer re-derivation preserves 0.
                 let keep_zero = command.counter_type == CounterType::Loyalty && next_count == 0;
-                crate::types::counter::prune_zero_counters(&mut object.counters);
+                crate::types::counter::prune_zero_counters(
+                    object.counters_mut(Reader::Bookkeeping),
+                );
                 if keep_zero {
-                    object.counters.insert(command.counter_type.clone(), 0);
+                    object
+                        .counters_mut(Reader::Bookkeeping)
+                        .insert(command.counter_type.clone(), 0);
                 }
                 None
             }
@@ -1704,8 +1716,9 @@ pub fn apply_resolved_counter_edit(
     Ok(())
 }
 
-/// CR 122.1: Apply an already-accepted counter removal, clamping to the number
-/// actually present and keeping derived counter-backed characteristics in sync.
+/// CR 122.1 + CR 609.3: Apply an already-accepted counter removal, removing at
+/// most the number actually present and keeping derived counter-backed
+/// characteristics in sync.
 pub(crate) fn apply_counter_removal(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1722,7 +1735,11 @@ pub(crate) fn apply_counter_removal(
         };
         (
             ObjectIncarnationRef::from_object(object),
-            object.counters.get(&counter_type).copied().unwrap_or(0),
+            object
+                .counters(Reader::Rule)
+                .get(&counter_type)
+                .copied()
+                .unwrap_or(0),
         )
     };
     let removed = expected_old.min(count);
@@ -1781,7 +1798,7 @@ pub fn resolve_counter_match_for_removal(
         crate::types::counter::CounterMatch::Any => state
             .objects
             .get(&object_id)?
-            .counters
+            .counters(Reader::Ability)
             .iter()
             .filter(|(_, &n)| n > 0)
             // Issue #4878: `obj.counters` is a default-RandomState HashMap, so
@@ -2231,10 +2248,10 @@ fn counter_addition_quantity<'a>(
     count: &'a QuantityExpr,
 ) -> impl Fn(ObjectId) -> u32 + 'a {
     // CR 608.2h: Recipient-relative quantities are evaluated per object.
-    // CR 107.1b: A negative counter count is treated as zero.
-    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count)).then(|| {
-        crate::game::quantity::resolve_quantity_with_targets(state, count, ability).max(0) as u32
-    });
+    // CR 107.1 + CR 107.1b: the count (a power/toughness Sum is exact; see
+    // resolve_amount_with_targets); a negative count is treated as zero.
+    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count))
+        .then(|| crate::game::quantity::resolve_amount_with_targets(state, count, ability));
     move |id| {
         shared.unwrap_or_else(|| {
             crate::game::quantity::resolve_quantity_with_targets_and_recipient(
@@ -2629,7 +2646,7 @@ pub fn resolve_multiply(
             .objects
             .get(&obj_id)
             .ok_or(EffectError::ObjectNotFound(obj_id))?
-            .counters
+            .counters(Reader::Ability)
             .get(&counter_type)
             .copied()
             .unwrap_or(0);
@@ -2708,7 +2725,7 @@ pub(crate) fn remove_counter_optional_is_infeasible(
     // ("a counter"). An empty target set is infeasible (nothing to remove from).
     let feasible = targets.iter().any(|obj_id| {
         state.objects.get(obj_id).is_some_and(|obj| {
-            obj.counters.iter().any(|(ct, &n)| {
+            obj.counters(Reader::Ability).iter().any(|(ct, &n)| {
                 n > 0
                     && counter_type.as_ref().is_none_or(|expected| expected == ct)
                     && !counter_removal_blocked(state, *obj_id, ct)
@@ -3616,7 +3633,7 @@ fn live_counters(
     state
         .objects
         .get(&object_id)
-        .map(|obj| obj.counters.clone())
+        .map(|obj| obj.counters(Reader::Ability).clone())
         .unwrap_or_default()
 }
 
@@ -3673,7 +3690,7 @@ fn put_source_counters(
     state
         .lki_cache
         .get(&source_id)
-        .map(|lki| lki.counters.clone())
+        .map(|lki| lki.counters.read(Reader::Ability).clone())
         .unwrap_or_default()
 }
 
@@ -3699,6 +3716,7 @@ fn captured_source_last_known_counters(
         .unwrap_or(source)
         .lki
         .counters
+        .read(Reader::Ability)
         .clone()
 }
 
@@ -3730,11 +3748,13 @@ fn departure_counters_for_counter_reproduction(
     // counters, not counters on a same-id object that later returned.
     Some(
         match crate::types::game_state::battlefield_departure_trigger_source_context(event) {
-            BattlefieldDepartureSourceContext::Present(context) => context.lki.counters.clone(),
+            BattlefieldDepartureSourceContext::Present(context) => {
+                context.lki.counters.read(Reader::Ability).clone()
+            }
             BattlefieldDepartureSourceContext::Absent => state
                 .lki_cache
                 .get(object_id)
-                .map(|lki| lki.counters.clone())
+                .map(|lki| lki.counters.read(Reader::Ability).clone())
                 .unwrap_or_default(),
             BattlefieldDepartureSourceContext::Malformed => Default::default(),
         },
@@ -3809,7 +3829,7 @@ fn counter_count(state: &GameState, object_id: ObjectId, counter_type: &CounterT
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(counter_type).copied())
+        .and_then(|obj| obj.counters(Reader::Ability).get(counter_type).copied())
         .unwrap_or(0)
 }
 
@@ -3880,7 +3900,7 @@ pub fn resolve_remove(
                 .objects
                 .get(&obj_id)
                 .map(|obj| {
-                    obj.counters
+                    obj.counters(Reader::Ability)
                         .iter()
                         .filter(|(_, &v)| v > 0)
                         .map(|(ct, &v)| (ct.clone(), v))
@@ -4028,12 +4048,15 @@ pub(crate) fn removable_counter_entries<'a>(
     object: &'a GameObject,
     counter_type: &'a CounterMatch,
 ) -> impl Iterator<Item = (&'a CounterType, u32)> + 'a {
-    object.counters.iter().filter_map(move |(kind, &count)| {
-        (count > 0
-            && counter_type.matches(kind)
-            && !counter_removal_blocked(state, object.id, kind))
-        .then_some((kind, count))
-    })
+    object
+        .counters(Reader::Ability)
+        .iter()
+        .filter_map(move |(kind, &count)| {
+            (count > 0
+                && counter_type.matches(kind)
+                && !counter_removal_blocked(state, object.id, kind))
+            .then_some((kind, count))
+        })
 }
 
 /// CR 122.1 + CR 608.2h: Public, removable counter budgets on the chosen objects.
@@ -4363,7 +4386,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, count);
         }
         let budgets = counter_removal_budgets(&state, [left, right], &CounterMatch::Any);
@@ -4454,10 +4477,10 @@ mod tests {
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
-        object.power = Some(2);
-        object.base_power = Some(2);
-        object.toughness = Some(2);
-        object.base_toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_copiable_base_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_toughness(Some(2));
     }
 
     fn bound_counter_effect(
@@ -4516,13 +4539,13 @@ mod tests {
             .objects
             .get_mut(&affected)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         state
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let id = bound_counter_effect(
@@ -4536,7 +4559,7 @@ mod tests {
         );
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&affected].power,
+            state.objects[&affected].power(Reader::Outside),
             Some(3),
             "the bound B duration begins and modifies A"
         );
@@ -4554,7 +4577,7 @@ mod tests {
             "editing affected A cannot end a duration bound to B"
         );
         crate::game::layers::evaluate_layers(&mut state);
-        assert_eq!(state.objects[&affected].power, Some(3));
+        assert_eq!(state.objects[&affected].power(Reader::Outside), Some(3));
         assert_eq!(
             apply_counter_removal(&mut state, subject, CounterType::Shield, 1, &mut events),
             1
@@ -4568,7 +4591,7 @@ mod tests {
         );
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&affected].power,
+            state.objects[&affected].power(Reader::Outside),
             Some(2),
             "A loses the modification when B's duration ends"
         );
@@ -4589,7 +4612,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         assert!(
             state
@@ -4621,7 +4644,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .extend([(CounterType::Shield, 1), (CounterType::Plus1Plus1, 1)]);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let any_id = bound_counter_effect(
@@ -4657,7 +4680,7 @@ mod tests {
         );
         assert_eq!(
             of_type_case.objects[&subject]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Shield),
             Some(&1)
         );
@@ -4674,7 +4697,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&subject]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1)
         );
@@ -4713,7 +4736,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let max_id = bound_counter_effect(
@@ -4798,7 +4821,9 @@ mod tests {
             }
         }
         assert_eq!(
-            state.objects[&subject].counters.get(&CounterType::Shield),
+            state.objects[&subject]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             Some(&3)
         );
         assert!(
@@ -4846,7 +4871,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let old_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let id = bound_counter_effect(
@@ -4859,7 +4884,7 @@ mod tests {
             None,
         );
         crate::game::layers::evaluate_layers(&mut state);
-        assert_eq!(state.objects[&affected].power, Some(3));
+        assert_eq!(state.objects[&affected].power(Reader::Outside), Some(3));
         assert!(state
             .transient_continuous_effects
             .iter()
@@ -4879,7 +4904,7 @@ mod tests {
             "layer evaluation must immediately retire the stale subject's effect"
         );
         assert_eq!(
-            state.objects[&affected].power,
+            state.objects[&affected].power(Reader::Outside),
             Some(2),
             "the old duration subject is no longer live after its incarnation changes"
         );
@@ -4895,7 +4920,9 @@ mod tests {
             "the old occurrence's command cannot edit the new occurrence"
         );
         assert_eq!(
-            state.objects[&subject].counters.get(&CounterType::Shield),
+            state.objects[&subject]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             Some(&1)
         );
         let mut events = Vec::new();
@@ -4943,7 +4970,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let id = bound_counter_effect(
@@ -4974,7 +5001,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 2);
         assert!(
             state
@@ -5103,13 +5130,19 @@ mod tests {
 
         let walker = state.objects.get(&walker_id).unwrap();
         assert_eq!(
-            walker.counters.get(&CounterType::Plus1Plus1).copied(),
+            walker
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(1),
             "the conjured Hangarback Walker must receive the +1/+1 counter"
         );
         let source = state.objects.get(&source_id).unwrap();
         assert_eq!(
-            source.counters.get(&CounterType::Plus1Plus1).copied(),
+            source
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             None,
             "Hangarback Assembler itself must receive no counter"
         );
@@ -5172,7 +5205,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(!move_counters_optional_is_infeasible(
             &state,
@@ -5341,7 +5374,7 @@ mod tests {
 
     fn counters_on(state: &GameState, id: ObjectId, counter: CounterType) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0)
@@ -5490,7 +5523,7 @@ mod tests {
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         for id in ids {
             assert_eq!(
-                state.objects[&id].counters[&CounterType::Plus1Plus1],
+                state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 2,
                 "an optionally-targeted ability with no chosen target affects nothing"
             );
@@ -5501,16 +5534,25 @@ mod tests {
         ability.multi_target = Some(crate::types::ability::MultiTargetSpec::fixed(0, 2));
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         for id in ids {
-            assert_eq!(state.objects[&id].counters[&CounterType::Plus1Plus1], 2);
+            assert_eq!(
+                state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+                2
+            );
         }
 
         // PAIRED POSITIVE, same test: neither conjunct set ⇒ the mass tier runs.
         let ability = resolution_timed(effect, vec![], ObjectId(100), PlayerId(0));
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&ids[0]].counters[&CounterType::Plus1Plus1], 4);
-        assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 4);
         assert_eq!(
-            state.objects[&ids[2]].counters[&CounterType::Plus1Plus1],
+            state.objects[&ids[0]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2,
             "`controller: You` still scopes the population"
         );
@@ -5554,7 +5596,7 @@ mod tests {
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         for id in ids {
             assert_eq!(
-                state.objects[&id].counters[&CounterType::Plus1Plus1],
+                state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 2,
                 "a Stack-timed ability with no surviving target must not sweep"
             );
@@ -5564,10 +5606,16 @@ mod tests {
         // the refusal above is attributable to the timing conjunct and nothing else.
         let ability = resolution_timed(effect(), vec![], ObjectId(100), PlayerId(0));
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&ids[0]].counters[&CounterType::Plus1Plus1], 4);
-        assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 4);
         assert_eq!(
-            state.objects[&ids[2]].counters[&CounterType::Plus1Plus1],
+            state.objects[&ids[0]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2,
             "`controller: You` still scopes the population"
         );
@@ -5605,7 +5653,7 @@ mod tests {
             resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
             for id in ids {
                 assert_eq!(
-                    state.objects[&id].counters[&CounterType::Plus1Plus1],
+                    state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                     2,
                     "{unenumerable:?} names no population and must double nothing"
                 );
@@ -5626,10 +5674,16 @@ mod tests {
                 PlayerId(0),
             );
             resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
-            assert_eq!(state.objects[&ids[0]].counters[&CounterType::Plus1Plus1], 4);
-            assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 4);
             assert_eq!(
-                state.objects[&ids[2]].counters[&CounterType::Plus1Plus1],
+                state.objects[&ids[0]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+                4
+            );
+            assert_eq!(
+                state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+                4
+            );
+            assert_eq!(
+                state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 2,
                 "the opponent's creature stays out of a `controller: You` population"
             );
@@ -5651,12 +5705,18 @@ mod tests {
         );
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         assert_eq!(
-            state.objects[&source].counters[&CounterType::Plus1Plus1],
+            state.objects[&source].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4,
             "SelfRef resolves through its own tier, above the population gate"
         );
-        assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 2);
-        assert_eq!(state.objects[&ids[2]].counters[&CounterType::Plus1Plus1], 2);
+        assert_eq!(
+            state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
+        assert_eq!(
+            state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
     }
 
     /// Two creatures for P0 and one for P1, each carrying two +1/+1 counters.
@@ -5689,7 +5749,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
         }
         (state, [mine_a, mine_b, theirs])
@@ -5783,8 +5843,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 2);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         // CounterType::Minus1Minus1 is declared after Plus1Plus1, so it is the
         // Ord-greater of the two tied types and must win deterministically.
@@ -6067,7 +6129,7 @@ mod tests {
             drain_pending_counter_additions(&mut state, &mut events);
             assert_eq!(
                 state.objects[&target_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -6164,7 +6226,7 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 1);
             let mut doubler = ReplacementDefinition::new(ReplacementEvent::AddCounter)
                 .quantity_modification(QuantityModification::DOUBLE)
@@ -6190,7 +6252,7 @@ mod tests {
             ));
             assert_eq!(
                 state.objects[&source_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -6199,7 +6261,7 @@ mod tests {
             );
             assert_eq!(
                 state.objects[&dest_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -6250,8 +6312,8 @@ mod tests {
         mark_creature(&mut state, source);
         {
             let o = state.objects.get_mut(&source).unwrap();
-            o.toughness = Some(7);
-            o.base_toughness = Some(7);
+            o.set_toughness(Some(7));
+            o.set_copiable_base_toughness(Some(7));
         }
 
         // Three OTHER creatures you control with distinct toughness.
@@ -6267,8 +6329,8 @@ mod tests {
                 );
                 mark_creature(&mut state, id);
                 let o = state.objects.get_mut(&id).unwrap();
-                o.toughness = Some(tough);
-                o.base_toughness = Some(tough);
+                o.set_toughness(Some(tough));
+                o.set_copiable_base_toughness(Some(tough));
                 (id, tough)
             })
             .collect();
@@ -6284,8 +6346,8 @@ mod tests {
         mark_creature(&mut state, opp);
         {
             let o = state.objects.get_mut(&opp).unwrap();
-            o.toughness = Some(4);
-            o.base_toughness = Some(4);
+            o.set_toughness(Some(4));
+            o.set_copiable_base_toughness(Some(4));
         }
 
         let ability = ResolvedAbility::new(
@@ -6314,7 +6376,7 @@ mod tests {
         for (id, tough) in &others {
             assert_eq!(
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -6325,13 +6387,13 @@ mod tests {
         // Source ("Another") and the opponent's creature ("you control") get none.
         assert!(
             !state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "source must be excluded by Another"
         );
         assert!(
             !state.objects[&opp]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "opponent's creature must be excluded by 'you control'"
         );
@@ -6432,7 +6494,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&ally_moogle]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -6441,25 +6503,25 @@ mod tests {
         );
         assert!(
             !state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "source excluded by Another"
         );
         assert!(
             !state.objects[&non_moogle]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "non-Moogle creature excluded by subtype filter"
         );
         assert!(
             !state.objects[&opp_moogle]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "opponent Moogle excluded by you control"
         );
         assert!(
             !state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "land excluded — not a Moogle creature"
         );
@@ -6491,7 +6553,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(state.objects[&obj_id].counters[&CounterType::Plus1Plus1], 2);
+        assert_eq!(
+            state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
     }
 
     #[test]
@@ -6516,7 +6581,7 @@ mod tests {
         );
         apply_counter_removal(&mut state, obj_id, CounterType::Plus1Plus1, 0, &mut events);
 
-        assert!(state.objects[&obj_id].counters.is_empty());
+        assert!(state.objects[&obj_id].counters(Reader::Outside).is_empty());
         assert!(events.is_empty());
         assert!(state.resolved_rules_journal.entries().is_empty());
     }
@@ -6567,7 +6632,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let mut events = Vec::new();
 
@@ -6588,7 +6653,7 @@ mod tests {
 
         assert!(
             !state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "zero-count +1/+1 entry should be pruned after removal"
         );
@@ -6613,7 +6678,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 1);
         let mut events = Vec::new();
 
@@ -6626,7 +6691,7 @@ mod tests {
         );
 
         assert!(
-            state.objects[&obj_id].counters.is_empty(),
+            state.objects[&obj_id].counters(Reader::Outside).is_empty(),
             "last charge counter removed should leave an empty map"
         );
         assert!(events.iter().any(|e| matches!(
@@ -6666,7 +6731,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            state.objects[&obj_id].counters[&CounterType::Generic("charge".to_string())],
+            state.objects[&obj_id].counters(Reader::Outside)
+                [&CounterType::Generic("charge".to_string())],
             3
         );
     }
@@ -6910,7 +6976,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let mut events = Vec::new();
 
@@ -6928,7 +6994,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(state.objects[&obj_id].counters[&CounterType::Plus1Plus1], 4);
+        assert_eq!(
+            state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
         assert_eq!(state.counter_added_this_turn.len(), 1);
         assert_eq!(state.counter_added_this_turn[0].actor, PlayerId(0));
         assert_eq!(state.counter_added_this_turn[0].object_id, obj_id);
@@ -6962,7 +7031,7 @@ mod tests {
                 .objects
                 .get_mut(&obj_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 1);
         }
         let ability = ResolvedAbility::new(
@@ -7040,7 +7109,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
         }
         let ability = resolution_timed(
@@ -7057,15 +7126,15 @@ mod tests {
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
 
         assert_eq!(
-            state.objects[&creature_a].counters[&CounterType::Plus1Plus1],
+            state.objects[&creature_a].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4
         );
         assert_eq!(
-            state.objects[&creature_b].counters[&CounterType::Plus1Plus1],
+            state.objects[&creature_b].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4
         );
         assert_eq!(
-            state.objects[&opponent_creature].counters[&CounterType::Plus1Plus1],
+            state.objects[&opponent_creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
     }
@@ -7098,7 +7167,7 @@ mod tests {
         resolve_add(&mut state, &ability, &mut events).unwrap();
 
         assert_eq!(
-            state.objects[&source_id].counters[&CounterType::Plus1Plus1],
+            state.objects[&source_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1,
             "SelfRef counter must land on the source object"
         );
@@ -7148,11 +7217,11 @@ mod tests {
         resolve_add(&mut state, &ability, &mut Vec::new()).unwrap();
 
         assert_eq!(
-            state.objects[&creature].counters[&CounterType::Plus1Plus1],
+            state.objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
         assert!(!state.objects[&equipment]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
     }
 
@@ -7202,8 +7271,8 @@ mod tests {
         );
         for &id in &[dying_id, sibling_id] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
         }
 
@@ -7257,7 +7326,7 @@ mod tests {
         // (it no longer matches the battlefield-filtered target set).
         assert_eq!(
             state.objects[&sibling_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7266,7 +7335,7 @@ mod tests {
         );
         assert!(
             !state.objects[&dying_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "dying copy in graveyard should not receive counters"
         );
@@ -7321,8 +7390,8 @@ mod tests {
             );
             {
                 let d = state.objects.get_mut(&drizzt_id).unwrap();
-                d.power = Some(2);
-                d.toughness = Some(3);
+                d.set_power(Some(2));
+                d.set_toughness(Some(3));
                 d.card_types.core_types.push(CoreType::Creature);
                 d.trigger_definitions.push(dies_trigger.clone());
             }
@@ -7336,8 +7405,8 @@ mod tests {
             );
             {
                 let g = state.objects.get_mut(&dying_id).unwrap();
-                g.power = Some(dying_power);
-                g.toughness = Some(3);
+                g.set_power(Some(dying_power));
+                g.set_toughness(Some(3));
                 g.card_types.core_types.push(CoreType::Creature);
             }
 
@@ -7350,7 +7419,7 @@ mod tests {
             }
 
             state.objects[&drizzt_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -7418,8 +7487,8 @@ mod tests {
         );
         {
             let b = state.objects.get_mut(&brawler_id).unwrap();
-            b.power = Some(5);
-            b.toughness = Some(5);
+            b.set_power(Some(5));
+            b.set_toughness(Some(5));
             b.card_types.core_types.push(CoreType::Creature);
             b.trigger_definitions.push(enters_trigger);
         }
@@ -7434,8 +7503,8 @@ mod tests {
         );
         {
             let e = state.objects.get_mut(&entering_id).unwrap();
-            e.power = Some(3);
-            e.toughness = Some(3);
+            e.set_power(Some(3));
+            e.set_toughness(Some(3));
             e.card_types.core_types.push(CoreType::Creature);
         }
 
@@ -7452,7 +7521,7 @@ mod tests {
         // Railway Brawler's power (5).
         assert_eq!(
             state.objects[&entering_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7497,10 +7566,10 @@ mod tests {
             LKISnapshot {
                 name: "Essence Channeler".to_string(),
                 token_image_ref: None,
-                power: Some(5),
-                toughness: Some(4),
-                base_power: Some(5),
-                base_toughness: Some(4),
+                power: (Some(5)).into(),
+                toughness: (Some(4)).into(),
+                base_power: (Some(5)).into(),
+                base_toughness: (Some(4)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -7510,7 +7579,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: lki_counters,
+                counters: (lki_counters).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -7540,7 +7609,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7577,7 +7646,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let mut ability = ResolvedAbility::new(
@@ -7612,7 +7681,9 @@ mod tests {
             "reach guard: the relatch must let the effect find its moved source"
         );
         assert!(
-            state.objects[&source_id].counters.is_empty(),
+            state.objects[&source_id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "reach guard: the live graveyard object carries no counters"
         );
 
@@ -7620,7 +7691,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -7655,7 +7726,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let mut ability = ResolvedAbility::new(
@@ -7691,7 +7762,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert_ne!(
             state.objects[&source_id].incarnation, captured,
@@ -7706,7 +7777,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -7735,13 +7806,13 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 5);
         state
             .objects
             .get_mut(&dest_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = ResolvedAbility::new(
@@ -7763,7 +7834,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7771,7 +7842,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7811,7 +7882,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let mut repl = ReplacementDefinition::new(ReplacementEvent::AddCounter);
         repl.valid_card = Some(TargetFilter::SelfRef);
@@ -7837,7 +7908,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7845,7 +7916,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7896,7 +7967,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .expect("counter source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         install_noncommuting_counter_replacements(&mut state);
         state.push_counter_moves(PendingCounterMoveQueue {
@@ -7971,7 +8042,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7979,7 +8050,7 @@ mod tests {
         );
         assert!(
             state.objects[&destination_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -8009,8 +8080,12 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .expect("counter-removal source exists");
-            source.counters.insert(CounterType::Plus1Plus1, 1);
-            source.counters.insert(charge.clone(), 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 1);
         }
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
@@ -8109,7 +8184,9 @@ mod tests {
         assert!(state.active_counter_removals().is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
-        assert!(state.objects[&source_id].counters.is_empty());
+        assert!(state.objects[&source_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// Heartmender's mass removal ("remove a -1/-1 counter from each creature you
@@ -8140,7 +8217,7 @@ mod tests {
                 .objects
                 .get_mut(&ids[index])
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Minus1Minus1, 1);
         }
         install_counter_removal_optional_replacement(&mut state);
@@ -8193,7 +8270,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(1));
         assert!(ids.iter().all(|id| !state.objects[id]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1)));
     }
 
@@ -8249,11 +8326,11 @@ mod tests {
         assert!(queue.remaining.is_empty());
         assert_eq!(queue.applied_total, 1, "the first removal settled");
         assert!(!state.objects[&ids[1]]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1));
         assert_eq!(
             state.objects[&ids[3]]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1),
             Some(&1),
             "the second removal has not happened yet"
@@ -8265,7 +8342,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
         assert!(ids.iter().all(|id| !state.objects[id]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1)));
     }
 
@@ -8289,8 +8366,12 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .expect("counter-removal source exists");
-            source.counters.insert(CounterType::Plus1Plus1, 1);
-            source.counters.insert(charge.clone(), 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 1);
         }
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
@@ -8376,7 +8457,9 @@ mod tests {
         assert!(state.active_counter_removals().is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
-        assert!(state.objects[&source_id].counters.is_empty());
+        assert!(state.objects[&source_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// CR 122.1 + CR 614.1 + CR 608.2h: a v1 queue did not retain the actual
@@ -8400,8 +8483,12 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .expect("counter-removal source exists");
-            source.counters.insert(CounterType::Plus1Plus1, 1);
-            source.counters.insert(charge.clone(), 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 1);
         }
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
@@ -8484,7 +8571,9 @@ mod tests {
         assert!(state.active_counter_removals().is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
-        assert!(state.objects[&source_id].counters.is_empty());
+        assert!(state.objects[&source_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// CR 122.1 + CR 616.1: the production multi-target counter-addition
@@ -8570,7 +8659,7 @@ mod tests {
         for object_id in [first, second] {
             assert!(
                 state.objects[&object_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -8601,7 +8690,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         install_no_counters_replacement(&mut state, dest_id);
 
@@ -8619,7 +8708,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8627,7 +8716,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8667,7 +8756,7 @@ mod tests {
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let ability = ResolvedAbility::new(
@@ -8692,7 +8781,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&counter_source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8700,7 +8789,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8708,7 +8797,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ability_source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8744,13 +8833,13 @@ mod tests {
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 5);
         state
             .objects
             .get_mut(&dest_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let mut ability = ResolvedAbility::new(
@@ -8781,7 +8870,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&counter_source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8789,7 +8878,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8825,13 +8914,13 @@ mod tests {
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         state
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 2);
 
         let ability = ResolvedAbility::new(
@@ -8945,8 +9034,9 @@ mod tests {
         );
         // Seed pre-existing 4 loyalty counters (planeswalker on battlefield).
         let obj = state.objects.get_mut(&pw_id).unwrap();
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
 
         let mut events = Vec::new();
         add_counter_with_replacement(
@@ -8961,12 +9051,14 @@ mod tests {
 
         let obj = &state.objects[&pw_id];
         assert_eq!(
-            obj.counters.get(&CounterType::Loyalty).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(5),
             "counter map must reflect the increment"
         );
         assert_eq!(
-            obj.loyalty,
+            obj.loyalty(Reader::Outside),
             Some(5),
             "obj.loyalty must mirror counters[Loyalty] (CR 306.5c)"
         );
@@ -8985,8 +9077,9 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
-        obj.loyalty = Some(3);
-        obj.counters.insert(CounterType::Loyalty, 3);
+        obj.set_loyalty(Some(3));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 3);
 
         let mut events = Vec::new();
         // Damage exceeds loyalty — must clamp to 0, not underflow.
@@ -8999,11 +9092,13 @@ mod tests {
         // removing a counter that was never present are still pruned — see
         // `apply_counter_removal`.)
         assert_eq!(
-            obj.counters.get(&CounterType::Loyalty).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(0),
             "drained loyalty entry must persist at 0, not be pruned away"
         );
-        assert_eq!(obj.loyalty, Some(0));
+        assert_eq!(obj.loyalty(Reader::Outside), Some(0));
     }
 
     /// CR 306.5c (hybrid model): removing loyalty from an object that was NOT
@@ -9024,14 +9119,14 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
         // Loyalty present as a field (Copy-layer value) but NO loyalty counter.
-        obj.loyalty = Some(5);
+        obj.set_loyalty(Some(5));
 
         let mut events = Vec::new();
         remove_counter_with_replacement(&mut state, pw_id, CounterType::Loyalty, 1, &mut events);
 
         assert!(
             !state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Loyalty),
             "removing an untracked loyalty counter must not create a persistent 0 entry",
         );
@@ -9050,8 +9145,9 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&battle_id).unwrap();
-        obj.defense = Some(4);
-        obj.counters.insert(CounterType::Defense, 4);
+        obj.set_defense(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 4);
 
         let mut events = Vec::new();
         add_counter_with_replacement(
@@ -9063,10 +9159,10 @@ mod tests {
             CounterCause::ResolvingEffect,
             &mut events,
         );
-        assert_eq!(state.objects[&battle_id].defense, Some(6));
+        assert_eq!(state.objects[&battle_id].defense(Reader::Outside), Some(6));
         assert_eq!(
             state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied(),
             Some(6)
@@ -9079,10 +9175,10 @@ mod tests {
             3,
             &mut events,
         );
-        assert_eq!(state.objects[&battle_id].defense, Some(3));
+        assert_eq!(state.objects[&battle_id].defense(Reader::Outside), Some(3));
         assert_eq!(
             state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied(),
             Some(3)
@@ -9109,8 +9205,9 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // Base printed loyalty 4; counter map starts in sync.
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
 
         let mut events = Vec::new();
         add_counter_with_replacement(
@@ -9122,19 +9219,19 @@ mod tests {
             CounterCause::ResolvingEffect,
             &mut events,
         );
-        assert_eq!(state.objects[&pw_id].loyalty, Some(5));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(5));
 
         // Force layer re-evaluation: should re-derive obj.loyalty from the
         // counter map and land on the same value.
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&pw_id].loyalty,
+            state.objects[&pw_id].loyalty(Reader::Outside),
             Some(5),
             "obj.loyalty must remain 5 after layer reset+re-derive"
         );
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5),
@@ -9166,19 +9263,20 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // Printed loyalty 4; currently at 7 (entered at 4, gained 3).
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(7);
-        obj.counters.insert(CounterType::Loyalty, 7);
+        obj.set_loyalty(Some(7));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 7);
 
         let mut events = Vec::new();
         // A "-7" loyalty ability (or 7+ damage) routes through the resolver.
         remove_counter_with_replacement(&mut state, pw_id, CounterType::Loyalty, 7, &mut events);
-        assert_eq!(state.objects[&pw_id].loyalty, Some(0));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(0));
         // CR 306.5c: the drained loyalty entry persists at 0 (it was genuinely
         // tracked) so the layer re-derive can distinguish "tracked, drained to 0"
         // from "not counter-tracked" (absent entry → fall back to base).
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(0),
@@ -9189,7 +9287,7 @@ mod tests {
         // NOT revert to base_loyalty (4).
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&pw_id].loyalty,
+            state.objects[&pw_id].loyalty(Reader::Outside),
             Some(0),
             "drained planeswalker must read 0 after layer re-derive, not snap back to printed 4",
         );
@@ -9212,8 +9310,9 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
 
         let mut events = Vec::new();
         // Trigger 1 fires.
@@ -9226,10 +9325,10 @@ mod tests {
             CounterCause::ResolvingEffect,
             &mut events,
         );
-        assert_eq!(state.objects[&pw_id].loyalty, Some(5));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(5));
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5)
@@ -9246,13 +9345,13 @@ mod tests {
             &mut events,
         );
         assert_eq!(
-            state.objects[&pw_id].loyalty,
+            state.objects[&pw_id].loyalty(Reader::Outside),
             Some(6),
             "second trigger must take loyalty 5 → 6, not regress to 1"
         );
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(6)
@@ -9309,7 +9408,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(3);
+        obj.set_loyalty(Some(3));
         obj.base_loyalty = Some(3);
 
         let intrinsic = vec![(CounterType::Loyalty, 3u32)];
@@ -9318,12 +9417,14 @@ mod tests {
 
         let obj = &state.objects[&pw_id];
         assert_eq!(
-            obj.counters.get(&CounterType::Loyalty).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(6),
             "Doubling-class replacement must double the intrinsic 3 → 6"
         );
         assert_eq!(
-            obj.loyalty,
+            obj.loyalty(Reader::Outside),
             Some(6),
             "obj.loyalty must mirror the doubled counter count"
         );
@@ -9381,7 +9482,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(4),
@@ -9451,7 +9552,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&opp_creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(4),
@@ -9512,7 +9613,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&p1_creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -9572,7 +9673,7 @@ mod tests {
 
         assert!(
             state.objects[&keepers_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -9608,7 +9709,7 @@ mod tests {
 
         assert!(
             state.objects[&keepers_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0)
@@ -9645,7 +9746,9 @@ mod tests {
         );
 
         assert!(
-            state.objects[&keepers_id].counters.is_empty(),
+            state.objects[&keepers_id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "no counters of any type may land on Melira's Keepers"
         );
     }
@@ -9686,14 +9789,16 @@ mod tests {
 
         assert_eq!(
             state.objects[&bystander_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
             "the bystander must receive +1/+1 counters normally; the replacement is self-scoped"
         );
         assert!(
-            state.objects[&keepers_id].counters.is_empty(),
+            state.objects[&keepers_id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "Melira's Keepers must not have any counters from a placement targeting another object"
         );
     }
@@ -9740,7 +9845,9 @@ mod tests {
                 &mut events,
             );
             assert!(
-                state.objects[&keepers_id].counters.is_empty(),
+                state.objects[&keepers_id]
+                    .counters(Reader::Outside)
+                    .is_empty(),
                 "battlefield-resident Keepers must suppress counters (sanity check)"
             );
         }
@@ -9763,7 +9870,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&keepers_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -9831,7 +9938,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 2);
 
         assert!(counter_removal_budgets(&state, [target], &CounterMatch::Any).is_empty());
@@ -9842,7 +9949,7 @@ mod tests {
         // Counter must remain unchanged.
         assert_eq!(
             state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied(),
             Some(2),
@@ -9883,7 +9990,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let mut events = Vec::new();
@@ -9892,7 +9999,7 @@ mod tests {
         // Counter must be removed.
         assert!(
             !state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Stun),
             "stun counter must be removed when no prohibition exists"
         );
@@ -9949,7 +10056,7 @@ mod tests {
             .objects
             .get_mut(&source_perm)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         // Destination for the move.
@@ -9984,7 +10091,7 @@ mod tests {
         assert!(result, "move must return true when blocked");
         assert_eq!(
             state.objects[&source_perm]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied(),
             Some(1),
@@ -9992,7 +10099,7 @@ mod tests {
         );
         assert!(
             !state.objects[&dest]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Stun),
             "destination must not receive the counter when move is blocked"
         );
@@ -10021,7 +10128,7 @@ mod tests {
             .objects
             .get_mut(&source_perm)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let dest = create_object(
@@ -10054,13 +10161,13 @@ mod tests {
         assert!(result, "move must succeed without prohibition");
         assert!(
             !state.objects[&source_perm]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Stun),
             "stun counter must be removed from source after move"
         );
         assert_eq!(
             state.objects[&dest]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied(),
             Some(1),
@@ -10982,7 +11089,11 @@ mod same_number_overflow_tests {
     }
 
     fn count_on(state: &GameState, id: ObjectId, kind: &CounterType) -> u32 {
-        state.objects[&id].counters.get(kind).copied().unwrap_or(0)
+        state.objects[&id]
+            .counters(Reader::Outside)
+            .get(kind)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn added(events: &[GameEvent], kind: &CounterType) -> Vec<u32> {
@@ -11015,7 +11126,7 @@ mod same_number_overflow_tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(charge(), u32::MAX);
         let mut events = Vec::new();
         add_counter_with_replacement(

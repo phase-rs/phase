@@ -13,6 +13,7 @@
 //! the **complement** of `loop_states_equal`: board/zones/tap-state identical, monotone
 //! resources allowed to differ. [`loop_states_equal_modulo_resources`] is that comparison.
 
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -816,7 +817,8 @@ impl PeriodObjects {
             if !(same(b) && same(a)) {
                 continue;
             }
-            let damage = i64::from(a.damage_marked) - i64::from(b.damage_marked);
+            let damage = i64::from(a.damage_marked(Reader::Outside))
+                - i64::from(b.damage_marked(Reader::Outside));
             if damage != 0 {
                 changes.push(PeriodObjectChange {
                     object: id,
@@ -2776,7 +2778,7 @@ impl ResourceVector {
                 continue;
             };
             let class = object_class(object.card_types.core_types.as_slice());
-            for (ct, count) in &object.counters {
+            for (ct, count) in object.counters(Reader::Outside) {
                 let key = (CounterClass::from_counter_type(ct), class);
                 *v.counters.entry(key).or_insert(0) += *count as i64;
             }
@@ -7244,13 +7246,17 @@ fn classify_generic_counter_growth(
         let Some(co) = current.objects.get(id) else {
             continue;
         };
-        for ct in po.counters.keys().chain(co.counters.keys()) {
+        for ct in po
+            .counters(Reader::Outside)
+            .keys()
+            .chain(co.counters(Reader::Outside).keys())
+        {
             if !generic_counter_is_growable(ct) {
                 continue;
             }
             let (b, a) = (
-                po.counters.get(ct).copied().unwrap_or(0),
-                co.counters.get(ct).copied().unwrap_or(0),
+                po.counters(Reader::Outside).get(ct).copied().unwrap_or(0),
+                co.counters(Reader::Outside).get(ct).copied().unwrap_or(0),
             );
             if a < b {
                 return CounterGrowthDisposition::Consumed;
@@ -7334,16 +7340,25 @@ pub(crate) fn grown_beneficial_counter_deltas(
 /// difference, in `CounterType` order.
 pub(crate) fn counter_changes(before: &GameObject, after: &GameObject) -> Vec<(CounterType, i64)> {
     let count = |object: &GameObject, ct: &CounterType| {
-        i64::from(object.counters.get(ct).copied().unwrap_or(0))
+        i64::from(
+            object
+                .counters(Reader::Outside)
+                .get(ct)
+                .copied()
+                .unwrap_or(0),
+        )
     };
-    (before.counters.keys().chain(after.counters.keys()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|ct| {
-            let change = count(after, ct) - count(before, ct);
-            (change != 0).then(|| (ct.clone(), change))
-        })
-        .collect()
+    (before
+        .counters(Reader::Outside)
+        .keys()
+        .chain(after.counters(Reader::Outside).keys()))
+    .collect::<BTreeSet<_>>()
+    .into_iter()
+    .filter_map(|ct| {
+        let change = count(after, ct) - count(before, ct);
+        (change != 0).then(|| (ct.clone(), change))
+    })
+    .collect()
 }
 
 /// CR 122.1: return a clone of `current` with every SHARED object's `Generic`
@@ -7358,14 +7373,14 @@ fn equalize_generic_counters(prior: &GameState, current: &GameState) -> GameStat
     let mut eq = current.clone();
     for (id, co) in eq.objects.iter_mut() {
         if let Some(po) = prior.objects.get(id) {
-            co.counters
+            co.counters_mut(Reader::Outside)
                 .retain(|ct, _| !matches!(ct, CounterType::Generic(_)));
             for (ct, n) in po
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .filter(|(ct, _)| matches!(ct, CounterType::Generic(_)))
             {
-                co.counters.insert(ct.clone(), *n);
+                co.counters_mut(Reader::Outside).insert(ct.clone(), *n);
             }
         }
     }
@@ -7452,7 +7467,7 @@ fn object_is_inert_except_triggers(o: &GameObject) -> bool {
             .any(|a| a.kind == crate::types::ability::AbilityKind::Activated)
         // allow-raw-authority: enumerates the battlefield object's whole keyword list, which no presence helper expresses
         && o.keywords.iter().all(keyword_is_inert_on_the_battlefield)
-        && o.counters.is_empty()
+        && o.counters(Reader::Outside).is_empty()
         && !o.card_types.supertypes.contains(&Supertype::Legendary)
         && !o.card_types.supertypes.contains(&Supertype::World)
 }
@@ -8681,10 +8696,10 @@ fn additional_cost_references_growing_class(a: &crate::types::ability::Additiona
 /// because gate (1)'s `loop_states_equal` already requires identical object sets.
 fn object_resource_axes_match(prior: &GameState, current: &GameState) -> bool {
     prior.objects.iter().all(|(id, oa)| {
-        current
-            .objects
-            .get(id)
-            .is_none_or(|ob| oa.damage_marked == ob.damage_marked && oa.counters == ob.counters)
+        current.objects.get(id).is_none_or(|ob| {
+            oa.damage_marked(Reader::Outside) == ob.damage_marked(Reader::Outside)
+                && oa.counters(Reader::Outside) == ob.counters(Reader::Outside)
+        })
     })
 }
 
@@ -9685,7 +9700,7 @@ fn project_out_player_consumables(p: &mut Player) {
 /// `fodder_content_eq` against the P/T-zeroed frame and be mis-partitioned as stable-engine).
 pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::GameObject) {
     // CR 120: marked damage is a monotone resource (lifelink/ping loops).
-    object.damage_marked = 0;
+    object.set_damage_marked(0);
     // CR 122.1: project out only *monotone* counters (CR 122.1a/613.4c +1/+1, -1/-1,
     // P/T; CR 306.5b loyalty; CR 310.4c defense) — these are the pumped resource of a
     // +1/+1 or loyalty loop, so two cycles compare as the same board. PRESERVE
@@ -9694,7 +9709,7 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // consuming one of these is a real board change, not a monotone pump, so it must
     // remain visible to `objects_content_eq` (game_state.rs counter comparison).
     object
-        .counters
+        .counters_mut(Reader::Outside)
         .retain(|ct, _| !ct.is_monotone_loop_resource());
     // This family is ERASED, not derived from the counters above. For the P/T pair the writer
     // class is the one `game::layers::modification_characteristic_writes` already enumerates as
@@ -9724,10 +9739,10 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // its single calling function reaches the object by id through one lookup its add and remove
     // arms share, with no zone predicate — so an object the counter path touched carries the
     // counter-derived value wherever it sits.
-    object.power = None;
-    object.toughness = None;
-    object.loyalty = None;
-    object.defense = None;
+    object.set_power(None);
+    object.set_toughness(None);
+    object.set_loyalty(None);
+    object.set_defense(None);
 }
 
 #[cfg(test)]
@@ -10487,7 +10502,7 @@ pub(crate) fn driving_resources_non_decreasing_carried(
                 if o.controller != controller {
                     continue;
                 }
-                for (ct, n) in &o.counters {
+                for (ct, n) in o.counters(Reader::Outside) {
                     if ct.is_monotone_loop_resource() {
                         *m.entry(ct.clone()).or_insert(0) += *n as u64;
                     }
@@ -10518,7 +10533,7 @@ pub(crate) fn driving_resources_non_decreasing_carried(
             .filter_map(|id| s.objects.get(id))
             .filter(|o| o.controller == controller)
             .filter(|o| !o.has_keyword(&crate::types::keywords::Keyword::Indestructible))
-            .map(|o| o.damage_marked as u64)
+            .map(|o| o.damage_marked(Reader::Outside) as u64)
             .sum()
     };
     damage_total(current) <= damage_total(prior)
@@ -13125,7 +13140,7 @@ mod tests {
             let mut row = a.damage_dealt_this_turn[0].clone();
             row.target_incarnation = Some(epoch);
             row.source_name = format!("discarded history {epoch}");
-            row.source_power = Some(epoch as i32);
+            row.source_power = Some(epoch as i32).into();
             pumped.damage_dealt_this_turn.push_back(row.clone());
             pumped.damage_dealt_this_turn.push_back(row);
         }
@@ -13199,7 +13214,11 @@ mod tests {
         let mut no_journal = stale.clone();
         no_journal.damage_dealt_this_turn.clear();
         let mut taller = no_journal.clone();
-        taller.objects.get_mut(&ObjectId(21)).unwrap().power = Some(99);
+        taller
+            .objects
+            .get_mut(&ObjectId(21))
+            .unwrap()
+            .set_power(Some(99));
         assert!(
             eq_except_growable(
                 &project_out_resources(&no_journal),
@@ -13981,8 +14000,8 @@ mod tests {
             |state, priest| {
                 let pumped = &state.objects[&priest];
                 trace.push((
-                    pumped.power,
-                    pumped.counters.len(),
+                    pumped.power(Reader::Outside),
+                    pumped.counters(Reader::Outside).len(),
                     state.transient_continuous_effects.len(),
                 ));
             },
@@ -14051,13 +14070,19 @@ mod tests {
                 // Flush first, so the delta below is the INJECTION's and not the flush the
                 // installer runs (`install_dellian_card` settles layers on the way out).
                 crate::analysis::corpus::settle_layers(state);
-                let before: Vec<(ObjectId, Option<i32>)> =
-                    state.objects.iter().map(|(id, o)| (*id, o.power)).collect();
+                let before: Vec<(ObjectId, Option<i32>)> = state
+                    .objects
+                    .iter()
+                    .map(|(id, o)| (*id, o.power(Reader::Outside)))
+                    .collect();
                 install_dellian_card(state, "Imperious Perfect", Zone::Battlefield);
                 anthem_moved = before
                     .iter()
                     .filter(|&&(id, power)| {
-                        state.objects.get(&id).is_some_and(|o| o.power != power)
+                        state
+                            .objects
+                            .get(&id)
+                            .is_some_and(|o| o.power(Reader::Outside) != power)
                     })
                     .count();
             },
@@ -14100,7 +14125,7 @@ mod tests {
             .map(|o| &o.id)
             .expect("the committed dellian board carries Joraga Warcaller on the battlefield");
         assert!(
-            prior.objects[&joraga].counters.is_empty(),
+            prior.objects[&joraga].counters(Reader::Outside).is_empty(),
             "reach-guard: the loaded Warcaller must start with NO counters, so the frame below \
              moves the anthem from zero"
         );
@@ -14112,11 +14137,11 @@ mod tests {
         for (label, mutate) in [
             (
                 "power",
-                (|o: &mut GameObject| o.power = Some(99)) as fn(&mut GameObject),
+                (|o: &mut GameObject| o.set_power(Some(99))) as fn(&mut GameObject),
             ),
-            ("toughness", |o: &mut GameObject| o.toughness = Some(99)),
-            ("loyalty", |o: &mut GameObject| o.loyalty = Some(99)),
-            ("defense", |o: &mut GameObject| o.defense = Some(99)),
+            ("toughness", |o: &mut GameObject| o.set_toughness(Some(99))),
+            ("loyalty", |o: &mut GameObject| o.set_loyalty(Some(99))),
+            ("defense", |o: &mut GameObject| o.set_defense(Some(99))),
         ] {
             let mut moved = base.clone();
             mutate(&mut moved);
@@ -14153,7 +14178,7 @@ mod tests {
                 .get_mut(&joraga)
                 .expect("just read it off this frame");
             *warcaller
-                .counters
+                .counters_mut(Reader::Outside)
                 .entry(CounterType::Plus1Plus1)
                 .or_insert(0) += 1;
         }
@@ -14174,11 +14199,10 @@ mod tests {
             .iter()
             .filter(|&(id, after)| {
                 *id != joraga
-                    && prior
-                        .objects
-                        .get(id)
-                        .is_some_and(|before| before.power != after.power)
-                    && after.counters.is_empty()
+                    && prior.objects.get(id).is_some_and(|before| {
+                        before.power(Reader::Outside) != after.power(Reader::Outside)
+                    })
+                    && after.counters(Reader::Outside).is_empty()
             })
             .map(|(id, _)| *id)
             .collect();
@@ -14229,7 +14253,7 @@ mod tests {
             .objects
             .get_mut(&joraga)
             .expect("just read it off this frame")
-            .counters
+            .counters_mut(Reader::Outside)
             .entry(CounterType::Stun)
             .or_insert(0) += 1;
         crate::analysis::corpus::settle_layers(&mut stun_variant);
@@ -14609,8 +14633,9 @@ mod tests {
                 Vec::new(),
             ));
         if let Some(o) = b.objects.get_mut(&oid) {
-            o.counters.insert(CounterType::Plus1Plus1, 3);
-            o.damage_marked = 2;
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
+            o.set_damage_marked(2);
         }
 
         assert!(
@@ -14661,13 +14686,13 @@ mod tests {
         a.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 2);
         let mut b = a.clone();
         b.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1); // consumed one shield
         b.players[1].life -= 1; // projected-out resource gain
         assert!(
@@ -14683,7 +14708,7 @@ mod tests {
         d.objects
             .get_mut(&oid2)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         d.players[1].life -= 1;
         assert!(
@@ -14704,13 +14729,13 @@ mod tests {
         a.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
         let mut b = a.clone();
         b.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 4); // +1 charge
 
         assert!(
@@ -14749,13 +14774,13 @@ mod tests {
         a.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 2);
         let mut b = a.clone();
         b.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 1); // consumed one charge
 
         assert!(
@@ -14775,7 +14800,7 @@ mod tests {
         a.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 3);
         let b = a.clone(); // charge unchanged
 
@@ -14805,13 +14830,13 @@ mod tests {
         a.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let mut b = a.clone();
         b.objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 2); // stun grew
 
         assert!(
@@ -14825,13 +14850,13 @@ mod tests {
         c.objects
             .get_mut(&oid2)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 1);
         let mut d = c.clone();
         d.objects
             .get_mut(&oid2)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
         assert!(
             loop_states_cover_modulo_counter_growth(&c, &d),
@@ -14918,7 +14943,8 @@ mod tests {
                 Vec::new(),
             ));
         if let Some(o) = after_state.objects.get_mut(&oid) {
-            o.counters.insert(CounterType::Plus1Plus1, 2);
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
         let after = ResourceVector::snapshot(&after_state);
 
@@ -14987,7 +15013,8 @@ mod tests {
         let mut b = a.clone();
         b.players[1].life -= 1;
         if let Some(o) = b.objects.get_mut(&oid) {
-            o.counters.insert(CounterType::Plus1Plus1, 1);
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
 
         // The real (complemented) comparison accepts it.
@@ -15646,7 +15673,8 @@ mod tests {
         // The loyalty ability was activated again, and loyalty grew (projected out).
         if let Some(o) = b.objects.get_mut(&oid) {
             o.loyalty_activations_this_turn = 1;
-            o.counters.insert(CounterType::Loyalty, 5);
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 5);
         }
         assert!(
             !loop_states_equal_modulo_resources(&a, &b),
@@ -16233,10 +16261,10 @@ mod tests {
         {
             let object = prior.objects.get_mut(&dealer).unwrap();
             object.incarnation = 7;
-            object.power = Some(2);
-            object.toughness = Some(2);
-            object.base_power = Some(2);
-            object.base_toughness = Some(2);
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
             object.base_card_types = object.card_types.clone();
         }
         let snapshot = prior.objects[&dealer].snapshot_public_characteristics();
@@ -17811,7 +17839,9 @@ mod tests {
                 Zone::Battlefield,
             );
             object.card_types.core_types = vec![CoreType::Creature];
-            object.counters.insert(CounterType::Minus1Minus1, extra);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Minus1Minus1, extra);
             state.objects.insert(oid, object);
             state.battlefield.push_back(oid);
         }
@@ -19942,7 +19972,7 @@ mod tests {
                 .objects
                 .get_mut(&ObjectId(id))
                 .unwrap()
-                .damage_marked = 2;
+                .set_damage_marked(2);
             current
         };
         let minted_damaged = |id: u64| {
@@ -19952,7 +19982,7 @@ mod tests {
                 .objects
                 .get_mut(&ObjectId(id))
                 .unwrap()
-                .damage_marked = 2;
+                .set_damage_marked(2);
             current
         };
         let read = |current: &GameState| {
@@ -20043,14 +20073,14 @@ mod tests {
             .objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let mut current = prior.clone();
         current
             .objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(
             !sign_check(&prior, &current),
@@ -20080,9 +20110,9 @@ mod tests {
     fn sign_check_damage_marked_heal_not_vetoed() {
         let mut prior = GameState::new_two_player(7);
         let oid = inert_token(&mut prior, 500, 0, "Bear");
-        prior.objects.get_mut(&oid).unwrap().damage_marked = 2;
+        prior.objects.get_mut(&oid).unwrap().set_damage_marked(2);
         let mut current = prior.clone();
-        current.objects.get_mut(&oid).unwrap().damage_marked = 0;
+        current.objects.get_mut(&oid).unwrap().set_damage_marked(0);
         assert!(
             sign_check(&prior, &current),
             "damage_marked 2→0 (heal) must NOT be vetoed (not a monotone counter)"
@@ -20100,14 +20130,14 @@ mod tests {
             .objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let mut current = prior.clone();
         current
             .objects
             .get_mut(&oid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(
             sign_check(&prior, &current),
@@ -20143,9 +20173,9 @@ mod tests {
     fn sign_check_damage_marked_increase_rejects() {
         let mut prior = GameState::new_two_player(7);
         let oid = inert_token(&mut prior, 600, 0, "Engine"); // controller 0
-        prior.objects.get_mut(&oid).unwrap().damage_marked = 2;
+        prior.objects.get_mut(&oid).unwrap().set_damage_marked(2);
         let mut current = prior.clone();
-        current.objects.get_mut(&oid).unwrap().damage_marked = 3;
+        current.objects.get_mut(&oid).unwrap().set_damage_marked(3);
         assert!(
             !sign_check(&prior, &current),
             "a controller-side damage_marked INCREASE (2→3) must REJECT (CR 704.5g, branch d)"
@@ -20153,7 +20183,7 @@ mod tests {
         // Reach-guard + orthogonality with 4d-i's `sign_check_damage_marked_heal_not_vetoed`:
         // a DECREASE (heal) still PASSES — the increase-veto is the opposite polarity.
         let mut healed = prior.clone();
-        healed.objects.get_mut(&oid).unwrap().damage_marked = 0;
+        healed.objects.get_mut(&oid).unwrap().set_damage_marked(0);
         assert!(
             sign_check(&prior, &healed),
             "reach-guard: a damage_marked DECREASE (2→0 heal) must still PASS"
@@ -20166,9 +20196,9 @@ mod tests {
     fn sign_check_damage_marked_on_indestructible_not_vetoed() {
         let mut prior = GameState::new_two_player(7);
         let oid = inert_token(&mut prior, 620, 0, "Engine");
-        prior.objects.get_mut(&oid).unwrap().damage_marked = 2;
+        prior.objects.get_mut(&oid).unwrap().set_damage_marked(2);
         let mut current = prior.clone();
-        current.objects.get_mut(&oid).unwrap().damage_marked = 3;
+        current.objects.get_mut(&oid).unwrap().set_damage_marked(3);
         assert!(!sign_check(&prior, &current));
         for frame in [&mut prior, &mut current] {
             frame
@@ -20187,9 +20217,9 @@ mod tests {
     fn sign_check_opponent_damage_marked_increase_not_vetoed() {
         let mut prior = GameState::new_two_player(7);
         let oid = inert_token(&mut prior, 610, 1, "Bear"); // controller 1 = opponent
-        prior.objects.get_mut(&oid).unwrap().damage_marked = 1;
+        prior.objects.get_mut(&oid).unwrap().set_damage_marked(1);
         let mut current = prior.clone();
-        current.objects.get_mut(&oid).unwrap().damage_marked = 4;
+        current.objects.get_mut(&oid).unwrap().set_damage_marked(4);
         assert!(
             sign_check(&prior, &current),
             "an OPPONENT's damage_marked increase must NOT be vetoed (controller-scoped)"
@@ -20754,14 +20784,14 @@ mod tests {
             .objects
             .get_mut(&cid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         let mut current = prior.clone();
         current
             .objects
             .get_mut(&cid)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 5); // +2
 
         assert_eq!(
@@ -22799,8 +22829,10 @@ mod tests {
             .affected(TargetFilter::SelfRef)
             .condition(StaticCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 },
                 comparator: Comparator::GE,
@@ -23833,14 +23865,24 @@ mod tests {
         let mut state = GameState::new_two_player(7);
         let id = bf_object(&mut state, 200);
         let mut before = state.objects[&id].clone();
-        before.counters.insert(CounterType::Plus1Plus1, 3);
-        before.counters.insert(CounterType::Stun, 1);
-        before.counters.insert(CounterType::Lore, 2);
+        before
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        before
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
+        before
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Lore, 2);
         let mut after = before.clone();
-        after.counters.remove(&CounterType::Stun);
-        after.counters.insert(CounterType::Plus1Plus1, 5);
         after
-            .counters
+            .counters_mut(Reader::Outside)
+            .remove(&CounterType::Stun);
+        after
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 5);
+        after
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 1);
         let mut expected = vec![
             (CounterType::Plus1Plus1, 2),
@@ -24713,7 +24755,7 @@ mod tests {
                     .objects
                     .get_mut(&src)
                     .expect("drain_state seats the churn source")
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, counters);
             }
             state
@@ -24837,7 +24879,7 @@ mod tests {
                     .objects
                     .get_mut(&src)
                     .expect("drain_state seats the churn source")
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, counters);
             }
             state
@@ -26053,7 +26095,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(900))
             .expect("the arrived card is live")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(
             !fodder_cover(&prior, &current),
@@ -26082,7 +26124,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(901))
             .expect("the motionless card is live")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         assert!(
             !fodder_cover(&prior, &current),
@@ -26186,7 +26228,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(900))
             .expect("the arrived card is live")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
@@ -26206,7 +26248,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(901))
             .expect("the motionless card is live")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
@@ -26311,7 +26353,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(801))
             .expect("the other permanent is live")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, caster, None, None),
@@ -26980,10 +27022,10 @@ mod tests {
             LKISnapshot {
                 name: "Member".to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -26993,7 +27035,7 @@ mod tests {
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27072,10 +27114,10 @@ mod tests {
             LKISnapshot {
                 name: name.to_string(),
                 token_image_ref: None,
-                power: Some(power),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(power)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27085,7 +27127,7 @@ mod tests {
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27207,8 +27249,8 @@ mod tests {
         state.next_tracked_set_id = state.next_tracked_set_id.max(set.0 + 1);
         if let Some(power) = power {
             let mut departed = state.objects[&member].clone();
-            departed.power = Some(power);
-            departed.toughness = Some(2);
+            departed.set_power(Some(power));
+            departed.set_toughness(Some(2));
             state
                 .lki_by_incarnation
                 .entry(member)
@@ -27669,10 +27711,10 @@ mod tests {
             LKISnapshot {
                 name: "Loop Entrant".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -27682,7 +27724,7 @@ mod tests {
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27710,7 +27752,7 @@ mod tests {
                 .unwrap()
                 .get_mut(&9)
                 .unwrap()
-                .power = Some(3);
+                .power = (Some(3)).into();
             let pb = project_out_resources(&b);
             assert!(
                 pa.lki_by_incarnation.contains_key(&entrant)
@@ -27775,7 +27817,7 @@ mod tests {
                 "Departed Spell".to_string(),
                 Zone::Hand,
             );
-            object.power = Some(power);
+            object.set_power(Some(power));
             let entry = StackEntry {
                 id: ObjectId(41),
                 source_id: spell,
@@ -29288,7 +29330,7 @@ mod tests {
                 .unwrap()
                 .get_mut(&7)
                 .unwrap()
-                .power = Some(power);
+                .power = (Some(power)).into();
             state
         };
         let only_buried_name = covers_at(

@@ -7,6 +7,7 @@
 //! The trace (`play_trace`) records and names; this module decides whether a named span is a
 //! period a shortcut may repeat.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use crate::game::play_trace::{
     self, AnswerOptionality, CostChoices, CostMove, EntryKind, NamedSpan, PeriodReach, PlayLocus,
     PromptClass, TraceEntry,
 };
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
 use crate::types::events::{GameEvent, LossReason};
@@ -1404,8 +1406,14 @@ impl Written {
                 written.created.insert(*id);
                 continue;
             };
-            for counter in object.counters.keys().chain(prior.counters.keys()) {
-                if object.counters.get(counter) != prior.counters.get(counter) {
+            for counter in object
+                .counters(Reader::Outside)
+                .keys()
+                .chain(prior.counters(Reader::Outside).keys())
+            {
+                if object.counters(Reader::Outside).get(counter)
+                    != prior.counters(Reader::Outside).get(counter)
+                {
                     written.countered.insert((*id, counter.clone()));
                 }
             }
@@ -3930,7 +3938,7 @@ fn normalize_period_frame(state: &GameState, items: &[PeriodItem], written: &Wri
     let mut normalized = normalize_cast_frame(state, &stripped);
     for (id, counter) in &written.countered {
         if let Some(object) = normalized.objects.get_mut(id) {
-            object.counters.remove(counter);
+            object.counters_mut(Reader::Bookkeeping).remove(counter);
         }
     }
     normalized
@@ -5175,7 +5183,9 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         },
         // CR 701.54c + CR 701.54d: each tempt counts.
         Q::RingTemptCount
-        | Q::LifeGainedThisTurn { .. }
+        | Q::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        }
         | Q::EnteredThisTurn { .. }
         | Q::SacrificedThisTurn { .. }
         | Q::CrimesCommittedThisTurn
@@ -5218,6 +5228,9 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::InstructionResultAmount { .. }
         | Q::PreviousEffectCount
         | Q::EventContextAmount
+        | Q::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        }
         | Q::PreventionDamageAmount { .. }
         | Q::EventContextPlayerCount { .. }
         | Q::AttachmentsOnLeavingObject { .. }

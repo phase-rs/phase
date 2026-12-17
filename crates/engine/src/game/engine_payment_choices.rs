@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     AbilityCondition, AbilityCost, BlightCount, Effect, EffectKind, ResolvedAbility,
@@ -2308,7 +2309,7 @@ pub(super) fn handle_unless_payment(
                             state
                                 .objects
                                 .get(&source_id)?
-                                .counters
+                                .counters(Reader::Ability)
                                 .get(ct)
                                 .copied()
                         })
@@ -2324,7 +2325,7 @@ pub(super) fn handle_unless_payment(
                         .objects
                         .get(&source_id)
                         .map(|obj| {
-                            obj.counters
+                            obj.counters(Reader::Ability)
                                 .iter()
                                 .map(|(ty, n)| (ty.clone(), *n))
                                 .collect()
@@ -2340,7 +2341,7 @@ pub(super) fn handle_unless_payment(
                         state
                             .objects
                             .get(&source_id)
-                            .and_then(|obj| obj.counters.get(&resolved))
+                            .and_then(|obj| obj.counters(Reader::Ability).get(&resolved))
                             .copied()
                             .unwrap_or(0)
                     } else {
@@ -4663,12 +4664,15 @@ fn sacrifice_pool_meets_aggregate_constraint(
 ) -> bool {
     // CR 701.21: The maximum power obtainable from any subset is the sum of all positive powers.
     let total_positive_power: i32 = match stat {
-        crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
-            .iter()
-            .filter_map(|id| state.objects.get(id))
-            .map(|obj| obj.power.unwrap_or(0))
-            .filter(|&p| p > 0)
-            .sum(),
+        crate::types::ability::SacrificeAggregateStat::TotalPower => {
+            crate::game::arithmetic::sum_saturating_i32(
+                eligible
+                    .iter()
+                    .filter_map(|id| state.objects.get(id))
+                    .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
+                    .filter(|&p| p > 0),
+            )
+        }
     };
     comparator.evaluate(total_positive_power, value)
 }
@@ -6125,7 +6129,7 @@ mod tests {
                             .objects
                             .get_mut(&subject)
                             .unwrap()
-                            .counters
+                            .counters_mut(Reader::Outside)
                             .insert(CounterType::Plus1Plus1, 1);
                     }
                     let filter = if binding == 1 {
@@ -6182,7 +6186,7 @@ mod tests {
                     let result = payment_action(&mut state, pay);
                     assert_eq!(
                         state.objects[&subject]
-                            .counters
+                            .counters(Reader::Outside)
                             .get(&CounterType::Plus1Plus1)
                             .copied()
                             .unwrap_or(0),
@@ -7422,7 +7426,7 @@ mod tests {
             // Every firing resolved once, with its own occurrence's amount.
             assert_eq!(
                 runner.state().objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7656,7 +7660,7 @@ mod tests {
             assert_eq!(runner.state().players[2].hand.len(), hand + gains);
             assert_eq!(
                 runner.state().objects[&sentinel]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7664,7 +7668,7 @@ mod tests {
             );
             assert_eq!(
                 runner.state().objects[&cost]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -9763,7 +9767,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let pending = ResolvedAbility::new(gain_life(4), vec![], source, PlayerId(0));
@@ -9791,7 +9795,7 @@ mod tests {
         let remaining = state
             .objects
             .get(&source)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+            .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
             .copied()
             .unwrap_or(0);
         assert_eq!(remaining, 1, "1 +1/+1 counter removed, 1 remains");
@@ -10530,7 +10534,7 @@ mod tests {
 
     fn ward_rock_powered(state: &mut GameState, name: &str, card: u64, power: i32) -> ObjectId {
         let id = ward_rock(state, name, card);
-        state.objects.get_mut(&id).unwrap().power = Some(power);
+        state.objects.get_mut(&id).unwrap().set_power(Some(power));
         id
     }
 

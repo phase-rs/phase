@@ -8,6 +8,7 @@
  * 4. Deckbuilding: LimitedDeckBuilder (reuses Quick Draft component)
  */
 
+import { AnimatePresence } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
@@ -2217,15 +2218,18 @@ function DraftPodPageContent() {
         </div>
       </MenuShell>
 
-      {podStatusOpen && (
-        <DialogShell
-          title={t("landing.podInProgress")}
-          onClose={() => setPodStatusOpen(false)}
-          size="sm"
-        >
-          <SeatStatusRing />
-        </DialogShell>
-      )}
+      <AnimatePresence>
+        {podStatusOpen && (
+          <DialogShell
+            key="pod-status-dialog"
+            title={t("landing.podInProgress")}
+            onClose={() => setPodStatusOpen(false)}
+            size="sm"
+          >
+            <SeatStatusRing />
+          </DialogShell>
+        )}
+      </AnimatePresence>
 
       {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) ? (
         <HostControls

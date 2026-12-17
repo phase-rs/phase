@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::players;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
@@ -3469,9 +3470,12 @@ pub(super) fn emit_power_toughness_presentation(
         {
             continue;
         }
-        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) =
-            (old.power, old.toughness, new.power, new.toughness)
-        else {
+        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) = (
+            old.power(Reader::Outside),
+            old.toughness(Reader::Outside),
+            new.power(Reader::Outside),
+            new.toughness(Reader::Outside),
+        ) else {
             continue;
         };
         if (old_p, old_t) != (new_p, new_t) {
@@ -15599,7 +15603,7 @@ fn apply_non_priority_pass_action(
                     mana_sources::record_undoable_mana_tap(state, acting, source_id, &events);
                 }
                 wf
-            } else if obj.loyalty.is_some()
+            } else if obj.loyalty(Reader::Rule).is_some()
                 && ability_index < obj.abilities.len()
                 && matches!(
                     obj.abilities[ability_index].cost,
@@ -23797,7 +23801,8 @@ fn handle_crew_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < crew_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -23914,11 +23919,12 @@ fn handle_crew_announcement(
             ));
         }
         // CR 702.122a: apply any crew power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Crew,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Crew,
+            ));
     }
 
     // CR 702.122a: Total power must meet threshold
@@ -24037,7 +24043,7 @@ fn handle_station_activation(
 }
 
 /// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its power per CR 113.7a, and pushes a
+/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
 /// `KeywordAction::Station` stack entry. Charge counters are applied at
 /// stack resolution, after a priority window (CR 113.3b).
 fn handle_station_announcement(
@@ -24095,13 +24101,14 @@ fn handle_station_announcement(
         ));
     }
 
-    // CR 702.184a + CR 113.7a: Snapshot the creature's power BEFORE tapping —
-    // the counter count is determined at cost-payment time and survives the
-    // creature leaving the battlefield before resolution. CR 702.184c:
-    // static abilities may modify the contributed value ("stations
-    // permanents as though its power were N greater"); the helper applies any
-    // such modifier and otherwise reads `power`, the default per the rule.
-    let snapshot_power = super::static_abilities::object_crew_power_contribution(
+    // CR 702.184a + CR 702.184c: the number of charge counters is the tapped
+    // creature's power, or the characteristic a static ability names, plus
+    // every delta. CR 608.2h: the rules determine that number once, when the
+    // effect is applied at resolution, from the creature's current or last
+    // known information. Engine limitation: the value is captured here, at
+    // announcement before the creature is tapped, and resolution places
+    // exactly this snapshot, so a change in the priority window is not seen.
+    let snapshot_power = super::static_abilities::object_crew_power_contribution_exact(
         state,
         creature_id,
         crate::types::statics::CrewAction::Station,
@@ -24203,7 +24210,8 @@ fn handle_saddle_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < saddle_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -24284,11 +24292,12 @@ fn handle_saddle_announcement(
             ));
         }
         // CR 702.171a: apply any saddle power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Saddle,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Saddle,
+            ));
     }
 
     if total_power < saddle_power as i32 {
@@ -29250,6 +29259,7 @@ mod resolving_carrier_settle_tests {
         resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
         take_transition_deferred_probe_for_test, PreActionPlayWindow,
     };
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::actions::GameAction;
@@ -30056,7 +30066,7 @@ mod resolving_carrier_settle_tests {
                 GameEvent::StackResolved { object_id, .. } if *object_id == lower)));
             let observer_counters = |state: &GameState| {
                 state.objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -30405,7 +30415,7 @@ mod resolving_carrier_settle_tests {
                 resolve_from_nonactive_window(&mut runner);
                 assert_eq!(
                     runner.state().objects[&observer]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1),
                     Some(&1)
                 );
@@ -32599,8 +32609,8 @@ mod pt_publication_work_tests {
         assert_eq!(glows(&batch.events), bears.len());
         assert!(bears
             .iter()
-            .all(|id| ordinary.objects[id].power == Some(2)
-                && ordinary.objects[id].toughness == Some(4)));
+            .all(|id| ordinary.objects[id].power(Reader::Outside) == Some(2)
+                && ordinary.objects[id].toughness(Reader::Outside) == Some(4)));
         let rules = batch.events.len() - bears.len();
         assert!(rules > 0);
         let (bounded, bounded_batch) = drive(rules + 1);
@@ -32648,7 +32658,7 @@ mod pt_publication_work_tests {
             );
             let started = std::time::Instant::now();
             let result = apply(state, P1, GameAction::PassPriority).unwrap();
-            assert_eq!(state.objects[&bears[0]].power, Some(5));
+            assert_eq!(state.objects[&bears[0]].power(Reader::Outside), Some(5));
             assert_eq!(super::super::perf_counters::pt_publication_scans(), 1);
             assert_eq!(result.events.iter().filter(|e| matches!(e,
                 GameEvent::PowerToughnessChanged { kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation, .. }
@@ -32679,11 +32689,19 @@ mod pt_publication_work_tests {
             );
             let mut before = s.build().state().clone();
             super::super::layers::flush_layers(&mut before);
-            before.objects.get_mut(&bear).unwrap().power = Some(old);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(new);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(old));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(new));
             let mut after = before.clone();
-            after.objects.get_mut(&bear).unwrap().power = Some(new);
-            after.objects.get_mut(&bear).unwrap().toughness = Some(old);
+            after.objects.get_mut(&bear).unwrap().set_power(Some(new));
+            after
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(old));
             let mut events = Vec::new();
             emit_power_toughness_presentation(&before, &after, &mut events);
             assert_eq!(events.len(), 1);
@@ -32733,13 +32751,17 @@ mod pt_publication_work_tests {
                 apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
             }
             .unwrap();
-            assert_eq!(r.state().objects[&bear].power, Some(5));
+            assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(5));
             assert!(result.events.iter().all(
                 |e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"
             ));
             let mut before = r.state().clone();
-            before.objects.get_mut(&bear).unwrap().power = Some(2);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(2);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(2));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(2));
             let mut outer = Vec::new();
             emit_power_toughness_presentation(&before, r.state(), &mut outer);
             assert_eq!(

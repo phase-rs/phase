@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 
 use engine::types::ability::TargetRef;
 use engine::types::game_state::CastPaymentMode;
@@ -262,7 +263,7 @@ fn indestructible_survives_lethal_damage() {
 
     // It should have damage marked on it though
     assert!(
-        runner.state().objects[&colossus_id].damage_marked >= 3,
+        runner.state().objects[&colossus_id].damage_marked(Reader::Outside) >= 3,
         "Indestructible creature should still have damage marked"
     );
 }

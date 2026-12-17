@@ -4513,47 +4513,60 @@ pub fn extract_player_from_event(
     }
 }
 
-/// CR 603.7c: Extract a numeric amount from a trigger event.
-/// Returns the quantity relevant to the event type (damage dealt, life changed, etc.).
+/// The i32 reading of a trigger event's amount: the exact amount
+/// (`extract_amount_from_event_exact`), saturated at the i32 limits (CR 107.1).
 pub(crate) fn extract_amount_from_event(event: &crate::types::events::GameEvent) -> Option<i32> {
+    extract_amount_from_event_exact(event).map(crate::game::arithmetic::i64_to_i32_saturating)
+}
+
+/// CR 603.2c: the amount a trigger event carries ("that many" / "that much"),
+/// read at the width of the event's own field, so a u32 amount past i32::MAX
+/// is whole.
+/// Returns the quantity relevant to the event type (damage dealt, life
+/// changed, etc.).
+pub(crate) fn extract_amount_from_event_exact(
+    event: &crate::types::events::GameEvent,
+) -> Option<i64> {
     use crate::types::events::GameEvent;
     match event {
-        GameEvent::DamageDealt { amount, .. } => Some(*amount as i32),
+        // CR 120.1: the whole amount dealt.
+        GameEvent::DamageDealt { amount, .. } => Some(i64::from(*amount)),
         // CR 615.5: Prevention effects' additional effects refer to the amount of
         // damage that was prevented. Exposing the prevented amount here lets
         // `EventContextAmount` resolve the "for each 1 damage prevented this way"
         // class (Phyrexian Hydra, Vigor, Stormwild Capridor, Hostility) when the
         // post-replacement follow-up resolves.
-        GameEvent::DamagePrevented { amount, .. } => Some(*amount as i32),
-        GameEvent::LifeChanged { amount, .. } => Some(amount.abs()),
-        GameEvent::CardsDrawn { count, .. } => Some(*count as i32),
+        GameEvent::DamagePrevented { amount, .. } => Some(i64::from(*amount)),
+        GameEvent::LifeChanged { amount, .. } => Some(i64::from(*amount).abs()),
+        GameEvent::CardsDrawn { count, .. } => Some(i64::from(*count)),
         // CR 122.1 + CR 107.1: counter counts are `u32` with no rules maximum;
-        // the event keeps the true count and "that many" saturates at
-        // `i32::MAX` rather than wrapping negative.
+        // "that many" is the true count.
         GameEvent::CounterAdded { count, .. } | GameEvent::CounterRemoved { count, .. } => {
-            Some(crate::game::arithmetic::u32_to_i32_saturating(*count))
+            Some(i64::from(*count))
         }
         // CR 106.4 + CR 608.2i: Use the mana actually added in this resolution.
         GameEvent::ManaAbilityProduced {
             resolution: crate::types::events::ManaResolutionShare::WholeResolution { total },
             ..
-        } => Some(crate::game::arithmetic::u32_to_i32_saturating(*total)),
+        } => Some(i64::from(*total)),
         GameEvent::Discarded { .. } => Some(1),
         // CR 603.2c: one milled card per event.
         GameEvent::Milled { .. } => Some(1),
         // CR 508.1m + CR 603.2c: Batched attack-trigger context stores the
         // attackers that satisfied the trigger subject, so "that many" reads
         // the size of that contextual attack event.
-        GameEvent::AttackersDeclared { attacker_ids, .. } => Some(attacker_ids.len() as i32),
+        GameEvent::AttackersDeclared { attacker_ids, .. } => {
+            Some(i64::try_from(attacker_ids.len()).unwrap_or(i64::MAX))
+        }
         // CR 706.2 / CR 706.7: the final number of a die roll is its result. Lets
         // `EventContextAmount` resolve "where X is the result" pump effects. The
         // symbolic planar die has no numeric result (`None`, CR 901.9d), so such
         // effects ignore it.
-        GameEvent::DieRolled { result, .. } => result.map(i32::from),
-        // CR 120.1 + CR 603.7c: total combat damage dealt to this player by the
-        // matching source set. For DamageDoneOnceByController triggers, this is
+        GameEvent::DieRolled { result, .. } => result.map(i64::from),
+        // CR 120.1 + CR 510.2: total combat damage dealt simultaneously to this
+        // player by the matching source set. For DamageDoneOnceByController triggers, this is
         // the filtered total stamped by matching_damage_done_once_by_controller_event.
-        GameEvent::CombatDamageDealtToPlayer { total_damage, .. } => Some(*total_damage as i32),
+        GameEvent::CombatDamageDealtToPlayer { total_damage, .. } => Some(i64::from(*total_damage)),
         _ => None,
     }
 }
@@ -12307,7 +12320,8 @@ mod inferred_source_anaphor_tests {
 
 #[cfg(test)]
 mod counter_event_amount_tests {
-    use super::extract_amount_from_event;
+    use super::{extract_amount_from_event, extract_amount_from_event_exact};
+    use crate::types::ability::TargetRef;
     use crate::types::counter::CounterType;
     use crate::types::events::GameEvent;
     use crate::types::identifiers::ObjectId;
@@ -12340,5 +12354,73 @@ mod counter_event_amount_tests {
         assert_eq!(extract_amount_from_event(&added(u32::MAX)), Some(i32::MAX));
         assert_eq!(extract_amount_from_event(&removed(7)), Some(7));
         assert_eq!(extract_amount_from_event(&added(7)), Some(7));
+    }
+
+    fn damage_dealt(amount: u32) -> GameEvent {
+        GameEvent::DamageDealt {
+            source_id: ObjectId(10),
+            target: TargetRef::Player(PlayerId(1)),
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        }
+    }
+
+    /// CR 107.1 + CR 603.2c: every u32 event amount is whole in the exact
+    /// reading and i32::MAX in the i32 reading; at or below i32::MAX they agree.
+    #[test]
+    fn wide_event_amounts_are_whole_in_the_exact_reading() {
+        const W: u32 = 3_000_000_000;
+        let wide = [
+            damage_dealt(W),
+            GameEvent::DamagePrevented {
+                source_id: ObjectId(10),
+                target: TargetRef::Player(PlayerId(1)),
+                amount: W,
+            },
+            added(W),
+            removed(W),
+            GameEvent::CardsDrawn {
+                player_id: PlayerId(0),
+                count: W,
+            },
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: PlayerId(1),
+                source_amounts: vec![(ObjectId(10), W)],
+                total_damage: W,
+                source_incarnations: vec![],
+            },
+        ];
+        for event in &wide {
+            assert_eq!(
+                extract_amount_from_event_exact(event),
+                Some(3_000_000_000),
+                "{event:?}"
+            );
+            assert_eq!(
+                extract_amount_from_event(event),
+                Some(i32::MAX),
+                "{event:?}"
+            );
+        }
+
+        // In range, both readings agree.
+        assert_eq!(extract_amount_from_event_exact(&damage_dealt(7)), Some(7));
+        assert_eq!(extract_amount_from_event(&damage_dealt(7)), Some(7));
+
+        // CR 119.3: the amount of a life change is its magnitude.
+        let life_changed = GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount: i32::MIN,
+            new_total: Default::default(),
+            damage_source: Default::default(),
+        };
+        assert_eq!(
+            extract_amount_from_event_exact(&life_changed),
+            Some(2_147_483_648)
+        );
+        assert_eq!(extract_amount_from_event(&life_changed), Some(i32::MAX));
     }
 }

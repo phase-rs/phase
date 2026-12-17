@@ -8,6 +8,7 @@
 
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -240,7 +241,7 @@ fn run_mazed_combat_with_maze_removal(
 }
 
 fn damage_marked(runner: &engine::game::scenario::GameRunner, obj: ObjectId) -> u32 {
-    runner.state().objects[&obj].damage_marked
+    runner.state().objects[&obj].damage_marked(Reader::Outside)
 }
 
 /// CR 615 + CR 608.2c: the defending player Mazes ONE of two UNBLOCKED opposing
@@ -488,7 +489,7 @@ fn issue_8485_maze_prevents_damage_to_attacked_planeswalker() {
     );
 
     assert_eq!(
-        runner.state().objects[&walker].loyalty,
+        runner.state().objects[&walker].loyalty(Reader::Outside),
         Some(5),
         "a Mazed attacker must deal no combat damage to the attacked planeswalker"
     );

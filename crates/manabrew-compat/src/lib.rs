@@ -8,6 +8,7 @@
 //! re-interprets game state. Anything the engine does not supply is recorded in
 //! [`unsupported_protocol_capabilities`] rather than inferred here.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap};
 
 use engine::ai_support::legal_actions_for_viewer;
@@ -1679,20 +1680,23 @@ fn build_prompt_input(
         }
         WaitingFor::DigChoice { .. } => unsupported_prompt(waiting_for, "local.dig-unsupported"),
         // CR 701.9a: Discard N cards from hand — a bounded selection over a
-        // known card set, which is exactly `ChooseCardsInput`. `up_to` (CR
-        // 701.9b "discard up to N") lowers the floor to zero rather than
-        // needing a distinct prompt family.
+        // known card set, which is exactly `ChooseCardsInput`. CR 701.9b: the
+        // discarding player chooses the cards. `up_to` lowers the floor to the
+        // prompt's `min_count` rather than needing a distinct prompt family:
+        // 0 for "up to N" / "any number" (CR 107.1c: "any number" includes
+        // zero), 1 for the card's own "one or more" wording.
         WaitingFor::DiscardChoice {
             count,
             cards,
             up_to,
+            min_count,
             ..
         } => {
             let ctx = CardBuildContext { card_lookup };
             Ok(PromptInput::ChooseCards(ChooseCardsInput {
                 presentation: presentation("Discard"),
                 cards: object_vec_from_slice(&prepared.state, cards, &ctx)?,
-                min: if *up_to { 0 } else { *count },
+                min: if *up_to { *min_count } else { *count },
                 max: *count,
             }))
         }
@@ -3522,14 +3526,20 @@ fn build_card_dto<L: CardTextLookup>(
             Vec::new()
         },
         power: board_state_visible
-            .then(|| object.power.map(|value| value.to_string()))
+            .then(|| object.power(Reader::Outside).map(|value| value.to_string()))
             .flatten(),
         toughness: board_state_visible
-            .then(|| object.toughness.map(|value| value.to_string()))
+            .then(|| {
+                object
+                    .toughness(Reader::Outside)
+                    .map(|value| value.to_string())
+            })
             .flatten(),
-        base_power: board_state_visible.then_some(object.base_power).flatten(),
+        base_power: board_state_visible
+            .then_some(object.copiable_base_power(Reader::Outside))
+            .flatten(),
         base_toughness: board_state_visible
-            .then_some(object.base_toughness)
+            .then_some(object.copiable_base_toughness(Reader::Outside))
             .flatten(),
         // The engine derives this from the Saga's own trigger definitions.
         final_chapter: identity_visible
@@ -3559,7 +3569,7 @@ fn build_card_dto<L: CardTextLookup>(
         },
         counters: if board_state_visible {
             object
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(kind, count)| (kind.as_str().into_owned(), *count))
                 .collect()
@@ -3567,7 +3577,7 @@ fn build_card_dto<L: CardTextLookup>(
             BTreeMap::new()
         },
         damage: if board_state_visible {
-            object.damage_marked as i32
+            object.damage_marked(Reader::Outside) as i32
         } else {
             0
         },
@@ -5573,8 +5583,10 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.face_down = true;
             object.tapped = true;
-            object.damage_marked = 2;
-            object.counters.insert(CounterType::Plus1Plus1, 3);
+            object.set_damage_marked(2);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let view = zones_of(&state, PlayerId(0));
@@ -5652,7 +5664,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let view = zones_of(&state, PlayerId(0));
@@ -6637,7 +6649,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();
@@ -6939,6 +6951,54 @@ mod tests {
                 && !labels.iter().any(|l| l == "top"),
             "got {labels:?}"
         );
+    }
+
+    /// An up-to discard keeps its floor as the prompt's minimum: 1 for
+    /// "discard one or more" (a minimum set by the card's own text); floor 0
+    /// keeps the empty answer ("any number", CR 107.1c).
+    #[test]
+    fn an_up_to_discard_prompt_carries_its_floor() {
+        for (min_count, expected_min) in [(1, 1), (0, 0)] {
+            let mut state = GameState::new_two_player(7);
+            let cards = ["Land A", "Land B"]
+                .into_iter()
+                .map(|name| {
+                    create_object(
+                        &mut state,
+                        CardId(1),
+                        PlayerId(0),
+                        name.to_string(),
+                        Zone::Hand,
+                    )
+                })
+                .collect::<Vec<_>>();
+            state.waiting_for = WaitingFor::DiscardChoice {
+                player: PlayerId(0),
+                count: 2,
+                cards,
+                source_id: ObjectId(100),
+                effect_kind: engine::types::ability::EffectKind::Discard,
+                up_to: true,
+                min_count,
+                unless_filter: None,
+                discard_frame: None,
+                occurrence_owner: None,
+                noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
+            };
+            bind_interaction_authority(&mut state, InteractionSessionId("floor".to_string()))
+                .expect("valid interaction authority binding");
+            let prepared =
+                prepare_snapshot_with_prompt_id(&state, PlayerId(0), "game-a", 42).unwrap();
+            let prompt = build_prompt_input(&prepared, &lookup).expect("discard prompt");
+            let PromptInput::Upstream(UpstreamPromptInput::ChooseCards(input)) = prompt else {
+                panic!("a discard is a card selection, got {prompt:?}");
+            };
+            assert_eq!(
+                (input.min, input.max),
+                (expected_min, 2),
+                "min_count={min_count}"
+            );
+        }
     }
 
     /// Un-card (no CR entry): a TIMED spoken payment (Toy Boat) is not a

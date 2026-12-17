@@ -29,6 +29,7 @@ use engine::database::synthesis::synthesize_all;
 use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -153,8 +154,16 @@ fn assert_cadet_characteristics(runner: &GameRunner, cadet_id: ObjectId) {
         .expect("Cadet token must exist in game state");
     assert_eq!(cadet.name, "Cadet");
     assert!(cadet.is_token, "Cadet must be a token");
-    assert_eq!(cadet.power, Some(2), "Cadet base power must be 2");
-    assert_eq!(cadet.toughness, Some(2), "Cadet base toughness must be 2");
+    assert_eq!(
+        cadet.power(Reader::Outside),
+        Some(2),
+        "Cadet base power must be 2"
+    );
+    assert_eq!(
+        cadet.toughness(Reader::Outside),
+        Some(2),
+        "Cadet base toughness must be 2"
+    );
     assert!(
         cadet.color.is_empty(),
         "Cadet must be colorless, got {:?}",
@@ -429,8 +438,8 @@ fn martial_coup_x5_spares_created_soldiers_and_destroys_preexisting_soldier_toke
                 && runner.state().objects.get(id).is_some_and(|obj| {
                     obj.is_token
                         && obj.controller == P0
-                        && obj.power == Some(1)
-                        && obj.toughness == Some(1)
+                        && obj.power(Reader::Outside) == Some(1)
+                        && obj.toughness(Reader::Outside) == Some(1)
                         && obj.color == vec![ManaColor::White]
                         && obj
                             .card_types

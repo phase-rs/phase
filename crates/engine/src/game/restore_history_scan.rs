@@ -100,25 +100,17 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         transformation_count: _,
         modal_back_face: _,
         cast_face_committed: _,
-        damage_marked: _,
         dealt_deathtouch_damage: _,
         dealt_damage_kinds: _,
         attached_to: _,
         attachments: _,
         paired_with: _,
         pair_controller: _,
-        counters: _,
         intensity: _,
         // Printed characteristics, layer caches, colors, costs, display refs and
         // token catalog metadata are inert values.
         name: _,
-        power: _,
-        toughness: _,
-        layer_base_power: _,
-        layer_base_toughness: _,
-        loyalty: _,
         printed_loyalty: _,
-        defense: _,
         token_rules_text: _,
         card_types: _,
         attraction_lights: _,
@@ -137,8 +129,6 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         spellbook: _,
         parse_warnings: _,
         specialized_color: _,
-        base_power: _,
-        base_toughness: _,
         base_name: _,
         base_loyalty: _,
         base_printed_loyalty: _,
@@ -275,6 +265,12 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         protection_provenance,
         protection_start_grants,
         mana_spent_to_activate,
+        // The typed power/toughness and counter authority owns these private
+        // numeric/counter fields with no AST payload: damage_marked, counters,
+        // power, toughness, layer_base_power, layer_base_toughness, loyalty,
+        // defense, base_power, base_toughness. They cannot be named here; the
+        // `..` below also marks where a future public field must be classified.
+        ..
     } = obj;
 
     if perpetual_mods
@@ -599,6 +595,7 @@ mod tests {
     use crate::database::CardDatabase;
     use crate::game::ability_scan::trigger_entry_history;
     use crate::game::game_object::{CleaveFormState, ProtectionStartKey};
+    use crate::game::object_reads::{SnapshotCounters, SnapshotPt};
     use crate::game::printed_cards::{
         rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
     };
@@ -728,10 +725,10 @@ mod tests {
         LKISnapshot {
             name: String::new(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: SnapshotPt::from(None),
+            toughness: SnapshotPt::from(None),
+            base_power: SnapshotPt::from(None),
+            base_toughness: SnapshotPt::from(None),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -741,7 +738,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: vec![],
-            counters: HashMap::new(),
+            counters: SnapshotCounters::default(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
