@@ -7329,11 +7329,14 @@ fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId
 /// `collect_triggers_into_deferred` composes it with the `deferred_triggers`
 /// queue for resolution-choice handlers that must collect without dispatching
 /// (issue #423).
-/// CR 701.26: Increment the per-object "became tapped this turn" count for each
-/// `PermanentTapped` event in the batch. Cleared at turn start (turns.rs). The
-/// count model (vs. a set) lets the CR 603.4 resolution-time re-check of
+/// CR 701.26: Increment the per-incarnation "became tapped this turn" count for
+/// each `PermanentTapped` event in the batch. Cleared at turn start (turns.rs).
+/// The count model (vs. a set) lets the CR 603.4 resolution-time re-check of
 /// `FirstTimeObjectTappedThisTurn` distinguish the genuine first tap (== 1) from
-/// any later tap of the same object in the same turn.
+/// any later tap of the same object in the same turn. CR 400.7: the count is
+/// keyed by the incarnation the event carries ([`tapped_object_ref`]), so a tap
+/// collected after the tapped permanent left and returned in the same action
+/// counts for the departed object, never for the new one.
 // Single-count safety: this is the *only* production writer of
 // `object_tap_count_this_turn`, and it runs exclusively from
 // `collect_pending_triggers` (one call per freshly-emitted `events` slice).
@@ -7345,14 +7348,66 @@ fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId
 // ledger and never re-enters here, so re-entrant collection cannot double-count.
 fn observe_object_taps(state: &mut GameState, events: &[GameEvent]) {
     for event in events {
-        if let GameEvent::PermanentTapped { object_id, .. } = event {
+        if let Some(object) = tapped_object_ref(state, event) {
             crate::game::ledger::record_turn_tally(
                 state,
-                ResolvedTurnTally::ObjectTapped { object: *object_id },
+                ResolvedTurnTally::ObjectTapped { object },
             )
             .expect("tap tally precondition is read from the live ledger");
         }
     }
+}
+
+/// CR 400.7 + CR 701.26a: the exact object a `PermanentTapped` event tapped —
+/// the incarnation stamped on the event when it was emitted. A legacy event
+/// without an incarnation names the live object, or `LEGACY_INCARNATION` when
+/// no object has that id (it cannot prove an incarnation, so it matches no live
+/// object). The single key authority for the tap tally's writer
+/// ([`observe_object_taps`]) and its reader
+/// (`TriggerCondition::FirstTimeObjectTappedThisTurn`).
+pub(crate) fn tapped_object_ref(
+    state: &GameState,
+    event: &GameEvent,
+) -> Option<ObjectIncarnationRef> {
+    let GameEvent::PermanentTapped {
+        object_id,
+        incarnation,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let incarnation = incarnation
+        .or_else(|| {
+            state
+                .objects
+                .get(object_id)
+                .map(|object| object.incarnation)
+        })
+        .unwrap_or(crate::types::identifiers::LEGACY_INCARNATION);
+    Some(ObjectIncarnationRef::of(*object_id, incarnation))
+}
+
+/// CR 605.3b: the tap-tally key an undone manual mana tap of `object_id`
+/// withdraws: the live incarnation when it has a recorded tap, else the
+/// `LEGACY_INCARNATION` key a pre-incarnation save decoded to (the save-side
+/// counterpart of [`tapped_object_ref`]'s live fallback). `None` when neither
+/// holds a tap to withdraw.
+pub(crate) fn retractable_tap_key(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<ObjectIncarnationRef> {
+    let live = state
+        .objects
+        .get(&object_id)
+        .map(|object| ObjectIncarnationRef::of(object_id, object.incarnation));
+    let legacy = ObjectIncarnationRef::of(object_id, crate::types::identifiers::LEGACY_INCARNATION);
+    live.into_iter().chain([legacy]).find(|key| {
+        state
+            .object_tap_count_this_turn
+            .get(key)
+            .is_some_and(|&count| count >= 1)
+    })
 }
 
 /// CR 122.1 + CR 603.4: Increment the per-object "counters placed this turn"
@@ -8829,7 +8884,7 @@ fn collect_pending_triggers_with_collection(
     // `obj.trigger_definitions` and `obj.keywords` reflect all active
     // continuous effects before this pass scans for matching triggers.
     // CR 701.26 + CR 603.4: Observe every `PermanentTapped` event in this batch and
-    // bump the per-object tap-count ledger BEFORE any trigger condition is checked,
+    // bump the per-incarnation tap-count ledger BEFORE any trigger condition is checked,
     // so a "first time it became tapped this turn" intervening-if
     // (`FirstTimeObjectTappedThisTurn`) reads count == 1 for the tap that just fired.
     // `collect_pending_triggers` is the single chokepoint all trigger collection
@@ -25538,13 +25593,15 @@ fn evaluate_trigger_condition_with_source(
         // `PermanentTapped` event (not the trigger source). The ledger is incremented
         // in `observe_object_taps` before this check, so exactly-one tap reads
         // count == 1. Checked at both trigger time and resolution (CR 603.4); a later
-        // tap of the same object advances the count past 1 and the re-check fizzles.
+        // tap of the same incarnation advances its count past 1 and the re-check
+        // fizzles. CR 400.7: the count is the tapped incarnation's own
+        // (`tapped_object_ref`), so a returned permanent's taps never read a
+        // departed incarnation's history.
         TriggerCondition::FirstTimeObjectTappedThisTurn => trigger_event
-            .and_then(|e| match e {
-                GameEvent::PermanentTapped { object_id, .. } => Some(*object_id),
-                _ => None,
-            })
-            .is_some_and(|id| state.object_tap_count_this_turn.get(&id).copied() == Some(1)),
+            .and_then(|event| tapped_object_ref(state, event))
+            .is_some_and(|object| {
+                state.object_tap_count_this_turn.get(&object).copied() == Some(1)
+            }),
         // CR 122.1 + CR 603.4: "if it's the first time counters have been put on
         // that creature this turn" — the intervening-if subject is the object
         // carried by the `CounterAdded` event (the creature that just received
@@ -45448,11 +45505,20 @@ pub mod tests {
             }],
         );
 
+        let tapped_key = tapped_object_ref(
+            &state,
+            &GameEvent::PermanentTapped {
+                object_id: tapped,
+                caused_by: None,
+                incarnation: None,
+            },
+        )
+        .expect("a tap event names its object");
         assert_eq!(
             pending
                 .staged_state_for_test(&state)
                 .object_tap_count_this_turn
-                .get(&tapped),
+                .get(&tapped_key),
             Some(&2),
             "the later pending-payment event must see the earlier staged collector write"
         );
@@ -45464,7 +45530,7 @@ pub mod tests {
 
         let mut deferred = Vec::new();
         pending.commit_into(&mut state, &mut deferred);
-        assert_eq!(state.object_tap_count_this_turn.get(&tapped), Some(&2));
+        assert_eq!(state.object_tap_count_this_turn.get(&tapped_key), Some(&2));
         assert_eq!(deferred.len(), 1);
         assert_eq!(deferred[0].pending.source_id, ward_target);
 
@@ -45483,7 +45549,8 @@ pub mod tests {
         assert!(
             !state
                 .object_tap_count_this_turn
-                .contains_key(&cancelled_tap),
+                .keys()
+                .any(|key| key.object_id == cancelled_tap),
             "cancelling the activation by dropping its session must discard collector writes"
         );
     }
@@ -46367,6 +46434,7 @@ pub mod tests {
             caused_by: None,
             incarnation: None,
         };
+        let key = tapped_object_ref(&state, &event).expect("a tap event names its object");
 
         // No taps recorded yet → false.
         assert!(!check_trigger_condition(
@@ -46378,7 +46446,7 @@ pub mod tests {
         ));
 
         // First tap (count == 1) → true.
-        state.object_tap_count_this_turn.insert(tapped, 1);
+        state.object_tap_count_this_turn.insert(key, 1);
         assert!(check_trigger_condition(
             &state,
             &condition,
@@ -46388,7 +46456,7 @@ pub mod tests {
         ));
 
         // Second tap of the same object this turn (count == 2) → false.
-        state.object_tap_count_this_turn.insert(tapped, 2);
+        state.object_tap_count_this_turn.insert(key, 2);
         assert!(!check_trigger_condition(
             &state,
             &condition,
@@ -46398,7 +46466,7 @@ pub mod tests {
         ));
 
         // A different object's tap event with no ledger entry → false.
-        state.object_tap_count_this_turn.insert(tapped, 1);
+        state.object_tap_count_this_turn.insert(key, 1);
         let other_event = GameEvent::PermanentTapped {
             object_id: ObjectId(99),
             caused_by: None,
@@ -46435,6 +46503,45 @@ pub mod tests {
         ));
     }
 
+    /// CR 400.7: the tap history is the tapped incarnation's own. A tap stamped
+    /// with a departed incarnation of the same storage id neither counts for nor
+    /// reads as the returned object's tap.
+    #[test]
+    fn first_tap_history_is_kept_per_incarnation() {
+        let mut state = setup();
+        let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
+        let tap = |incarnation| GameEvent::PermanentTapped {
+            object_id: ObjectId(42),
+            caused_by: None,
+            incarnation: Some(incarnation),
+        };
+        let first_time = |state: &GameState, event: &GameEvent| {
+            check_trigger_condition(state, &condition, PlayerId(0), None, Some(event))
+        };
+
+        observe_object_taps(&mut state, &[tap(1)]);
+        assert!(
+            first_time(&state, &tap(1)),
+            "reach: the old object's first tap"
+        );
+        assert!(
+            !first_time(&state, &tap(2)),
+            "the returned object has no recorded tap yet"
+        );
+        observe_object_taps(&mut state, &[tap(2)]);
+        assert!(
+            first_time(&state, &tap(2)),
+            "the returned object's first tap is its first, not the old object's second"
+        );
+        assert_eq!(
+            state
+                .object_tap_count_this_turn
+                .get(&ObjectIncarnationRef::of(ObjectId(42), 1)),
+            Some(&1),
+            "the old object's count is kept"
+        );
+    }
+
     /// CR 701.26: `observe_object_taps` increments the per-object tap-count ledger
     /// once per `PermanentTapped` event in the batch — the single chokepoint that
     /// makes combat, effect, and crew taps all count.
@@ -46461,8 +46568,21 @@ pub mod tests {
             },
         ];
         observe_object_taps(&mut state, &events);
-        assert_eq!(state.object_tap_count_this_turn.get(&a).copied(), Some(2));
-        assert_eq!(state.object_tap_count_this_turn.get(&b).copied(), Some(1));
+        let key = |event| tapped_object_ref(&state, event).expect("a tap event names its object");
+        assert_eq!(
+            state
+                .object_tap_count_this_turn
+                .get(&key(&events[0]))
+                .copied(),
+            Some(2)
+        );
+        assert_eq!(
+            state
+                .object_tap_count_this_turn
+                .get(&key(&events[1]))
+                .copied(),
+            Some(1)
+        );
     }
 
     /// CR 701.26 + CR 122.1 + CR 603.4: the collector session owns the
@@ -46504,7 +46624,9 @@ pub mod tests {
         TriggerCollectionSession::new(TriggerCollectionOverlay::default())
             .prepare(&mut state, &events);
 
-        assert_eq!(state.object_tap_count_this_turn.get(&tapped), Some(&2));
+        let tapped_key =
+            tapped_object_ref(&state, &events[0]).expect("a tap event names its object");
+        assert_eq!(state.object_tap_count_this_turn.get(&tapped_key), Some(&2));
         assert_eq!(
             state
                 .object_counter_placement_count_this_turn

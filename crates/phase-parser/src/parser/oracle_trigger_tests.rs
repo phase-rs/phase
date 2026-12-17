@@ -36563,7 +36563,7 @@ fn first_time_own_turn_leaves_each_turn_and_their_turns_unchanged() {
     assert_eq!(healer.condition, None);
 
     let valgavoth = parse_trigger_line(
-        "Whenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on ~ and draw a card.",
+        "Whenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.",
         "Valgavoth, Harrower of Souls",
     );
     assert_eq!(valgavoth.mode, TriggerMode::LifeLost);
@@ -36572,11 +36572,25 @@ fn first_time_own_turn_leaves_each_turn_and_their_turns_unchanged() {
         Some(TriggerConstraint::OncePerOpponentPerTurn)
     );
     assert_eq!(valgavoth.condition, None);
+    // Reach guard: the printed short name "Valgavoth" is a self-reference.
+    let execute = valgavoth.execute.as_deref().expect("Valgavoth's effect");
+    assert!(
+        matches!(
+            &*execute.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "the counter goes on Valgavoth itself, got {:?}",
+        execute.effect
+    );
 }
 
 /// Coverage honesty: no first-life-gain history exists, so Cat Collector's
 /// "for the first time during each of your turns" is a strict failure instead of a
-/// trigger that drops the qualifier and fires on every life gain.
+/// trigger that drops the qualifier and fires on every life gain. Ajani's
+/// Pridemate's printed "Whenever you gain life" is the positive control.
 #[test]
 fn first_time_own_turn_without_history_is_strict_failure() {
     let fenced = parse_trigger_line(
@@ -36588,13 +36602,23 @@ fn first_time_own_turn_without_history_is_strict_failure() {
         "an unsupported own-turn first-time event must not parse as a live trigger, got {:?}",
         fenced.mode
     );
-    // Reach guard: without the qualifier the same head is a live life-gain trigger,
-    // so the strict failure comes from the qualifier's lowering.
+    // Reach guard: a printed unqualified life-gain head (Ajani's Pridemate) is a
+    // live life-gain trigger, so the strict failure comes from the qualifier's
+    // lowering, not from the head.
     let unqualified = parse_trigger_line(
-        "Whenever you gain life, create a 1/1 white Cat creature token.",
-        "Cat Collector",
+        "Whenever you gain life, put a +1/+1 counter on this creature.",
+        "Ajani's Pridemate",
     );
     assert_eq!(unqualified.mode, TriggerMode::LifeGained);
+    let execute = unqualified.execute.as_deref().expect("Pridemate's effect");
+    assert_eq!(
+        *execute.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
 }
 
 #[test]

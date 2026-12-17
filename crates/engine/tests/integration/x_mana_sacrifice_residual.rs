@@ -28,12 +28,22 @@ use engine::types::game_state::{
     ActivationResidual, CastPaymentMode, CostResume, ExileLink, ExileLinkKind,
     PendingCostMoveResume, PersistedGameState, StackEntryKind, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::{EtbTapState, Zone};
+
+/// The tap tally of `object`'s live incarnation (CR 400.7).
+fn live_tap_count(state: &engine::types::game_state::GameState, object: ObjectId) -> Option<&u32> {
+    state
+        .object_tap_count_this_turn
+        .get(&ObjectIncarnationRef::of(
+            object,
+            state.objects[&object].incarnation,
+        ))
+}
 
 fn x_mana() -> AbilityCost {
     AbilityCost::Mana {
@@ -828,7 +838,7 @@ fn fiend_finish(
     assert_eq!(runner.state().objects[&searched].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&cards.source].tapped, !observes);
     assert_eq!(
-        runner.state().object_tap_count_this_turn.get(&cards.source),
+        live_tap_count(runner.state(), cards.source),
         Some(&tap_count)
     );
     assert_finished(runner);
@@ -965,10 +975,7 @@ fn fiend_unpaid_cancel_and_invalid_selections_do_not_create_tap_observers() {
         cancelled.state().objects[&cards.captain].zone,
         Zone::Battlefield
     );
-    assert!(!cancelled
-        .state()
-        .object_tap_count_this_turn
-        .contains_key(&cards.source));
+    assert_eq!(live_tap_count(cancelled.state(), cards.source), None);
     assert!(cancelled.state().pending_cast.is_none());
     assert_finished(&cancelled);
     fiend_choose_x(&mut valid, &cards);
@@ -1017,10 +1024,7 @@ fn fiend_unpaid_cancel_and_invalid_selections_do_not_create_tap_observers() {
             before,
             "{case}"
         );
-        assert!(!invalid
-            .state()
-            .object_tap_count_this_turn
-            .contains_key(&cards.source));
+        assert_eq!(live_tap_count(invalid.state(), cards.source), None);
         assert!(invalid.state().stack.is_empty());
     }
     valid
@@ -1187,6 +1191,20 @@ fn fallowsage_granted_whisper_cost_preserves_its_tap_trigger_after_sacrifice() {
             .unwrap()
             .events;
         assert_eq!(tap_events(&events, source), 1);
+        // CR 400.7: the tap is counted for the incarnation it tapped, which a
+        // sacrificed source has left.
+        let tapped = events
+            .iter()
+            .find_map(|event| match event {
+                GameEvent::PermanentTapped {
+                    object_id,
+                    incarnation,
+                    ..
+                } if *object_id == source => *incarnation,
+                _ => None,
+            })
+            .map(|incarnation| ObjectIncarnationRef::of(source, incarnation))
+            .expect("the tap event names the tapped incarnation");
         assert_one_observer_above_activation(&runner, source, source);
         let ability = runner.state().stack.front().unwrap().ability().unwrap();
         assert_eq!(ability.context.granting_object, granting_object);
@@ -1232,7 +1250,7 @@ fn fallowsage_granted_whisper_cost_preserves_its_tap_trigger_after_sacrifice() {
         assert_eq!(runner.state().objects[&targets[0]].zone, Zone::Graveyard);
         assert_eq!(runner.state().objects[&whisper].zone, Zone::Exile);
         assert_eq!(
-            runner.state().object_tap_count_this_turn.get(&source),
+            runner.state().object_tap_count_this_turn.get(&tapped),
             Some(&1)
         );
         assert_finished(&runner);

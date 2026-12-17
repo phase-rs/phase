@@ -853,6 +853,129 @@ mod departed_activation_tally_map {
     }
 }
 
+/// CR 400.7: string codec for tallies keyed by an exact object incarnation
+/// (`object_tap_count_this_turn`). A key encodes as `"<id>#<incarnation>"`,
+/// written in sorted order. A legacy bare `"<id>"` key, written before the
+/// tally was keyed by incarnation, decodes to `LEGACY_INCARNATION`: it cannot
+/// prove which incarnation it counted, so it matches no live object.
+mod object_incarnation_tally_map {
+    use super::{ObjectId, ObjectIncarnationRef};
+    use crate::types::identifiers::LEGACY_INCARNATION;
+    use serde::{de, ser::SerializeMap, Deserializer, Serializer};
+    use std::fmt;
+
+    pub(super) fn encode_key(key: &ObjectIncarnationRef) -> String {
+        format!("{}#{}", key.object_id.0, key.incarnation)
+    }
+
+    pub(super) fn decode_key(raw: &str) -> Result<ObjectIncarnationRef, String> {
+        let invalid = || format!("invalid object incarnation tally key: {raw}");
+        let (object_id, incarnation) = match raw.split_once('#') {
+            Some((object_id, incarnation)) => (
+                object_id,
+                incarnation.parse::<u64>().map_err(|_| invalid())?,
+            ),
+            None => (raw, LEGACY_INCARNATION),
+        };
+        let object_id = object_id.parse::<u64>().map_err(|_| invalid())?;
+        Ok(ObjectIncarnationRef::of(ObjectId(object_id), incarnation))
+    }
+
+    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        &'a M: IntoIterator<Item = (&'a ObjectIncarnationRef, &'a u32)>,
+        S: Serializer,
+    {
+        let mut entries: Vec<_> = map.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, val) in entries {
+            ser_map.serialize_entry(&encode_key(key), val)?;
+        }
+        ser_map.end()
+    }
+
+    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    where
+        D: Deserializer<'de>,
+        M: Default + Extend<(ObjectIncarnationRef, u32)>,
+    {
+        struct IncarnationTallyVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Default + Extend<(ObjectIncarnationRef, u32)>> de::Visitor<'de>
+            for IncarnationTallyVisitor<T>
+        {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map with encoded object incarnation tally keys")
+            }
+
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut map = T::default();
+                while let Some((key, val)) = access.next_entry::<String, u32>()? {
+                    let key = decode_key(&key).map_err(de::Error::custom)?;
+                    map.extend([(key, val)]);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_map(IncarnationTallyVisitor(std::marker::PhantomData))
+    }
+}
+
+#[cfg(test)]
+mod object_incarnation_tally_map_tests {
+    use super::*;
+    use crate::types::identifiers::LEGACY_INCARNATION;
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Probe {
+        #[serde(with = "super::object_incarnation_tally_map")]
+        map: HashMap<ObjectIncarnationRef, u32>,
+    }
+
+    /// CR 400.7: two incarnations of one storage id keep separate entries and
+    /// round-trip through the `"<id>#<incarnation>"` encoding in sorted order.
+    #[test]
+    fn incarnation_keys_round_trip() {
+        let probe = Probe {
+            map: HashMap::from([
+                (ObjectIncarnationRef::of(ObjectId(7), 2), 1),
+                (ObjectIncarnationRef::of(ObjectId(7), 1), 2),
+            ]),
+        };
+        let json = serde_json::to_string(&probe).expect("tally serializes");
+        assert_eq!(json, r#"{"map":{"7#1":2,"7#2":1}}"#);
+        let restored: Probe = serde_json::from_str(&json).expect("tally deserializes");
+        assert_eq!(restored, probe);
+    }
+
+    /// A legacy bare-id key decodes to `LEGACY_INCARNATION`; a malformed key
+    /// fails closed.
+    #[test]
+    fn legacy_bare_id_key_decodes_to_the_legacy_incarnation() {
+        let legacy: Probe = serde_json::from_str(r#"{"map":{"3":1}}"#).expect("legacy decodes");
+        assert_eq!(
+            legacy.map,
+            HashMap::from([(ObjectIncarnationRef::of(ObjectId(3), LEGACY_INCARNATION), 1)])
+        );
+        for bad in [r#"{"map":{"x#1":1}}"#, r#"{"map":{"3#y":1}}"#] {
+            let err = serde_json::from_str::<Probe>(bad).expect_err("malformed key fails");
+            assert!(
+                err.to_string()
+                    .contains("invalid object incarnation tally key"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod ability_usage_key_map_tests {
     use super::*;
@@ -36480,14 +36603,22 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub exerted_this_turn: std::collections::HashSet<ObjectId>,
     /// CR 701.26 + CR 603.4: Count of times each object became tapped this turn,
-    /// keyed by object id. Populated at the central `GameEvent::PermanentTapped`
-    /// observer (the same sink that records damage), so combat, effect, and crew
-    /// taps all count. Cleared at turn start. A value of 1 means "first time this
-    /// turn" — the count model (not a HashSet) keeps the CR 603.4 resolution-time
-    /// re-check of `FirstTimeObjectTappedThisTurn` correct.
-    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
-    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
-    pub object_tap_count_this_turn: std::collections::HashMap<ObjectId, u32>,
+    /// keyed by the exact incarnation the `GameEvent::PermanentTapped` event
+    /// carries. Populated at the central `PermanentTapped` observer (the same
+    /// sink that records damage), so combat, effect, and crew taps all count.
+    /// Cleared at turn start. A value of 1 means "first time this turn" — the
+    /// count model (not a HashSet) keeps the CR 603.4 resolution-time re-check of
+    /// `FirstTimeObjectTappedThisTurn` correct. CR 400.7: a permanent that leaves
+    /// and returns is a new object, so its taps start a fresh entry while the
+    /// departed incarnation keeps its own, even when the tap is collected after
+    /// the move. Legacy saves keyed by bare `ObjectId` load as
+    /// `LEGACY_INCARNATION`, which matches no live object.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::HashMap::is_empty",
+        with = "object_incarnation_tally_map"
+    )]
+    pub object_tap_count_this_turn: std::collections::HashMap<ObjectIncarnationRef, u32>,
     /// CR 122.1 + CR 603.4: Count of distinct counter-placement *occurrences*
     /// (put-events, not records) on each object this turn, keyed by object id.
     /// Bumped once per object per batch in `observe_object_counter_placements`

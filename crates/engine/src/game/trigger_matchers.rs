@@ -3547,9 +3547,21 @@ pub(super) fn match_taps(
     if let GameEvent::PermanentTapped {
         object_id,
         caused_by,
-        ..
+        incarnation,
     } = event
     {
+        // CR 400.7: a tap of an earlier incarnation of the trigger's own source
+        // (tapped, then exiled and returned in the same resolution) happened to a
+        // different object; the returned permanent has no relation to it. Checked
+        // ahead of both branches, so self taps and self-referential `valid_card`
+        // filters alike refuse it. A legacy event without an incarnation keeps
+        // the storage-id reading.
+        if *object_id == source_id
+            && incarnation
+                .is_some_and(|tapped| tapped != source_context.identity.reference.incarnation)
+        {
+            return false;
+        }
         // If valid_card is set, check the tapped object matches (e.g. "opponent's creature")
         if trigger.valid_card.is_some() {
             if !valid_card_matches(trigger, state, *object_id, source_context) {
