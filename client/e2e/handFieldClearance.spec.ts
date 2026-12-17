@@ -67,6 +67,7 @@ function object(key: CardKey, id: number, owner: number, zone: "Battlefield" | "
     card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
     power, base_power: power, toughness, base_toughness: toughness,
+    is_commander: false,
     loyalty: null, base_loyalty: null, color, base_color: color,
     keywords: [], base_keywords: [], abilities: [], base_abilities: [],
     trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
