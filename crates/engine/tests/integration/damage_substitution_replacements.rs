@@ -32,7 +32,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, ReplacementCandidateSummary, WaitingFor,
+    CastPaymentMode, CastingVariant, ReplacementCandidateSummary, ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
@@ -4906,49 +4906,51 @@ fn a_repeated_answer_puts_a_noncombat_batch_on_one_force_bubble() {
     assert_at_rest(&runner);
 }
 
-/// CR 615.7: "Each 1 damage that would be dealt to the "shielded" permanent or player is
-/// prevented. Preventing 1 damage reduces the remaining shield by 1." Szadek, Lord of Secrets and
-/// a 4/4 attack P1, who is under P0's Mending Hands ("Prevent the next 4 damage that would be
-/// dealt to any target this turn."). Szadek's 5 meets both, in P1's order (CR 616.1). Szadek
-/// first replaces all 5 (five +1/+1 counters, five milled) and prevents nothing, so the shield
-/// isn't used up (CR 609.7b) and prevents the 4/4's 4. Mending Hands first is Szadek's ruling: "the
-/// player can choose to first have Mending Hands prevent 4 of the damage and then apply Szadek's
-/// ability so that it gets only one counter", and the 4/4's 4 is then dealt.
+/// CR 615.7 + CR 616.1: P1 can spend any of Mending Hands' four points on
+/// Szadek before its substitution mills the rest. The other two attackers
+/// would deal four in total, so each point spent on Szadek costs P1 one life.
 #[test]
 fn szadeks_substitution_leaves_a_shared_shield_for_the_other_attacker() {
-    for szadek_first in [true, false] {
+    for share in [0, 2, 4] {
         let mut scenario = scenario();
         let szadek = szadek(&mut scenario);
-        let ogre = scenario.add_creature(P0, "Ogre", 4, 4).id();
-        scenario.with_library_top(P1, &["C1", "C2", "C3", "C4", "C5", "C6", "C7"]);
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let corpse = scenario.add_creature(P0, "Walking Corpse", 2, 2).id();
+        for _ in 0..7 {
+            scenario
+                .add_land_to_library_top(P1, "Island")
+                .from_oracle_text("({T}: Add {U}.)");
+        }
         let hands = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
         let mut runner = scenario.build();
         cast(&mut runner, hands, vec![player_target(P1)]);
-        let mut events = combat_events(&mut runner, vec![szadek, ogre], vec![]);
+        let mut events = combat_events(&mut runner, vec![szadek, bears, corpse], vec![]);
 
-        // Reach: Szadek's damage meets the shield with all 4 left.
-        let WaitingFor::ReplacementChoice {
-            player, candidates, ..
-        } = &runner.state().waiting_for
-        else {
-            panic!("expected P1's order, got {:?}", runner.state().waiting_for);
-        };
-        assert_eq!(*player, P1);
-        assert!(candidates.iter().any(|c| c.source_id == szadek));
-        assert!(candidates.iter().any(|c| c.description == HANDS_SHIELD));
-        if szadek_first {
-            choose_source(&mut runner, &mut events, szadek);
-        } else {
-            choose_shield(&mut runner, &mut events);
+        for _ in 0..share {
+            prevent_point(
+                &mut runner,
+                &mut events,
+                player_target(P1),
+                &[szadek, bears, corpse],
+                szadek,
+            );
         }
-
-        assert!(
-            !matches!(
-                runner.state().waiting_for,
-                WaitingFor::ReplacementChoice { .. }
-            ),
-            "one order prompt"
-        );
+        if share < 4 {
+            // CR 616.1f: Szadek may replace what is left at any point.
+            assert_eq!(replacement_prompt(&runner).0, P1);
+            choose_source(&mut runner, &mut events, szadek);
+        }
+        if share == 2 {
+            for _ in 0..2 {
+                prevent_point(
+                    &mut runner,
+                    &mut events,
+                    player_target(P1),
+                    &[bears, corpse],
+                    corpse,
+                );
+            }
+        }
         let prevented_from: Vec<(ObjectId, u32)> = events
             .iter()
             .filter_map(|event| match event {
@@ -4964,17 +4966,13 @@ fn szadeks_substitution_leaves_a_shared_shield_for_the_other_attacker() {
         // by the shield's host (`ObjectId(0)` for Mending Hands' floating shield), since one
         // application can span several damage sources (`combat_damage::push_prevented_events`).
         let shield_host = ObjectId(0);
-        if szadek_first {
-            assert_eq!(plus_counters(&runner, szadek), 5);
-            assert_eq!(library_and_graveyard(&runner, P1), (2, 5));
-            assert_eq!(prevented_from, vec![(shield_host, 4)]);
-            assert_eq!(life(&runner, P1), 20);
-        } else {
-            assert_eq!(plus_counters(&runner, szadek), 1);
-            assert_eq!(library_and_graveyard(&runner, P1), (6, 1));
-            assert_eq!(prevented_from, vec![(shield_host, 4)]);
-            assert_eq!(life(&runner, P1), 16);
-        }
+        assert_eq!(plus_counters(&runner, szadek), 5 - share);
+        assert_eq!(
+            library_and_graveyard(&runner, P1),
+            (2 + share as usize, 5 - share as usize)
+        );
+        assert_eq!(prevented_from, vec![(shield_host, 4)]);
+        assert_eq!(life(&runner, P1), 20 - share as i32);
         assert_at_rest(&runner);
         assert!(runner.state().pending_combat_lifelink.is_none());
     }
@@ -5591,6 +5589,112 @@ fn a_soul_scar_fight_substitution_comes_with_the_event() {
 
 const AWE_STRIKE: &str = "The next time target creature would deal damage this turn, prevent that damage. You gain life equal to the damage prevented this way.";
 
+/// CR 615.7: the same shield must be offered separately on each live dealer.
+#[track_caller]
+fn prevent_point(
+    runner: &mut GameRunner,
+    events: &mut Vec<GameEvent>,
+    recipient: TargetRef,
+    dealers: &[ObjectId],
+    chosen: ObjectId,
+) {
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        kind: ReplacementChoiceKind::DamageBatch,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P1's shared prevention choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut offered = BTreeSet::new();
+    let mut selected = None;
+    for (index, candidate) in candidates.iter().enumerate() {
+        if !candidate.description.starts_with(HANDS_SHIELD) {
+            continue;
+        }
+        let [row] = candidate.damage.as_ref().unwrap().rows.as_slice() else {
+            panic!("expected one occurrence per prevention option");
+        };
+        assert_eq!(row.recipient, recipient);
+        assert_eq!(row.max, 1);
+        assert!(offered.insert(row.source.unwrap()));
+        if row.source == Some(chosen) {
+            selected = Some(index);
+        }
+    }
+    assert_eq!(offered, dealers.iter().copied().collect());
+    let index = selected.expect("chosen damage must still be eligible");
+    let pick = engine::ai_support::candidate_actions_exact(runner.state())
+        .into_iter()
+        .find(|c| matches!(c.action, GameAction::ChooseReplacement { index: i } if i == index))
+        .expect("AI can select this prevention point");
+    answer(runner, pick.action, events);
+}
+
+/// CR 615.7 + CR 615.13: the survivor identifies which points were prevented.
+#[test]
+fn rakdos_charm_shared_shield_only_asks_for_a_material_split() {
+    for (count, survivor) in [(1, None), (4, None), (5, Some(0)), (5, Some(4))] {
+        let mut scenario = scenario();
+        let other = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let mut dealers: Vec<_> = [
+            ("Grizzly Bears", 2),
+            ("Walking Corpse", 2),
+            ("Gray Ogre", 2),
+            ("Savannah Lions", 1),
+            ("Coral Merfolk", 1),
+        ]
+        .into_iter()
+        .take(count)
+        .map(|(name, toughness)| scenario.add_creature(P1, name, 2, toughness).id())
+        .collect();
+        let hands = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
+        let charm = instant(&mut scenario, "Rakdos Charm", RAKDOS_CHARM);
+        let mut runner = scenario.build();
+        cast(&mut runner, hands, vec![player_target(P1)]);
+        let mut events = cast_rakdos_charm_damage_mode(&mut runner, charm);
+        if let Some(index) = survivor {
+            let spared = dealers[index];
+            for _ in 0..4 {
+                assert_eq!(dealt(&events), 0);
+                let next = dealers.iter().copied().find(|id| *id != spared).unwrap();
+                prevent_point(&mut runner, &mut events, player_target(P1), &dealers, next);
+                dealers.retain(|id| *id != next);
+            }
+            assert!(events
+                .iter()
+                .any(|event| matches!(event, GameEvent::DamageDealt {
+                source_id, target: TargetRef::Player(P1), amount: 1, ..
+            } if *source_id == spared)));
+        }
+        assert_at_rest(&runner);
+        assert_eq!(life(&runner, P1), 20 - i32::from(survivor.is_some()));
+        assert_eq!(life(&runner, P0), 19);
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, GameEvent::DamageDealt {
+            source_id, target: TargetRef::Player(P0), amount: 1, ..
+        } if *source_id == other)));
+        let prevented: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    target: TargetRef::Player(P1),
+                    amount,
+                    ..
+                } => Some(*amount),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prevented, [count.min(4) as u32]);
+        assert_completes_once_after_its_damage(&events, EffectKind::EachSourceDealsDamage, charm);
+    }
+}
+
 /// CR 615.7 + CR 616.1: the player chooses which damage a shield prevents. Mending Hands ("Prevent
 /// the next 4 damage that would be dealt to any target this turn.") is on P1's Wall of Stone and
 /// Awe Strike on P0's Hill Giant; Allies at Last has the Giant and Rumbling Baloth deal damage
@@ -5598,19 +5702,28 @@ const AWE_STRIKE: &str = "The next time target creature would deal damage this t
 /// Mending Hands, and waits for that choice instead of spending the shield first. Mending Hands
 /// for the Giant leaves 1 of it for the Baloth: the Wall takes 3 and P0 gains nothing. Awe Strike
 /// for the Giant leaves all 4 for the Baloth: the Wall takes none and P0 gains 3.
-/// STRICT FAILURE (CR 615.7, fenced by the `shared_shield_split_unoffered` coverage gap): P1 may
-/// also split Mending Hands, 2 on each source (the Wall takes 2 and P0 gains 1). That split is not
-/// offered; the shield meets one source's damage in full.
+/// P1 may also split Mending Hands, 2 on each source (the Wall takes 2 and P0 gains 1).
 #[test]
 fn a_batch_keeps_a_shared_shield_for_the_players_choice() {
-    for (baloth_first, pick_hands) in [(false, true), (false, false), (true, true), (true, false)] {
+    for (baloth_first, giant_share) in [false, true]
+        .into_iter()
+        .flat_map(|first| (0..=3).map(move |n| (first, n)))
+    {
         let mut scenario = scenario();
         let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
         let baloth = scenario.add_creature(P0, "Rumbling Baloth", 4, 4).id();
-        let wall = scenario.add_creature(P1, "Wall of Stone", 0, 8).id();
+        let wall = scenario
+            .add_creature_from_oracle(
+                P1,
+                "Wall of Stone",
+                0,
+                8,
+                "Defender (This creature can't attack.)",
+            )
+            .id();
         let hands = instant(&mut scenario, "Mending Hands", MENDING_HANDS);
         let awe = instant(&mut scenario, "Awe Strike", AWE_STRIKE);
-        let allies = sorcery(&mut scenario, "Allies at Last", ALLIES_AT_LAST);
+        let allies = instant(&mut scenario, "Allies at Last", ALLIES_AT_LAST);
         let mut runner = scenario.build();
         cast(&mut runner, hands, vec![object_target(wall)]);
         cast(&mut runner, awe, vec![object_target(giant)]);
@@ -5633,39 +5746,37 @@ fn a_batch_keeps_a_shared_shield_for_the_players_choice() {
             },
         );
 
-        let mut prompts = 0;
-        while let WaitingFor::ReplacementChoice {
-            player, candidates, ..
-        } = runner.state().waiting_for.clone()
-        {
-            assert_eq!(player, P1, "the Wall's controller chooses");
-            assert_eq!(
-                candidates.len(),
-                2,
-                "both shields are still offered: {candidates:?}"
-            );
-            prompts += 1;
-            // Mending Hands was cast first, so it is the first candidate.
-            let index = if pick_hands { 0 } else { 1 };
-            answer(
-                &mut runner,
-                GameAction::ChooseReplacement { index },
-                &mut events,
-            );
-        }
-
-        assert_eq!(
-            prompts, 1,
-            "baloth_first {baloth_first}, pick_hands {pick_hands}"
-        );
-        assert_at_rest(&runner);
-        if pick_hands {
-            assert_eq!(damage(&runner, wall), 3);
-            assert_eq!(life(&runner, P0), 20);
+        if giant_share == 0 {
+            assert_eq!(replacement_prompt(&runner).0, P1);
+            choose(&mut runner, &mut events, |c| {
+                c.description.contains("Awe Strike")
+            });
         } else {
-            assert_eq!(damage(&runner, wall), 0);
-            assert_eq!(life(&runner, P0), 23);
+            for _ in 0..giant_share {
+                prevent_point(
+                    &mut runner,
+                    &mut events,
+                    object_target(wall),
+                    &[giant, baloth],
+                    giant,
+                );
+            }
+            // Once the Giant has no damage left the Baloth gets the rest automatically.
+            if giant_share < 3 {
+                for _ in giant_share..4 {
+                    prevent_point(
+                        &mut runner,
+                        &mut events,
+                        object_target(wall),
+                        &[giant, baloth],
+                        baloth,
+                    );
+                }
+            }
         }
+        assert_at_rest(&runner);
+        assert_eq!(damage(&runner, wall), giant_share);
+        assert_eq!(life(&runner, P0), 23 - giant_share as i32);
         assert_completes_once_after_its_damage(
             &events,
             EffectKind::EachDealsDamageEqualToPower,

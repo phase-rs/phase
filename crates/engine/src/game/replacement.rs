@@ -7892,6 +7892,19 @@ fn joint_damage_amount(state: &GameState, event: &ProposedEvent, rid: Replacemen
         })
 }
 
+/// CR 615.7: a live finite shield can require a choice even without a redirect.
+fn finite_prevention_capacity(def: &ReplacementDefinition) -> Option<u32> {
+    let ShieldKind::Prevention { amount } = def.shield_kind else {
+        return None;
+    };
+    finite_next(amount).filter(|&n| {
+        n > 0
+            && !def.is_consumed
+            && matches!(def.mode, ReplacementMode::Mandatory)
+            && def.damage_modification.is_none()
+    })
+}
+
 /// CR 615.7 + CR 615.12: only positive, preventable damage can spend a
 /// share. Optional branches, templates and per-dealer follow-ups retain
 /// their ordinary per-event application.
@@ -7904,15 +7917,8 @@ fn batch_prevention_capacity(
         return None;
     }
     let def = stored_replacement_definition(state, rid)?;
-    let ShieldKind::Prevention { amount } = def.shield_kind else {
-        return None;
-    };
-    let n = finite_next(amount)?;
-    (n > 0
-        && !def.is_consumed
-        && matches!(def.mode, ReplacementMode::Mandatory)
-        && def.damage_modification.is_none()
-        && !prevention_leaves_damage_unchanged(state, event, def, None)
+    let n = finite_prevention_capacity(def)?;
+    (!prevention_leaves_damage_unchanged(state, event, def, None)
         && !shield_has_per_event_execute_followup(state, rid)
         && !shield_rider_reflects_per_event(state, rid))
     .then_some(n)
@@ -8147,10 +8153,29 @@ struct DamageOffer<'a> {
 }
 
 impl DamageOffer<'_> {
-    /// CR 615.7 + CR 400.7: prevention stays local to its occurrence.
-    /// Only a distinct live dealer on this same shield and recipient
-    /// makes the next application a one-point choice.
+    /// CR 615.7 + CR 616.1: if this shield alone covers the entire tier,
+    /// each hit can be prevented in full. A competing operation can change
+    /// the amount or destination before the next point is spent.
     fn contested_prevention(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
+        let capacity = self.shared_prevention(offers)?;
+        let covered = offers
+            .iter()
+            .filter(|other| other.player == self.player)
+            .try_fold(capacity, |remaining, other| {
+                if other.operation.rid != self.operation.rid || other.prevention_capacity.is_none()
+                {
+                    return None;
+                }
+                remaining.checked_sub(other.members[0].leg.amount)
+            })
+            .is_some();
+        (!covered).then_some(capacity)
+    }
+
+    /// CR 615.7 + CR 400.7: prevention stays local to its occurrence.
+    /// A prospective redirect child can share a shield with another
+    /// dealer even though the child isn't in the live tier yet.
+    fn shared_prevention(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
         let capacity = self.prevention_capacity?;
         let leg = self.members[0].leg;
         let dealer = |leg: &DeferredDamageChoice| {
@@ -8204,7 +8229,7 @@ impl DamageOffer<'_> {
                 && damage_offers(state, std::slice::from_ref(&child)).is_ok_and(|offers| {
                     offers
                         .iter()
-                        .any(|offer| offer.contested_prevention(others).is_some())
+                        .any(|offer| offer.shared_prevention(others).is_some())
                 })
         })
     }
@@ -9461,14 +9486,39 @@ pub(crate) fn damage_may_split(state: &GameState) -> bool {
     has_damage_definition(state, is_finite_redirect)
 }
 
+/// CR 615.7 + CR 614.9: collect before the first dealer spends the shield.
+/// Keep independent hits on their local path unless a redirect can bring
+/// them together. Live tiers still decide which hits can spend each shield.
+pub(crate) fn damage_batch_needs_consult(
+    state: &GameState,
+    mut hits: impl Iterator<Item = (ObjectId, Option<u64>, TargetRef)>,
+) -> bool {
+    if damage_may_require_allocation(state) {
+        return true;
+    }
+    if !has_damage_definition(state, |def| finite_prevention_capacity(def).is_some()) {
+        return false;
+    }
+    let may_redirect = has_damage_definition(state, can_redirect_damage);
+    let mut first_dealer = HashMap::new();
+    hits.any(|(source, incarnation, target)| {
+        let dealer = (source, incarnation);
+        let recipient = (!may_redirect).then_some(target);
+        *first_dealer.entry(recipient).or_insert(dealer) != dealer
+    })
+}
+
+fn can_redirect_damage(def: &ReplacementDefinition) -> bool {
+    is_finite_redirect(def) || (!def.is_consumed && whole_redirect(def).is_some())
+}
+
 pub(crate) fn damage_may_require_allocation(state: &GameState) -> bool {
     // CR 614.9 + CR 615.10: distinct local shields can converge on
     // one recipient whose prevention or modification needs the total.
     has_damage_definition(state, |def| {
         is_shared_redirect(def) || (!def.is_consumed && one_shot_whole_redirect(def))
-    }) || (has_damage_definition(state, |def| {
-        is_finite_redirect(def) || (!def.is_consumed && whole_redirect(def).is_some())
-    }) && has_damage_definition(state, requires_joint_damage_total))
+    }) || (has_damage_definition(state, can_redirect_damage)
+        && has_damage_definition(state, requires_joint_damage_total))
 }
 
 /// CR 106.7 + CR 614.1a: could any replacement in the game apply to a mana
@@ -24422,9 +24472,22 @@ impl CombatDamageReplacementPass {
     /// CR 510.2 + CR 614.9: admit the paired, sorted assignments before the
     /// first application. A legacy park starts with only its outstanding work.
     fn collect_redirects(&mut self, state: &GameState) {
+        let recipient = |entry: &PendingCombatDamageEntry| match entry.target {
+            super::combat::DamageTarget::Object(id) => TargetRef::Object(id),
+            super::combat::DamageTarget::Player(id) => TargetRef::Player(id),
+        };
         if self.redirect.is_some()
             || self.entries.is_empty()
-            || !damage_may_require_allocation(state)
+            || !damage_batch_needs_consult(
+                state,
+                self.entries.iter().map(|entry| {
+                    (
+                        entry.context.source_id,
+                        entry.context.source_incarnation,
+                        recipient(entry),
+                    )
+                }),
+            )
         {
             return;
         }
@@ -24442,10 +24505,7 @@ impl CombatDamageReplacementPass {
                     event.as_ref()
                 }
             };
-            let original = match entry.target {
-                super::combat::DamageTarget::Object(id) => TargetRef::Object(id),
-                super::combat::DamageTarget::Player(id) => TargetRef::Player(id),
-            };
+            let original = recipient(entry);
             let mut hit = deal_damage::admit_damage(state, &mut consult, &original)
                 .expect("combat assignments fit the occurrence space");
             if let Some(ProposedEvent::Damage { target, .. }) = proposal {

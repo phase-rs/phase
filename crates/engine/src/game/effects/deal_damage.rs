@@ -3532,7 +3532,12 @@ fn run_damage_batch_phases(
     open_batch_prevention_tally(state, &prevention_tally);
     // CR 614.6 + CR 615.5 + CR 616.1: while the batch settles its original replacement choices,
     // a replacement's action or rider is held in the batch's ledger, not run between them.
-    if redirect.is_none() && replacement::damage_may_require_allocation(state) {
+    let hits = portions.iter().filter_map(|portion| {
+        let (BatchPortion::Gated { ctx, .. } | BatchPortion::Ungated { ctx, .. }) = portion;
+        let hit = portion.raw()?;
+        Some((hit.source, ctx.source_incarnation, hit.target))
+    });
+    if redirect.is_none() && replacement::damage_batch_needs_consult(state, hits) {
         redirect = Some(Box::default());
     }
     open_damage_replacements(
