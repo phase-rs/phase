@@ -4717,7 +4717,7 @@ pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId)
     }
     // The empty declaration is checked first: it's legal whenever no requirement
     // can be obeyed tax-free, which costs O(pairs x quote + reqs x pairs). Any
-    // other shape needs the exact search below, so nonempty tax-free witnesses
+    // other shape needs the search below, so nonempty tax-free witnesses
     // still advance and genuine strands still roll back.
     let valid = get_valid_block_targets_for_player(state, player);
     let pairs = legal_block_pairs(&valid);
@@ -5236,7 +5236,8 @@ fn defender_has_legal_completion(
     let accepts = |candidate: &[(ObjectId, ObjectId)]| {
         viable(candidate) && constraints.score_with_state(&future, candidate) >= required
     };
-    // Re-probe with the exact requirement maximum now that it is known: small witnesses still skip the budgeted search below.
+    // Re-probe with the requirement maximum now that the search has found it:
+    // small witnesses still skip the budgeted search below.
     // (Skipped when the pre-build probes already ran this exact gate —
     // empty requirements make the bound and the maximum both zero.)
     if !requirements.is_empty() {
@@ -5313,7 +5314,7 @@ fn block_declaration_space_estimate(state: &GameState, seat: PlayerId) -> Option
 /// the same score the empty declaration holds — and the validator's
 /// `score < required` deferral is skipped, so the same core + team calls
 /// decide identically. The converse need not hold: a false here falls
-/// through to the exact search. O(pairs x quote + reqs x pairs).
+/// through to the maximum search. O(pairs x quote + reqs x pairs).
 fn no_requirement_tax_free_satisfiable(
     state: &GameState,
     requirements: &[BlockDeclarationRequirement],
@@ -5800,7 +5801,7 @@ pub fn validate_blockers_for_player(
     // maximum score is zero (same score the empty declaration holds), and any
     // declaration scores >= 0, so the `score < required` deferral below is
     // unreachable — skip the search and run only the team-maximum gate.
-    // False falls through to the exact path unchanged, preserving
+    // False falls through to the maximum search, preserving
     // stranded-split rollback.
     if no_requirement_tax_free_satisfiable(state, &requirements, &pairs) {
         enforce_team_maximum_preservation(state, player, assignments)?;
@@ -29728,7 +29729,7 @@ mod tests {
         assert!(state.layers_dirty.is_dirty());
     }
 
-    /// Every printed restriction and requirement kind the declaration model reads,
+    /// Most restriction and requirement kinds the declaration model reads (no block costs),
     /// dealt at random over a small combat. In the shared-team boards `P2` is under
     /// attack; either it declares first with `P3` still to come, or `P3` declares
     /// last on top of `P2`'s one block.

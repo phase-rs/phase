@@ -199,13 +199,11 @@ pub struct PerfCounterSnapshot {
     pub legend_rule_mode_gate_scans: u64,
     pub sba_battlefield_snapshot_builds: u64,
     pub sba_empty_battlefield_short_circuits: u64,
-    /// CR 805.10d (R3-F6): blocker-attacker subset choices materialized
-    /// by `BlockDeclarationConstraints::build`, summed over blockers. A
-    /// multi-blocker facing N attackers contributes 2^N; the teammate
-    /// lookahead must probe before building so a singleton completion
-    /// never pays it.
+    /// CR 509.1a: sets of attackers generated for a blocker, one at a time, by
+    /// the searches that try whole declarations. A blocker that can block any
+    /// number of N attackers has 2^N, so a search must stop well before them all.
     pub block_declaration_subset_choices_built: u64,
-    /// CR 805.10d (R3-F6): teammate-lookahead subset-universe builds.
+    /// CR 805.10d (R3-F6): constraint builds by the teammate lookahead.
     /// Unlike the cumulative counter above, this fires only at the
     /// lookahead's own build site, so a probe-hit regression pins to
     /// zero exactly instead of hiding inside ambient team-maximum
@@ -215,10 +213,9 @@ pub struct PerfCounterSnapshot {
     /// the shared budget without exhibiting a completion. Lets tests
     /// observe exhaustion distinctly from a completed miss (both deny
     /// the deferral; only the latter claims no completion exists).
-    /// F2: also fires on pre-build materialization-bound trips — the
-    /// fail-closed completion-fallback deny AND the team-maximum
-    /// guard/budget trips that fail open downstream — so every
-    /// unexplored-space verdict is counted, not just spent budgets.
+    /// Also fires when the requirement search (CR 509.1c) spends its step
+    /// budget and on team-maximum guard/budget trips, which fail open, so
+    /// every unexplored-space verdict is counted.
     pub block_completion_search_exhaustions: u64,
 }
 

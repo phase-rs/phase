@@ -643,9 +643,8 @@ fn maybe_reopen_block_declaration_on_tax_decline(
         return Ok(false);
     }
     // A tax-free way forward means the decline was a choice, not a
-    // strand: the helper proves empty legal first (no subset table), else
-    // the O1 fallback finds a tax-free witness past the subset cap gate,
-    // and full validation confirms it end to end.
+    // strand: the helper checks the empty declaration first, else searches
+    // for a tax-free declaration, and full validation confirms it.
     let can_advance = super::combat::block_tax_decline_can_advance(state, player);
     // B6 soft landing: inside a staged-split replay the intercept's peek
     // already decided advance (peek/replay disagreement is deterministically
