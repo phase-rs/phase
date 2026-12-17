@@ -1,0 +1,201 @@
+// The hand at rest must not cover or cut off any battlefield card, its playable
+// outline or its tap target. The page callbacks below run in the browser.
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+const envelope: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
+const objectContract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8"));
+function asRecord(value: unknown, what: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${what} is not an object`);
+  return Object.fromEntries(Object.entries(value));
+}
+const nativeDefaults = asRecord(asRecord(asRecord(envelope, "envelope").data, "data").state, "state");
+const nativeObject = asRecord(objectContract, "game object");
+const playersContract = nativeDefaults.players;
+if (!Array.isArray(playersContract)) throw new Error("no players in contract");
+const nativePlayer = asRecord(playersContract[0], "player");
+
+// Identical permanents stack into one group by design, so the lands use five basic names and
+// the creatures differ in power: every card below is its own group (or one of few), and an
+// overlap between two of them is a real collision rather than a stagger.
+let handCount = 7;
+const BASICS = ["forest", "island", "swamp", "mountain", "plains"] as const;
+const landEntry = (name: string, type: string) => ({
+  name, mana_cost: { type: "NoCost" },
+  card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [type] },
+  power: null, toughness: null, loyalty: null, defense: null, oracle_text: `({T}: Add {${type[0]}}.)`,
+  abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+});
+const database = {
+  forest: landEntry("Forest", "Forest"),
+  island: landEntry("Island", "Island"),
+  swamp: landEntry("Swamp", "Swamp"),
+  mountain: landEntry("Mountain", "Mountain"),
+  plains: landEntry("Plains", "Plains"),
+  "grizzly bears": {
+    name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
+};
+
+function object(key: keyof typeof database, id: number, owner: number, zone: "Battlefield" | "Hand" | "Library", tapped = false, variant = 0) {
+  const card = database[key];
+  const power = card.power === null ? null : Number(card.power) + variant;
+  const toughness = card.toughness === null ? null : Number(card.toughness);
+  const color = key === "grizzly bears" ? ["Green"] : [];
+  return {
+    ...nativeObject,
+    id, card_id: key === "grizzly bears" ? 2 : 10 + BASICS.indexOf(key as (typeof BASICS)[number]), owner, controller: owner, zone, tapped,
+    name: card.name, base_name: card.name,
+    card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+    power, base_power: power, toughness, base_toughness: toughness,
+    loyalty: null, base_loyalty: null, color, base_color: color,
+    keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+    trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
+    replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1,
+    entered_battlefield_turn: 0,
+  };
+}
+
+function boardState(seats: number, creatures: number, lands: number) {
+  let next = 1000;
+  const objects: ReturnType<typeof object>[] = [];
+  const library: number[][] = [];
+  for (let seat = 0; seat < seats; seat++) {
+    for (let i = 0; i < creatures; i++) objects.push(object("grizzly bears", next++, seat, "Battlefield", i % 3 === 1, i));
+    for (let i = 0; i < lands; i++) objects.push(object(BASICS[i % BASICS.length], next++, seat, "Battlefield", i % 4 === 2));
+    library.push([]);
+    for (let i = 0; i < 6; i++) { const card = object("forest", next++, seat, "Library"); library[seat].push(card.id); objects.push(card); }
+  }
+  const hand = Array.from({ length: handCount }, () => object("forest", next++, 0, "Hand"));
+  objects.push(...hand);
+  return {
+    ...nativeDefaults,
+    rng_seed: 1,
+    players: library.map((lib, id) => ({ ...nativePlayer, id, library: lib, hand: id === 0 ? hand.map((card) => card.id) : [] })),
+    seat_order: Array.from({ length: seats }, (_, id) => id),
+    objects: Object.fromEntries(objects.map((o) => [o.id, o])),
+    battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
+    next_object_id: next,
+    stack: [],
+    waiting_for: { type: "Priority", data: { player: 0 } },
+    turn_number: 2, priority_passing_modes: { 0: "FullControl" },
+  };
+}
+
+const SPELLS = [
+  ["harmonize", "Harmonize", 2, ["Green", "Green"], "Sorcery", null],
+  ["blossoming bogbeast", "Blossoming Bogbeast", 4, ["Green"], "Creature", "3/3"],
+  ["path to exile", "Path to Exile", 0, ["White"], "Instant", null],
+  ["crested sunmare", "Crested Sunmare", 3, ["White", "White"], "Creature", "5/5"],
+] as const;
+
+function handState(seats: number) {
+  const state = boardState(seats, 3, 3);
+  const objects = state.objects as Record<number, any>;
+  state.players[0].hand.forEach((id: number, i: number) => {
+    const spell = i === handCount - 1 ? undefined : SPELLS[i % SPELLS.length];
+    if (!spell) return;
+    const [, name, generic, shards, type, pt] = spell;
+    const types = { supertypes: [], core_types: [type], subtypes: [] };
+    const cost = { type: "Cost", generic, shards };
+    const [power, toughness] = pt ? pt.split("/").map(Number) : [null, null];
+    Object.assign(objects[id], { name, base_name: name, card_types: types, base_card_types: types, mana_cost: cost, base_mana_cost: cost, power, base_power: power, toughness, base_toughness: toughness, card_id: 20 + i });
+  });
+  return state;
+}
+
+
+/** How far past a card's box its playable outline is drawn. */
+const OUTLINE_PX = 3;
+const SIZES = [[1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1920, 1080, false], [3840, 2160, false]] as const;
+
+async function open(page: Page, seats: number, cards: number, log: boolean) {
+  handCount = cards;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript((choice) => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 43,
+      state: {
+        language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        animationSpeedMultiplier: 0, battlefieldCardDisplay: "art_crop", cardPreviewMode: "side", boardBackground: "none",
+        nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: choice,
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0,
+      },
+    }));
+  }, log ? "open" : "closed");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
+  await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible();
+}
+
+/** Every battlefield card the resting hand covers, or that a clipping box cuts. */
+const measure = (page: Page) => page.evaluate((outline) => {
+  const hand = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+  const handTop = Math.min(...hand.map((card) => card.getBoundingClientRect().top));
+  const covered: string[] = [];
+  const clipped: string[] = [];
+  const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]"));
+  for (const card of cards) {
+    const box = card.getBoundingClientRect();
+    if (!box.width || !box.height) continue;
+    const seat = card.closest("[data-play-surface]")?.getAttribute("data-play-surface") ?? "?";
+    const name = `seat${seat}@${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.width)}x${Math.round(box.height)}`;
+    let under = 0;
+    for (let x = box.left - outline; x <= box.right + outline; x += 4) {
+      for (let y = box.bottom + outline; y >= Math.max(box.top, handTop - 8); y -= 3) {
+        if (y >= 0 && y < innerHeight && document.elementFromPoint(x, y)?.closest("[data-hand-card]")) under = Math.max(under, box.bottom + outline - y);
+      }
+    }
+    if (under > 0) covered.push(`${name} by ${Math.round(under)}px`);
+    let cut = 0;
+    for (let parent = card.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (style.overflowX === "visible" && style.overflowY === "visible" && style.clipPath === "none") continue;
+      const port = parent.getBoundingClientRect();
+      cut = Math.max(cut, box.bottom + outline - port.bottom);
+    }
+    cut = Math.max(cut, box.bottom + outline - innerHeight);
+    if (cut > 0.5) clipped.push(`${name} by ${Math.round(cut)}px`);
+  }
+  const widths = cards.map((card) => [card.closest("[data-play-surface]")?.getAttribute("data-play-surface"), card.offsetWidth]);
+  const own = widths.find(([seat]) => seat === "0")?.[1];
+  const other = widths.find(([seat]) => seat !== "0")?.[1];
+  const first = hand[0];
+  // The room under the lowest outline on the viewer's side.
+  const lowest = Math.max(...Array.from(document.querySelectorAll('[data-testid="player-area-0"] [data-permanent-card]'), (card) => card.getBoundingClientRect().bottom));
+  const clear = handTop - lowest - outline;
+  return { clear, count: cards.length, handTop: Math.round(handTop), handCard: `${first.offsetWidth}x${first.offsetHeight}`, own, other, covered, clipped };
+}, OUTLINE_PX);
+
+for (const [width, height, touch] of SIZES) {
+  test.describe(`${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch });
+    for (const seats of [2, 4, 6]) {
+      for (const cards of [7, 12]) {
+        for (const log of [true, false]) {
+          test(`${seats} seats, ${cards} in hand, log ${log ? "open" : "closed"}: the resting hand leaves the battlefield clear`, async ({ page }) => {
+            await open(page, seats, cards, log);
+            // The layout settles once the fan has published its own measurements.
+            await expect(async () => {
+              const read = await measure(page);
+              expect(read.count).toBeGreaterThan(0);
+              expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
+              expect(read.clear).toBeGreaterThanOrEqual(7.5);
+            }).toPass({ timeout: 10_000 });
+          });
+        }
+      }
+    }
+  });
+}

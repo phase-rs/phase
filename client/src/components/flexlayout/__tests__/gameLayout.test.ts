@@ -258,6 +258,13 @@ describe("game column reservations", () => {
     expect(tall.hand.height).toBeGreaterThanOrEqual(60 + 260 + 11);
   });
 
+  it("keeps a peeking hand off the field with nothing under it", () => {
+    const base = inputs(1366, 1024);
+    const bare = resolveGameLayout({ ...base, barHeight: 0, hand: { ...base.hand, peekHeight: 100 } });
+    expect(bare.fanLift).toBe(0);
+    expect(bare.hand.height).toBeGreaterThanOrEqual(100 + 11);
+  });
+
   it("uses space beside a floating rail only while it intersects the resting hand", () => {
     const base = { ...inputs(1024, 768), width: 704, railDocked: false };
     const near = resolveGameLayout({ ...base, railOffset: { dx: -46, dy: -65 } });

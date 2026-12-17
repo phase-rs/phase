@@ -372,7 +372,9 @@ function SeatRowsScroller({ children, gap, opponent = false, dockReserve = 0 }: 
       role={overflows ? "region" : undefined}
       tabIndex={overflows ? 0 : -1}
       aria-label={overflows ? t("cardReport.zone.Battlefield") : undefined}
-      className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+      // The clip box reaches past the cards so a playable outline and a tapped card's turned corner
+      // paint whole. The equal negative margin keeps every card where it was.
+      className="-my-[calc(16px*var(--screen-scale,1))] min-h-0 overflow-y-auto overscroll-contain py-[calc(16px*var(--screen-scale,1))] touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
     >
       <div ref={contentRef} className={`flex flex-col ${gap}`} style={overflows && dockReserve > 0 ? { marginRight: -dockReserve } : undefined}>
         {children}
