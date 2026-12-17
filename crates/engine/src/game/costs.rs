@@ -8324,6 +8324,11 @@ mod loyalty_cost_magnitude_tests {
 
 #[cfg(test)]
 mod untap_cost_resolution_tests {
+    //! Synthetic resolution-time Untap `TapCreatures` cost-shape coverage:
+    //! no printed card has a resolution-time Untap `TapCreatures` cost; the
+    //! nearest printed class card is Halo Fountain — "{W}, {T}, Untap a tapped
+    //! creature you control: Create a 1/1 green and white Citizen creature
+    //! token." (CR 118.3, CR 601.2h, CR 701.26b)
     use super::*;
     use crate::game::scenario::{GameRunner, GameScenario, P0};
     use crate::types::ability::{

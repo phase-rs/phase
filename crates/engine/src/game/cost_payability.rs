@@ -1168,26 +1168,7 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
     );
     let mut tap_legs = Vec::new();
     collect_tap_legs(residual, &mut tap_legs);
-    let tap_source_reserved = super::casting::requires_untapped(residual);
-    if tap_source_reserved
-        && !state.objects.get(&source).is_some_and(|object| {
-            object.zone == Zone::Battlefield
-                && object.controller == player
-                && !object.tapped
-                && !super::restrictions::object_cant_tap(state, source)
-        })
-    {
-        return false;
-    }
-    let untap_source_reserved = super::casting::requires_untap_symbol(residual);
-    if untap_source_reserved
-        && !state.objects.get(&source).is_some_and(|object| {
-            object.zone == Zone::Battlefield
-                && object.controller == player
-                && object.tapped
-                && !super::replacement::untap_would_be_prevented(state, source)
-        })
-    {
+    if !super::casting::activation_cost_source_rotation_payable(state, player, source, residual) {
         return false;
     }
     for (leaf, count, filter, direction) in tap_legs {

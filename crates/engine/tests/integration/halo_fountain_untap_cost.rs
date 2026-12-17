@@ -40,6 +40,7 @@ const SPRINGLEAF_DRUM_ORACLE: &str =
     "{T}, Tap an untapped creature you control: Add one mana of any color.";
 const AVACYN_PILGRIM_ORACLE: &str = "{T}: Add {W}.";
 const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
+const PRINCESS_LUCREZIA_ORACLE: &str = "{T}: Add {U}.";
 
 fn white_mana(n: usize) -> Vec<ManaUnit> {
     (0..n)
@@ -477,6 +478,67 @@ fn halo_fountain_manual_wrong_color_mana_dork_is_rejected_and_not_offered() {
 }
 
 #[test]
+fn halo_fountain_manual_tapped_source_route_is_rejected_and_not_offered() {
+    // CR 107.5 + CR 118.3: Halo Fountain's `{T}` cost needs an untapped source,
+    // so an untapped Avacyn's Pilgrim does not turn a tapped Halo into a legal
+    // CR 601.2g Manual route.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE);
+    let mut runner = scenario.build();
+    tap(&mut runner, halo);
+    let actions = legal_actions(runner.state());
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, ability_index: 0, payment_mode: CastPaymentMode::Manual }
+                if *source_id == halo
+        )),
+        "a tapped Halo Fountain is not offered a Manual activation; legal actions: {actions:?}"
+    );
+    assert!(
+        !offers(&runner, halo, 0),
+        "a tapped Halo Fountain's first ability is not offered"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: halo,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .is_err(),
+        "direct Manual activation of a tapped Halo Fountain is rejected"
+    );
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+
+    // Paired positive: the same board with Halo untapped offers Manual and
+    // opens the CR 601.2g ManaPayment window.
+    let mut positive = GameScenario::new();
+    positive.at_phase(Phase::PreCombatMain);
+    let halo_positive = add_halo(&mut positive);
+    positive.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE);
+    let mut positive_runner = positive.build();
+    assert!(offers(&positive_runner, halo_positive, 0));
+    let result = positive_runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo_positive,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("untapped Halo Fountain with a white dork accepts Manual activation");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+}
+
+#[test]
 fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -774,6 +836,90 @@ fn crackleburr_q_requires_two_other_tapped_blue_creatures() {
     assert!(
         offers(&runner, crackleburr, 1),
         "two other tapped blue creatures satisfy the Untap cost"
+    );
+}
+
+#[test]
+fn crackleburr_q_manual_untapped_source_route_is_rejected_and_not_offered() {
+    // CR 107.6 + CR 118.3: Crackleburr's `{Q}` cost needs a tapped source, so a
+    // blue mana dork that could become the second tapped blue creature does not
+    // make an untapped Crackleburr a legal CR 601.2g Manual route.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let crackleburr = add_crackleburr(&mut scenario);
+    let tapped_blue = add_blue_creature(&mut scenario, "Tapped Blue");
+    scenario
+        .add_creature_from_oracle(P0, "Princess Lucrezia", 1, 1, PRINCESS_LUCREZIA_ORACLE)
+        .with_color(vec![ManaColor::Blue]);
+    scenario.add_creature(P1, "Return Me", 2, 2);
+    scenario.with_mana_pool(P0, blue_mana(2));
+    let mut runner = scenario.build();
+    tap(&mut runner, tapped_blue);
+    let actions = legal_actions(runner.state());
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, ability_index: 1, payment_mode: CastPaymentMode::Manual }
+                if *source_id == crackleburr
+        )),
+        "an untapped Crackleburr is not offered a Manual {{Q}} activation; legal actions: {actions:?}"
+    );
+    assert!(
+        !offers(&runner, crackleburr, 1),
+        "an untapped Crackleburr's {{Q}} ability is not offered"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: crackleburr,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .is_err(),
+        "direct Manual activation of an untapped Crackleburr {{Q}} ability is rejected"
+    );
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+
+    // Paired positive: tapping Crackleburr satisfies `{Q}`, so the same blue
+    // mana dork + pool route is a legal Manual activation.
+    let mut positive = GameScenario::new();
+    positive.at_phase(Phase::PreCombatMain);
+    let crackleburr_positive = add_crackleburr(&mut positive);
+    let tapped_blue_positive = add_blue_creature(&mut positive, "Tapped Blue");
+    positive
+        .add_creature_from_oracle(P0, "Princess Lucrezia", 1, 1, PRINCESS_LUCREZIA_ORACLE)
+        .with_color(vec![ManaColor::Blue]);
+    positive.add_creature(P1, "Return Me", 2, 2);
+    positive.with_mana_pool(P0, blue_mana(2));
+    let mut positive_runner = positive.build();
+    tap(&mut positive_runner, crackleburr_positive);
+    tap(&mut positive_runner, tapped_blue_positive);
+    let actions = legal_actions(positive_runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, ability_index: 1, payment_mode: CastPaymentMode::Manual }
+                if *source_id == crackleburr_positive
+        )),
+        "a tapped Crackleburr with a blue mana-dork route is offered Manual; legal actions: {actions:?}"
+    );
+    let result = positive_runner
+        .act(GameAction::ActivateAbility {
+            source_id: crackleburr_positive,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("tapped Crackleburr with a blue mana route accepts Manual activation");
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::ManaPayment { .. }
+        ),
+        "expected target selection or the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
     );
 }
 

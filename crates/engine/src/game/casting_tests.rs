@@ -65551,3 +65551,167 @@ fn manual_activation_untap_route_witness_proves_tap_and_mana_payment() {
         "the witness chose the white color needed by Halo's cost"
     );
 }
+
+/// CR 107.5 + CR 107.6 + CR 118.3: the manual Untap-cost route witness must
+/// enforce the cost's own `{T}`/`{Q}` source rotation state, not just the
+/// selected-set Untap leg and mana payment.
+#[test]
+fn manual_activation_untap_route_witness_enforces_source_rotation_state() {
+    const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+    const CRACKLEBURR_ORACLE: &str = "{U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature deals 3 damage to any target.\n{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return target creature to its owner's hand. ({Q} is the untap symbol.)";
+    const BLUE_DORK_ORACLE: &str = "{T}: Add {U}.";
+
+    let mut tapped_halo_scenario = GameScenario::new();
+    tapped_halo_scenario.at_phase(Phase::PreCombatMain);
+    let tapped_halo = tapped_halo_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    tapped_halo_scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE);
+    let mut tapped_halo_runner = tapped_halo_scenario.build();
+    tapped_halo_runner
+        .state_mut()
+        .objects
+        .get_mut(&tapped_halo)
+        .unwrap()
+        .tapped = true;
+    let tapped_halo_cost =
+        activation_ability_definition(tapped_halo_runner.state(), tapped_halo, 0)
+            .and_then(|def| def.cost)
+            .expect("Halo's first ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(
+            tapped_halo_runner.state(),
+            P0,
+            tapped_halo,
+            0
+        ),
+        "CR 107.5: a tapped {{T}} source cannot use the white-dork mana window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            tapped_halo_runner.state(),
+            P0,
+            tapped_halo,
+            Some(0),
+            &tapped_halo_cost,
+        )
+        .is_none(),
+        "the witness must reject a tapped {{T}} source"
+    );
+
+    // Paired positive: same board with Halo untapped.
+    let mut untapped_halo_scenario = GameScenario::new();
+    untapped_halo_scenario.at_phase(Phase::PreCombatMain);
+    let untapped_halo = untapped_halo_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    untapped_halo_scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE);
+    let untapped_halo_runner = untapped_halo_scenario.build();
+    let untapped_halo_cost =
+        activation_ability_definition(untapped_halo_runner.state(), untapped_halo, 0)
+            .and_then(|def| def.cost)
+            .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(
+            untapped_halo_runner.state(),
+            P0,
+            untapped_halo,
+            0,
+        ),
+        "an untapped {{T}} source with a white dork is a legal window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_halo_runner.state(),
+            P0,
+            untapped_halo,
+            Some(0),
+            &untapped_halo_cost,
+        )
+        .is_some(),
+        "the witness accepts an untapped {{T}} source"
+    );
+
+    let mut untapped_crackleburr_scenario = GameScenario::new();
+    untapped_crackleburr_scenario.at_phase(Phase::PreCombatMain);
+    let untapped_crackleburr = untapped_crackleburr_scenario
+        .add_creature_from_oracle(P0, "Crackleburr", 2, 2, CRACKLEBURR_ORACLE)
+        .with_subtypes(vec!["Elemental"])
+        .with_color(vec![ManaColor::Blue, ManaColor::Red])
+        .id();
+    let crackleburr_blue = untapped_crackleburr_scenario
+        .add_creature(P0, "Tapped Blue", 2, 2)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    untapped_crackleburr_scenario
+        .add_creature_from_oracle(P0, "Princess Lucrezia", 1, 1, BLUE_DORK_ORACLE)
+        .with_color(vec![ManaColor::Blue]);
+    untapped_crackleburr_scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut untapped_crackleburr_runner = untapped_crackleburr_scenario.build();
+    untapped_crackleburr_runner
+        .state_mut()
+        .objects
+        .get_mut(&crackleburr_blue)
+        .unwrap()
+        .tapped = true;
+    let untapped_crackleburr_cost =
+        activation_ability_definition(untapped_crackleburr_runner.state(), untapped_crackleburr, 1)
+            .and_then(|def| def.cost)
+            .expect("Crackleburr's {{Q}} ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            1,
+        ),
+        "CR 107.6: an untapped {{Q}} source cannot use the blue-dork mana window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            Some(1),
+            &untapped_crackleburr_cost,
+        )
+        .is_none(),
+        "the witness must reject an untapped {{Q}} source"
+    );
+
+    // Paired positive: tapping Crackleburr satisfies `{Q}` so the same blue
+    // dork + pool route can reach two tapped blue creatures and pay the mana.
+    untapped_crackleburr_runner
+        .state_mut()
+        .objects
+        .get_mut(&untapped_crackleburr)
+        .unwrap()
+        .tapped = true;
+    assert!(
+        manual_activation_untap_window_retry_possible(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            1,
+        ),
+        "a tapped {{Q}} source with a legal blue mana route is a window route"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            untapped_crackleburr_runner.state(),
+            P0,
+            untapped_crackleburr,
+            Some(1),
+            &untapped_crackleburr_cost,
+        )
+        .is_some(),
+        "the witness accepts a tapped {{Q}} source"
+    );
+}

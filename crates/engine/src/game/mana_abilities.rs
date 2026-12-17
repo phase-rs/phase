@@ -19888,7 +19888,7 @@ mod untap_mana_ability_cost_tests {
         assert_eq!(
             runner.state().players[P0.0 as usize]
                 .mana_pool
-                .count_color(ManaColor::Blue),
+                .count_color(ManaType::Blue),
             1,
             "the minimal mana effect produced one blue mana"
         );

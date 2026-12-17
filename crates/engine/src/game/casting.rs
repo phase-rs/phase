@@ -29598,6 +29598,35 @@ pub(super) fn requires_untap_symbol(cost: &AbilityCost) -> bool {
     }
 }
 
+/// CR 107.5 + CR 107.6 + CR 118.3: whether `source` is in the rotation state
+/// the cost's own `{T}` / `{Q}` symbol leg requires. The choice-of-object gate
+/// does not reject those symbol legs (payment enforces them), so dry runs that
+/// need the source's current rotation state share this check.
+pub(super) fn activation_cost_source_rotation_payable(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    cost: &AbilityCost,
+) -> bool {
+    // CR 107.5 + CR 118.3: `{T}` requires an untapped source that can be tapped.
+    let tap_source_payable = !requires_untapped(cost)
+        || state.objects.get(&source).is_some_and(|object| {
+            object.zone == Zone::Battlefield
+                && object.controller == player
+                && !object.tapped
+                && !super::restrictions::object_cant_tap(state, source)
+        });
+    // CR 107.6 + CR 118.3: `{Q}` requires a tapped source whose untap is not prevented.
+    let untap_source_payable = !requires_untap_symbol(cost)
+        || state.objects.get(&source).is_some_and(|object| {
+            object.zone == Zone::Battlefield
+                && object.controller == player
+                && object.tapped
+                && !super::replacement::untap_would_be_prevented(state, source)
+        });
+    tap_source_payable && untap_source_payable
+}
+
 /// CR 107.5 / CR 107.6: whether the cost's source is already committed to the
 /// source's own `{T}` (Tap direction) or `{Q}` (Untap direction) symbol leg and
 /// so must be excluded from a `TapCreatures` leg of that direction.
@@ -34832,6 +34861,7 @@ fn manual_activation_untap_window_witness(
     }
     let reached = |witness: &GameState| {
         untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter) >= count
+            && activation_cost_source_rotation_payable(witness, player, source_id, cost)
             && cost.is_payable_for_activation(witness, player, source_id, ability_index)
             && witness_mana_payment_possible(
                 witness,
