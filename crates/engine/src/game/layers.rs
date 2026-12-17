@@ -36832,6 +36832,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: crate::types::ability::TurnWindow::ThisTurn,
             },
             LayerInvalidationDimension::LifeTotal
         ));
