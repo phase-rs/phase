@@ -3,6 +3,7 @@
 //! Three players: caster P0, declared player P1 (eliminated while the spell is on the stack in the
 //! illegal runs), bystander P2.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::*;
 use engine::types::actions::GameAction;
@@ -163,8 +164,8 @@ fn run(def: AbilityDefinition, opts: &Opts) -> Out {
     let mut r: GameRunner = sc.build();
     if let Some(power) = opts.source_power {
         let obj = r.state_mut().objects.get_mut(&spell).expect("spell");
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
     }
     let card_id = r.state().objects[&spell].card_id;
     r.act(GameAction::CastSpell {
@@ -279,7 +280,7 @@ fn run(def: AbilityDefinition, opts: &Opts) -> Out {
         seats,
         extra_phases: s.extra_phases.len(),
         counters: s.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

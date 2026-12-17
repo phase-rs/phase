@@ -19,6 +19,7 @@
 
 use std::collections::VecDeque;
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -234,7 +235,7 @@ fn nantuko(leng: bool) -> (u32, usize, Seen, Zone) {
         },
     );
     let counters = runner.state().objects[&cultivator]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -374,7 +375,10 @@ fn serum_core_leng(prompted: bool, leng: bool) {
         assert_eq!(library_top(&runner), Some(discarded));
     }
     assert_eq!(seen.target_slots, vec![1]);
-    assert_eq!(runner.state().objects[&kami].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&kami].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 #[test]
@@ -439,7 +443,11 @@ fn borborygmos(forests: usize, leng: &[&'static str]) -> (u32, Seen, Vec<Zone>) 
         .iter()
         .map(|forest| zone(&runner, *forest))
         .collect();
-    (runner.state().objects[&kami].damage_marked, seen, zones)
+    (
+        runner.state().objects[&kami].damage_marked(Reader::Outside),
+        seen,
+        zones,
+    )
 }
 
 /// Two Forests, Library of Leng accepted for one and declined for the other:
@@ -516,7 +524,7 @@ fn hypothesizzle(leng: Option<&'static str>) -> (u32, Seen, Zone, bool) {
         runner.state().deferred_triggers.is_empty() && runner.state().pending_trigger.is_none();
     assert!(quiet, "no reflexive left pending");
     (
-        runner.state().objects[&kami].damage_marked,
+        runner.state().objects[&kami].damage_marked(Reader::Outside),
         seen,
         zone(&runner, sol_ring),
         on_top,

@@ -18,6 +18,7 @@
 //!   - CR 605.3a: a mana ability may be activated during another activation's
 //!     mana payment.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
@@ -61,10 +62,10 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![engine::types::card_type::CoreType::Artifact];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
 }
 
 #[test]
@@ -157,7 +158,7 @@ fn cryptex_collect_evidence_mana_ability_produces_mana_and_counter() {
         .objects
         .get(&cryptex)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("unlock".to_string()))
         .copied()
         .unwrap_or(0);

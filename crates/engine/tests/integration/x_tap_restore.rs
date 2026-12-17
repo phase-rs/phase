@@ -2,6 +2,7 @@ use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -414,7 +415,10 @@ fn battlesphere_historical_resolution_cost_and_checkpoint_allow_underfill() {
             .cost_x_paid = Some(5);
         zero.act(GameAction::SelectCards { cards: Vec::new() })
             .unwrap();
-        assert_eq!(zero.state().objects[&source].power, Some(4));
+        assert_eq!(
+            zero.state().objects[&source].power(Reader::Outside),
+            Some(4)
+        );
         assert_eq!(zero.life(P1), 20);
 
         let mut trusted = restore(snapshot);
@@ -427,7 +431,10 @@ fn battlesphere_historical_resolution_cost_and_checkpoint_allow_underfill() {
                 })
                 .unwrap();
             assert_eq!(restored.life(P1), 19);
-            assert_eq!(restored.state().objects[&source].power, Some(5));
+            assert_eq!(
+                restored.state().objects[&source].power(Reader::Outside),
+                Some(5)
+            );
             assert!(restored.state().objects[&helpers[0]].tapped);
             assert!(helpers[1..]
                 .iter()

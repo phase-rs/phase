@@ -3,6 +3,7 @@
 //! CR 608.2c + CR 608.2d: the controller picks which announced target is
 //! exiled; "the other" is the unpicked target, which stays on the battlefield
 //! and receives the counters (CR 400.7: the exiled object is a new object).
+use engine::game::object_reads::Reader;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, TargetFilter, ZoneChoiceCandidateSource};
 use engine::types::zones::Zone;
@@ -75,7 +76,7 @@ const REDIRECT_ORACLE: &str = "You may choose new targets for target spell.";
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

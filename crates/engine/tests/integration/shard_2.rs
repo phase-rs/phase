@@ -496,6 +496,7 @@ mod damage_compound_optional_second_target;
 mod damage_done_once_by_controller_player_recipients;
 mod damage_each_player_source;
 mod damage_prevention_formula;
+mod damage_record_source_pt_look_back;
 mod damage_redirect_target_constraints;
 mod damaged_player_counter_branch;
 mod dandan_analysis_ai_support_reads;

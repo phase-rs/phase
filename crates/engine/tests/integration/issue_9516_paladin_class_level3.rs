@@ -4,6 +4,7 @@
 //! https://github.com/phase-rs/phase/issues/9516
 
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -82,7 +83,7 @@ fn paladin_class_level_three_bonus_is_latched_at_resolution() {
     }
     assert!(targeted, "reach guard: the level-3 trigger must target");
     // Level 2 anthem (+1/+1) plus level 3 (+2/+2 for two other attackers).
-    let power_after_trigger = runner.state().objects[&a].power;
+    let power_after_trigger = runner.state().objects[&a].power(Reader::Outside);
     assert_eq!(
         power_after_trigger,
         Some(5),
@@ -93,7 +94,7 @@ fn paladin_class_level_three_bonus_is_latched_at_resolution() {
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&b].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&a].power,
+        runner.state().objects[&a].power(Reader::Outside),
         power_after_trigger,
         "CR 608.2h: the bonus was locked in at resolution"
     );

@@ -15,6 +15,7 @@
 //! triggers fire on exactly the 2nd occurrence (not the 1st or 3rd), and that
 //! the per-turn counters reset on the turn boundary (CR 500 / CR 117.1 / CR 121.1).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -347,8 +348,8 @@ fn council_of_four_spell_trigger_creates_white_knight() {
         .filter_map(|id| runner.state().objects.get(id))
         .find(|obj| obj.is_token && obj.card_types.subtypes.iter().any(|s| s == "Knight"))
         .expect("Council's second-spell trigger must create a Knight token");
-    assert_eq!(token.power, Some(2));
-    assert_eq!(token.toughness, Some(2));
+    assert_eq!(token.power(Reader::Outside), Some(2));
+    assert_eq!(token.toughness(Reader::Outside), Some(2));
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert_eq!(token.controller, P0);
 }

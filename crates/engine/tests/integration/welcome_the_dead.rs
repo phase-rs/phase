@@ -12,6 +12,7 @@
 //! controller count; tokens are not cards. Revert-failing assertion: without the
 //! zone-list quantity combinator X is `Unimplemented` and no tokens are made.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{Effect, QuantityExpr, QuantityRef};
@@ -145,7 +146,10 @@ fn assert_zombie_druid_shape(outcome: &CastOutcome, tokens: &[ObjectId]) {
     for id in tokens {
         let obj = &outcome.state().objects[id];
         assert!(obj.tapped, "tokens enter tapped");
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
         assert_eq!(obj.color, vec![ManaColor::Black]);
         assert!(obj.card_types.subtypes.iter().any(|s| s == "Zombie"));
         assert!(obj.card_types.subtypes.iter().any(|s| s == "Druid"));

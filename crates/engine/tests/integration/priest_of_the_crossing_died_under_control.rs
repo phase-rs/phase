@@ -28,6 +28,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -90,7 +91,7 @@ fn priest_counts_only_creatures_that_died_under_your_control() {
         .objects
         .get(&survivor)
         .expect("survivor still on battlefield")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

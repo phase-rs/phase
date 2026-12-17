@@ -25,6 +25,7 @@
 //! engine gates legality (sorcery speed, once per planeswalker per turn); this
 //! policy only chooses among the legal candidates the engine offers.
 
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityCost, ContinuousModification, Effect, StaticDefinition, TargetFilter,
 };
@@ -114,7 +115,7 @@ impl TacticalPolicy for PlaneswalkerLoyaltyPolicy {
         }
 
         // Minus: penalize ONLY the self-sacrifice-for-a-combat-trick blunder.
-        let loyalty = obj.loyalty.unwrap_or(0) as i32;
+        let loyalty = obj.loyalty(Reader::Outside).unwrap_or(0) as i32;
         if is_combat_trick(&ability.effect) && loyalty + amount <= SACRIFICE_FLOOR {
             return score(
                 -SACRIFICE_PENALTY,
@@ -236,7 +237,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         let mut ability = AbilityDefinition::new(AbilityKind::Activated, effect);
         ability.cost = Some(AbilityCost::Loyalty { amount });
         Arc::make_mut(&mut obj.abilities).push(ability);

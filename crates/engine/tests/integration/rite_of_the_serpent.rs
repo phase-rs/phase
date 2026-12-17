@@ -11,6 +11,7 @@
 //! creature wasn't destroyed [it had indestructible]." — same live-if-survived
 //! / LKI-if-gone semantics as Dismantle ruling 2.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::player::PlayerId;
@@ -61,7 +62,7 @@ fn plus_one_plus_one_counter_creates_the_snake_token() {
         .objects
         .get_mut(&target)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let outcome = runner.cast(spell).target_objects(&[target]).resolve();
@@ -104,7 +105,7 @@ fn non_plus_one_counter_does_not_create_the_token() {
         .objects
         .get_mut(&target)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("oil".to_string()), 1);
 
     let outcome = runner.cast(spell).target_objects(&[target]).resolve();
@@ -178,7 +179,8 @@ fn indestructible_target_still_creates_the_token() {
     let mut runner = scenario.build();
     {
         let obj = runner.state_mut().objects.get_mut(&target).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
         obj.base_keywords
             .push(engine::types::keywords::Keyword::Indestructible);
         obj.keywords = obj.base_keywords.clone();

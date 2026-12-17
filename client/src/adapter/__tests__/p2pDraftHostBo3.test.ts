@@ -12,6 +12,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // `import("@wasm/draft")`, so importing it loads no wasm.
 vi.mock("../draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../draft-adapter")>()),
+  // The host registers names-only decks through the engine's registration.
+  resolveDeckRegistration: (await import("../../test/helpers/draftWorkspaceEngineFake")).resolveDeckRegistrationFake,
   DraftAdapter: vi.fn().mockImplementation(function () {
     return { boosterPackPoolForGame: vi.fn(async () => null) };
   }),

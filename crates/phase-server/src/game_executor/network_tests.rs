@@ -21,6 +21,7 @@
 //! The separate resource module reuses a completed live game's six terminal
 //! projections; land-only completion is not a representative combat workload.
 
+use engine::game::object_reads::Reader;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -5586,7 +5587,7 @@ mod oversized_publication {
             .objects
             .values()
             .find(|object| object.name == SMAUG)
-            .map(|object| u64::from(object.damage_marked))
+            .map(|object| u64::from(object.damage_marked(Reader::Outside)))
             .unwrap()
     }
 
@@ -8934,7 +8935,10 @@ fn pt_publication_keeps_rules_through_native_frames() {
                     events.extend(result.events);
                     logs.extend(result.log_entries);
                 }
-                assert_eq!(runner.state().objects[&bear].power, Some(5));
+                assert_eq!(
+                    runner.state().objects[&bear].power(Reader::Outside),
+                    Some(5)
+                );
                 session.state = runner.state().clone();
                 session.state_revision += 1;
                 let source = super::StateUpdateSource {

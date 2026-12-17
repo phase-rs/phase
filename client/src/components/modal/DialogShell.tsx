@@ -1,7 +1,8 @@
-import { AnimatePresence, motion, useDragControls, useReducedMotion } from "framer-motion";
+import { motion, useDragControls, useIsPresent, useMotionValue, useReducedMotion } from "framer-motion";
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -120,13 +121,19 @@ export function DialogShell({
 }: DialogShellProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
+  // False only while AnimatePresence is playing this dialog's exit: its own
+  // caller already decided to unmount it, but the departing copy stays
+  // interactive for the exit's duration unless retired here.
+  const isPresent = useIsPresent();
   const peek = useOptionalDialogPeek();
   const isNarrow = useIsNarrowViewport();
   const reduceMotion = useReducedMotion();
   const effectPace = usePreferencesStore(
     (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects,
   );
-  const entranceDuration = reduceMotion ? 0 : 0.2 * effectPace;
+  // Paces both the entrance and the exit: a hardcoded exit duration would let
+  // the dialog animate out even with reduced motion or a zero pacing multiplier.
+  const motionDuration = reduceMotion ? 0 : 0.2 * effectPace;
   const inspectHoverProps = useInspectHoverProps();
   const resolvedEyebrow = eyebrow ?? t("dialogShell.eyebrow");
   const cardHoverProps =
@@ -136,10 +143,32 @@ export function DialogShell({
   // to see (targets, the mana they're paying with). `dragListener={false}` +
   // `dragControls` mean a drag only begins from the header handle, so clicks on
   // body controls never start a drag. Constrained to the overlay so the card
-  // can't be flung off-screen. Position resets on each open (fresh mount).
+  // can't be flung off-screen. Position resets on each open, whether that's a
+  // fresh mount or a same-key reopen that interrupts the prior exit (see
+  // `dragX`/`dragY` below).
   const dragControls = useDragControls();
   const constraintsRef = useRef<HTMLDivElement>(null);
   const startHeaderDrag = (event: ReactPointerEvent) => dragControls.start(event);
+  // Explicit motion values (not Motion's internal drag x/y) so a reopen that
+  // interrupts the prior exit can snap to centre before the first paint,
+  // rather than animating from wherever the exit tween was cut off. The
+  // `animate`/`exit`/`initial` props below still tween these declaratively;
+  // this layout effect only overrides them, and only for that resurrection
+  // case: jumping on every present-render (including the first) would also
+  // fire on a fresh mount, where Motion seeds `y` from `initial.y: 10` and
+  // then skips the entrance tween entirely once it sees the value already
+  // sitting at the `animate` target (Motion treats a value that already
+  // equals its target as nothing to animate) - losing the slide-in.
+  const dragX = useMotionValue(0);
+  const dragY = useMotionValue(0);
+  const wasPresentRef = useRef(isPresent);
+  useLayoutEffect(() => {
+    if (isPresent && wasPresentRef.current === false) {
+      dragX.jump(0);
+      dragY.jump(0);
+    }
+    wasPresentRef.current = isPresent;
+  }, [isPresent, dragX, dragY]);
   // The wrapper (card + peek tab) is the focus container; the overlay is the
   // owner, so the backdrop cannot hold focus either.
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -150,14 +179,17 @@ export function DialogShell({
   // dismissable (consumers like ChoiceOverlay that omit `onClose` have a
   // different dismissal model and shouldn't intercept Escape).
   useEffect(() => {
-    if (!onClose) return;
+    // Also gated on isPresent: once the exit starts, this shell is retired
+    // (aria-hidden/inert/pointer-events-none below) and must not keep
+    // answering Escape for a prompt the player can no longer see or reach.
+    if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, isPresent]);
 
   // While peeked the focus scope is off, so when the chooser goes away with the
   // Restore tab focused, nothing returns focus and it falls to the page. Every
@@ -201,76 +233,89 @@ export function DialogShell({
   const overlay = (
     onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
   ) => (
-    <AnimatePresence>
+    <motion.div
+      ref={constraintsRef}
+      className={isPresent ? OVERLAY_CLASS : `${OVERLAY_CLASS} pointer-events-none`}
+      data-card-preview-dock="side"
+      // Retired the instant the exit starts: the departing dialog is still
+      // animating out, but can no longer be clicked, tabbed to, or submit a
+      // stale choice against whatever prompt replaces it.
+      aria-hidden={isPresent ? undefined : true}
+      inert={!isPresent}
+      initial={motionDuration > 0 ? { opacity: 0 } : false}
+      animate={{ opacity: 1, transition: { duration: motionDuration } }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: motionDuration }}
+      onKeyDown={onKeyDown}
+    >
+      <div
+        className="absolute inset-0 bg-black/60"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
       <motion.div
-        ref={constraintsRef}
-        className={OVERLAY_CLASS}
-        data-card-preview-dock="side"
-        initial={entranceDuration > 0 ? { opacity: 0 } : false}
-        animate={{ opacity: 1, transition: { duration: entranceDuration } }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.2 }}
-        onKeyDown={onKeyDown}
+        ref={dialogRef}
+        className={wrapperClass}
+        role="dialog"
+        // Marks the focus-trapped chooser for the keyboard hook, which must
+        // tell it from any other dialog (Preferences) on the page.
+        data-trapped-dialog={trapFocus ? "" : undefined}
+        aria-labelledby={titleId}
+        // x/y are pinned to 0 on every entrance (including a same-key reopen
+        // before the prior exit finished) because the header drag can leave
+        // a nonzero offset on the shared motion value. This tweens them
+        // declaratively on every "animate" phase, not just the first mount's
+        // `initial` — but a reopen that interrupts an in-flight exit can
+        // still paint one frame at the exit's current (nonzero) position
+        // before the new tween starts. The `dragX`/`dragY` layout effect
+        // above jumps the explicit motion values straight to 0 the instant
+        // `isPresent` returns, so that first frame is already centred.
+        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10 } : false}
+        animate={{ scale: 1, opacity: 1, x: 0, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
+        exit={{ scale: 0.95, opacity: 0, x: 0, y: 10 }}
+        transition={{ duration: motionDuration, ease: "easeOut" }}
+        style={{ x: dragX, y: dragY }}
+        drag
+        dragListener={false}
+        dragControls={dragControls}
+        dragMomentum={false}
+        dragElastic={0.05}
+        dragConstraints={constraintsRef}
       >
         <div
-          className="absolute inset-0 bg-black/60"
-          onClick={onClose}
-          aria-hidden="true"
-        />
-
-        <motion.div
-          ref={dialogRef}
-          className={wrapperClass}
-          role="dialog"
-          // Marks the focus-trapped chooser for the keyboard hook, which must
-          // tell it from any other dialog (Preferences) on the page.
-          data-trapped-dialog={trapFocus ? "" : undefined}
-          aria-labelledby={titleId}
-          initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
-          animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
-          exit={{ scale: 0.95, opacity: 0, y: 10 }}
-          transition={{ duration: 0.2, ease: "easeOut" }}
-          drag
-          dragListener={false}
-          dragControls={dragControls}
-          dragMomentum={false}
-          dragElastic={0.05}
-          dragConstraints={constraintsRef}
+          {...cardHoverProps}
+          className={CARD_CLASS}
+          // Slid off-screen, the card's controls are unseen: `inert` removes
+          // them from the tab order and from activation. The PeekTab is a
+          // sibling of the card, so it stays reachable.
+          inert={trapFocus && peek?.peeked === true}
         >
-          <div
-            {...cardHoverProps}
-            className={CARD_CLASS}
-            // Slid off-screen, the card's controls are unseen: `inert` removes
-            // them from the tab order and from activation. The PeekTab is a
-            // sibling of the card, so it stays reachable.
-            inert={trapFocus && peek?.peeked === true}
-          >
-            <DialogHeader
-              eyebrow={resolvedEyebrow}
-              eyebrowClassName={eyebrowClassName}
-              title={title}
-              titleId={titleId}
-              subtitle={subtitle}
-              onHandlePointerDown={startHeaderDrag}
-            />
-            {onClose ? <CloseButton onClose={onClose} /> : null}
-            <div className={BODY_CLASS}>{children}</div>
-            {footer ? (
-              <div className="dialog-footer shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
-                {footer}
-              </div>
-            ) : null}
-          </div>
-          {peek ? (
-            <PeekTab
-              onClick={peek.togglePeek}
-              direction={isNarrow ? "bottom" : "right"}
-              className={peekClearanceClass}
-            />
+          <DialogHeader
+            eyebrow={resolvedEyebrow}
+            eyebrowClassName={eyebrowClassName}
+            title={title}
+            titleId={titleId}
+            subtitle={subtitle}
+            onHandlePointerDown={startHeaderDrag}
+          />
+          {onClose ? <CloseButton onClose={onClose} /> : null}
+          <div className={BODY_CLASS}>{children}</div>
+          {footer ? (
+            <div className="dialog-footer shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
+              {footer}
+            </div>
           ) : null}
-        </motion.div>
+        </div>
+        {peek ? (
+          <PeekTab
+            onClick={peek.togglePeek}
+            direction={isNarrow ? "bottom" : "right"}
+            className={peekClearanceClass}
+          />
+        ) : null}
       </motion.div>
-    </AnimatePresence>
+    </motion.div>
   );
 
   // Containment is opt-in: every other dialog keeps the exact tree it had

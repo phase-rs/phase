@@ -82,7 +82,7 @@ if (import.meta.hot) import.meta.hot.dispose(unsubscribeCombat);
 const CORNER_TONE = {
   resolve: "[--corner-idle-fill:var(--color-emerald-600)] [--corner-edge:color-mix(in_oklab,var(--color-emerald-300)_50%,transparent)] [--corner-idle-ink:#c2c2c2] bg-[#006b48] text-white hover:bg-[#006f4a]",
   step: "[--corner-idle-fill:var(--color-blue-600)] [--corner-edge:color-mix(in_oklab,var(--color-blue-300)_50%,transparent)] [--corner-idle-ink:#a4a4a4] [--corner-hint-opacity:.92] bg-blue-600 text-white hover:bg-[#246ad6]",
-  nextTurn: "[--corner-idle-fill:var(--color-amber-600)] [--corner-edge:color-mix(in_oklab,var(--color-amber-200)_60%,transparent)] [--corner-idle-ink:#c4c4c4] bg-[#934a00] text-white hover:bg-[#8c5500]",
+  amber: "[--corner-idle-fill:var(--color-amber-600)] [--corner-edge:color-mix(in_oklab,var(--color-amber-200)_60%,transparent)] [--corner-idle-ink:#c4c4c4] bg-[#934a00] text-white hover:bg-[#8c5500]",
   secondary: "[--corner-idle-fill:var(--color-slate-700)] [--corner-edge:color-mix(in_oklab,white_20%,transparent)] [--corner-idle-ink:#858891] bg-slate-700 text-slate-50 hover:bg-slate-600",
   stop: "[--corner-idle-fill:var(--color-orange-600)] [--corner-edge:color-mix(in_oklab,var(--color-orange-200)_60%,transparent)] [--corner-idle-ink:#a3a3a3] bg-[#cf3f00] text-white hover:bg-[#c65100]",
 } as const;
@@ -459,7 +459,7 @@ export function ActionButton() {
         key="companion"
         disabled={actionBlocked}
         onClick={() => dispatchAction({ type: "CompanionToHand" })}
-        className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
+        className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
         title={companionLabel}
       >
         <span className="corner-action-offer-label corner-action-offer-plain inline-flex min-w-0 items-center gap-0.5">
@@ -476,7 +476,7 @@ export function ActionButton() {
           key={offer.data.group}
           disabled={actionBlocked}
           onClick={() => dispatchAction(offer)}
-          className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
+          className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
           title={label}
         >
           <span className="corner-action-offer-label inline-flex min-w-0 items-center gap-1">
@@ -520,7 +520,7 @@ export function ActionButton() {
                 <button
                   disabled={actionBlocked}
                   onClick={handleClearAttackers}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                  className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   {t("actionButton.clearAttackers")}
                 </button>
@@ -528,7 +528,7 @@ export function ActionButton() {
                 <button
                   disabled={actionBlocked}
                   onClick={() => selectAllAttackers(validAttackerIds)}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                  className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   {t("actionButton.attackWithAll")}
                 </button>
@@ -585,7 +585,7 @@ export function ActionButton() {
               onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
               aria-describedby={showIdle ? undefined : priorityDescriptionId}
               className={cornerButtonClass(
-                showIdle ? "secondary" : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "nextTurn" : "step",
+                showIdle ? "secondary" : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step",
                 "primary",
                 primaryBlocked,
                 attentionClass,

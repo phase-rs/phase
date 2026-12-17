@@ -11,6 +11,7 @@
 //! No-op when no counter kind was chosen (the `ChooseCounterKind` was skipped
 //! because the object had no counters, per CR 608.2d).
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     ChosenCounterCountCondition, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter,
     TargetRef,
@@ -36,7 +37,7 @@ fn targets_satisfying_condition(
             let count = state
                 .objects
                 .get(target_id)
-                .and_then(|object| object.counters.get(chosen_kind))
+                .and_then(|object| object.counters(Reader::Ability).get(chosen_kind))
                 .copied()
                 .map(crate::game::arithmetic::u32_to_i32_saturating)
                 .unwrap_or(0);
@@ -229,13 +230,15 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let mut events = Vec::new();
         resolve(&mut state, &ability(source, target), &mut events).unwrap();
         assert_eq!(
-            state.objects[&target].counters.get(&CounterType::Stun),
+            state.objects[&target]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&2),
             "one Stun counter of the chosen kind is added"
         );
@@ -250,14 +253,15 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
-        let before = state.objects[&target].counters.clone();
+        let before = state.objects[&target].counters(Reader::Outside).clone();
 
         let mut events = Vec::new();
         resolve(&mut state, &ability(source, target), &mut events).unwrap();
         assert_eq!(
-            state.objects[&target].counters, before,
+            state.objects[&target].counters(Reader::Outside).clone(),
+            before,
             "no chosen kind → no counters added"
         );
     }
@@ -276,7 +280,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects[&target].counters.get(&CounterType::Stun),
+            state.objects[&target]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
     }
@@ -291,7 +297,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         resolve(
@@ -301,7 +307,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            state.objects[&target].counters.get(&CounterType::Stun),
+            state.objects[&target]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1),
             "a false chosen-counter predicate makes the put a no-op"
         );
@@ -325,7 +333,7 @@ mod tests {
             .objects
             .get_mut(&second)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let mut ability = absent_chosen_counter_ability(source, first);
@@ -333,12 +341,16 @@ mod tests {
         resolve(&mut state, &ability, &mut Vec::new()).unwrap();
 
         assert_eq!(
-            state.objects[&first].counters.get(&CounterType::Stun),
+            state.objects[&first]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1),
             "the qualifying first object receives the chosen counter"
         );
         assert_eq!(
-            state.objects[&second].counters.get(&CounterType::Stun),
+            state.objects[&second]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1),
             "the nonqualifying sibling must not receive the chosen counter"
         );
@@ -364,7 +376,7 @@ mod tests {
             .objects
             .get_mut(&second)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let root = ResolvedAbility::new(
@@ -410,12 +422,16 @@ mod tests {
         resolve(&mut state, &tail, &mut Vec::new()).unwrap();
 
         assert_eq!(
-            state.objects[&first].counters.get(&CounterType::Stun),
+            state.objects[&first]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1),
             "the absent-kind predicate and placement both resolve root slot 0"
         );
         assert_eq!(
-            state.objects[&second].counters.get(&CounterType::Stun),
+            state.objects[&second]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1),
             "the tail-local slot must be neither checked nor modified"
         );
@@ -447,7 +463,9 @@ mod tests {
 
         resolve(&mut state, &ability(source, target), &mut Vec::new()).unwrap();
         assert_eq!(
-            state.objects[&target].counters.get(&CounterType::Stun),
+            state.objects[&target]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&2),
             "the synthetic PutCounter must pass through AddCounter replacements"
         );
@@ -471,11 +489,14 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
-        let before = state.objects[&target].counters.clone();
+        let before = state.objects[&target].counters(Reader::Outside).clone();
 
         resolve(&mut state, &ability(source, target), &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&target].counters, before);
+        assert_eq!(
+            state.objects[&target].counters(Reader::Outside).clone(),
+            before
+        );
     }
 }

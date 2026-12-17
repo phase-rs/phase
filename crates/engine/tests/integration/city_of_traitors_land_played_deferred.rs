@@ -26,6 +26,7 @@
 //! These tests drive the REAL apply() pipeline (play land → resolve the entry
 //! choice → resolve triggers off the stack), not a hand-built state.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::ability::{
     ControllerRef, QuantityModification, ReplacementDefinition, StaticDefinition, TargetFilter,
@@ -273,7 +274,7 @@ fn city_of_traitors_sacrifices_after_counter_order_land() {
         .state()
         .objects
         .get(&island)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0);
     assert!(

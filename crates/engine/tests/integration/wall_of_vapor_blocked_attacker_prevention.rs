@@ -18,6 +18,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -203,12 +204,12 @@ fn wall_of_vapor_prevents_damage_from_the_creature_it_blocks() {
         "CR 615.1a: the blocked creature's combat damage to the Wall must be prevented"
     );
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         0,
         "the attacker's 3 combat damage must not be marked on the 0/1 Wall"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         0,
         "reach guard: the Wall's 0 power assigns no combat damage (CR 510.1a)"
     );
