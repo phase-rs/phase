@@ -413,7 +413,7 @@ export function ChoiceModal({
           </ol>
         </div>
       )}
-      <div className={`${styles.body} ${peek && resolvedLayout === "columns" ? "[@media(min-width:640px)]:pointer-coarse:pr-9" : ""}`}>
+      <div className={`${styles.body} ${peek && resolvedLayout === "columns" ? `[--peek-min-extra:0px] ${PEEK_OPTION_CLEARANCE}` : ""}`}>
         {preview && (
           <div className={styles.cardColumn}>
             {preview}
