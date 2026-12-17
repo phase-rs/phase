@@ -643,13 +643,16 @@ pub(crate) fn apply_pending_action(
     // waiting triggers are placed now, before the active player gets priority. The
     // replay has already scanned the committed events, so the settlement starts
     // from an empty buffer.
-    if finishes_blocks && matches!(result.waiting_for, WaitingFor::Priority { .. }) {
-        let mut settled = Vec::new();
-        result.waiting_for =
-            engine::settle_submitted_blocks(state, &mut settled, result.waiting_for)?;
-        result.events.extend(settled);
+    if !finishes_blocks || !matches!(result.waiting_for, WaitingFor::Priority { .. }) {
+        return Ok(result);
     }
-    Ok(result)
+    let mut settled = Vec::new();
+    let waiting_for = engine::settle_submitted_blocks(state, &mut settled, result.waiting_for)?;
+    result.events.extend(settled);
+    Ok(ActionResult {
+        waiting_for,
+        ..result
+    })
 }
 
 /// Settle one materialization of the staged payment. Pause keeps the canonical
