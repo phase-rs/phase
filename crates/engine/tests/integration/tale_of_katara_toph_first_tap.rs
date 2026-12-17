@@ -2328,3 +2328,148 @@ fn released_save_after_captain_america_untaps_a_mana_creature_is_refused_with_a_
     assert_eq!(legacy_tap_keys(&runner), Vec::new());
     assert!(runner.state().object_tap_count_this_turn.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// CR 305.6 + CR 205.1a: a nonland creature tapped for mana while an effect made
+// it a land, the tap undone, and the effect ended in the same turn.
+// ---------------------------------------------------------------------------
+
+/// P0's precombat main with Grizzly Bears on the battlefield since the turn
+/// began, Song of the Dryads ("Enchanted permanent is a colorless Forest
+/// land.") and Naturalize in hand, {G} x 8 in the pool, and, when `tale`, the
+/// real Tale of Katara and Toph in hand. Song of the Dryads is cast on the
+/// Bears, the Bears (a Forest land) are tapped for {G} through the intrinsic
+/// Forest ability, the tap is undone, and Naturalize destroys the Song, so the
+/// Bears are a creature again with nothing left on them of the grant.
+fn bears_after_an_undone_mana_tap_under_an_ended_song(
+    tale: bool,
+) -> (GameRunner, Option<ObjectId>, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let tale =
+        tale.then(|| scenario.add_real_card(P0, "Tale of Katara and Toph", Zone::Hand, tale_db()));
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, card_db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, card_db());
+    let naturalize = scenario.add_real_card(P0, "Naturalize", Zone::Hand, card_db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 8],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(song).target_object(bears).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    let enchanted = &runner.state().objects[&bears];
+    assert_eq!(
+        enchanted.card_types.core_types,
+        vec![CoreType::Land],
+        "reach guard: Song of the Dryads made the Bears a land and nothing else"
+    );
+    assert!(
+        enchanted.card_types.subtypes.iter().any(|t| t == "Forest"),
+        "reach guard: the Bears are a Forest"
+    );
+
+    let pool = runner.state().players[0].mana_pool.total();
+    tap_land_for_mana(&mut runner, bears);
+    assert_eq!(live_tap_count(&runner, bears), Some(1), "reach guard");
+    assert!(
+        has_counted_activation(&runner, bears),
+        "reach guard: the Forest's mana ability (CR 305.6) is counted in the activation ledger"
+    );
+    undo_mana_tap(&mut runner, bears, pool);
+
+    runner.cast(naturalize).target_object(song).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&song].zone,
+        Zone::Graveyard,
+        "reach guard: Naturalize destroyed Song of the Dryads"
+    );
+    let bears_now = &runner.state().objects[&bears];
+    assert!(
+        bears_now
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature)
+            && !bears_now.card_types.core_types.contains(&CoreType::Land)
+            && !bears_now
+                .base_card_types
+                .core_types
+                .contains(&CoreType::Land),
+        "reach guard: the Bears are a nonland creature again, printed as one"
+    );
+    assert!(
+        !bears_now
+            .abilities
+            .iter()
+            .any(|ability| matches!(*ability.effect, engine::types::ability::Effect::Mana { .. })),
+        "reach guard: the Bears have no mana ability left"
+    );
+    assert!(!bears_now.tapped, "reach guard: untapped");
+    assert!(
+        has_counted_activation(&runner, bears),
+        "reach guard: the ledger still counts the undone mana activation"
+    );
+    (runner, tale, bears)
+}
+
+/// CR 305.6 + CR 603.4: the Bears were a Forest land only while Song of the
+/// Dryads enchanted them, and the released undo left their undone mana tap in
+/// the count. After Naturalize the saved Bears are a nonland creature with no
+/// mana ability, the same board as a real tap later
+/// untapped, except that the activation ledger still counts the Forest mana
+/// activation, which no journal record accounts for. So the count may hold an
+/// undone mana tap, and with the rehydrated Tale of Katara and Toph reading it
+/// the restore is refused. Without the save the attack is the Bears' first tap
+/// and gets one counter.
+#[test]
+fn released_save_after_a_mana_undo_under_an_ended_land_grant_is_refused_with_a_reader() {
+    // Control arm: no save; the current engine's undo withdrew the tap.
+    let (mut control, tale, bears) = bears_after_an_undone_mana_tap_under_an_ended_song(true);
+    assert_eq!(live_tap_count(&control, bears), None, "reach guard");
+    cast_tale_and_attack_with(&mut control, tale.expect("Tale"), bears);
+    assert_eq!(
+        plus_counters(&control, bears),
+        1,
+        "reach guard: the attack is the Bears' first tap of the turn"
+    );
+
+    let (mut runner, tale, bears) = bears_after_an_undone_mana_tap_under_an_ended_song(true);
+    leave_released_undo_residue(&mut runner, bears);
+    assert_eq!(
+        runner.state().objects[&tale.expect("Tale")].zone,
+        Zone::Hand
+    );
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+    assert!(
+        without_first_tap_readers(&mut save) >= 1,
+        "reach guard: the saved definitions held the reader"
+    );
+    assert_eq!(
+        restore_after_rehydration(save, tale_db()).err(),
+        Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: bears }),
+        "the rehydrated Tale reads a count the save cannot establish"
+    );
+}
+
+/// The same save with no first-tap reader in the game restores, and the
+/// count nothing can read is dropped rather than kept as a tap.
+#[test]
+fn released_save_after_a_mana_undo_under_an_ended_land_grant_restores_without_a_reader() {
+    let (mut runner, _, bears) = bears_after_an_undone_mana_tap_under_an_ended_song(false);
+    leave_released_undo_residue(&mut runner, bears);
+    let save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+
+    let runner = rehydrated_runner(&runner, save, card_db());
+    assert_eq!(legacy_tap_keys(&runner), Vec::new());
+    assert!(!runner.state().objects[&bears].tapped);
+    assert!(
+        runner.state().object_tap_count_this_turn.is_empty(),
+        "the unreadable count is dropped"
+    );
+}

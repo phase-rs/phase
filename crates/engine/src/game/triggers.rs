@@ -7474,7 +7474,7 @@ enum LegacyTapEvidence {
     /// The object is off the battlefield or gone, and nothing retained names
     /// a tap of it.
     Unreferenced,
-    /// The count may span more than one incarnation of the id.
+    /// The count may span more than one incarnation of the id, or may hold an undone manual mana tap.
     Ambiguous,
 }
 
@@ -72678,19 +72678,32 @@ mod legacy_object_tap_tally_restore_tests {
             "a printed {{T}} mana ability the object has lost"
         );
 
-        let life_mana_source = object_in(&mut state, Zone::Battlefield);
-        set_core_types(&mut state, life_mana_source, vec![CoreType::Creature]);
-        let mut life_mana = tap_mana_ability();
-        life_mana.cost = Some(AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value: 1 },
-        });
-        assert!(crate::game::mana_abilities::is_mana_ability(&life_mana));
-        Arc::make_mut(&mut state.objects.get_mut(&life_mana_source).unwrap().abilities)
-            .push(life_mana);
-        assert_eq!(
-            exposure(&state, life_mana_source),
-            ManaTapUndoExposure::Impossible
-        );
+        // Blood Pet: "Sacrifice this creature: Add {B}."
+        let blood_pet = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, blood_pet, vec![CoreType::Creature]);
+        let sacrifice_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: crate::types::ManaProduction::Fixed {
+                    colors: vec![crate::types::mana::ManaColor::Black],
+                    contribution: crate::types::ability::ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Sacrifice(SacrificeCost::count(
+            TargetFilter::SelfRef,
+            1,
+        )));
+        assert!(crate::game::mana_abilities::is_mana_ability(
+            &sacrifice_mana
+        ));
+        Arc::make_mut(&mut state.objects.get_mut(&blood_pet).unwrap().abilities)
+            .push(sacrifice_mana);
+        assert_eq!(exposure(&state, blood_pet), ManaTapUndoExposure::Impossible);
 
         let former_land = object_in(&mut state, Zone::Battlefield);
         set_core_types(&mut state, former_land, vec![CoreType::Land]);
