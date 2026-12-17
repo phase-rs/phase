@@ -1579,6 +1579,11 @@ fn scenario_claws_of_gix_mana_first_board_proposes_and_completes() {
         after_activation.objects[&mox].tapped,
         "the {{1}} leg must be paid from Mox before the sacrifice prompt opens"
     );
+    assert_eq!(
+        after_activation.players[P0.0 as usize].mana_pool.total(),
+        0,
+        "the {{1}} produced by the tapped Mox must already be spent at the sacrifice prompt"
+    );
     assert!(
         matches!(
             after_activation.waiting_for,
