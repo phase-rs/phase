@@ -1035,9 +1035,10 @@ mod tests {
     /// CR 709.4a: a split card has two names, so searching one half's name
     /// ranks the card as a name match even when the type filter lets the other
     /// half's row (Said, face order 0, scanned first) win the oracle-id
-    /// deduplication: `Done` with Instant selected puts Said // Done ahead of a
-    /// card that only mentions "done" in its text, although that card's name
-    /// sorts first.
+    /// deduplication: `Done` with Instant selected puts Said // Done ahead of
+    /// Bottle-Cap Blast ({4}{R} Instant), whose Improvise reminder text says
+    /// "after you're done activating mana abilities", although its name sorts
+    /// first.
     #[test]
     fn a_sibling_face_name_hit_ranks_ahead_of_incidental_text_hits() {
         let db = db_from(&[
@@ -1056,15 +1057,15 @@ mod tests {
                 ),
             ),
             (
-                "aardvark answer",
+                "bottle-cap blast",
                 card(
-                    "Aardvark Answer",
-                    "o-aardvark",
+                    "Bottle-Cap Blast",
+                    "o-bottle-cap-blast",
                     &["Red"],
-                    1,
+                    4,
                     "Instant",
                     &["Red"],
-                    "Once you're done casting it, draw a card.",
+                    "Improvise (Your artifacts can help cast this spell. Each artifact you tap after you're done activating mana abilities pays for {1}.)\nBottle-Cap Blast deals 5 damage to any target. If excess damage was dealt to a permanent this way, create that many tapped Treasure tokens. (They're artifacts with \"{T}, Sacrifice this token: Add one mana of any color.\")",
                     json!({}),
                     &[],
                 ),
@@ -1081,7 +1082,7 @@ mod tests {
                 .iter()
                 .map(|r| r.oracle_id.as_deref())
                 .collect::<Vec<_>>(),
-            vec![Some("o-said-done"), Some("o-aardvark")],
+            vec![Some("o-said-done"), Some("o-bottle-cap-blast")],
             "one Said // Done result, ahead of the incidental text hit"
         );
     }
