@@ -4,8 +4,10 @@
 //! Elemental Teachings, Threats Undetected and Murmurs from Beyond.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -13,6 +15,8 @@ use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 /// Verbatim Scryfall Oracle text.
 const GIFTS_GIVEN: &str = "Search target opponent's library for four cards with different \
@@ -603,32 +607,157 @@ fn intuition_announced_opponent_chooses_and_the_partition_moves_once() {
     );
 }
 
-/// CR 115.1a + CR 608.2c: Gifts Ungiven's choice belongs to the opponent
-/// announced as its target, not the first opponent in turn order.
+/// CR 115.1a + CR 601.2c + CR 608.2c: Gifts Ungiven's serialized instant from
+/// the integration fixture has no confirmed-misparse marker, announces an
+/// opponent target at cast time, and binds the choice to that announced seat
+/// (seat 2, not the first opponent in turn order).
 #[test]
 fn gifts_ungiven_binds_the_announced_opponent_among_several() {
     let p2 = PlayerId(2);
-    let r = cast_and_choose(
-        GameScenario::new_n_player(3, 42),
-        "Gifts Ungiven",
-        GIFTS_UNGIVEN,
-        P0,
-        p2,
-        p2,
-        (1, 3),
+    let db = shared_card_db().expect("printed fixture");
+    let face = db
+        .get_face_by_name("Gifts Ungiven")
+        .expect("integration fixture includes Gifts Ungiven");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "Gifts Ungiven's retired misparse marker must be absent from the fixture"
     );
-    assert_in_zone(&r.runner, &r.chosen, P0, Zone::Graveyard);
-    assert_in_zone(&r.runner, &r.rest, P0, Zone::Hand);
-    assert_eq!(r.shuffled, vec![P0]);
+
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &LIBRARY);
+    let spell = scenario.add_real_card(P0, "Gifts Ungiven", Zone::Hand, db);
+    // CR 106.4: seed {3}{U} to pay Gifts Ungiven's printed mana cost.
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    assert!(
+        runner.state().objects[&spell]
+            .card_types
+            .core_types
+            .contains(&CoreType::Instant),
+        "Gifts Ungiven fixture card must be an instant"
+    );
+
+    let mut events = runner
+        .cast(spell)
+        .target_player(p2)
+        .resolve()
+        .events()
+        .to_vec();
+
+    let WaitingFor::SearchChoice {
+        player,
+        library_owner,
+        cards,
+        count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected SearchChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((player, library_owner, count), (P0, Some(P0), 4));
+    let found: Vec<_> = cards.into_iter().take(4).collect();
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: found.clone(),
+            })
+            .expect("search selection resumes the spell")
+            .events,
+    );
+
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards: offered,
+        count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((player, count), (p2, 2));
+    let (mut offered, mut expected) = (offered, found.clone());
+    offered.sort();
+    expected.sort();
+    assert_eq!(offered, expected);
+    // CR 701.20a + CR 701.23a: the found cards are revealed and wait in the library.
+    let mut revealed = revealed_ids(&events);
+    revealed.sort();
+    revealed.dedup();
+    assert_eq!(revealed, expected, "{events:?}");
+    for id in &found {
+        assert_eq!(runner.state().objects[id].zone, Zone::Library, "{id:?}");
+    }
+    assert_eq!(zone_changes_of(&events, &found).count(), 0, "{events:?}");
+
+    let chosen = vec![found[1], found[3]];
+    let rest = vec![found[0], found[2]];
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: chosen.clone(),
+            })
+            .expect("the choice resumes the spell")
+            .events,
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_in_zone(&runner, &chosen, P0, Zone::Graveyard);
+    assert_in_zone(&runner, &rest, P0, Zone::Hand);
+    assert_eq!(
+        zone_changes_of(&events, &chosen).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Graveyard); 2]
+    );
+    assert_eq!(
+        zone_changes_of(&events, &rest).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Hand); 2]
+    );
+    assert_eq!(shuffled_players(&events), vec![P0]);
+    let last_move = last_index(&events, |event| {
+        matches!(event, GameEvent::ZoneChanged { object_id, .. } if found.contains(object_id))
+    })
+    .expect("the partition moves the found cards");
+    let shuffle = last_index(&events, |event| {
+        matches!(
+            event,
+            GameEvent::PlayerPerformedAction {
+                action: PlayerActionKind::ShuffledLibrary,
+                ..
+            }
+        )
+    })
+    .expect("Gifts Ungiven shuffles");
+    assert!(
+        last_move < shuffle,
+        "CR 608.2c: the shuffle follows the partition moves"
+    );
 }
 
 /// Verbatim Scryfall Oracle text.
 const THRAN_TOME: &str = "{5}, {T}: Reveal the top three cards of your library. Target \
 opponent chooses one of those cards. Put that card into your graveyard, then draw two cards.";
 
-/// CR 115.1c + CR 608.2c: Thran Tome's announced opponent chooses among the
-/// three revealed cards; that card goes to the graveyard and the controller
-/// then draws the other two.
+/// CR 115.1c + CR 121.1 + CR 608.2c: Thran Tome's announced opponent chooses
+/// among the three revealed cards; that card moves from the library to the
+/// graveyard, and only then does the controller draw the remaining two cards
+/// (emitting two `CardDrawn` events in top-of-library order).
 #[test]
 fn thran_tome_announced_opponent_chooses_the_card_to_bin() {
     let p2 = PlayerId(2);
@@ -675,9 +804,30 @@ fn thran_tome_announced_opponent_chooses_the_card_to_bin() {
     offered.sort();
     expected.sort();
     assert_eq!(offered, expected);
+    // CR 701.20a: all three top cards are revealed and wait in the library before the choice.
+    let mut revealed = revealed_ids(&events);
+    revealed.sort();
+    revealed.dedup();
+    assert_eq!(revealed, expected, "{events:?}");
+    for id in &top_three {
+        assert_eq!(runner.state().objects[id].zone, Zone::Library, "{id:?}");
+    }
+    assert_eq!(
+        zone_changes_of(&events, &top_three).count(),
+        0,
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. })),
+        "no card may be drawn before the opponent chooses: {events:?}"
+    );
 
-    let chosen = vec![top_three[2]];
-    let rest = vec![top_three[0], top_three[1]];
+    // Choose the middle revealed card so the subsequent two draws must skip it
+    // and draw top_three[0] followed by top_three[2] in library order.
+    let chosen = vec![top_three[1]];
+    let rest = vec![top_three[0], top_three[2]];
     events.extend(
         runner
             .act(GameAction::SelectCards {
@@ -687,8 +837,69 @@ fn thran_tome_announced_opponent_chooses_the_card_to_bin() {
             .events,
     );
     assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_in_zone(&runner, &chosen, P0, Zone::Graveyard);
     assert_in_zone(&runner, &rest, P0, Zone::Hand);
+
+    let reveal_idx = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::CardsRevealed { player, card_ids, .. }
+                    if *player == P0 && {
+                        let mut ids = card_ids.clone();
+                        ids.sort();
+                        ids == expected
+                    }
+            )
+        })
+        .expect("Thran Tome must emit CardsRevealed for the top three cards");
+    let graveyard_idx = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Library),
+                    to: Zone::Graveyard,
+                    ..
+                } if *object_id == chosen[0]
+            )
+        })
+        .expect("chosen card must move from library to graveyard");
+    assert_eq!(
+        zone_changes_of(&events, &chosen).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Graveyard)]
+    );
+    // CR 121.1: each of the remaining two cards arrives via an actual draw,
+    // not a plain zone move, so draw triggers and replacements observe them.
+    let drawn: Vec<(usize, ObjectId)> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, event)| match event {
+            GameEvent::CardDrawn {
+                player_id,
+                object_id,
+                ..
+            } if *player_id == P0 => Some((idx, *object_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        drawn.iter().map(|&(_, id)| id).collect::<Vec<_>>(),
+        rest,
+        "CR 121.1: remaining revealed cards must be drawn in top-of-library order: {events:?}"
+    );
+    // CR 608.2c: reveal, then put the chosen card into the graveyard, then draw two cards.
+    assert!(
+        reveal_idx < graveyard_idx && graveyard_idx < drawn[0].0 && drawn[0].0 < drawn[1].0,
+        "expected reveal ({reveal_idx}) < graveyard move ({graveyard_idx}) < draws ({drawn:?}): {events:?}"
+    );
 }
 
 /// Verbatim Scryfall Oracle text.
@@ -733,6 +944,14 @@ fn murmurs_from_beyond_chosen_card_to_graveyard_rest_to_hand() {
     offered.sort();
     expected.sort();
     assert_eq!(offered, expected);
+    // CR 701.20a: all three top cards are revealed and wait in the library before the choice.
+    let mut revealed = revealed_ids(&events);
+    revealed.sort();
+    revealed.dedup();
+    assert_eq!(revealed, expected, "{events:?}");
+    for id in &top_three {
+        assert_eq!(runner.state().objects[id].zone, Zone::Library, "{id:?}");
+    }
     assert_eq!(
         zone_changes_of(&events, &top_three).count(),
         0,
@@ -750,6 +969,10 @@ fn murmurs_from_beyond_chosen_card_to_graveyard_rest_to_hand() {
             .events,
     );
     assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_in_zone(&runner, &chosen, P0, Zone::Graveyard);
     assert_in_zone(&runner, &rest, P0, Zone::Hand);
     assert_eq!(
