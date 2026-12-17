@@ -16343,7 +16343,10 @@ impl GameState {
     }
 
     /// Mutable counterpart of [`Self::pending_cast_at`] for every owner but the prompt.
-    fn pending_cast_at_mut(&mut self, owner: PendingCastOwner) -> Option<&mut PendingCast> {
+    pub(crate) fn pending_cast_at_mut(
+        &mut self,
+        owner: PendingCastOwner,
+    ) -> Option<&mut PendingCast> {
         match owner {
             PendingCastOwner::External => self.pending_cast.as_deref_mut(),
             PendingCastOwner::Prompt => unreachable!("edit_pending_cast_at sets the prompt"),
@@ -25953,6 +25956,15 @@ impl GameState {
         Ok(())
     }
 
+    /// CR 115.1 + CR 601.2c + CR 608.2b: migrate or refuse persisted states
+    /// written before `GiveControl` nodes with a targeted recipient declared
+    /// that recipient at `targets[0]`.
+    pub(crate) fn restore_or_refuse_legacy_give_control_recipients(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        crate::game::ability_utils::restore_or_refuse_legacy_give_control_recipients(self)
+    }
+
     /// The stack entries of `RepeatFor` staged copies (CR 707.10), which are
     /// not yet on the stack.
     fn persisted_staged_copy_entries(&self) -> impl Iterator<Item = &StackEntry> + '_ {
@@ -26663,6 +26675,14 @@ pub enum PersistedRestoreError {
     /// and they are never re-derived from the restored board.
     #[error("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES: This saved game contains an ability one permanent gained from another, whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the last-known values of the permanent it was gained from, which are needed to tell that ability's own restrictions apart from the grant's. It cannot be continued. Load a current save or start a new game.")]
     LegacyGrantedAbilityDonorValuesNotRestorable,
+    /// CR 115.1 + CR 601.2c + CR 608.2b: a save written before `GiveControl`
+    /// spells and abilities with a targeted recipient declared that recipient at
+    /// target position 0 omitted it from the serialized target list/slots.
+    /// Restorable only when the board has a unique legal living recipient (and
+    /// not at a parked `TargetSelection` / `CopyRetarget` prompt or when a
+    /// current save already recorded or pruned slot 0).
+    #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game that did not record its target recipient player, and that recipient cannot be uniquely restored. It cannot be continued. Load a current save or start a new game.")]
+    LegacyGiveControlRecipientNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -27227,14 +27247,18 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
-            .as_deref()
-            .and_then(|transaction| transaction.recovered.as_deref())
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_give_control_recipients()?;
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;

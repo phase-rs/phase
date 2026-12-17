@@ -40,6 +40,7 @@ use engine::types::ability::{Effect, QuantityExpr};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, RetargetScope, StackEntryKind, WaitingFor,
 };
@@ -1143,6 +1144,9 @@ fn domineering_will_rejects_attacking_creatures_and_hands_off_nonattackers() {
         })
         .expect("cast Alarum targeting nonattacking creature");
         if becomes_attacker {
+            // Direct mid-combat `CombatState::attackers` insertion constructs
+            // an illegal-target mid-combat state (simulating an effect entering
+            // combat attacking before `Alarum` resolves).
             let combat = r.state_mut().combat.get_or_insert_with(Default::default);
             combat
                 .attackers
@@ -1152,8 +1156,24 @@ fn domineering_will_rejects_attacking_creatures_and_hands_off_nonattackers() {
                     P1,
                 ));
         }
-        r.advance_until_stack_empty();
+        let mut events = Vec::new();
+        while !r.state().stack.is_empty() {
+            events.extend(
+                r.pass_holding_team()
+                    .expect("priority passes while resolving Alarum"),
+            );
+        }
         if becomes_attacker {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::StackResolved {
+                        object_id,
+                        outcome: StackResolutionOutcome::AllTargetsIllegal,
+                    } if *object_id == alarum
+                )),
+                "CR 608.2b: Alarum must emit StackResolved::AllTargetsIllegal when target becomes an attacker: {events:?}"
+            );
             assert!(
                 r.state().objects[&ally].tapped,
                 "CR 608.2b: Alarum must fizzle when target becomes an attacker before resolution"
@@ -1161,6 +1181,16 @@ fn domineering_will_rejects_attacking_creatures_and_hands_off_nonattackers() {
             assert_eq!(r.state().objects[&ally].power(Reader::Outside), Some(2));
             assert_eq!(r.state().objects[&ally].toughness(Reader::Outside), Some(2));
         } else {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::StackResolved {
+                        object_id,
+                        outcome: StackResolutionOutcome::Resolved,
+                    } if *object_id == alarum
+                )),
+                "reach guard: legal Alarum must emit StackResolved::Resolved: {events:?}"
+            );
             assert!(
                 !r.state().objects[&ally].tapped,
                 "reach guard: legal Alarum untaps the nonattacking creature"

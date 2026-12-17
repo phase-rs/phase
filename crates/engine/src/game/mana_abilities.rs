@@ -19566,18 +19566,72 @@ mod tests {
             "non-mana ability must not add {{B}}{{B}}{{B}}{{B}} inline before stack resolution"
         );
 
-        // Positive reach-guard: the same {T}: Add {B}{B}{B}{B} without GiveControl routes inline.
-        let mut inline_state =
+        // Printed positive witness: Llanowar Elves ("{T}: Add {G}.") routes inline.
+        let mut elves_state =
             GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
-        let dork = create_object(
-            &mut inline_state,
+        let elves = create_object(
+            &mut elves_state,
             CardId(9902),
             PlayerId(0),
-            "Black Dork".to_string(),
+            "Llanowar Elves".to_string(),
             Zone::Battlefield,
         );
         {
-            let obj = inline_state.objects.get_mut(&dork).unwrap();
+            let obj = elves_state.objects.get_mut(&elves).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.summoning_sick = false;
+            Arc::make_mut(&mut obj.abilities).push(
+                AbilityDefinition::new(
+                    AbilityKind::Activated,
+                    Effect::Mana {
+                        produced: ManaProduction::Fixed {
+                            colors: vec![ManaColor::Green],
+                            contribution: ManaContribution::Base,
+                        },
+                        restrictions: vec![],
+                        grants: vec![],
+                        expiry: None,
+                        target: None,
+                    },
+                )
+                .cost(AbilityCost::Tap),
+            );
+        }
+        let elves_res = crate::game::engine::apply_as_current(
+            &mut elves_state,
+            crate::types::actions::GameAction::ActivateAbility {
+                source_id: elves,
+                ability_index: 0,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("Llanowar Elves mana ability resolves inline");
+        assert!(
+            matches!(elves_res.waiting_for, WaitingFor::Priority { .. }),
+            "CR 605.3a: Llanowar Elves must return directly to Priority, got {:?}",
+            elves_res.waiting_for
+        );
+        assert_eq!(
+            elves_state.players[0]
+                .mana_pool
+                .count_color(ManaType::Green),
+            1,
+            "CR 605.3a: Llanowar Elves adds {{G}} immediately"
+        );
+
+        // Synthetic ablation of Witch Engine without GiveControl: {T}: Add {B}{B}{B}{B}
+        // without the targeted GiveControl sub-ability routes inline.
+        let mut inline_state =
+            GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        let witch_ablation = create_object(
+            &mut inline_state,
+            CardId(9903),
+            PlayerId(0),
+            "Witch Engine (untargeted ablation)".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = inline_state.objects.get_mut(&witch_ablation).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.summoning_sick = false;
             Arc::make_mut(&mut obj.abilities).push(
@@ -19600,7 +19654,7 @@ mod tests {
         let inline_res = crate::game::engine::apply_as_current(
             &mut inline_state,
             crate::types::actions::GameAction::ActivateAbility {
-                source_id: dork,
+                source_id: witch_ablation,
                 ability_index: 0,
                 payment_mode: crate::types::game_state::CastPaymentMode::Auto,
             },

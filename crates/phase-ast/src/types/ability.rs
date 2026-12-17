@@ -60243,11 +60243,23 @@ mod counter_removal_scope_tests {
 mod mana_ability_sub_target_tests {
     use super::*;
 
-    fn fixed_black_mana(count: usize) -> Effect {
+    fn fixed_mana(color: ManaColor, count: usize) -> Effect {
         Effect::Mana {
             produced: ManaProduction::Fixed {
-                colors: vec![ManaColor::Black; count],
+                colors: vec![color; count],
                 contribution: ManaContribution::Base,
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    }
+
+    fn colorless_mana(count: i32) -> Effect {
+        Effect::Mana {
+            produced: ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { value: count },
             },
             restrictions: vec![],
             grants: vec![],
@@ -60258,29 +60270,39 @@ mod mana_ability_sub_target_tests {
 
     #[test]
     fn witch_engine_give_control_sub_ability_disqualifies_mana_ability() {
-        let witch_engine = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(4))
-            .cost(AbilityCost::Tap)
-            .sub_ability(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::GiveControl {
-                    target: TargetFilter::SelfRef,
-                    recipient: TargetFilter::Typed(TypedFilter {
-                        controller: Some(ControllerRef::Opponent),
-                        ..Default::default()
-                    }),
-                },
-            ));
+        let witch_engine =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Black, 4))
+                .cost(AbilityCost::Tap)
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiveControl {
+                        target: TargetFilter::SelfRef,
+                        recipient: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::Opponent),
+                            ..Default::default()
+                        }),
+                    },
+                ));
         assert!(
             !produces_mana_on_activation(&witch_engine),
             "CR 605.1a: Witch Engine declares a target opponent in GiveControl sub_ability"
         );
         assert!(!is_mana_ability(&witch_engine));
 
-        // Positive reach-guard: the same {T}: Add {B}{B}{B}{B} without a targeted sub-ability IS a mana ability.
-        let plain_mana = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(4))
-            .cost(AbilityCost::Tap);
-        assert!(produces_mana_on_activation(&plain_mana));
-        assert!(is_mana_ability(&plain_mana));
+        // Printed positive witness: Llanowar Elves ("{T}: Add {G}.") IS a mana ability.
+        let llanowar_elves =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Green, 1))
+                .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&llanowar_elves));
+        assert!(is_mana_ability(&llanowar_elves));
+
+        // Synthetic ablation of Witch Engine without GiveControl: untargeted {T}: Add {B}{B}{B}{B}
+        // stays a mana ability.
+        let witch_ablation =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Black, 4))
+                .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&witch_ablation));
+        assert!(is_mana_ability(&witch_ablation));
     }
 
     #[test]
@@ -60317,20 +60339,44 @@ mod mana_ability_sub_target_tests {
         assert!(produces_mana_on_activation(&victory_chimes));
         assert!(is_mana_ability(&victory_chimes));
 
-        // CR 603.7: Ether-style delayed trigger targeting inside its inner body stays a mana ability.
-        let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1))
-            .cost(AbilityCost::Tap)
+        // CR 603.7: Ether ("{T}, Exile this artifact: Add {U}. When you next cast an
+        // instant or sorcery spell this turn, copy that spell.") stays a mana ability.
+        let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
+            .cost(AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Exile {
+                        count: 1,
+                        zone: None,
+                        filter: Some(TargetFilter::SelfRef),
+                    },
+                ],
+            })
             .sub_ability(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateDelayedTrigger {
-                    condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                    condition: DelayedTriggerCondition::WhenNextEvent {
+                        trigger: Box::new(
+                            TriggerDefinition::new(TriggerMode::SpellCast).valid_card(
+                                TargetFilter::Or {
+                                    filters: vec![
+                                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                                    ],
+                                },
+                            ),
+                        ),
+                        or_trigger: None,
+                        lifetime: DelayedTriggerLifetime::ThisTurn,
+                    },
                     effect: Box::new(AbilityDefinition::new(
                         AbilityKind::Spell,
-                        Effect::DealDamage {
-                            amount: QuantityExpr::Fixed { value: 1 },
-                            target: TargetFilter::Typed(TypedFilter::creature()),
-                            damage_source: None,
-                            excess: None,
+                        Effect::CopySpell {
+                            target: TargetFilter::TriggeringSource,
+                            retarget: CopyRetargetPermission::MayChooseNewTargets,
+                            copier: None,
+                            additional_modifications: vec![],
+                            starting_loyalty_from_casualty_sacrifice: false,
                         },
                     )),
                     uses_tracked_set: false,
@@ -60339,18 +60385,57 @@ mod mana_ability_sub_target_tests {
         assert!(produces_mana_on_activation(&ether));
         assert!(is_mana_ability(&ether));
 
-        // Adarkar Wastes-style self-damage (Controller context ref) stays a mana ability.
-        let adarkar = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1))
-            .cost(AbilityCost::Tap)
-            .sub_ability(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Controller,
-                    damage_source: None,
-                    excess: None,
+        // Synthetic shape (nearest printed cards: Ether, Sunken Palace): delayed trigger
+        // whose inner effect targets a creature — verifies ResolutionScope::OwnResolutionOnly
+        // stops at CreateDelayedTrigger.
+        let synthetic_delayed_target =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
+                .cost(AbilityCost::Tap)
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::CreateDelayedTrigger {
+                        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                        effect: Box::new(AbilityDefinition::new(
+                            AbilityKind::Spell,
+                            Effect::DealDamage {
+                                amount: QuantityExpr::Fixed { value: 1 },
+                                target: TargetFilter::Typed(TypedFilter::creature()),
+                                damage_source: None,
+                                excess: None,
+                            },
+                        )),
+                        uses_tracked_set: false,
+                    },
+                ));
+        assert!(produces_mana_on_activation(&synthetic_delayed_target));
+        assert!(is_mana_ability(&synthetic_delayed_target));
+
+        // Adarkar Wastes ("{T}: Add {W} or {U}. Adarkar Wastes deals 1 damage to you.")
+        // — self-damage (Controller context ref) stays a mana ability.
+        let adarkar = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    color_options: vec![ManaColor::White, ManaColor::Blue],
+                    contribution: ManaContribution::Base,
                 },
-            ));
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+                damage_source: None,
+                excess: None,
+            },
+        ));
         assert!(produces_mana_on_activation(&adarkar));
         assert!(is_mana_ability(&adarkar));
 
@@ -60366,12 +60451,13 @@ mod mana_ability_sub_target_tests {
         .cost(AbilityCost::Tap)
         .sub_ability(AbilityDefinition::new(
             AbilityKind::Spell,
-            fixed_black_mana(1),
+            fixed_mana(ManaColor::Green, 1),
         ));
         assert!(produces_mana_on_activation(&autogenerator));
         assert!(is_mana_ability(&autogenerator));
 
-        // Doubling Cube pool doubling stays a mana ability.
+        // CR 701.10f: Doubling Cube ("{3}, {T}: Double the amount of each type of
+        // unspent mana you have.") stays a mana ability.
         let doubling_cube = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Double {
@@ -60379,12 +60465,20 @@ mod mana_ability_sub_target_tests {
                 target: TargetFilter::Controller,
             },
         )
-        .cost(AbilityCost::Tap);
+        .cost(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(3),
+                },
+                AbilityCost::Tap,
+            ],
+        });
         assert!(produces_mana_on_activation(&doubling_cube));
         assert!(is_mana_ability(&doubling_cube));
 
-        // Millikin: produces_mana_on_activation stays true while is_mana_ability is false (library clause).
-        let millikin = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1)).cost(
+        // CR 605.1a: Millikin ("{T}, Mill a card: Add {C}.") — produces_mana_on_activation
+        // stays true while is_mana_ability is false (library clause).
+        let millikin = AbilityDefinition::new(AbilityKind::Activated, colorless_mana(1)).cost(
             AbilityCost::Composite {
                 costs: vec![AbilityCost::Tap, AbilityCost::Mill { count: 1 }],
             },
@@ -60392,19 +60486,50 @@ mod mana_ability_sub_target_tests {
         assert!(produces_mana_on_activation(&millikin));
         assert!(!is_mana_ability(&millikin));
 
-        // Chromatic Sphere: produces_mana_on_activation stays true while is_mana_ability is false.
-        let chromatic = AbilityDefinition::new(AbilityKind::Activated, fixed_black_mana(1))
-            .cost(AbilityCost::Tap)
-            .sub_ability(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Draw {
+        // CR 605.1a: Chromatic Sphere ("{1}, {T}, Sacrifice this artifact: Add one mana
+        // of any color. Draw a card.") — produces_mana_on_activation stays true while
+        // is_mana_ability is false.
+        let chromatic = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
                     count: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Controller,
+                    color_options: vec![
+                        ManaColor::White,
+                        ManaColor::Blue,
+                        ManaColor::Black,
+                        ManaColor::Red,
+                        ManaColor::Green,
+                    ],
+                    contribution: ManaContribution::Base,
                 },
-            ));
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(1),
+                },
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            ],
+        })
+        .activation_restrictions(vec![ActivationRestriction::AsInstant])
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        ));
         assert!(produces_mana_on_activation(&chromatic));
         assert!(!is_mana_ability(&chromatic));
 
+        // Synthetic shape (nearest printed card: Selvala, Explorer Returned):
         // RevealHand { AnyNumber } -> non-Mana still returns false.
         let reveal_non_mana = AbilityDefinition::new(
             AbilityKind::Activated,
@@ -60428,6 +60553,7 @@ mod mana_ability_sub_target_tests {
         ));
         assert!(!produces_mana_on_activation(&reveal_non_mana));
 
+        // Synthetic shape (nearest printed card: Selvala, Explorer Returned):
         // RevealHand { AnyNumber } -> Mana stays true.
         let reveal_mana = AbilityDefinition::new(
             AbilityKind::Activated,
@@ -60444,30 +60570,35 @@ mod mana_ability_sub_target_tests {
         .cost(AbilityCost::Tap)
         .sub_ability(AbilityDefinition::new(
             AbilityKind::Spell,
-            fixed_black_mana(1),
+            fixed_mana(ManaColor::Green, 1),
         ));
         assert!(produces_mana_on_activation(&reveal_mana));
     }
 
     #[test]
     fn triggered_mana_ability_body_rejects_give_control_recipient_target() {
-        let targeted_trigger = AbilityDefinition::new(AbilityKind::Spell, fixed_black_mana(1))
-            .sub_ability(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::GiveControl {
-                    target: TargetFilter::SelfRef,
-                    recipient: TargetFilter::Typed(TypedFilter {
-                        controller: Some(ControllerRef::Opponent),
-                        ..Default::default()
-                    }),
-                },
-            ));
+        // Synthetic shape (nearest printed card: Witch Engine's GiveControl sub-ability):
+        // triggered-ability body that adds mana and targets an opponent via GiveControl.
+        let targeted_trigger =
+            AbilityDefinition::new(AbilityKind::Spell, fixed_mana(ManaColor::Black, 1))
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiveControl {
+                        target: TargetFilter::SelfRef,
+                        recipient: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::Opponent),
+                            ..Default::default()
+                        }),
+                    },
+                ));
         assert!(
             !could_be_triggered_mana_ability_body(&targeted_trigger),
             "CR 605.1b: triggered mana ability body must reject GiveControl recipient targets"
         );
 
-        let untargeted_trigger = AbilityDefinition::new(AbilityKind::Spell, fixed_black_mana(1));
+        // Synthetic ablation without GiveControl: untargeted mana body is admissible.
+        let untargeted_trigger =
+            AbilityDefinition::new(AbilityKind::Spell, fixed_mana(ManaColor::Black, 1));
         assert!(could_be_triggered_mana_ability_body(&untargeted_trigger));
     }
 }
