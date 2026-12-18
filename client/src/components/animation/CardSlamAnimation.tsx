@@ -34,6 +34,13 @@ function pitchAnimation(
   return element.animate(frames, { duration: totalMs * speedMultiplier, composite: "add" });
 }
 
+interface ActiveSwing {
+  sprite: HTMLElement;
+  home?: DOMRect;
+  /** Set once the hit has landed: ends the return so the card can swing again. */
+  finish?: () => void;
+}
+
 /**
  * Elements with a slam or knockback currently in flight. A collapsed identical-
  * permanent group renders one representative card for the whole swarm, so
@@ -42,7 +49,18 @@ function pitchAnimation(
  * element's `translate`/`scale`. We animate it once; callers fall back to a
  * floating number for the rest (so every hit still shows a number).
  */
-const activeSlams = new WeakSet<HTMLElement>();
+const activeSlams = new WeakMap<HTMLElement, ActiveSwing | null>();
+
+/** Only the impact mask follows the moving copy. Normal lookups keep the original. */
+export function swingSprite(card: HTMLElement): HTMLElement | undefined {
+  return activeSlams.get(card)?.sprite;
+}
+
+/** An in-place swing moves the real card until its return ends. For a lifted
+ * copy the original stays in its row and follows any scrolling there. */
+export function swingHome(card: HTMLElement): DOMRect | undefined {
+  return activeSlams.get(card)?.home;
+}
 
 /** Every lifted swing this module is running, so the presentation can end them
  *  all when it abandons the run. Each entry removes itself on landing or cancel. */
@@ -54,8 +72,8 @@ const liveSwings = new Set<LiveSwing>();
 /**
  * Ends every lifted swing now: the copy leaves, its card is shown again and a
  * hit that has not landed is dropped. The animation host owns the run, so it
- * calls this when a queue is cleared, a session is replaced or the overlay
- * unmounts. A swing whose card leaves the document also ends itself, so a copy
+ * calls this when a presentation is cancelled, a session is replaced or the
+ * overlay unmounts, but not when the last step simply ends. A swing whose card leaves the document also ends itself, so a copy
  * can never outlive the card it copies.
  */
 export function cancelCardSlams(): void {
@@ -81,9 +99,14 @@ interface SwingSurface {
 }
 
 /** A scroll box that clips the cards it scrolls. Marked by the layout (the
- *  crowded-creature grid and the zone drawer), so a swing leaving one is lifted
+ *  crowded-creature grid, a scrolling creature row and the zone drawer), so a swing leaving one is lifted
  *  out of it instead of being cut off at its edge. */
-const SWING_CLIP_SELECTOR = "[data-card-swing-clip]";
+const SWING_CLIP_SELECTOR = "[data-card-swing-clip], [data-battlefield-clip]";
+
+/** Keep the copy out of object lookup, but let impact effects follow it. */
+export function paintedSwing(card: HTMLElement): HTMLElement {
+  return swingSprite(card) ?? card;
+}
 
 /** The card's laid-out box, without its own transform (a tapped card is
  *  rotated, which would inflate the bounding box). */
@@ -102,13 +125,26 @@ function swingSurface(card: HTMLElement): SwingSurface {
   const rect = layoutRect(card);
   if (!(rect.width > 0 && rect.height > 0)) return { element: card, release: () => {} };
 
-  const copy = card.cloneNode(true) as HTMLElement;
+  const face = card.cloneNode(true) as HTMLElement;
   // Identity is stripped from the whole subtree, not just the root: a host
   // card renders its attachments and the cards it holds in exile as nested
   // surfaces, and every one of them is an anchor a lookup must not hit here.
-  for (const node of [copy, ...copy.querySelectorAll<HTMLElement>(SURFACE_IDENTITY_SELECTOR)]) {
+  for (const node of [face, ...face.querySelectorAll<HTMLElement>(SURFACE_IDENTITY_SELECTOR)]) {
     for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) node.removeAttribute(attribute);
   }
+  // The moving box uses screen pixels. Its contents keep the original
+  // seat's layout pixels, including borders, text, badges and attachments.
+  const copy = document.createElement("div");
+  const zoom = card.currentCSSZoom || 1;
+  face.style.zoom = String(zoom);
+  face.style.width = `${rect.width / zoom}px`;
+  face.style.height = `${rect.height / zoom}px`;
+  face.style.margin = "0";
+  face.style.position = "absolute";
+  face.style.inset = "0";
+  copy.style.transform = face.style.transform;
+  face.style.transform = "none";
+  copy.appendChild(face);
   copy.setAttribute("data-card-swing-surface", "");
   copy.setAttribute("aria-hidden", "true");
   copy.setAttribute("inert", "");
@@ -126,19 +162,27 @@ function swingSurface(card: HTMLElement): SwingSurface {
   copy.style.transform = "none";
   copy.style.left = "0px";
   copy.style.top = "0px";
-  card.parentElement?.insertBefore(copy, card);
+  // The seat may be zoomed and sits below the slim bar. Use the unzoomed
+  // board grid so the flight and its destination share viewport pixels.
+  const host = card.closest("[data-board-grid]") ?? document.body;
+  const css = getComputedStyle(card);
+  for (const variable of ["--card-w", "--card-h", "--art-crop-w", "--art-crop-h", "--deco-scale", "--card-size-scale"]) {
+    copy.style.setProperty(variable, css.getPropertyValue(variable));
+  }
+  host.appendChild(copy);
   const origin = copy.getBoundingClientRect();
   copy.style.left = `${rect.left - origin.left}px`;
   copy.style.top = `${rect.top - origin.top}px`;
   copy.style.transform = transform;
 
-  const visibility = card.style.visibility;
-  card.style.visibility = "hidden";
+  // React owns inline visibility for the animation and flight veils. A swing
+  // must release only its own hide, even if a new veil arrived in flight.
+  card.setAttribute("data-swing-original", "");
   return {
     element: copy,
     release: () => {
       copy.remove();
-      card.style.visibility = visibility;
+      card.removeAttribute("data-swing-original");
     },
   };
 }
@@ -164,8 +208,9 @@ function swingSurface(card: HTMLElement): SwingSurface {
  *
  * Returns `true` if the swing started (and will fire `onImpact` unless its card
  * leaves the document or the presentation cancels it with `cancelCardSlams`),
- * or `false` if the element is already mid-slam — letting the caller show a
- * floating number instead of dropping the hit entirely.
+ * or `false` if the element is still on its way to a hit (or rocking from one),
+ * letting the caller show a floating number instead of dropping the hit
+ * entirely. A card that has landed its hit gives up the rest of its return.
  */
 export function applyCardSlam(
   element: HTMLElement,
@@ -177,13 +222,14 @@ export function applyCardSlam(
   strike?: CombatStrikeBand,
   onCancel?: () => void,
 ): boolean {
+  activeSlams.get(element)?.finish?.();
   if (activeSlams.has(element) || !element.isConnected) return false;
-  activeSlams.add(element);
-
   const surface = swingSurface(element);
   const sprite = surface.element;
   const band = strike ?? FIXED_SLAM;
   const rect = sprite.getBoundingClientRect();
+  const active: ActiveSwing = { sprite, home: sprite === element ? rect : undefined };
+  activeSlams.set(element, active);
   const dx = targetX - (rect.x + rect.width / 2);
   const dy = targetY - (rect.y + rect.height / 2);
   const distance = Math.hypot(dx, dy);
@@ -269,6 +315,7 @@ export function applyCardSlam(
 
     if (!impactFired && elapsed >= impactMs) {
       impactFired = true;
+      active.finish = end;
       onImpact();
       // The impact may have ended the run synchronously (a queue clear from a
       // store subscriber); never write the swing back over the card then.
@@ -316,7 +363,7 @@ export function applyCardKnockback(
   speedMultiplier: number,
 ): boolean {
   if (activeSlams.has(element)) return false;
-  activeSlams.add(element);
+  activeSlams.set(element, null);
 
   const length = Math.hypot(dirX, dirY) || 1;
   const ux = dirX / length;

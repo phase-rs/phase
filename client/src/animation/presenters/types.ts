@@ -206,9 +206,9 @@ export interface ClassicPresenter {
    *  the stack, else the stack panel, else the pre-rendered fallback point. */
   stackPosition(objectId?: ObjectId): Point;
   /** Where a damage event's target is on screen. */
-  damageTargetPosition(target: TargetRef): Point;
+  damageTargetPosition(target: TargetRef, combat: boolean): Point | null;
   center(rect: DOMRect): Point;
-  cardElement(objectId: number): HTMLElement | null;
+  cardElement(objectId: number, combat?: boolean): HTMLElement | null;
   pileRect(pile: "library" | "graveyard", seat: number): DOMRect | null;
 
   scheduleStepTimeout(callback: () => void, delay: number): void;

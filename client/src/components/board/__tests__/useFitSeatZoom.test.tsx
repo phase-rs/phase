@@ -66,6 +66,18 @@ afterEach(() => {
 });
 
 describe("useFitSeatZoom", () => {
+  it("keeps a lifted card's original hidden in the still seat", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    const original = container.querySelector("[data-permanent-card]")!;
+    original.setAttribute("data-swing-original", "");
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const copy = container.querySelector("[data-seat-hold] [data-swing-original]");
+    expect(copy).not.toBeNull();
+    expect(copy?.hasAttribute("data-permanent-card")).toBe(false);
+  });
+
   it("fits again when a card changes rows and the counts stay the same", async () => {
     const { container, getByTestId } = render(<Seat strayLand={false} />);
     await pass(5000);

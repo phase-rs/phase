@@ -1,7 +1,7 @@
 import { sleeveAsset } from "../../../../services/sleeves";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createRef, StrictMode } from "react";
-import type { Mesh, Object3D, Points, Scene, ShaderMaterial, Texture } from "three";
+import { type Mesh, type Object3D, type Points, type Scene, type ShaderMaterial, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useCardBackImage, useCardImage } from "../../../../hooks/useCardImage.ts";
@@ -42,6 +42,9 @@ import type {
   ExileDissolveSpec,
 } from "../cardVfxSpecs.ts";
 import { HIT_S } from "../damageStrike.ts";
+import * as damageStrike from "../damageStrike.ts";
+import { applyCardSlam, cancelCardSlams } from "../../CardSlamAnimation.tsx";
+import { COMBAT_STRIKE_BANDS } from "../../../../animation/combatStrike.ts";
 import { DISSOLVE_CROSS_S, DISSOLVE_LIFT_S, DISSOLVE_TRAVEL_S } from "../exileDissolve.ts";
 
 interface RecordedChild {
@@ -1788,6 +1791,19 @@ describe("CardVfxLayer damage strike", () => {
     expect(veiled(Y)).toBe(false);
   });
 
+  it("uses the resolved combat point for a blow rather than the clipped card centre", async () => {
+    const { present } = await readyLayer();
+    const create = vi.spyOn(damageStrike, "createDamageBlow");
+    anchor({ "data-permanent-card": String(Y) }, 300, 400);
+    const canvas = document.querySelector("canvas")!;
+    canvas.getBoundingClientRect = () => new DOMRect(10, 30, 800, 600);
+    present({
+      kind: "blow", sourceId: X, target: { Object: Y }, amount: 3, pace: 1,
+      startMs: performance.now(), impactDelayMs: 300, impactPosition: { x: 331.5, y: 409 },
+    });
+    expect(create.mock.calls.at(-1)?.[1].to).toMatchObject({ x: 321.5, y: 379 });
+  });
+
   it("does not replay a slam's blow on a frame after the slam has settled", async () => {
     const { present } = await readyLayer();
     anchor({ "data-permanent-card": String(X) }, 40, 600);
@@ -1807,6 +1823,62 @@ describe("CardVfxLayer damage strike", () => {
     expect(classic).not.toHaveBeenCalled();
     expect(calls("render").length).toBeGreaterThan(drawn);
     expect(last(calls("render"))?.children?.filter((child) => child.name === "damage-blow")).toHaveLength(0);
+  });
+
+  it.each([true, false])("uses the swinging attacker as the mask and declines a second knockback during return (lifted: %s)", async (lifted) => {
+    const { present } = await readyLayer();
+    const create = vi.spyOn(damageStrike, "createDamageKnockback");
+    const attacker = anchor({ "data-permanent-card": String(X) }, 40, 400);
+    if (lifted) anchor({ "data-card-swing-clip": "" }).append(attacker);
+    addFace(attacker);
+    attacker.style.borderTopLeftRadius = "4px";
+    addFace(anchor({ "data-permanent-card": String(Y) }, 300, 400));
+    const knock = (sourceId: number, objectId: number) => present({
+      kind: "knockback", objectId, face: face(objectId), sourceId, amount: 2, pace: 1,
+      owningStepMs: 510, startMs: performance.now(), impactDelayMs: 360,
+    });
+    try {
+      applyCardSlam(attacker, 330, 440, 1, vi.fn(), performance.now(), COMBAT_STRIKE_BANDS.medium);
+      const sprite = lifted ? document.querySelector<HTMLElement>("[data-card-swing-surface]")! : attacker;
+      // A lifted copy is sized in screen pixels, here of a seat drawn at double size.
+      if (lifted) stubBox(sprite, 2 * CARD_W, 2 * CARD_H);
+      knock(X, Y);
+      const loader = faceLoader();
+      await act(async () => { if (loader) fireEvent.load(loader); });
+      await frames(2);
+      sprite.getBoundingClientRect = () => new DOMRect(300, 400, CARD_W, CARD_H);
+      const mask = create.mock.calls.at(-1)?.[1].occluder;
+      const masked = mask?.(new DOMRect(0, 0, 800, 600));
+      expect(masked?.pose.x).toBeCloseTo(300 + CARD_W / 2);
+      expect(masked?.radius).toBeCloseTo((4 * masked!.pose.w) / CARD_W);
+      await advance(510);
+      expect(knock(Y, X)).toHaveBeenCalledOnce();
+      expect(veiled(X)).toBe(false);
+    } finally {
+      cancelCardSlams();
+    }
+  });
+
+  it("disposes a loaded knockback face if its target began swinging during decode", async () => {
+    const { present } = await readyLayer();
+    const target = anchor({ "data-permanent-card": String(Y) }, 300, 400);
+    addFace(target);
+    const classic = present({
+      kind: "knockback", objectId: Y, face: face(Y), sourceId: X, amount: 2, pace: 1,
+      owningStepMs: 510, startMs: performance.now(), impactDelayMs: 360,
+    });
+    const dispose = vi.spyOn(Texture.prototype, "dispose");
+    try {
+      applyCardSlam(target, 40, 400, 1, vi.fn(), performance.now());
+      await act(async () => { fireEvent.load(faceLoader()!); });
+      await frames(2);
+      expect(classic).toHaveBeenCalledOnce();
+      const uploaded = last(calls("initTexture"))?.arg;
+      expect(dispose.mock.contexts.filter((instance) => instance === uploaded)).toHaveLength(1);
+      expect(veiled(Y)).toBe(false);
+    } finally {
+      cancelCardSlams();
+    }
   });
 
   it("V16-7: a struck permanent stays itself until the slam lands, then its copy rocks back in its place", async () => {
