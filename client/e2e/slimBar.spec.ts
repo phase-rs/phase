@@ -1307,7 +1307,7 @@ for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
           // The mode chips' click areas are taller than the row on purpose: only their sides count.
           const sidewaysOnly = node.closest(".two-mains-modes") !== null;
           const out = Math.max(shown.left - box.left, box.right - shown.right, sidewaysOnly ? 0 : Math.max(row.top - box.top, box.bottom - row.bottom));
-          if (out > 1 && problems.size < 14) problems.add(`${describe(node)} leaves the bar by ${out.toFixed(1)}px [item ${box.left.toFixed(0)}-${box.right.toFixed(0)} shown ${shown.left.toFixed(0)}-${shown.right.toFixed(0)} band ${bandBox.left.toFixed(0)}-${bandBox.right.toFixed(0)} clip ${paint.clipPath} t=${(performance.now() - start).toFixed(0)}]`);
+          if (out > 1 && problems.size < 14) problems.add(`${describe(node)} leaves the bar by ${out.toFixed(1)}px [item ${box.left.toFixed(0)}-${box.right.toFixed(0)} shown ${shown.left.toFixed(0)}-${shown.right.toFixed(0)} band ${bandBox.left.toFixed(0)}-${bandBox.right.toFixed(0)} clip ${paint.clipPath} y ${box.top.toFixed(1)}-${box.bottom.toFixed(1)} row ${row.top.toFixed(1)}-${row.bottom.toFixed(1)} zoom ${zoom.toFixed(2)} t=${(performance.now() - start).toFixed(0)}]`);
         });
         // No two pieces of text cross while both can be read (above about 20% opacity).
         const texts: { name: string; box: DOMRect; opacity: number }[] = [];
