@@ -227,14 +227,16 @@ const measure = (page: Page) => page.evaluate((outline) => {
       }
     }
     if (under > 0) covered.push(`${name} by ${Math.round(under)}px`);
+    // Only the viewer's cards carry a playable outline; an opponent's card is cut when its own box is.
+    const ring = seat === "0" ? outline : 0;
     let cut = 0;
     for (let parent = card.parentElement; parent; parent = parent.parentElement) {
       const style = getComputedStyle(parent);
       if (style.overflowX === "visible" && style.overflowY === "visible" && style.clipPath === "none") continue;
       const port = parent.getBoundingClientRect();
-      cut = Math.max(cut, box.bottom + outline - port.bottom);
+      cut = Math.max(cut, box.bottom + ring - port.bottom);
     }
-    cut = Math.max(cut, box.bottom + outline - innerHeight);
+    cut = Math.max(cut, box.bottom + ring - innerHeight);
     if (cut > 0.5) clipped.push(`${name} by ${Math.round(cut)}px`);
   }
   const widths = cards.map((card) => [card.closest("[data-play-surface]")?.getAttribute("data-play-surface"), card.offsetWidth]);
