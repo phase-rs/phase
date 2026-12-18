@@ -42725,6 +42725,13 @@ pub enum EffectOutcomeSignal {
     /// the loop head clears every pass; it is a loop predicate, never a
     /// reflexive or optional-decline gate.
     RepeatDirectiveReached,
+    /// CR 608.2c + CR 614.6: the most recent
+    /// `PutAtLibraryPosition` instruction actually placed its object(s) in a
+    /// library after replacement effects settled ("put the card on top of
+    /// their library"). Reads the instruction's own saved delivery result so a
+    /// later clause still sees an arrival that intervening instructions (e.g.
+    /// replaced damage exiling cards) moved past the zone-change ledger.
+    PutAtLibraryPositionArrived,
 }
 
 /// CR 602.2a + CR 608.2c: which per-turn tally of a single printed ability
@@ -43867,7 +43874,8 @@ impl AbilityCondition {
                     EffectOutcomeSignal::CurrentScopeSucceeded
                     | EffectOutcomeSignal::Guessed { .. }
                     | EffectOutcomeSignal::RevealUntilMatched
-                    | EffectOutcomeSignal::RepeatDirectiveReached,
+                    | EffectOutcomeSignal::RepeatDirectiveReached
+                    | EffectOutcomeSignal::PutAtLibraryPositionArrived,
             } => false,
             AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
             | AbilityCondition::TriggerEventTargetExploitedBySource
