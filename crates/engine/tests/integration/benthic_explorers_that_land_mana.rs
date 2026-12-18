@@ -9,7 +9,7 @@
 //! `SelectCards` → optional `ChooseManaColor`) and asserts the untap really
 //! happened before checking the mana, plus paired negatives/positives.
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::casting::can_cast_object_now;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
@@ -97,15 +97,18 @@ fn pool(runner: &GameRunner, player: PlayerId) -> Vec<ManaType> {
 }
 
 fn offers(runner: &GameRunner, source: ObjectId, ability_index: usize) -> bool {
-    legal_actions(runner.state()).iter().any(|action| {
-        matches!(
-            action,
-            GameAction::ActivateAbility {
-                source_id,
-                ability_index: index,
-                ..
-            } if *source_id == source && *index == ability_index
-        )
+    let (_flat, _costs, grouped) = legal_actions_full(runner.state());
+    grouped.get(&source).is_some_and(|actions| {
+        actions.iter().any(|action| {
+            matches!(
+                action,
+                GameAction::ActivateAbility {
+                    source_id,
+                    ability_index: index,
+                    ..
+                } if *source_id == source && *index == ability_index
+            )
+        })
     })
 }
 
@@ -483,8 +486,8 @@ fn benthic_explorers_prevented_untap_excluded_and_not_offered() {
 }
 
 /// R2: a Benthic ability with no eligible opponent tapped land (own tapped
-/// land, opponent untapped land) is not in `legal_actions` and direct
-/// activation is rejected; the paired opponent tapped land offers it.
+/// land, opponent untapped land) is not in the grouped legal actions and
+/// direct activation is rejected; the paired opponent tapped land offers it.
 #[test]
 fn benthic_explorers_no_opponent_tapped_land_not_offered() {
     let mut scenario = new_scenario();

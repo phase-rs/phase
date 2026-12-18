@@ -35027,7 +35027,7 @@ fn manual_activation_untap_witness_successors(
                 &mut settled,
             );
             for mut state in settled {
-                state.waiting_for = witness.waiting_for.clone();
+                state.set_waiting_for(witness.waiting_for.clone());
                 successors.push(state);
             }
         }
