@@ -1,6 +1,6 @@
 {
   "schema_version": 8,
-  "git_sha": "636bbaa53886",
+  "git_sha": "62667d6efb57",
   "card_data_hash": "977bd245dcd7c3d4b928ef95edfacc2d0f8ed2b0",
   "base_seed": 2654435769,
   "action_cap": 3000,
@@ -62,5 +62,5 @@
     "strict_fast_path_mana_readiness_state_clones": 0,
     "strict_fast_path_state_clones": 318
   },
-  "wall_clock_ms": 7935
+  "wall_clock_ms": 17560
 }
