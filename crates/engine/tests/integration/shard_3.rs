@@ -479,6 +479,7 @@ mod issue_1023_oversold_cemetery;
 mod issue_10254_tracked_set_return_incarnation;
 mod issue_10255_ghostway_return;
 mod issue_1025_rishkars_expertise;
+mod issue_10273_last_rites_discard_choose;
 mod issue_10306_face_election_castable_faces;
 mod issue_10315_one_ring_attackable;
 mod issue_10401_off_zone_ability_cost_reduction;
