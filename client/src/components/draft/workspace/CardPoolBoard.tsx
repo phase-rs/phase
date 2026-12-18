@@ -76,6 +76,17 @@ export interface CardPoolBoardProps {
   touchDragEnabled?: boolean;
   touchScrollEnabled?: boolean;
   desktopCardAreaMinHeight?: boolean;
+  /**
+   * The widest a column grows, so a wide board shows smaller cards and leaves
+   * the rest of its width empty. Absent = the columns share the full width.
+   */
+  maxColumnWidthPx?: number;
+  /**
+   * The board fills its container's height and scrolls its cards beneath a
+   * fixed toolbar. The card list never sizes the board, so a long list cannot
+   * stretch a page laid out from its content height.
+   */
+  cardAreaScroll?: boolean;
   liftedSource?: WorkspaceLiftedSource;
   dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
@@ -178,6 +189,8 @@ export function CardPoolBoard({
   touchDragEnabled = false,
   touchScrollEnabled = false,
   desktopCardAreaMinHeight = false,
+  maxColumnWidthPx,
+  cardAreaScroll = false,
   liftedSource,
   dropPlaceholder,
   visiblePoolIds,
@@ -246,6 +259,7 @@ export function CardPoolBoard({
       ),
     );
   const showHeaders = forceShowHeaders || model.showHeaders;
+  const columnTrack = maxColumnWidthPx === undefined ? "minmax(0, 1fr)" : `minmax(0, ${maxColumnWidthPx}px)`;
 
   useEffect(() => {
     if (interactionLocked) return;
@@ -546,7 +560,9 @@ export function CardPoolBoard({
   );
 
   return (
-    <div className={`${desktopCardAreaMinHeight ? "overflow-visible" : "overflow-clip"} rounded-card border border-hairline bg-black/18 text-fg shadow-[0_10px_26px_rgba(0,0,0,0.2)]`}>
+    <div className={`${cardAreaScroll
+      ? "flex min-h-0 flex-1 flex-col overflow-clip"
+      : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-clip"} rounded-card border border-hairline bg-black/18 text-fg shadow-[0_10px_26px_rgba(0,0,0,0.2)]`}>
       <DraftWorkspaceToolbar
         heading={heading}
         deckTypeCounts={deckTypeCounts}
@@ -573,7 +589,9 @@ export function CardPoolBoard({
       {toolbarPanel}
       <div
         ref={registerBoard}
-        className={`${desktopCardAreaMinHeight ? "overflow-visible" : "overflow-x-hidden"} bg-black/12`}
+        className={`${cardAreaScroll
+          ? "min-h-40 flex-1 overflow-y-auto overscroll-contain [contain:size]"
+          : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-x-hidden"} bg-black/12`}
         data-drop-state={model.drop.state}
         aria-describedby={model.drop.active ? `${model.key}:drop-description` : undefined}
       >
@@ -617,7 +635,7 @@ export function CardPoolBoard({
               : compactPhoneDraft ? "gap-y-1" : "gap-y-2"
             }`}
             style={{
-              gridTemplateColumns: `repeat(${model.columnCount}, minmax(0, 1fr))`,
+              gridTemplateColumns: `repeat(${model.columnCount}, ${columnTrack})`,
               ...(model.rowCount === 2 ? { gridTemplateRows: "subgrid" } : {}),
             }}
           >
@@ -653,7 +671,7 @@ export function CardPoolBoard({
                   <div
                     className={`col-start-2 row-start-1 row-span-3 grid min-w-0 grid-rows-subgrid ${compactPhoneDraft ? "gap-x-1" : "gap-x-2"}`}
                     style={{
-                      gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
+                      gridTemplateColumns: `repeat(${columns.length}, ${columnTrack})`,
                       gridTemplateRows: "subgrid",
                     }}
                   >
@@ -665,7 +683,7 @@ export function CardPoolBoard({
                   key={columns[0]?.key ?? groupIndex}
                   data-board-column-group={groupIndex}
                   className={`grid min-w-0 ${compactPhoneDraft ? "gap-1" : "gap-2"}`}
-                  style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}
+                  style={{ gridTemplateColumns: `repeat(${columns.length}, ${columnTrack})` }}
                 >
                   {columns.map(renderColumn)}
                 </div>

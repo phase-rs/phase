@@ -63,6 +63,7 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: false,
       phoneDeckVisualColumnCaps: { portrait: 1, landscape: 10 },
       tabletDeckVisualColumnCaps: { portrait: 1, landscape: 10 },
+      builderLayout: "rail",
       deck: { sort: "type", order: "cmc", columnCount: 2, rows: "two", showHeaders: false },
       sideboard: { sort: "cmc", order: "color", columnCount: 20, rows: "one", showHeaders: true },
     });
@@ -134,6 +135,7 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: true,
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
+      builderLayout: "rail",
       deck: { sort: "color", order: "cmc", columnCount: 7, rows: "one", showHeaders: true },
       sideboard: { sort: "color", order: "cmc", columnCount: 6, rows: "one", showHeaders: true },
     });
@@ -189,6 +191,7 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: true,
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
+      builderLayout: "rail",
       deck: { sort: "type", order: "cmc", columnCount: 4, rows: "two", showHeaders: false },
       sideboard: { sort: "color", order: "cmc", columnCount: 8, rows: "one", showHeaders: true },
     });
@@ -220,6 +223,24 @@ describe("workspace preferences", () => {
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 2 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 10 },
     });
+  });
+
+  it("keeps a saved Boards builder layout and repairs anything else to the Deck rail", () => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    expect(defaults.builderLayout).toBe("rail");
+    for (const schemaVersion of [1, 2, 3, 4]) {
+      expect(repairDraftWorkspacePreferences({ ...defaults, schemaVersion, builderLayout: "boards" }).builderLayout)
+        .toBe("boards");
+    }
+    for (const builderLayout of [undefined, null, "Boards", "grid", 1, true]) {
+      expect(repairDraftWorkspacePreferences({ ...defaults, builderLayout }).builderLayout).toBe("rail");
+    }
+    // The flag adds no schema version: a v4 blob written before it loads as the Deck rail.
+    const { builderLayout: _omitted, ...beforeTheFlag } = defaults;
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify(beforeTheFlag));
+    expect(loadDraftWorkspacePreferences()).toEqual(defaults);
+    expect(saveDraftWorkspacePreferences({ ...defaults, builderLayout: "boards" })).toBe("saved");
+    expect(loadDraftWorkspacePreferences()).toEqual({ ...defaults, builderLayout: "boards" });
   });
 
   it("falls back independently when a workspace does not offer rarity", () => {

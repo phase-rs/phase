@@ -797,6 +797,11 @@
       "label": "布局",
       "maxPerRow": "每行最大列数"
     },
+    "builderLayout": {
+      "label": "布局",
+      "rail": "套牌侧栏",
+      "boards": "面板"
+    },
     "locked": "选牌进行中。",
     "pool": {
       "empty": "此视图中没有牌",

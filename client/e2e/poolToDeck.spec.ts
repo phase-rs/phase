@@ -307,6 +307,64 @@ test("Sealed desktop drag holds the card under the mouse and lands that exact co
   await expect(page.locator("[data-drop-placeholder]")).toHaveCount(0);
 });
 
+test("Sealed Boards layout moves Pool copies into the full-width Deck by click and by drag", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const layout = page.getByRole("group", { name: "Layout", exact: true });
+  await expect(layout.getByRole("button", { name: "Deck rail", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await layout.getByRole("button", { name: "Boards", exact: true }).click();
+  await expect(layout.getByRole("button", { name: "Boards", exact: true })).toHaveAttribute("aria-pressed", "true");
+  // The choice is the viewer's saved preference.
+  expect(await page.evaluate(() => JSON.parse(
+    localStorage.getItem("phase-draft-workspace-preferences") ?? "{}",
+  ).builderLayout)).toBe("boards");
+
+  const boards = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="boards"]');
+  const deck = boards.locator(':scope > [data-zone="deck"]');
+  const pool = boards.locator(':scope > [data-zone="sideboard"]');
+  const deckBox = await deck.boundingBox();
+  const poolBox = await pool.boundingBox();
+  if (!deckBox || !poolBox) throw new Error("Both boards must render");
+  // The Deck spans the width above the Pool.
+  expect(deckBox.y + deckBox.height).toBeLessThanOrEqual(poolBox.y);
+  expect(Math.abs(deckBox.width - poolBox.width)).toBeLessThanOrEqual(1);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+
+  // Click moves the exact copy.
+  const clicked = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  await pool.locator(`[data-instance-id="${clicked}"]`).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(deck.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toHaveCount(0);
+  const width = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().width);
+  // The Pool shows smaller cards than the Deck.
+  expect(await width(pool.locator("[data-instance-id]").first()))
+    .toBeLessThan(await width(deck.locator(`[data-instance-id="${clicked}"]`)));
+
+  // Drag moves the exact copy down into the Deck and back.
+  const dragged = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  const exact = `[data-instance-id="${dragged}"]`;
+  await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+  await expect(deck.locator(exact)).toBeVisible();
+  await expect(pool.locator(exact)).toHaveCount(0);
+  await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+  await expect(pool.locator(exact)).toBeVisible();
+
+  // The two boards share the window and scroll inside it; the page itself never scrolls.
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: boards });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+
+  // The Pool folds away under its header and returns with its cards.
+  const hide = pool.getByRole("button", { name: "Hide pool", exact: true });
+  await expect(hide).toHaveAttribute("aria-expanded", "true");
+  await hide.click();
+  await expect(pool).toHaveCount(0);
+  const show = boards.getByRole("button", { name: /^Show pool/ });
+  await expect(show).toHaveAttribute("aria-expanded", "false");
+  await show.click();
+  await expect(pool.locator(exact)).toBeVisible();
+});
+
 // R3 / R10 through the real draft WASM: the status, curve and Deck Stats all
 // read the engine's one classification of the projected Deck -- virtual basics
 // and the drafted nonbasic land alike.

@@ -1451,21 +1451,22 @@ function WorkspaceDeckBuilder({
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
     phoneLayout || tabletLayout,
   );
-  const desktopSubmitControl = (
+  const submitControl = (size: "sm" | "md", className?: string) => (
     <button
       type="button"
       onClick={() => void handleSubmit()}
       disabled={!deckValid || isSubmitting || interactionLocked}
       className={menuButtonClass({
         tone: "emerald",
-        size: "md",
+        size,
         disabled: !deckValid || isSubmitting || interactionLocked,
-        className: "w-full",
+        className,
       })}
     >
       {t("limitedDeck.submitDeck")}
     </button>
   );
+  const desktopSubmitControl = submitControl("md", "w-full");
   const submissionAlert = displayedSubmissionError && (
     <p
       role="alert"
@@ -1504,6 +1505,14 @@ function WorkspaceDeckBuilder({
           <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
         </aside>
       )}
+      deckBoardStatus={<>
+        {/* Tablet keeps Submit in its dock; its Clear feedback has no rail to sit in. */}
+        {tabletLayout && clearFeedback}
+        <span className="text-sm">
+          <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+        </span>
+        {!tabletLayout && submitControl("sm", "shrink-0")}
+      </>}
       tabletDeckBarStatus={tabletPortraitDeckBar && (
         <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
       )}

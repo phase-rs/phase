@@ -945,6 +945,52 @@ describe("LimitedDeckBuilder", () => {
     expect(submitDeck).toHaveBeenCalledWith([]);
   });
 
+  it("places the Deck's actions, status and Submit in the Boards Deck header", async () => {
+    const submitDeck = vi.fn();
+    const { container } = render(
+      <LimitedDeckBuilder
+        local={{
+          view: { ...TEST_VIEW, min_deck_size: 1 },
+          workspace: {
+            schemaVersion: 1,
+            placements: { "card-1": { zone: "deck", row: 0, column: 0, order: 0 } },
+            virtualBasics: [],
+          },
+          preferences: { ...createDefaultDraftWorkspacePreferences(), builderLayout: "boards" },
+          interactionLocked: false,
+          onWorkspaceChange: () => {},
+          onPreferencesChange: () => {},
+          onSubmitDeck: submitDeck,
+          onWorkspaceTransaction: acceptTransaction,
+          onAddBasicLand: () => {},
+          onRemoveBasicLand: () => {},
+        }}
+        responsiveLayout="desktop"
+      />,
+    );
+    await settleWorkspaceAnalysis();
+
+    expect(container.querySelector("[data-builder-deck-rail]")).not.toBeInTheDocument();
+    expect(container.querySelector("[data-builder-deck-footer]")).not.toBeInTheDocument();
+    const deck = container.querySelector<HTMLElement>("[data-builder-layout='boards'] > [data-zone='deck']")!;
+    const toolbar = within(deck).getByRole("toolbar", { name: "Board layout" });
+    expect(within(toolbar).getByRole("heading", { name: "Deck (1 card)" })).toBeInTheDocument();
+    expect(within(toolbar).getByRole("button", { name: "Group by" })).toBeInTheDocument();
+    const deckControls = toolbar.querySelector<HTMLElement>("[data-desktop-deck-controls]")!;
+    expect(Array.from(deckControls.querySelectorAll("button")).map((button) => button.textContent))
+      .toEqual(["Add Lands", "Deck Stats", "Export", "Clear deck"]);
+    const deckStatus = toolbar.querySelector("[data-deck-status]")!;
+    const submit = within(toolbar).getByRole("button", { name: "Submit Deck" });
+    expect(deckControls.compareDocumentPosition(deckStatus) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(deckStatus.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(submit).not.toHaveClass("w-full");
+    expect(screen.getAllByRole("button", { name: "Submit Deck" })).toHaveLength(1);
+    expect(within(toolbar).getByRole("group", { name: "Layout" })).toBeInTheDocument();
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    expect(submitDeck).toHaveBeenCalledWith([]);
+  });
+
   it("fills a scrolling desktop page column with the editable builder at its content height", () => {
     const { container } = render(
       <LimitedDeckBuilder

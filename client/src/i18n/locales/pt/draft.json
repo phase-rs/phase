@@ -297,6 +297,7 @@
     "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Layout do tabuleiro" },
     "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha" },
+    "builderLayout": { "label": "Layout", "rail": "Deck lateral", "boards": "Painéis" },
     "filters": {
       "label": "Filtros",
       "search": "Buscar nomes de cartas",

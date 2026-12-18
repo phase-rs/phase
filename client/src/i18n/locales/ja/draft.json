@@ -324,6 +324,11 @@
       "decreaseMaxPerRow": "1行の最大列数を減らす",
       "increaseMaxPerRow": "1行の最大列数を増やす"
     },
+    "builderLayout": {
+      "label": "配置",
+      "rail": "デッキ列",
+      "boards": "ボード"
+    },
     "filters": {
       "label": "フィルター",
       "search": "カード名を検索",

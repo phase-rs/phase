@@ -60,6 +60,12 @@ export function resolveBoardOrdering(
 }
 
 export type DraftBoardRows = "one" | "two";
+/**
+ * How the wide Limited deck builder arranges its two boards: the Pool as the
+ * main board beside a narrow Deck rail, or the Deck across the full width
+ * above a smaller Pool. A per-viewer display choice; it never moves a card.
+ */
+export type DraftBuilderLayout = "rail" | "boards";
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 
 export interface DraftBoardPreferences {
@@ -91,6 +97,7 @@ export interface DraftWorkspacePreferences {
   builderPhoneSideboardCollapsed: boolean;
   phoneDeckVisualColumnCaps: DraftPhoneDeckVisualColumnCaps;
   tabletDeckVisualColumnCaps: DraftTabletDeckVisualColumnCaps;
+  builderLayout: DraftBuilderLayout;
   deck: DraftBoardPreferences;
   sideboard: DraftBoardPreferences;
 }
@@ -125,6 +132,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isDraftWorkspaceView(value: unknown): value is DraftWorkspaceView {
   return value === "board" || value === "compact";
+}
+
+/**
+ * The builder layout half of the repair, and like `pileScale` it did not move
+ * the schema version: a blob written before the field existed, or holding any
+ * other value, gets today's default Deck rail.
+ */
+function repairDraftBuilderLayout(value: unknown): DraftBuilderLayout {
+  return value === "boards" ? "boards" : "rail";
 }
 
 function isDraftCardPreviewMode(value: unknown): value is DraftCardPreviewMode {
@@ -246,6 +262,7 @@ function repairSchemaV1Preferences(value: Record<string, unknown>): DraftWorkspa
     builderPhoneSideboardCollapsed: true,
     phoneDeckVisualColumnCaps: { ...PHONE_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     tabletDeckVisualColumnCaps: { ...TABLET_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
+    builderLayout: repairDraftBuilderLayout(value.builderLayout),
     deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, true),
     sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
   };
@@ -262,6 +279,7 @@ export function createDefaultDraftWorkspacePreferences(): DraftWorkspacePreferen
     builderPhoneSideboardCollapsed: true,
     phoneDeckVisualColumnCaps: { ...PHONE_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     tabletDeckVisualColumnCaps: { ...TABLET_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
+    builderLayout: "rail",
     deck: { ...DECK_DEFAULTS },
     sideboard: { ...SIDEBOARD_DEFAULTS },
   };
@@ -290,6 +308,7 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
         : true,
       phoneDeckVisualColumnCaps,
       tabletDeckVisualColumnCaps: { ...phoneDeckVisualColumnCaps },
+      builderLayout: repairDraftBuilderLayout(value.builderLayout),
       deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, true),
       sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
     };
@@ -316,6 +335,7 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
       : true,
     phoneDeckVisualColumnCaps: repairPhoneDeckVisualColumnCaps(value.phoneDeckVisualColumnCaps),
     tabletDeckVisualColumnCaps: repairTabletDeckVisualColumnCaps(value.tabletDeckVisualColumnCaps),
+    builderLayout: repairDraftBuilderLayout(value.builderLayout),
     deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, legacyBoards),
     sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, legacyBoards),
   };
