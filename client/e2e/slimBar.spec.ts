@@ -572,7 +572,7 @@ for (const [width, height] of [[744, 1133], [1024, 768], [1920, 1080], [3840, 21
     expect(Math.abs(host.y + host.height - board.y - board.height)).toBeLessThanOrEqual(1);
     const card = (await page.locator("[data-hand-card]").nth(3).boundingBox())!;
     // Under 1024px wide main's stacked HUD stands in for the row, and it has no bar of its own.
-    const bar = (await page.locator("[data-player-bar-layout]").boundingBox()) ?? { y: height };
+    const bar = (await page.locator("[data-player-bar-layout]").count()) > 0 ? (await page.locator("[data-player-bar-layout]").boundingBox())! : { y: height };
     // Below the edge, in the short fade, on the plain part of a card's face: the
     // text above it draws mana symbols that may still be loading. Stay clear of
     // the thin row and its 8px fade above it.
