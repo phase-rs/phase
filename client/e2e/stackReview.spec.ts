@@ -2,6 +2,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 
 // No app imports: this spec is also checked by the DOM-less Node TS project.
 type NativeState = Record<string, unknown> & { players: Array<Record<string, unknown> & { id: number }> };
@@ -1164,7 +1165,7 @@ async function playFromHand(page: Page, objectId: number) {
   const card = page.locator(`[data-hand-card][data-object-id="${objectId}"]`);
   await expect(card).toBeVisible();
   // A desktop click selects a hand card; a double click plays it.
-  await card.dblclick();
+  await dblclickVisibleHandCard(page, card);
 }
 
 // Shock cast in response to a landfall Imago trigger: the spell row follows an ability row.

@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 
 // A four-seat Lightning Bolt choosing its target, exported by the real engine.
 // The cases below stage other prompts on top of this saved game and judge where they land.
@@ -156,7 +157,7 @@ async function playFromBoard(page: Page, board: ReturnType<typeof castBoard>, la
   await expect(hand).toBeVisible({ timeout: 30_000 });
   // A desktop click selects a hand card; a double click plays it.
   await expect(async () => {
-    if (!await landed.isVisible() && await hand.isVisible()) await hand.dblclick({ timeout: 2_000 });
+    if (!await landed.isVisible() && await hand.isVisible()) await dblclickVisibleHandCard(page, hand);
     await expect(landed).toBeVisible({ timeout: 3_000 });
   }).toPass({ timeout: 30_000 });
 }
