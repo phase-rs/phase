@@ -16941,7 +16941,7 @@ pub fn spell_cost_projections() -> usize {
 
 /// CR 601.2a + CR 601.2f: Read characteristics from a detached state in which
 /// the proposed spell has left its origin and is controlled by its caster.
-fn project_spell_on_stack(
+pub(super) fn project_spell_on_stack(
     state: &GameState,
     caster: PlayerId,
     spell_id: ObjectId,
