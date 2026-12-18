@@ -1575,6 +1575,7 @@ mod tests {
             mass_land_denial: true,
             extra_turn: true,
             efficient_tutor: true,
+            permanent_fast_mana: true,
         };
         let entries: Vec<(String, BracketSignals)> =
             (0..40).map(|i| (format!("Card{i}"), sig)).collect();
@@ -1600,6 +1601,7 @@ mod tests {
             mass_land_denial: true,
             extra_turn: true,
             efficient_tutor: true,
+            permanent_fast_mana: true,
         };
         let entries: Vec<(String, BracketSignals)> = (0..40)
             .map(|index| (format!("Card{index}"), signals))

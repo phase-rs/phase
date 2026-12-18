@@ -61,8 +61,8 @@ struct CardExportEntry {
     /// Populated by scanning per-set MTGJSON files in `data/mtgjson/sets/`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     rarities: BTreeSet<Rarity>,
-    /// Bracket-axis signals stamped during export. Omitted when all four
-    /// flags are false to keep card-data.json compact.
+    /// Bracket-axis signals stamped during export. Omitted when every flag is
+    /// false to keep card-data.json compact.
     #[serde(default, skip_serializing_if = "is_clean_signals")]
     bracket_signals: BracketSignals,
     #[serde(skip)]
@@ -619,22 +619,26 @@ fn bracket_signals_for_face(
     source: &AtomicCard,
 ) -> BracketSignals {
     let mut signals = lists.signals_for(&face.name);
+    // Game Changers and its Permanent Fast Mana category classify cards, not
+    // faces. MTGJSON repeats the Game Changer flag on both faces of a modal
+    // double-faced card, while WotC prints its front face name. Use that
+    // card-level identity so every exported face gets the same curated signal
+    // and a back face named like a listed card does not inherit it.
+    let card_name = source
+        .name
+        .split_once(" // ")
+        .map_or(source.name.as_str(), |(front, _)| front);
+    let card_signals = lists.signals_for(card_name);
+    // WotC lists Permanent Fast Mana by card; MTGJSON carries no such flag.
+    signals.permanent_fast_mana = card_signals.permanent_fast_mana;
     // The curated Game Changers list is authoritative when present. A union
     // with the bundled MTGJSON snapshot could add names but could never express
     // a later WotC removal.
-    if lists.has(BracketCardClass::GameChangers) {
-        // Game Changers classify cards, not faces. MTGJSON repeats the flag on
-        // both faces of a modal double-faced card, while WotC prints its front
-        // face name. Use that card-level identity so either exported face gets
-        // the same curated signal.
-        let card_name = source
-            .name
-            .split_once(" // ")
-            .map_or(source.name.as_str(), |(front, _)| front);
-        signals.game_changer = lists.signals_for(card_name).game_changer;
+    signals.game_changer = if lists.has(BracketCardClass::GameChangers) {
+        card_signals.game_changer
     } else {
-        signals.game_changer = source.is_game_changer;
-    }
+        source.is_game_changer
+    };
     signals
 }
 
@@ -2467,6 +2471,94 @@ mod tests {
                 "card-level curated membership must apply when the deck names {name}"
             );
         }
+    }
+
+    /// The tracked `data/bracket_lists.json` stamps real cards by card-level
+    /// identity: curated additions and removals beat the MTGJSON flag, and a back
+    /// face named like a listed card is not itself listed.
+    #[test]
+    fn tracked_lists_stamp_real_cards_by_card_identity() {
+        let lists = BracketLists::from_json_path(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/bracket_lists.json"),
+        )
+        .expect("tracked bracket list data must parse");
+        let stamp = |source_name: &str, face_name: &str, is_game_changer: bool| {
+            let mut source = atomic_single(source_name, None);
+            source.is_game_changer = is_game_changer;
+            let face = CardFace {
+                name: face_name.into(),
+                ..Default::default()
+            };
+            bracket_signals_for_face(&lists, &face, &source)
+        };
+
+        let mox_diamond = stamp("Mox Diamond", "Mox Diamond", true);
+        assert!(mox_diamond.game_changer && mox_diamond.permanent_fast_mana);
+
+        // MTGJSON does not yet flag this 2026-12-14 addition.
+        let gemstone_caverns = stamp("Gemstone Caverns", "Gemstone Caverns", false);
+        assert!(
+            gemstone_caverns.game_changer && gemstone_caverns.permanent_fast_mana,
+            "a curated addition must stamp both signals without the MTGJSON flag"
+        );
+
+        let griselbrand = stamp("Griselbrand", "Griselbrand", false);
+        assert!(griselbrand.game_changer && !griselbrand.permanent_fast_mana);
+
+        assert!(stamp("Demonic Tutor", "Demonic Tutor", true).game_changer);
+        let emeritus_back = stamp("Emeritus of Woe // Demonic Tutor", "Demonic Tutor", false);
+        assert!(
+            !emeritus_back.game_changer && !emeritus_back.permanent_fast_mana,
+            "a back face named like a Game Changer must not inherit the card's signal"
+        );
+
+        // MTGJSON still flags this 2026-12-14 removal.
+        assert!(
+            !stamp("Consecrated Sphinx", "Consecrated Sphinx", true).game_changer,
+            "a curated removal must beat the MTGJSON flag"
+        );
+        assert!(stamp("Sol Ring", "Sol Ring", false).is_clean());
+    }
+
+    /// Synthetic names: no printed card has a multi-face shape with a Permanent
+    /// Fast Mana name on either face. The nearest printed cards are Emeritus of
+    /// Woe // Demonic Tutor (a Game Changer-named back face) and Tergrid, God of
+    /// Fright // Tergrid's Lantern (a listed front face).
+    #[test]
+    fn curated_permanent_fast_mana_follows_card_identity_on_every_face() {
+        let lists = BracketLists::from_pairs(
+            "test",
+            &[
+                (BracketCardClass::GameChangers, &["Mox Diamond"]),
+                (BracketCardClass::PermanentFastMana, &["Mox Diamond"]),
+            ],
+        );
+        let stamp = |lists: &BracketLists, source_name: &str, face_name: &str| {
+            let source = atomic_single(source_name, None);
+            let face = CardFace {
+                name: face_name.into(),
+                ..Default::default()
+            };
+            bracket_signals_for_face(lists, &face, &source)
+        };
+
+        assert!(stamp(&lists, "Mox Diamond", "Mox Diamond").permanent_fast_mana);
+        assert!(
+            stamp(&lists, "Mox Diamond // Synthetic Back", "Synthetic Back").permanent_fast_mana,
+            "every face of a listed card must carry the card-level signal"
+        );
+
+        let collision = stamp(&lists, "Synthetic Front // Mox Diamond", "Mox Diamond");
+        assert!(
+            !collision.permanent_fast_mana && !collision.game_changer,
+            "a back face named like a listed card must not inherit its signals"
+        );
+
+        let without_category = BracketLists::from_pairs(
+            "test",
+            &[(BracketCardClass::GameChangers, &["Mox Diamond"])],
+        );
+        assert!(!stamp(&without_category, "Mox Diamond", "Mox Diamond").permanent_fast_mana);
     }
 
     #[test]

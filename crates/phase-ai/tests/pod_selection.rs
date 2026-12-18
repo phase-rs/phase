@@ -11,7 +11,7 @@ use phase_ai::pod_selection::{
     TierEnforcement, TierSet, RELAXATION_ORDER,
 };
 
-const VERSION: &str = "2026-02-09-wotc";
+const VERSION: &str = "2026-12-14-wotc";
 
 fn face(name: &str, colors: &[ManaColor]) -> serde_json::Value {
     serde_json::json!({
