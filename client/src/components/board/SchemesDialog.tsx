@@ -75,7 +75,10 @@ export function SchemesDialog() {
           {history.length > 0 ? (
             <ol className="flex flex-wrap gap-3">
               {history.map((entry, index) => (
-                <HistorySchemeCard key={index} entry={entry} />
+                // Newest-first list that grows at the front: key by the
+                // entry's chronological position so existing cards keep
+                // their identity when a new scheme is set in motion.
+                <HistorySchemeCard key={history.length - index} entry={entry} />
               ))}
             </ol>
           ) : (
