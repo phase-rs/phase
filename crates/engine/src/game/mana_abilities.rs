@@ -4452,6 +4452,11 @@ fn finish_mana_ability_cost_payment(
         .parent
         .take()
         .filter(|parent| matches!(parent.lifecycle, ManaAbilityCostParentLifecycle::Suspended));
+    // CR 608.2h + CR 613.5: paying the cost may have changed tapped status
+    // (for example Benthic Explorers untapping the selected land). Flush any
+    // guarded tapped-state layer invalidation before prompt sizing or
+    // production reads the current board.
+    super::layers::flush_layers(state);
     let ability_def = mana_ability_definition(state, &pending)?;
     // CR 602.2b + CR 605.3b: every cost leg is paid, so the cursor's ledger is
     // this activation's final removed-counter count. It rides `pending` across

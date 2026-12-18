@@ -35125,7 +35125,7 @@ fn untap_leg_eligible_count(
     filter: &TargetFilter,
 ) -> usize {
     let granting_object = activated_ability_granting_object(state, source_id, ability_index);
-    find_eligible_tap_creatures_for_cost(
+    let eligible = find_eligible_tap_creatures_for_cost(
         state,
         player,
         source_id,
@@ -35133,8 +35133,22 @@ fn untap_leg_eligible_count(
         cost,
         filter,
         TapStateChange::Untap,
-    )
-    .len()
+    );
+    // CR 601.2h + CR 701.26b: a cost with the source's own written `{T}` can
+    // tap the source before a later Untap selection, making the freshly tapped
+    // source a legal target. Mirror `cost_payability`'s source projection so
+    // the witness judges the board the same way the payment order does.
+    let project_source = cost_has_direct_source_tap_leg(cost)
+        && !tap_creatures_cost_excludes_source(state, source_id, cost, TapStateChange::Untap)
+        && !eligible.contains(&source_id)
+        && super::cost_payability::source_projects_tapped_into_untap_leg(
+            state,
+            player,
+            source_id,
+            granting_object,
+            filter,
+        );
+    eligible.len() + usize::from(project_source)
 }
 
 /// CR 601.2g + CR 701.26b: per-snapshot work budget and memo shared by every
@@ -35205,8 +35219,17 @@ fn witness_scope_charge(work: usize) -> bool {
             return false;
         }
         context.remaining_work -= work;
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_untap_witness_scope_work(work);
         true
     })
+}
+
+/// CR 601.2g: per-snapshot witness work allowance, exposed to test-support
+/// regressions that assert a refresh stays within the shared budget.
+#[cfg(feature = "test-support")]
+pub fn untap_witness_scope_work_budget() -> u64 {
+    MAX_UNTAP_WITNESS_SCOPE_WORK as u64
 }
 
 fn untap_witness_memo_key(
@@ -35397,6 +35420,7 @@ fn manual_activation_untap_window_witness_inner(
                 source_id,
                 ability_index,
                 untap_leg.map(|(_, filter)| filter),
+                requires_untap_symbol(cost),
                 &mana_cost,
                 successor_cap,
             ) {
@@ -35592,6 +35616,7 @@ fn manual_activation_untap_witness_successors(
     outer_source: ObjectId,
     outer_ability_index: Option<usize>,
     outer_filter: Option<&TargetFilter>,
+    outer_requires_untap_symbol: bool,
     mana_cost: &ManaCost,
     max_successors: usize,
 ) -> Vec<GameState> {
@@ -35638,6 +35663,7 @@ fn manual_activation_untap_witness_successors(
             outer_source,
             outer_ability_index,
             outer_filter,
+            outer_requires_untap_symbol,
             mana_cost,
             4,
             &mut settled,
@@ -35678,6 +35704,7 @@ fn settle_witness_mana_ability(
     outer_source: ObjectId,
     outer_ability_index: Option<usize>,
     outer_filter: Option<&TargetFilter>,
+    outer_requires_untap_symbol: bool,
     mana_cost: &ManaCost,
     depth: u8,
     out: &mut Vec<GameState>,
@@ -35706,11 +35733,15 @@ fn settle_witness_mana_ability(
             let mut ranked = choices.clone();
             match direction {
                 TapStateChange::Tap => {
-                    // CR 601.2g: prefer tapping untapped objects that will
-                    // satisfy the outer Untap-direction cost, making them
-                    // eligible targets for Halo's own untap leg.
+                    // CR 601.2g + CR 107.6: prefer tapping the outer `{Q}`
+                    // source when it is still untapped — only that choice can
+                    // make the rotation symbol payable. Otherwise prefer
+                    // untapped objects that will satisfy the outer
+                    // Untap-direction cost, making them eligible targets for
+                    // Halo's own untap leg.
                     ranked.sort_by_key(|&id| {
-                        state.objects.get(&id).is_none_or(|object| {
+                        let taps_needed_source = outer_requires_untap_symbol && id == outer_source;
+                        state.objects.get(&id).map_or((true, true), |object| {
                             let joins_untap_filter = !object.tapped
                                 && !super::replacement::untap_would_be_prevented(&state, id)
                                 && match outer_filter {
@@ -35719,7 +35750,7 @@ fn settle_witness_mana_ability(
                                     ),
                                     None => id == outer_source,
                                 };
-                            !joins_untap_filter
+                            (!taps_needed_source, !joins_untap_filter)
                         })
                     });
                 }
@@ -35766,6 +35797,7 @@ fn settle_witness_mana_ability(
                     outer_source,
                     outer_ability_index,
                     outer_filter,
+                    outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
                     out,
@@ -35835,6 +35867,7 @@ fn settle_witness_mana_ability(
                     outer_source,
                     outer_ability_index,
                     outer_filter,
+                    outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
                     out,
@@ -35875,6 +35908,7 @@ fn settle_witness_mana_ability(
                     outer_source,
                     outer_ability_index,
                     outer_filter,
+                    outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
                     out,
@@ -35915,6 +35949,7 @@ fn settle_witness_mana_ability(
                     outer_source,
                     outer_ability_index,
                     outer_filter,
+                    outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
                     out,
@@ -35962,6 +35997,7 @@ fn settle_witness_mana_ability(
                 outer_source,
                 outer_ability_index,
                 outer_filter,
+                outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
                 out,
@@ -36000,6 +36036,7 @@ fn settle_witness_mana_ability(
                 outer_source,
                 outer_ability_index,
                 outer_filter,
+                outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
                 out,
@@ -36034,6 +36071,7 @@ fn settle_witness_mana_ability(
                 outer_source,
                 outer_ability_index,
                 outer_filter,
+                outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
                 out,
@@ -36071,6 +36109,7 @@ fn settle_witness_mana_ability(
                 outer_source,
                 outer_ability_index,
                 outer_filter,
+                outer_requires_untap_symbol,
                 mana_cost,
                 depth - 1,
                 out,
@@ -36100,6 +36139,7 @@ fn settle_witness_mana_ability(
                     outer_source,
                     outer_ability_index,
                     outer_filter,
+                    outer_requires_untap_symbol,
                     mana_cost,
                     depth - 1,
                     out,

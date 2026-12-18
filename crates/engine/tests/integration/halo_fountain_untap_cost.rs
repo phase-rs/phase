@@ -3204,6 +3204,110 @@ fn halo_fountain_animated_can_pay_tap_then_untap_itself() {
     assert_eq!(outcome.state().players[0].mana_pool.total(), 0);
 }
 
+/// CR 601.2g + CR 601.2h: an animated Halo Fountain's draw ability can tap a
+/// mana creature and a Plains during its mana window, pay its own `{T}`, then
+/// untap itself and that mana creature to pay the two-creature Untap leg.
+#[test]
+fn halo_fountain_draw_ability_taps_self_in_window_and_untaps_self_and_mana_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let ensoul = scenario
+        .add_enchantment_from_oracle(P0, "Ensoul Artifact", ENSOUL_ARTIFACT_ORACLE)
+        .id();
+    let pilgrim = scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE)
+        .id();
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    scenario.with_library_top(P0, &["Drawn Card"]);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state
+            .objects
+            .get_mut(&halo)
+            .unwrap()
+            .attachments
+            .push(ensoul);
+        state.objects.get_mut(&ensoul).unwrap().attached_to = Some(halo.into());
+    }
+    flush_layers(runner.state_mut());
+    let hand_before = runner.state().players[0].hand.len();
+    assert!(
+        offers(&runner, halo, 1),
+        "CR 601.2g: Halo's draw ability is offered when Pilgrim and Plains can fund the window"
+    );
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo draw activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pilgrim,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Avacyn's Pilgrim in the window");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Plains in the window");
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        2
+    );
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the Manual payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the window Halo's Untap prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&halo) && choices.contains(&pilgrim),
+        "both the self-tapped Halo and the Pilgrim are offered to untap, got {choices:?}"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![halo, pilgrim],
+        })
+        .expect("untap Halo Fountain and Avacyn's Pilgrim");
+    assert!(!tapped(runner.state(), halo));
+    assert!(!tapped(runner.state(), pilgrim));
+    resolve_priority(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "Halo's draw ability resolved after the two-creature Untap cost"
+    );
+}
+
 /// CR 601.2g + 107.6: an untapped Crackleburr can have Springleaf Drum tap it
 /// during the Manual mana-ability window, then pay `{Q}` and untap two tapped
 /// Merfolk. A paired board with no way to tap Crackleburr still refuses.
@@ -3392,6 +3496,129 @@ fn crackleburr_q_manual_mana_window_taps_source_for_untap_symbol() {
             payment_mode: CastPaymentMode::Manual,
         })
         .is_err());
+}
+
+/// CR 601.2g + CR 107.6: with more than 32 equal blue creatures ahead of the
+/// untapped `{Q}` source, the witness still tries tapping Crackleburr itself
+/// with Springleaf Drum first, so the Manual mana-window route is offered and
+/// completes.
+#[test]
+fn crackleburr_q_manual_window_prioritizes_tapping_source_among_many_choices() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let drakes: Vec<ObjectId> = (0..34)
+        .map(|index| add_blue_creature(&mut scenario, &format!("Drake {index}")))
+        .collect();
+    let crackleburr = add_crackleburr(&mut scenario);
+    let drum = scenario
+        .add_artifact_from_oracle(P0, "Springleaf Drum", SPRINGLEAF_DRUM_ORACLE)
+        .id();
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let target = scenario.add_creature(P1, "Return Me", 2, 2).id();
+    let mut runner = scenario.build();
+    tap(&mut runner, drakes[0]);
+    tap(&mut runner, drakes[1]);
+
+    assert!(
+        legal_actions(runner.state()).iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Manual,
+            } if *source_id == crackleburr
+        )),
+        "Springleaf Drum tapping Crackleburr must remain a legal route despite 34 earlier blue choices"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: crackleburr,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("Manual {{Q}} activation reaches target selection or its mana window");
+    let mut waiting = result.waiting_for;
+    if matches!(waiting, WaitingFor::TargetSelection { .. }) {
+        waiting = runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .expect("choose the return target")
+            .waiting_for;
+    }
+    assert!(
+        matches!(waiting, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {waiting:?}"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: drum,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Springleaf Drum in the mana window");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![crackleburr],
+        })
+        .expect("tap Crackleburr to pay Drum");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Blue),
+            count: 1,
+        })
+        .expect("Drum produces blue");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: island,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Island for the second blue in the window");
+    assert!(tapped(runner.state(), crackleburr));
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        2
+    );
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the Manual mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the window and {{Q}} payment the Untap prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(!tapped(runner.state(), crackleburr));
+    assert!(
+        choices.contains(&drakes[0]) && choices.contains(&drakes[1]),
+        "both tapped Drakes are offered, got {choices:?}"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![drakes[0], drakes[1]],
+        })
+        .expect("untap the two tapped Drakes to finish the cost");
+    assert!(!tapped(runner.state(), drakes[0]) && !tapped(runner.state(), drakes[1]));
+    if matches!(result.waiting_for, WaitingFor::Priority { .. }) {
+        resolve_priority(&mut runner);
+    }
+    assert_eq!(
+        runner.state().objects[&target].zone,
+        Zone::Hand,
+        "the targeted creature returned to its owner's hand"
+    );
 }
 
 /// CR 122.1d + CR 118.11: `{Q}` on a stunned tapped Crackleburr removes the
@@ -3674,6 +3901,60 @@ fn halo_fountain_many_lands_witness_work_is_bounded() {
     assert!(
         display_delta <= 16,
         "the display read-out must share the bounded witness scope: {display_delta}"
+    );
+}
+
+/// CR 601.2g: a board whose mana creatures pass the witness precheck actually
+/// enters the bounded search for more than one Halo ability. One refresh (and
+/// a second refresh) must install one shared witness scope and charge no more
+/// than the shared work budget.
+#[test]
+fn halo_fountain_mana_creature_witness_search_stays_within_shared_budget() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_halo(&mut scenario);
+    for _ in 0..4 {
+        scenario.add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ELVES_ORACLE);
+    }
+    let runner = scenario.build();
+    let budget = engine::game::casting::untap_witness_scope_work_budget();
+
+    let root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
+    let work_before = engine::game::perf_counters::untap_witness_scope_work_spent();
+    let _ = engine::ai_support::legal_actions_full(runner.state());
+    let root_delta = engine::game::perf_counters::untap_witness_root_scope_entries() - root_before;
+    let work_delta = engine::game::perf_counters::untap_witness_scope_work_spent() - work_before;
+    assert_eq!(
+        root_delta, 1,
+        "one refresh must install exactly one shared witness budget/memo scope"
+    );
+    assert!(
+        work_delta > 0,
+        "reach-guard: the mana-creature board must pass the precheck and charge witness search work"
+    );
+    assert!(
+        work_delta <= budget,
+        "one refresh must stay within the shared witness work budget: {work_delta} > {budget}"
+    );
+
+    let second_root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
+    let second_work_before = engine::game::perf_counters::untap_witness_scope_work_spent();
+    let _ = engine::ai_support::legal_actions_full(runner.state());
+    let second_root_delta =
+        engine::game::perf_counters::untap_witness_root_scope_entries() - second_root_before;
+    let second_work_delta =
+        engine::game::perf_counters::untap_witness_scope_work_spent() - second_work_before;
+    assert_eq!(
+        second_root_delta, 1,
+        "a repeated refresh must install its own single shared witness scope"
+    );
+    assert!(
+        second_work_delta > 0,
+        "reach-guard: the second refresh again runs the bounded witness search"
+    );
+    assert!(
+        second_work_delta <= budget,
+        "a repeated refresh must stay within the shared witness work budget: {second_work_delta} > {budget}"
     );
 }
 

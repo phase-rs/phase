@@ -2352,7 +2352,7 @@ pub(crate) fn reveal_cost_has_legal_selection(
 /// the source available to a later Untap-direction `TapCreatures` leg. The
 /// source must be an untapped, payer-controlled permanent that can be tapped,
 /// match the untap filter, and be able to become untapped once tapped.
-fn source_projects_tapped_into_untap_leg(
+pub(super) fn source_projects_tapped_into_untap_leg(
     state: &GameState,
     player: PlayerId,
     source: ObjectId,

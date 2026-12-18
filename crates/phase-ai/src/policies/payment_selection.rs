@@ -1550,40 +1550,77 @@ mod tests {
 
     #[test]
     fn untap_cost_prefers_lower_value_opponent_permanent() {
-        let mut state = GameState::new_two_player(42);
-        // Both choices are opponent-controlled lands, as Benthic Explorers'
-        // "Untap a tapped land an opponent controls" actually offers. One is a
-        // plain land; the other is a land creature (Dryad Arbor-shaped), whose
-        // board value is higher because losing it loses a body too (CR 300.2).
-        let opponent_plain_land = make_land(&mut state, "Opponent Land", Zone::Battlefield);
-        let opponent_creature_land =
-            make_creature(&mut state, "Opponent Creature Land", Zone::Battlefield, 8);
-        state
-            .objects
-            .get_mut(&opponent_creature_land)
-            .unwrap()
-            .card_types
-            .core_types
-            .push(CoreType::Land);
-        for id in [opponent_plain_land, opponent_creature_land] {
-            let object = state.objects.get_mut(&id).unwrap();
-            object.controller = PlayerId(1);
-            object.tapped = true;
-        }
-        let waiting_for = WaitingFor::PayCost {
-            player: AI,
-            kind: PayCostKind::TapCreatures {
-                mode: TapCreaturesSelectionMode::Fixed,
-                direction: TapStateChange::Untap,
-            },
-            choices: vec![opponent_plain_land, opponent_creature_land],
-            count: 1,
-            min_count: 1,
-            resume: CostResume::Resolution,
-        };
+        use engine::database::card_db::CardDatabase;
+        use engine::game::layers::flush_layers;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
 
-        let untap_plain_land = score_for(&state, waiting_for.clone(), vec![opponent_plain_land]);
-        let untap_creature_land = score_for(&state, waiting_for, vec![opponent_creature_land]);
+        let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let benthic = scenario.add_real_card(P0, "Benthic Explorers", Zone::Battlefield, &db);
+        let forest = scenario.add_real_card(P1, "Forest", Zone::Battlefield, &db);
+        let dryad_arbor = scenario.add_real_card(P1, "Dryad Arbor", Zone::Battlefield, &db);
+        // A base 1/1 Dryad Arbor's dominance price equals the land penalty
+        // (4.5); one +1/+1 counter makes its creature body strictly higher so
+        // the real engine prompt has two distinct-value opponent lands to rank.
+        scenario.with_counter(
+            dryad_arbor,
+            engine::types::counter::CounterType::Plus1Plus1,
+            1,
+        );
+        let mut runner = scenario.build();
+        for id in [forest, dryad_arbor] {
+            runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&benthic)
+            .unwrap()
+            .summoning_sick = false;
+        flush_layers(runner.state_mut());
+
+        let result = runner
+            .act(GameAction::ActivateAbility {
+                source_id: benthic,
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("real Benthic Explorers activation opens its Untap cost prompt");
+        let waiting_for = result.waiting_for.clone();
+        let WaitingFor::PayCost {
+            kind:
+                PayCostKind::TapCreatures {
+                    direction: TapStateChange::Untap,
+                    ..
+                },
+            choices,
+            resume: CostResume::ManaAbility { .. },
+            ..
+        } = &waiting_for
+        else {
+            panic!("expected Benthic's real ManaAbility Untap prompt, got {waiting_for:?}");
+        };
+        assert!(
+            choices.contains(&forest) && choices.contains(&dryad_arbor),
+            "both opponent lands are real prompt choices, got {choices:?}"
+        );
+
+        let untap_plain_land = score_for_action(
+            runner.state(),
+            waiting_for.clone(),
+            GameAction::SelectCards {
+                cards: vec![forest],
+            },
+        );
+        let untap_creature_land = score_for_action(
+            runner.state(),
+            waiting_for,
+            GameAction::SelectCards {
+                cards: vec![dryad_arbor],
+            },
+        );
         assert!(
             untap_plain_land > untap_creature_land,
             "untapping an opponent's lower-value land is preferred: plain_land={untap_plain_land} creature_land={untap_creature_land}"

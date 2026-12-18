@@ -48,6 +48,10 @@ const ASHAYA_ORACLE: &str = "Ashaya's power and toughness are each equal to the 
 const AUGUSTA_ORACLE: &str = "Other tapped creatures you control get +1/+0.\nOther untapped creatures you control get +0/+1.\nWhenever you attack, untap each creature you control, then tap any number of creatures you control.";
 const SELVALA_ORACLE: &str = "Whenever another creature enters, its controller may draw a card if its power is greater than each other creature's power.\n{G}, {T}: Add X mana in any combination of colors, where X is the greatest power among creatures you control.";
 const DIMINISH_ORACLE: &str = "Target creature has base power and toughness 1/1 until end of turn.";
+const DISPATCH_ORACLE: &str =
+    "Tap target creature.\nMetalcraft — If you control three or more artifacts, exile that creature.";
+const PONDER_ORACLE: &str =
+    "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.";
 
 const FIVE_COLORS: [ManaType; 5] = [
     ManaType::White,
@@ -411,10 +415,23 @@ fn benthic_explorers_reads_land_mana_types_after_untap_when_still_on_battlefield
     let diminish = scenario
         .add_spell_to_hand_from_oracle(P0, "Diminish", true, DIMINISH_ORACLE)
         .id();
+    let dispatch = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dispatch", true, DISPATCH_ORACLE)
+        .id();
     let mut runner = scenario.build();
     runner.cast(diminish).target_object(ashaya).resolve();
-    tap(&mut runner, selvala);
-    flush_layers(runner.state_mut());
+    // Tap Selvala through a real action so the tapped-status layer change is
+    // requested and flushed by the engine, not pre-baked by test setup.
+    runner.cast(dispatch).target_object(selvala).resolve();
+    assert!(
+        tapped(&runner, selvala),
+        "reach-guard: Dispatch tapped Selvala through the engine action boundary"
+    );
+    assert_eq!(
+        runner.state().objects[&selvala].power(Reader::Ability),
+        Some(1),
+        "reach-guard: tapped Selvala's power is 1 before Benthic untaps it"
+    );
 
     let activation = activate_benthic_and_choose_land(&mut runner, benthic, selvala);
 
@@ -424,6 +441,75 @@ fn benthic_explorers_reads_land_mana_types_after_untap_when_still_on_battlefield
     );
     assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
     assert!(!tapped(&runner, selvala));
+}
+
+/// CR 106.7 + CR 608.2h: castability estimation for Benthic's "that land could
+/// produce" clause reads the selected land as it will exist after its untap
+/// cost is paid, so it does not credit colors Selvala loses when untapped.
+#[test]
+fn benthic_explorers_cast_estimate_reads_land_types_after_untap() {
+    let mut scenario = new_scenario();
+    scenario.add_enchantment_from_oracle(P0, "Dampening Pulse", DAMPENING_PULSE_ORACLE);
+    scenario.add_enchantment_from_oracle(P0, "Dampening Pulse", DAMPENING_PULSE_ORACLE);
+    let _benthic = add_benthic_from_oracle(&mut scenario);
+    let ashaya = scenario
+        .add_creature_from_oracle(P1, "Ashaya, Soul of the Wild", 0, 0, ASHAYA_ORACLE)
+        .id();
+    scenario.add_creature_from_oracle(P1, "Augusta, Dean of Order", 1, 3, AUGUSTA_ORACLE);
+    let selvala = scenario
+        .add_creature_from_oracle(P1, "Selvala, Heart of the Wilds", 2, 3, SELVALA_ORACLE)
+        .id();
+    let diminish = scenario
+        .add_spell_to_hand_from_oracle(P0, "Diminish", true, DIMINISH_ORACLE)
+        .id();
+    let dispatch = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dispatch", true, DISPATCH_ORACLE)
+        .id();
+    let ponder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Ponder", false, PONDER_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    scenario.with_library_top(
+        P0,
+        &["Drawn Card", "Drawn Card", "Drawn Card", "Drawn Card"],
+    );
+    let mut runner = scenario.build();
+    runner.cast(diminish).target_object(ashaya).resolve();
+    runner.cast(dispatch).target_object(selvala).resolve();
+    assert_eq!(
+        runner.state().objects[&selvala].power(Reader::Ability),
+        Some(1)
+    );
+
+    assert!(
+        !can_cast_object_now(runner.state(), P0, ponder),
+        "after Benthic untaps Selvala it produces only {{G}}, so {{U}} Ponder is not castable"
+    );
+    assert!(
+        !cast_is_offered(runner.state(), ponder),
+        "Ponder must not be offered from Selvala's pre-untap colors"
+    );
+
+    let mut island_scenario = new_scenario();
+    add_benthic_from_oracle(&mut island_scenario);
+    let tapped_island = island_scenario.add_basic_land(P1, ManaColor::Blue);
+    let ponder_pair = island_scenario
+        .add_spell_to_hand_from_oracle(P0, "Ponder", false, PONDER_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut island_runner = island_scenario.build();
+    tap(&mut island_runner, tapped_island);
+    assert!(
+        can_cast_object_now(island_runner.state(), P0, ponder_pair),
+        "paired board: a tapped opponent Island still credits {{U}}"
+    );
+    assert!(cast_is_offered(island_runner.state(), ponder_pair));
 }
 
 /// R2: CR 106.7 replacement-aware could-produce reading; Contamination changes
