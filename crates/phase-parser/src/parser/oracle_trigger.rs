@@ -76,6 +76,7 @@ use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     starts_with_type_list_continuation, starts_with_type_word,
+    target_filter_has_meaningful_content,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -24027,6 +24028,30 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             .parse(payload)
             .unwrap_or((payload, None));
 
+        // CR 601.2: A top-level "or" may disjoin two complete spell qualities
+        // ("an Equipment spell or a spell that targets a creature you
+        // control", "a noncreature spell or a Dragon spell"). Parse both legs
+        // before the single-leg paths below, which would otherwise drop the
+        // article-led right leg and narrow the trigger to the left leg alone.
+        if let Some(filter) = parse_spell_quality_disjunction(payload) {
+            let filter = if is_another {
+                add_another_prop(filter)
+            } else {
+                filter
+            };
+            let filter = with_spell_designation(filter, designation);
+            let filter = if spell_not_owned_by_you {
+                conjoin_filter_property(
+                    filter,
+                    super::oracle_util::not_owned_by(ControllerRef::You),
+                )
+            } else {
+                filter
+            };
+            def.valid_card = Some(filter);
+            return Some((TriggerMode::SpellCast, def));
+        }
+
         // First, try the post-spell-modifier-aware decomposition for shapes
         // that include "with {X} in its mana cost" etc.
         if let Some(filter) = parse_spell_qualifier_payload(payload) {
@@ -25157,6 +25182,59 @@ fn parse_spell_that_clause_filter(payload: &str) -> Option<TargetFilter> {
     Some(TargetFilter::Typed(
         TypedFilter::default().properties(props),
     ))
+}
+
+/// CR 601.2: Parse a `SpellCast` spell-quality payload whose top-level `or`
+/// disjoins two complete spell-quality legs, such as Danitha, Sword of Hope's
+/// "Equipment spell or a spell that targets a creature you control" or
+/// Runescale Stormbrood's "noncreature spell or a Dragon spell".
+///
+/// `parse_type_phrase_folding` consumes the left leg and leaves the top-level
+/// `or <article> ...` separator in its remainder when the right leg is
+/// article-led. Parse that right leg through the shared spell-quality helpers
+/// and OR the two completed filters. Requiring full consumption on each leg
+/// keeps an `or` inside a relative clause ("instant or sorcery spell that
+/// targets an artifact or land") inside that clause instead of splitting it
+/// into a spell-quality disjunction.
+fn parse_spell_quality_disjunction(payload: &str) -> Option<TargetFilter> {
+    let (left, rest) = parse_type_phrase_folding(payload);
+    if !target_filter_has_meaningful_content(&left) {
+        return None;
+    }
+    let (after_or, ()) = value((), tag::<_, _, OracleError<'_>>("or "))
+        .parse(rest.trim_start())
+        .ok()?;
+    let right = parse_spell_quality_leg(after_or)?;
+    Some(merge_or_filters(left, right))
+}
+
+/// Parse one complete spell-quality leg for [`parse_spell_quality_disjunction`]:
+/// an article-led leg ("a spell that targets a creature you control", "a
+/// Dragon spell"), a post-spell-modifier leg ("with {X} in its mana cost"), or
+/// a bare type phrase ("Equipment spell"). Residual text declines so a partial
+/// leg cannot silently widen or narrow the disjunction.
+fn parse_spell_quality_leg(leg: &str) -> Option<TargetFilter> {
+    let leg = leg.trim();
+    // A non-initial disjunct restates its indefinite article while the trigger
+    // head already stripped the left leg's article. Remove one article with a
+    // nom tag so the shared payload parsers see the canonical spell phrase.
+    let article_stripped = alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))
+        .parse(leg)
+        .map(|(rest, _)| rest.trim_start())
+        .unwrap_or(leg);
+    for candidate in [article_stripped, leg] {
+        if let Some(filter) = parse_spell_that_clause_filter(candidate) {
+            return Some(filter);
+        }
+        if let Some(filter) = parse_spell_qualifier_payload(candidate) {
+            return Some(filter);
+        }
+        let (filter, rest) = parse_type_phrase_folding(candidate);
+        if rest.trim().is_empty() && target_filter_has_meaningful_content(&filter) {
+            return Some(filter);
+        }
+    }
+    None
 }
 
 /// Word-boundary scan: return the text preceding the trailing timing clause,

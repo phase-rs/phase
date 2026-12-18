@@ -2467,36 +2467,61 @@ pub(super) fn match_spell_cast(
         SpellOnStackClass::Copy => Cow::Borrowed(filter),
     });
     if valid_card.as_deref().is_some_and(|filter| {
-        !target_filter_matches_object(state, *object_id, filter, source_context)
+        !spell_cast_valid_card_matches(state, *object_id, filter, source_context)
     }) {
         return false;
     }
-    // CR 115.9a / CR 115.9c: a single target, counted as the requirement says.
-    if let Some(count) = valid_card
-        .as_deref()
-        .and_then(super::filter::single_target_count)
-    {
-        let targets = state
-            .stack
-            .iter()
-            .find(|e| e.id == *object_id)
-            .and_then(|e| e.ability())
-            .map(super::ability_utils::declared_targets_in_chain)
-            .unwrap_or_default();
-        if !count.admits(&targets) {
-            return false;
-        }
-    }
-    // CR 115.9b: Check "that targets [X]" constraint (.any() semantics).
-    if let Some(targets_filter) = valid_card
-        .as_deref()
-        .and_then(super::filter::extract_targets)
-    {
-        if !stack_entry_targets_any(state, *object_id, &targets_filter, source_context) {
-            return false;
-        }
-    }
     valid_player_matches(trigger, state, *controller, source_context)
+}
+
+/// CR 115.9a + CR 115.9b + CR 115.9c + CR 603.2: Evaluate a `SpellCast`
+/// trigger's `valid_card` against the cast spell, keeping target predicates
+/// (`Targets`, `TargetsOnly`, `HasSingleTarget`) scoped to the composition
+/// branch that carries them. A disjunctive spell-quality filter like "an
+/// Equipment spell or a spell that targets a creature you control" (Danitha,
+/// Sword of Hope) must accept an untargeted Equipment spell through its
+/// Equipment branch; a tree-wide scan would instead require that spell to have
+/// a matching target and suppress the trigger.
+fn spell_cast_valid_card_matches(
+    state: &GameState,
+    object_id: ObjectId,
+    filter: &TargetFilter,
+    source_context: &TriggerSourceContext,
+) -> bool {
+    match filter {
+        TargetFilter::Or { filters } => filters
+            .iter()
+            .any(|inner| spell_cast_valid_card_matches(state, object_id, inner, source_context)),
+        TargetFilter::And { filters } => filters
+            .iter()
+            .all(|inner| spell_cast_valid_card_matches(state, object_id, inner, source_context)),
+        TargetFilter::Not { filter: inner } => {
+            !spell_cast_valid_card_matches(state, object_id, inner, source_context)
+        }
+        _ => {
+            if !target_filter_matches_object(state, object_id, filter, source_context) {
+                return false;
+            }
+            // CR 115.9a / CR 115.9c: a single target, counted as the requirement says.
+            if let Some(count) = super::filter::single_target_count(filter) {
+                let targets = state
+                    .stack
+                    .iter()
+                    .find(|e| e.id == object_id)
+                    .and_then(|e| e.ability())
+                    .map(super::ability_utils::declared_targets_in_chain)
+                    .unwrap_or_default();
+                if !count.admits(&targets) {
+                    return false;
+                }
+            }
+            // CR 115.9b: Check "that targets [X]" constraint (.any() semantics).
+            if let Some(targets_filter) = super::filter::extract_targets(filter) {
+                return stack_entry_targets_any(state, object_id, &targets_filter, source_context);
+            }
+            true
+        }
+    }
 }
 
 // CR 508.1a + CR 603.2: Attacks trigger fires when a creature is declared as an attacker.
