@@ -1332,7 +1332,9 @@
         "commander": "votre commandant",
         "notOwnedByCaster": "les sorts que vous ne possédez pas",
         "noAbilities": "les sorts sans capacités",
-        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana"
+        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana",
+        "noncreature": "les sorts non-créature",
+        "kicked": "les sorts avec kicker"
       },
       "impossible": "Ce mana ne peut pas être dépensé.",
       "convokePayment": "Uniquement pour ce paiement de convocation.",

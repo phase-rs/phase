@@ -1368,7 +1368,9 @@
         "commander": "あなたの統率者",
         "notOwnedByCaster": "あなたがオーナーでない呪文",
         "noAbilities": "能力を持たない呪文",
-        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文"
+        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文",
+        "noncreature": "クリーチャーでない呪文",
+        "kicked": "キッカーされた呪文"
       },
       "impossible": "このマナは使用できません。",
       "convokePayment": "この召集の支払いにのみ使用可能。",
