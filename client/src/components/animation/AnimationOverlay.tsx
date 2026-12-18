@@ -13,7 +13,7 @@ import {
 // step; the overlay only reports when it has presented a step.
 import { director } from "../../animation/director.ts";
 import { isDrawEffect } from "../../animation/cardDrawFlights.ts";
-import { cancelPresentationTails, trackFlight } from "../../animation/presentationTail.ts";
+import { cancelPresentationTails, drawCancelled, trackFlight } from "../../animation/presentationTail.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
@@ -204,7 +204,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, [activeGeneration]);
 
   const spawnHandDraw = useCallback((draw: HandDrawRequest) => {
-    if (draw.signal?.aborted) return;
+    if (drawCancelled(draw)) return;
     const id = ++nextDrawId.current;
     const release = useAnimationStore.getState().holdDrawVeil(draw.objectId);
     const complete = () => {

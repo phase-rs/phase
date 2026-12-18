@@ -238,4 +238,102 @@ describe("AnimationOverlay draw wait", () => {
       useMultiplayerStore.setState({ activePlayerId: null });
     }
   });
+
+  it("F2: plays no redraw flight into a departing review row when the post-state is BottomCards", async () => {
+    vi.useFakeTimers();
+    useUiStore.setState({ handFilter: "none" });
+    useMultiplayerStore.setState({ activePlayerId: 1 });
+    const oldHand = [201, 202, 203, 204, 205, 206, 207];
+    const newHand = [101, 102, 103, 104, 105, 106, 107];
+    const libraryCards = newHand.map((id) => ({
+      ...gameObjectFactory.land().withId(id).named(id === newHand[0] ? "Dandân" : "Island").ownedBy(1).inLibrary().build(),
+      display_visible_to_viewer: false,
+    }));
+    const handCards = newHand.map((id) => ({
+      ...gameObjectFactory.land().withId(id).named(id === newHand[0] ? "Dandân" : "Island").ownedBy(1).inHand().build(),
+      display_visible_to_viewer: true,
+    }));
+    const pre = gameStateFactory
+      .withPlayers({ id: 0, hand: [], library: [] }, { id: 1, hand: oldHand, library: newHand })
+      .withObjects(...libraryCards)
+      .waitingFor({
+        type: "MulliganDecision",
+        data: {
+          pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }],
+          free_first_mulligan: false,
+          declared: [{ player: 1, mulligan_count: 0, kind: { type: "Regular" } }],
+        },
+      })
+      .build();
+    const post = gameStateFactory
+      .withPlayers({ id: 0, hand: [], library: [] }, { id: 1, hand: newHand, library: [] })
+      .withObjects(...handCards)
+      .waitingFor({
+        type: "MulliganDecision",
+        data: {
+          pending: [{
+            player: 1, mulligan_count: 1,
+            phase: { type: "BottomCards", count: 7, then: { type: "Keep" } },
+          }],
+          free_first_mulligan: false,
+          declared: [],
+        },
+      })
+      .build();
+    const events: GameEvent[] = newHand.flatMap((object_id, index): GameEvent[] => [
+      { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id, player_id: 1, nth_in_turn: index + 1, nth_in_step: index + 1 } },
+    ]);
+    const steps = normalizeEvents(events, { preEventState: pre, postEventState: post });
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects).toHaveLength(newHand.length);
+
+    // The departing Declare row is on screen and laid out, so measuring it
+    // would pose and fly the redraw.
+    const panel = document.createElement("div");
+    panel.setAttribute("data-mulligan-panel", "open");
+    const review = document.createElement("div");
+    review.setAttribute("data-draw-review-hand", "1");
+    Object.defineProperty(review, "offsetWidth", { configurable: true, value: 800 });
+    Object.defineProperty(review, "offsetHeight", { configurable: true, value: 280 });
+    review.getBoundingClientRect = () => new DOMRect(100, 200, 800, 280);
+    const sample = document.createElement("div");
+    sample.setAttribute("data-draw-hand-card", String(newHand[0]));
+    Object.defineProperty(sample, "offsetWidth", { configurable: true, value: 120 });
+    Object.defineProperty(sample, "offsetHeight", { configurable: true, value: 168 });
+    review.append(sample);
+    panel.append(review);
+    document.body.append(panel);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === review) return new DOMRect(100, 200, 800, 280);
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === panel) {
+        const index = [...row.children].indexOf(this);
+        Object.defineProperty(this, "offsetWidth", { configurable: true, value: 120 });
+        Object.defineProperty(this, "offsetHeight", { configurable: true, value: 168 });
+        return new DOMRect(100 + index * 84, 200, 120, 168);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    act(() => {
+      useGameStore.setState({ gameState: pre, gameMode: "online", lastCommittedSeq: 0 });
+    });
+    const { unmount } = render(<AnimationOverlay containerRef={containerRef} />);
+    try {
+      let run!: Promise<void>;
+      await act(async () => {
+        run = director.play({ steps, snapshotSeq: 1, state: post });
+      });
+      expect([...useAnimationStore.getState().drawVeils.keys()], "no card is veiled for a flight that never starts").toEqual([]);
+      expect(useAnimationStore.getState().flightVeiledObjectIds.size, "no flight veil is held either").toBe(0);
+      expect(document.querySelector("[data-hand-draw-flight]"), "the redraw does not fly").toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(useAnimationStore.getState().activeStep, "the draw adds no wait").toBeNull();
+      await act(async () => { await run; });
+    } finally {
+      unmount();
+      useMultiplayerStore.setState({ activePlayerId: null });
+    }
+  });
 });

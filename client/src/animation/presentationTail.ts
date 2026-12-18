@@ -51,6 +51,21 @@ export function discardPresentationTail(seq: number): void {
   for (const cancel of tail.active) cancel();
 }
 
+let cancelEpoch = 0;
+
+/** Bumped by every `cancelPresentationTails()`. Work offered before a cancel
+ *  but not yet tracked (a draw still waiting for its face, or about to fall
+ *  back to Classic) compares this to know it may no longer start. */
+export function presentationCancelEpoch(): number {
+  return cancelEpoch;
+}
+
+/** Whether a draw offered before a cancel may no longer start or fall back. */
+export function drawCancelled(draw: { signal?: AbortSignal; cancelEpoch: number }): boolean {
+  return draw.signal?.aborted === true || draw.cancelEpoch !== presentationCancelEpoch();
+}
+
 export function cancelPresentationTails(): void {
+  cancelEpoch += 1;
   for (const seq of tails.keys()) discardPresentationTail(seq);
 }

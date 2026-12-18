@@ -8,6 +8,7 @@ import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
+import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -94,6 +95,7 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
     startBack: libraryBack(pre, libraryPileSeat),
     endBack: objectBack(post, id),
     signal: context.presentationLifetime,
+    cancelEpoch: presentationCancelEpoch(),
   };
 }
 
@@ -109,7 +111,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   if (isDrawEffect(effect) && !draw) return false;
   const classic = () => {
     if (context.presentationLifetime?.aborted) return;
-    if (draw && (skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return;
+    if (draw && (drawCancelled(draw) || skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return;
     if (event.type === "DamageDealt" && !landings.isPending(effect)) return;
     const elapsedMs = performance.now() - offeredAtMs;
     if (draw && isCardDrawMove(event)) {
@@ -121,6 +123,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
         snapshot: draw.snapshot, projectionEpoch: draw.projectionEpoch,
         startsFaceUp: draw.startsFaceUp, startBack: draw.startBack, endBack: draw.endBack,
         signal: draw.signal,
+        cancelEpoch: draw.cancelEpoch,
         pace: context.pace * pace,
         delayMs: Math.max(0, delayMs * context.pace - elapsedMs),
       });

@@ -119,10 +119,16 @@ function forestDraw() {
 }
 
 describe("mobile hand drawer draw cancel", () => {
-  it("ends the active draw wait at once while another effect in the step keeps its remaining time", async () => {
+  const drawerToggle = [
+    { label: "opens", before: false, after: true },
+    { label: "closes", before: true, after: false },
+  ] as const;
+
+  it.each(drawerToggle)("ends the active draw wait at once when the drawer $label while another effect in the step keeps its remaining time", async ({ before, after }) => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const detach = director.attachPresenter();
     try {
+      useUiStore.getState().setMobileHandOpen(before);
       render(<MobileHandDrawer />);
       const { step: draw, post } = forestDraw();
       expect(draw.duration).toBe(450);
@@ -139,7 +145,7 @@ describe("mobile hand drawer draw cancel", () => {
       act(() => director.presented(active));
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 
-      act(() => { useUiStore.getState().setMobileHandOpen(false); });
+      act(() => { useUiStore.getState().setMobileHandOpen(after); });
       await act(async () => { await vi.advanceTimersByTimeAsync(199); });
       expect(useAnimationStore.getState().activeStep, "still waiting for the other effect").not.toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -153,10 +159,11 @@ describe("mobile hand drawer draw cancel", () => {
     }
   });
 
-  it("advances a draw-only step as soon as the drawer closes", async () => {
+  it.each(drawerToggle)("advances a draw-only step as soon as the drawer $label before the draw starts", async ({ before, after }) => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const detach = director.attachPresenter();
     try {
+      useUiStore.getState().setMobileHandOpen(before);
       render(<MobileHandDrawer />);
       const { step: draw, post } = forestDraw();
       let run!: Promise<void>;
@@ -167,7 +174,7 @@ describe("mobile hand drawer draw cancel", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       expect(useAnimationStore.getState().activeStep).not.toBeNull();
 
-      act(() => { useUiStore.getState().setMobileHandOpen(false); });
+      act(() => { useUiStore.getState().setMobileHandOpen(after); });
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(useAnimationStore.getState().activeStep).toBeNull();
       await act(async () => { await run; });

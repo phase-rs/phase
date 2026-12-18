@@ -93,6 +93,8 @@ export interface DrawPresentation {
   startBack?: BackPresentation;
   endBack?: BackPresentation;
   signal?: AbortSignal;
+  /** Cancel epoch captured when the draw was offered. */
+  cancelEpoch: number;
 }
 
 export interface HandDrawRequest extends DrawAnchors {
@@ -107,6 +109,8 @@ export interface HandDrawRequest extends DrawAnchors {
   pace: number;
   delayMs: number;
   signal?: AbortSignal;
+  /** Cancel epoch captured when the draw was offered. */
+  cancelEpoch: number;
 }
 
 export interface ActiveHandDraw extends HandDrawRequest {

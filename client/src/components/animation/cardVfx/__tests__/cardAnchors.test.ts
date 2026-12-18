@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GameState } from "../../../../adapter/types.ts";
+import type { GameState, MulliganDecisionPhase } from "../../../../adapter/types.ts";
 import { useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
@@ -434,6 +434,47 @@ describe("zone-scoped anchors", () => {
     const poses = measureDrawHand(1);
     expect(poses.get(101)).toEqual({ x: 160, y: 284, w: 120, h: 168, angleDeg: 0 });
     expect(drawAnchors({ from: "Library", to: "Hand", ownerId: 1 }, 101, poses.get(101)!).layer).toBe("review");
+  });
+
+  it("F2: predicts no poses for a BottomCards prompt even while the departing review row is on screen", () => {
+    const ids = [101, 102, 103, 104, 105, 106, 107];
+    const cards = ids.map((id) => buildGameObject({
+      id, name: id === 101 ? "Dandân" : "Island", owner: 1, zone: "Hand",
+    }));
+    const setWaiting = (phase: MulliganDecisionPhase) =>
+      useAnimationStore.getState().setAnimationNewState(buildGameState({
+        objects: buildObjectMap(...cards),
+        players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+        waiting_for: {
+          type: "MulliganDecision",
+          data: { pending: [{ player: 1, mulligan_count: 1, phase }], free_first_mulligan: false },
+        },
+      }));
+    usePreferencesStore.setState({ handSort: "none" });
+    useUiStore.setState({ handFilter: "none", mobileHandOpen: false });
+
+    const panel = mount({ "data-mulligan-panel": "open" }, null);
+    const review = mount({ "data-draw-review-hand": "1" }, { left: 100, top: 200, width: 800, height: 280 }, panel);
+    mount({ "data-draw-hand-card": "101" }, { left: 100, top: 200, width: 120, height: 168 }, review);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === panel) {
+        const index = [...row.children].indexOf(this);
+        return new DOMRect(100 + index * 84, 200, 120, 168);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    const route = { from: "Library", to: "Hand", ownerId: 1 } as const;
+    const pose = { x: 300, y: 200, w: 120, h: 168, angleDeg: 0 };
+    // A Declare entry still predicts the review row's seven slots.
+    setWaiting({ type: "Declare" });
+    expect(measureDrawHand(1).size).toBe(7);
+
+    // BottomCards replaces that row; the old row must not supply destinations.
+    setWaiting({ type: "BottomCards", count: 7, then: { type: "Keep" } });
+    expect(measureDrawHand(1).size).toBe(0);
+    expect(drawAnchors(route, 101, pose).layer).toBe("review");
   });
 
   it("V16-4: the separate rotate and scale properties a slam or knockback sets count too", () => {

@@ -27,7 +27,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { getPlayerId } from "../../../hooks/usePlayerId.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { trackFlight } from "../../../animation/presentationTail.ts";
+import { drawCancelled, trackFlight } from "../../../animation/presentationTail.ts";
 import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
 import { drawFaceWithdrawn } from "../../../animation/cardDrawFlights.ts";
 import { type AnimationImageSnapshot, ResolvedAnimationImage } from "../ResolvedAnimationImage.tsx";
@@ -356,6 +356,7 @@ class CardVfxController {
     const pending = this.takePending(objectId, token);
     if (!pending) return;
     pending.rest?.surface.dispose();
+    if (pending.spec.draw && drawCancelled(pending.spec.draw)) return;
     runAll(pending.classics);
   }
 
@@ -401,7 +402,7 @@ class CardVfxController {
 
   private presentFlight(scene: CardVfxScene, spec: CardFlightSpec, presentClassic: () => void) {
     const { objectId } = spec;
-    if (spec.draw?.signal?.aborted) return;
+    if (spec.draw && drawCancelled(spec.draw)) return;
     // Classic owns clipped opponent rows and modal hands above the canvas.
     if (spec.draw && (!spec.draw.anchors.from || spec.draw.anchors.layer !== "board")) {
       presentClassic();
@@ -827,7 +828,7 @@ class CardVfxController {
     }
     const pending = this.takePending(objectId, token);
     if (!pending) return;
-    if (pending.spec.draw && (pending.spec.draw.signal?.aborted || skipsDrawMotion()
+    if (pending.spec.draw && (drawCancelled(pending.spec.draw) || skipsDrawMotion()
         || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) {
       pending.rest?.surface.dispose();
       return;
@@ -866,6 +867,11 @@ class CardVfxController {
     classics: readonly (() => void)[],
   ) {
     const { objectId, route, snapshotSeq, wash, draw } = spec;
+    if (draw && drawCancelled(draw)) {
+      front?.dispose();
+      rest?.surface.dispose();
+      return;
+    }
     const projection = draw && { objectId, snapshotSeq, projectionEpoch: draw.projectionEpoch };
     const holder = this.nextToken++;
     const spectator = useMultiplayerStore.getState().isSpectator || useGameStore.getState().gameMode === "spectate";
@@ -956,8 +962,11 @@ class CardVfxController {
       // A flight disposed synchronously inside startCardFlight already finished
       // this draw and released its veil; nothing is left to track or wait for.
       if (!stopped) {
-        finishTail = trackFlight(snapshotSeq, finishDraw);
-        draw.signal?.addEventListener("abort", finishDraw, { once: true });
+        if (drawCancelled(draw)) finishDraw();
+        else {
+          finishTail = trackFlight(snapshotSeq, finishDraw);
+          draw.signal?.addEventListener("abort", finishDraw, { once: true });
+        }
       }
     } else this.hold(objectId, "flight", holder);
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ManaColor, TargetRef, Zone } from "../../../../adapter/types.ts";
 import { normalizeEvents } from "../../../../animation/eventNormalizer.ts";
+import { presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import type { AnimationEvent } from "../../../../animation/types.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
@@ -191,6 +192,7 @@ describe("cardFlightSpecFor", () => {
             snapshot: null,
             projectionEpoch: 0,
             startsFaceUp: false,
+            cancelEpoch: presentationCancelEpoch(),
           },
         });
         return spec?.delayMs;

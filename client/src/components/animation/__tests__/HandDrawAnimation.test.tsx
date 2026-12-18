@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
-import { commitPresentationTail, discardPresentationTail, trackFlight } from "../../../animation/presentationTail.ts";
+import { commitPresentationTail, discardPresentationTail, presentationCancelEpoch, trackFlight } from "../../../animation/presentationTail.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -22,7 +22,7 @@ function drawFixture(overrides: Partial<ActiveHandDraw> = {}): ActiveHandDraw {
     from: { x: 600, y: 100, w: 40, h: 56, angleDeg: 0 },
     layer: "board",
     to: { x: 400, y: 100, w: 60, h: 84, angleDeg: 180 },
-    snapshot: null, startsFaceUp: false, pace: 1, delayMs: 0,
+    snapshot: null, startsFaceUp: false, pace: 1, delayMs: 0, cancelEpoch: presentationCancelEpoch(),
     release: vi.fn(), complete: vi.fn(),
     ...overrides,
   };

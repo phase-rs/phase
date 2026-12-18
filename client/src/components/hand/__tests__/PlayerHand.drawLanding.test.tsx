@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../../adapter/types.ts";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
+import { presentationCancelEpoch } from "../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { nextGameSessionGeneration, useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -55,7 +56,7 @@ function drawFixture(seq: number, release: () => void): ActiveHandDraw {
     from: { x: 600, y: 100, w: 40, h: 56, angleDeg: 0 },
     layer: "board",
     to: { x: 400, y: 100, w: 60, h: 84, angleDeg: 0 },
-    snapshot: null, startsFaceUp: false, pace: 1, delayMs: 0,
+    snapshot: null, startsFaceUp: false, pace: 1, delayMs: 0, cancelEpoch: presentationCancelEpoch(),
     release: vi.fn(release), complete: vi.fn(),
   };
 }

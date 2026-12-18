@@ -339,13 +339,17 @@ const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
 
+function mulliganPhase(post: GameState | null | undefined, ownerId: PlayerId) {
+  const waiting = post?.waiting_for;
+  if (waiting?.type !== "MulliganDecision") return undefined;
+  return waiting.data.pending.find((entry) => entry.player === ownerId)?.phase;
+}
+
 /** Whether `post` leaves this seat at a mulligan prompt (CR 103.5): the
  *  review row (`data-draw-review-hand`) or the bottom-cards prompt, never the
  *  board hand behind the overlay. */
 function awaitsMulliganReview(post: GameState | null | undefined, ownerId: PlayerId): boolean {
-  const waiting = post?.waiting_for;
-  if (waiting?.type !== "MulliganDecision") return false;
-  return waiting.data.pending.some((entry) => entry.player === ownerId);
+  return mulliganPhase(post, ownerId) !== undefined;
 }
 
 function drawerHand(ownerId: PlayerId): HTMLElement | null {
@@ -452,8 +456,11 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   if (!post || !player) return poses;
   // A redraw bound for the review prompt has no board destination: before the
   // prompt mounts its row is absent, and the review plays its own entrance.
-  if (awaitsMulliganReview(post, ownerId)) {
-    measureReviewHand(ownerId, player.hand, poses);
+  // Once the new snapshot is at BottomCards the review row is departing, so
+  // the old row is no destination either.
+  const phase = mulliganPhase(post, ownerId);
+  if (phase) {
+    if (phase.type !== "BottomCards") measureReviewHand(ownerId, player.hand, poses);
     return poses;
   }
   if (measureReviewHand(ownerId, player.hand, poses)) return poses;
