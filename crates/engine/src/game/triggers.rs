@@ -14516,8 +14516,8 @@ fn is_paused_batch_discard(
 /// CR 603.10 + CR 608.2c: observe a completed effect discard before the next
 /// instruction can remove a continuous effect. CR 701.9a: only a delivered
 /// hand-to-graveyard move in the instruction's receipt is an arrival here.
-/// The synchronous scope supplies its event start. On resume earlier answers
-/// have their own collectors, so take only seats represented in this answer.
+/// The synchronous scope supplies its event start. On resume only the
+/// current answer's original events are available for collection.
 pub(super) fn collect_completed_discard_arrivals(
     state: &mut GameState,
     events: &[GameEvent],
@@ -14555,7 +14555,7 @@ pub(super) fn collect_completed_discard_arrivals(
         if row.recorded_turn_number != state.turn_number
             || row.recorded_zone_change_successor().is_none()
             || state.zone_changes_this_turn.get(index) != Some(row)
-            || arrivals.insert(index, (discard.player, row)).is_some()
+            || arrivals.insert(index, row).is_some()
         {
             return;
         }
@@ -14564,7 +14564,6 @@ pub(super) fn collect_completed_discard_arrivals(
         return;
     }
     let mut positions = Vec::new();
-    let mut seats = HashSet::new();
     let mut seen = HashSet::new();
     for (position, event) in events.iter().enumerate().skip(scoped_start.unwrap_or(0)) {
         let GameEvent::ZoneChanged {
@@ -14580,25 +14579,23 @@ pub(super) fn collect_completed_discard_arrivals(
         if index < first_row {
             continue;
         }
-        if let Some(&(player, row)) = arrivals.get(&index) {
+        if let Some(&row) = arrivals.get(&index) {
             if *object_id != row.object_id || record.as_ref() != row || !seen.insert(index) {
                 return;
             }
             positions.push(position);
-            seats.insert(player);
         }
     }
     let Some(&first) = positions.first() else {
         return;
     };
     let start = scoped_start.unwrap_or(first);
-    // CR 608.2f + CR 603.2c: never split a seat's simultaneous discards
-    // around a replacement pause or another collector's custody.
-    if positions.len()
-        != arrivals
-            .values()
-            .filter(|(player, _)| scoped_start.is_some() || seats.contains(player))
-            .count()
+    // CR 608.2f + CR 603.2c: collect this answer's arrivals together.
+    // The synchronous span owns the whole receipt. A replacement pause
+    // holds Discarded reports, but its collector already handles ZoneChanged
+    // events, even for an earlier card of the same player. Those moves
+    // remain in the receipt and must neither be required nor replayed here.
+    if (scoped_start.is_some() && positions.len() != arrivals.len())
         || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
             state,
             start,
@@ -14614,10 +14611,14 @@ pub(super) fn collect_completed_discard_arrivals(
         &state.consumed_before_priority_trigger_events,
     );
     let retained = paused_exit_retained_events(state);
-    if positions.iter().any(|position| {
-        ordinary.positions().binary_search(position).is_err()
-            || retained.contains(&events[*position])
-    }) {
+    if positions
+        .iter()
+        .any(|position| ordinary.positions().binary_search(position).is_err())
+        || retained.iter().any(|event| {
+            matches!(event, GameEvent::ZoneChanged { record, .. }
+                if arrivals.get(&record.turn_zone_change_index).copied() == Some(record.as_ref()))
+        })
+    {
         return;
     }
     // CR 603.3b: queue only. Placement still belongs to the priority boundary.

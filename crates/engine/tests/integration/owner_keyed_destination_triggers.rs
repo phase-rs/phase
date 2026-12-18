@@ -4993,3 +4993,119 @@ fn answer_library_of_leng(runner: &mut GameRunner, leng: ObjectId, accept: bool)
         })
         .unwrap();
 }
+
+fn choose_two_discards(runner: &mut GameRunner, first: ObjectId, second: ObjectId) {
+    let WaitingFor::DiscardChoice {
+        player,
+        cards,
+        count,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected discard, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*count, 2);
+    assert_eq!(cards.len(), 3);
+    assert!(cards.contains(&first) && cards.contains(&second));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first, second],
+        })
+        .unwrap();
+}
+
+#[test]
+fn disa_death_cloud_sees_both_discards_across_library_of_leng_offers() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let disa = scenario.add_real_card(P0, "Disa the Restless", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Opalescence", Zone::Battlefield, db);
+    let leng = scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    let conspiracy = scenario.add_real_card(P0, "Conspiracy", Zone::Hand, db);
+    let swift = scenario.add_real_card(P0, "Swift Reconfiguration", Zone::Hand, db);
+    let cloud = scenario.add_real_card(P0, "Death Cloud", Zone::Hand, db);
+    let first = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let second = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let spare = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    add_mana(&mut runner, P0, ManaType::Black, 5);
+    runner.cast(conspiracy).choose_option("Lhurgoyf").resolve();
+    assert_settled(&runner);
+    add_mana(&mut runner, P0, ManaType::White, 1);
+    cast_until_resolved(&mut runner, swift, &[disa]);
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&swift].attached_to,
+        Some(disa.into())
+    );
+    add_mana(&mut runner, P0, ManaType::Black, 5);
+    give_priority(&mut runner, P0);
+    runner.cast(cloud).x(2).commit();
+    finish_spell(&mut runner, cloud);
+    choose_two_discards(&mut runner, first, second);
+    answer_library_of_leng(&mut runner, leng, false);
+    assert!(runner.state().graveyard_of(P0).contains(&first));
+    assert_eq!(runner.state().objects[&second].zone, Zone::Hand);
+    for id in [first, second] {
+        assert_eq!(
+            runner.state().objects[&id].card_types.subtypes,
+            ["Lhurgoyf"]
+        );
+    }
+    answer_library_of_leng(&mut runner, leng, false);
+    assert_eq!(runner.state().objects[&spare].zone, Zone::Hand);
+    assert!(runner.state().graveyard_of(P0).contains(&conspiracy));
+    for id in [first, second] {
+        assert!(runner.state().graveyard_of(P0).contains(&id));
+        assert_eq!(runner.state().objects[&id].card_types.subtypes, ["Bear"]);
+    }
+    // CR 603.10: each Bear arrived while Conspiracy still granted Lhurgoyf.
+    assert_teysa_triggers(&mut runner, &[disa, disa]);
+    drain_to_optional_or_priority(&mut runner);
+    assert_settled(&runner);
+    for id in [first, second] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&id].controller, P0);
+    }
+}
+
+#[test]
+fn mind_rot_counts_only_the_discard_not_redirected_by_library_of_leng() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let brood = scenario.add_real_card(P0, "Voracious Brood", Zone::Battlefield, db);
+    let leng = scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    let rot = scenario.add_real_card(P0, "Mind Rot", Zone::Hand, db);
+    let first = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let second = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let spare = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Black, 3);
+    cast_player_until_resolved(&mut runner, rot, P0);
+    choose_two_discards(&mut runner, first, second);
+    answer_library_of_leng(&mut runner, leng, true);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    runner.state_mut().capture_rng_word_pos();
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let mut runner = restore_graveyard_game(save);
+    answer_library_of_leng(&mut runner, leng, false);
+    assert_eq!(runner.state().objects[&spare].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&first].zone, Zone::Library);
+    assert!(runner.state().graveyard_of(P0).contains(&second));
+    assert_teysa_triggers(&mut runner, &[brood]);
+    drain_to_optional_or_priority(&mut runner);
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&brood]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+}
