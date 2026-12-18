@@ -41,6 +41,7 @@ const SPRINGLEAF_DRUM_ORACLE: &str =
 const AVACYN_PILGRIM_ORACLE: &str = "{T}: Add {W}.";
 const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
 const PRINCESS_LUCREZIA_ORACLE: &str = "{T}: Add {U}.";
+const APPRENTICE_WIZARD_ORACLE: &str = "{U}, {T}: Add {C}{C}{C}.";
 
 fn white_mana(n: usize) -> Vec<ManaUnit> {
     (0..n)
@@ -691,6 +692,132 @@ fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
         "resolution returned to priority, got {:?}",
         runner.state().waiting_for
     );
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
+}
+
+#[test]
+fn halo_fountain_manual_mana_cost_tapper_route_untaps_wizard() {
+    // CR 601.2g: Apprentice Wizard's mana ability itself costs {U}, so the
+    // legal window route is tap Island for {U}, pay {U} to tap the Wizard for
+    // {C}{C}{C}, then pay Halo's {W}/{T}/Untap costs and untap the now-tapped
+    // Wizard. Tapping the Island first does not increase the untap-eligible set.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let wizard = scenario
+        .add_creature_from_oracle(P0, "Apprentice Wizard", 0, 1, APPRENTICE_WIZARD_ORACLE)
+        .id();
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, ability_index: 0, payment_mode: CastPaymentMode::Manual }
+                if *source_id == halo
+        )),
+        "Apprentice Wizard's mana-cost tap ability is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: island,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Island for {U} during the mana window");
+    assert!(tapped(runner.state(), island));
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        1,
+        "the Island produced {{U}}"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: wizard,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("pay {U} to activate Apprentice Wizard's {U}, {T} mana ability");
+    assert!(
+        tapped(runner.state(), wizard),
+        "Apprentice Wizard tapped as its mana ability's {{T}} cost"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        0,
+        "the {{U}} was spent on Apprentice Wizard's cost"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        3,
+        "Apprentice Wizard produced three colorless mana"
+    );
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&wizard),
+        "the Wizard tapped for mana is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![wizard],
+        })
+        .expect("select the Wizard to untap for Halo's cost");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == wizard)
+    ));
+    assert!(!tapped(runner.state(), wizard), "the Wizard untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert!(
+        tapped(runner.state(), plains),
+        "the Plains paid Halo's {{W}} cost during the window"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        3,
+        "the Wizard's unused colorless mana remains in the pool"
+    );
+    resolve_priority(&mut runner);
     assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
 }
 

@@ -34868,6 +34868,15 @@ fn manual_activation_untap_window_witness(
     cost: &AbilityCost,
 ) -> Option<GameState> {
     const MAX_WITNESS_FRONTIER: usize = 32;
+    const MAX_WITNESS_CANDIDATES: usize = MAX_WITNESS_FRONTIER * 8;
+    // CR 601.2g: a legal mana-ability window route can need intermediate
+    // steps that do not yet add an untap-eligible tapped permanent (tap a
+    // source for mana, then pay that mana to tap a mana-cost tapper), so the
+    // search is bounded by total expanded states rather than by untap count.
+    // 2048 expansions allow 64 full 32-state frontier layers, enough for a
+    // 15-target cost whose targets each need a source-tap and tapper activation
+    // (30 transitions) plus color/mana setup, while bounding worst-case cost.
+    const MAX_WITNESS_STATE_EXPANSIONS: usize = 2048;
 
     let (requirement, filter, direction) = find_tap_creatures_cost(cost)?;
     if !direction.is_untap() {
@@ -34895,17 +34904,24 @@ fn manual_activation_untap_window_witness(
                 &mana_cost,
             )
     };
+    if reached(state) {
+        return Some(state.clone());
+    }
     let mut frontier = vec![state.clone()];
-    let attempts = count.saturating_add(2);
-    for _ in 0..attempts {
-        if let Some(found) = frontier.iter().find(|witness| reached(witness)) {
-            return Some((*found).clone());
-        }
+    let mut seen = HashSet::new();
+    seen.insert(witness_state_signature(state, player));
+    let mut expansions = 0usize;
+    while expansions < MAX_WITNESS_STATE_EXPANSIONS && !frontier.is_empty() {
         let mut next_frontier = Vec::new();
-        let mut seen = HashSet::new();
+        let mut layer_seen = HashSet::new();
         for witness in &frontier {
-            let before =
-                untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter);
+            if expansions >= MAX_WITNESS_STATE_EXPANSIONS {
+                break;
+            }
+            expansions += 1;
+            if reached(witness) {
+                return Some(witness.clone());
+            }
             for successor in manual_activation_untap_witness_successors(
                 witness,
                 player,
@@ -34914,25 +34930,17 @@ fn manual_activation_untap_window_witness(
                 filter,
                 &mana_cost,
             ) {
-                let after = untap_leg_eligible_count(
-                    &successor,
-                    player,
-                    source_id,
-                    ability_index,
-                    cost,
-                    filter,
-                );
-                if after <= before {
-                    continue;
-                }
                 if reached(&successor) {
                     return Some(successor);
                 }
-                if seen.insert(witness_state_signature(&successor, player))
-                    && next_frontier.len() < MAX_WITNESS_FRONTIER
+                let signature = witness_state_signature(&successor, player);
+                if seen.contains(&signature)
+                    || !layer_seen.insert(signature)
+                    || next_frontier.len() >= MAX_WITNESS_CANDIDATES
                 {
-                    next_frontier.push(successor);
+                    continue;
                 }
+                next_frontier.push(successor);
             }
         }
         if next_frontier.is_empty() {
@@ -34950,6 +34958,9 @@ fn manual_activation_untap_window_witness(
             (std::cmp::Reverse(tapped), std::cmp::Reverse(mana))
         });
         next_frontier.truncate(MAX_WITNESS_FRONTIER);
+        for witness in &next_frontier {
+            seen.insert(witness_state_signature(witness, player));
+        }
         frontier = next_frontier;
     }
     None
