@@ -1904,6 +1904,112 @@ fn zone_change_clause_matches(
     true
 }
 
+/// CR 603.6c + CR 603.10a: a single "from anywhere" arrival (including
+/// "other than" exclusions) observes the card in the destination. A named
+/// battlefield departure or a disjunction can have a different reading.
+fn grouped_graveyard_card_arrival(
+    def: &TriggerDefinition,
+) -> Option<(OriginConstraint, &DestinationConstraint, &TargetFilter)> {
+    if !super::triggers::grouped_graveyard_trigger(def) {
+        return None;
+    }
+    let (origin, destination, constraint, filter) = match def.zone_change_clauses.as_slice() {
+        [] => (
+            zone_change_origin(def, None),
+            def.destination.as_ref(),
+            &def.destination_constraint,
+            def.valid_card.as_ref()?,
+        ),
+        [clause] => (
+            clause.origin.clone(),
+            clause.destination.as_ref(),
+            &clause.destination_constraint,
+            clause.valid_card.as_ref()?,
+        ),
+        _ => return None,
+    };
+    (matches!(
+        origin,
+        OriginConstraint::Any | OriginConstraint::NotEquals(_)
+    ) && destination == Some(&Zone::Graveyard)
+        && super::filter::filter_requires_card(filter))
+    .then_some((origin, constraint, filter))
+}
+
+/// CR 603.2c: each admitted zone change supplies one card. A later change
+/// of type or zone cannot alter this firing's "that many".
+pub(super) fn count_admitted_subjects(
+    state: &GameState,
+    def: &TriggerDefinition,
+    source_context: &TriggerSourceContext,
+    events: &[GameEvent],
+) -> Option<u32> {
+    if grouped_graveyard_card_arrival(def).is_some() {
+        return Some(usize_to_u32_saturating(events.len()));
+    }
+    count_trigger_subjects_in_batch(state, def.valid_card.as_ref(), source_context, events)
+}
+
+/// CR 603.2 + CR 603.2d: "for the first time" qualifies an event rather than
+/// limiting how often this ability may trigger on it. Explicit ceilings use
+/// MaxTimesPerTurn. Keep action-spent limits on their own ledger (CR 603.2h).
+pub(super) fn firing_constraint(
+    def: &TriggerDefinition,
+) -> Option<&crate::types::ability::TriggerConstraint> {
+    use crate::types::ability::{TriggerConstraint, TriggerLimitSpend};
+    def.constraint.as_ref().filter(|constraint| {
+        !matches!(
+            constraint,
+            TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering
+            }
+        ) || grouped_graveyard_card_arrival(def).is_none()
+    })
+}
+
+/// CR 109.5 + CR 603.2c: look before the earliest member of this group,
+/// including moves before the source entered or came under this player's control.
+pub(super) fn prior_graveyard_arrival(
+    state: &GameState,
+    def: &TriggerDefinition,
+    source: &TriggerSourceContext,
+    events: &[GameEvent],
+) -> bool {
+    if def.constraint.is_none() || firing_constraint(def).is_some() {
+        return false;
+    }
+    let (origin, constraint, filter) =
+        grouped_graveyard_card_arrival(def).expect("first-event arrival");
+    let Some(first) = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { record, .. }
+                if record.recorded_turn_number == state.turn_number =>
+            {
+                Some(record.turn_zone_change_index)
+            }
+            _ => None,
+        })
+        .min()
+    else {
+        return false;
+    };
+    state.zone_changes_this_turn.iter().take(first).any(|row| {
+        row.to_zone == Zone::Graveyard
+            && zone_change_clause_matches(
+                &origin,
+                def.destination.as_ref(),
+                constraint,
+                Some(filter),
+                &row.from_zone,
+                &row.to_zone,
+                row,
+                source,
+                state,
+            )
+    })
+}
+
 // CR 603.6: ZoneChange triggers when an object enters or leaves a zone.
 pub(super) fn match_changes_zone(
     event: &GameEvent,
@@ -10918,126 +11024,6 @@ mod tests {
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
                 ..ZoneChangeRecord::test_minimal(object_id, Some(from), to)
             }),
-        }
-    }
-
-    /// Supplement the live Mutavault, MDFC and Garth games with delayed
-    /// inspection of the original event, including before copy cessation.
-    #[test]
-    fn graveyard_arrival_uses_only_the_pinned_residence_and_requires_a_card() {
-        use crate::game::zones::move_to_zone;
-
-        for (arrived, later, copy) in [
-            (CoreType::Land, CoreType::Creature, false),
-            (CoreType::Creature, CoreType::Land, false),
-            (CoreType::Creature, CoreType::Creature, true),
-        ] {
-            let mut state = setup();
-            let source = create_object(
-                &mut state,
-                CardId(1),
-                PlayerId(0),
-                "Observer".into(),
-                Zone::Battlefield,
-            );
-            let ctx = test_trigger_source_context(&state, source);
-            let from = if copy { Zone::Stack } else { Zone::Battlefield };
-            let id = create_object(&mut state, CardId(2), PlayerId(0), "Subject".into(), from);
-            let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_card_types.core_types = vec![arrived];
-            obj.card_types.core_types = vec![CoreType::Creature];
-            obj.is_copy = copy;
-            let mut events = Vec::new();
-            move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
-            let event = events
-                .iter()
-                .find(|e| matches!(e, GameEvent::ZoneChanged {object_id,..} if *object_id == id))
-                .unwrap();
-            let GameEvent::ZoneChanged { record, .. } = event else {
-                unreachable!()
-            };
-            let pin = record.recorded_zone_change_successor().unwrap();
-            assert_eq!(pin, ObjectIncarnationRef::from_object(&state.objects[&id]));
-            assert_eq!(state.objects[&id].card_types.core_types, [arrived]);
-            assert_eq!(state.objects[&id].is_copy, copy);
-            assert!(!state.objects[&id].is_token);
-            let check = |state: &GameState, expected: Option<&CoreType>| {
-                for (kind, tf) in [
-                    (CoreType::Creature, TypeFilter::Creature),
-                    (CoreType::Land, TypeFilter::Land),
-                ] {
-                    let mut def = make_trigger(TriggerMode::ChangesZone);
-                    def.destination = Some(Zone::Graveyard);
-                    def.valid_card = Some(TargetFilter::Typed(TypedFilter::card().with_type(tf)));
-                    let wanted = expected == Some(&kind);
-                    assert_eq!(match_changes_zone(event, &def, &ctx, state), wanted);
-                    def.mode = TriggerMode::ChangesZoneAll;
-                    def.batched = true;
-                    assert_eq!(match_changes_zone_all(event, &def, &ctx, state), wanted);
-                    if !copy {
-                        // CR 603.10a: a named battlefield departure still sees the creature.
-                        def.origin = Some(Zone::Battlefield);
-                        assert_eq!(
-                            match_changes_zone_all(event, &def, &ctx, state),
-                            kind == CoreType::Creature
-                        );
-                    }
-                }
-            };
-            let expected = (!copy).then_some(&arrived);
-            check(&state, expected);
-            move_to_zone(&mut state, id, Zone::Battlefield, &mut Vec::new());
-            let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_card_types.core_types = vec![later];
-            obj.card_types.core_types = vec![later];
-            move_to_zone(&mut state, id, Zone::Graveyard, &mut Vec::new());
-            assert_ne!(ObjectIncarnationRef::from_object(&state.objects[&id]), pin);
-            assert_eq!(state.objects[&id].card_types.core_types, [later]);
-            assert_eq!(
-                state.incarnation_departure_record(pin).unwrap().from_zone,
-                Some(Zone::Graveyard)
-            );
-            check(&state, expected);
-            let mut missing = state.clone();
-            missing.objects.remove(&id);
-            check(&missing, None);
-            state.zone_changes_this_turn.clear();
-            check(&state, None);
-        }
-    }
-
-    #[test]
-    fn graveyard_card_gate_requires_a_positive_noun_and_intrinsic_card() {
-        use crate::game::filter::filter_requires_card;
-        let card = TargetFilter::Typed(TypedFilter::card());
-        let other = TargetFilter::Typed(TypedFilter::creature());
-        assert!(filter_requires_card(&TargetFilter::And {
-            filters: vec![other.clone(), card.clone()]
-        }));
-        assert!(filter_requires_card(&TargetFilter::Or {
-            filters: vec![card.clone(), card.clone()]
-        }));
-        assert!(!filter_requires_card(&TargetFilter::Or {
-            filters: vec![other, card.clone()]
-        }));
-        assert!(!filter_requires_card(&TargetFilter::Or { filters: vec![] }));
-        assert!(!filter_requires_card(&TargetFilter::Not {
-            filter: Box::new(card)
-        }));
-        let mut state = setup();
-        let id = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Merged".into(),
-            Zone::Battlefield,
-        );
-        let object = state.objects.get_mut(&id).unwrap();
-        for top_token in [false, true] {
-            object.is_token = top_token;
-            object.pre_merge_is_token = Some(!top_token);
-            assert_eq!(object.is_represented_by_a_card(), !top_token);
-            assert_eq!(object.component_is_represented_by_a_card(), top_token);
         }
     }
 

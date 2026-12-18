@@ -35544,8 +35544,6 @@ pub const ABILITY_ONSET_RECORD_FIELD: &str = "ability_onset_record";
 /// Test support: declares a committed game-state capture written before onsets were recorded
 /// (CR 611.2e) as onset-recorded, and drops its legacy table-wide `spells_cast_last_turn` total,
 /// for a test whose subject depends on neither. Every unrecorded node keeps the `WhenFollowed` default.
-/// The Dellian loop setup also omits Sand Scout's unrelated graveyard ability. Tests of that
-/// ability or of save compatibility must use the original capture directly.
 /// Never call it on a payload whose onsets the test observes, and never outside tests; production
 /// admission refuses the same bytes (`a_frozen_v78_mode_choice_keeps_its_announcement_fold`).
 ///
@@ -35572,36 +35570,82 @@ pub fn record_captured_onsets(document: &mut serde_json::Value) {
         mark_onsets_recorded(root);
         root.remove("spells_cast_last_turn");
     });
-    // The Dellian emblem and resource tests use a board without Scout's second ability.
-    // Keep its enters ability and every other slot intact in all four copies.
-    let board = &document["gameState"];
-    if board["objects"]["327"]["name"] != "Sand Scout"
-        || board["objects"]["541"]["zone"] != "Command"
-    {
-        return;
+}
+
+/// A test board with the same executable state in the payment recovery checkpoint.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_recovered_payment_board(mut state: GameState) -> GameState {
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    let checkpoint = state.clone();
+    state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+        wire_version: 1,
+        owner: PlayerId(0),
+        root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
+            crate::types::ability::Effect::NoOp,
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        ))),
+        transcript: vec![],
+        base_waiting_for: state.waiting_for.clone(),
+        resolving_trigger_context: None,
+        recovered: Some(Box::new(PaymentRecoveryCheckpoint {
+            state: Box::new(checkpoint),
+            events: vec![],
+            log_entries: vec![],
+            consumed: 0,
+        })),
+    }));
+    state
+}
+
+/// Test scenario for the Dellian emblem loop and its board projections. Only these
+/// tests omit the unrelated graveyard ability. Compatibility tests use the capture.
+#[cfg(any(test, feature = "test-support"))]
+pub fn dellian_loop_test_scenario() -> Value {
+    let dump = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
+    let mut envelope: Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
+    record_captured_onsets(&mut envelope);
+    let board = &mut envelope["gameState"];
+    let mut scouts = board["objects"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .filter(|object| object["name"] == "Sand Scout");
+    let scout = scouts.next().expect("Dellian board has Sand Scout");
+    assert!(scouts.next().is_none());
+    assert_eq!(scout["zone"], "Battlefield");
+    let owner = scout["owner"].clone();
+    let base = scout["base_trigger_definitions"].as_array_mut().unwrap();
+    assert_eq!(base.len(), 2);
+    let graveyard = base.pop().unwrap();
+    assert!(contains_legacy_graveyard_trigger_limit(&graveyard));
+    let live = scout["trigger_definitions"].as_array_mut().unwrap();
+    assert_eq!(live.len(), 2);
+    assert_eq!(live.pop().unwrap()["definition"], graveyard);
+
+    let pool = board["deck_pools"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|pool| pool["player"] == owner)
+        .expect("Sand Scout's owner has a deck pool");
+    for section in ["current_main", "registered_main"] {
+        let mut entries = pool[section]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|entry| entry["card"]["name"] == "Sand Scout");
+        let entry = entries.next().expect("deck contains Sand Scout");
+        assert!(entries.next().is_none());
+        let slots = entry["card"]["triggers"].as_array_mut().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots.pop().unwrap(), graveyard);
     }
-    let scout = &board["objects"]["327"];
-    let trigger = &scout["base_trigger_definitions"][1];
-    if !contains_legacy_graveyard_trigger_limit(trigger) {
-        return;
-    }
-    assert_eq!(&scout["trigger_definitions"][1]["definition"], trigger);
-    for pool in ["current_main", "registered_main"] {
-        assert_eq!(
-            &board["deck_pools"][3][pool][29]["card"]["triggers"][1],
-            trigger
-        );
-    }
-    for path in [
-        "/gameState/objects/327/trigger_definitions",
-        "/gameState/objects/327/base_trigger_definitions",
-        "/gameState/deck_pools/3/current_main/29/card/triggers",
-        "/gameState/deck_pools/3/registered_main/29/card/triggers",
-    ] {
-        let slots = document.pointer_mut(path).unwrap().as_array_mut().unwrap();
-        assert_eq!(slots.len(), 2, "{path}");
-        slots.pop();
-    }
+    envelope
 }
 
 /// [`record_captured_onsets`] that keeps the capture's legacy table-wide `spells_cast_last_turn`
@@ -39382,6 +39426,17 @@ pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
     }
 }
 
+/// Reject obsolete firing limits in any persisted card carrier before its
+/// typed decode, including deck pools stored outside the game state.
+pub fn admit_graveyard_trigger_limits(value: &Value) -> Result<(), String> {
+    if contains_legacy_graveyard_trigger_limit(value) {
+        return Err(
+            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger".into(),
+        );
+    }
+    Ok(())
+}
+
 /// The old encoding shared one limit with first-event qualifiers. Only
 /// the saved definition's own explicit restriction identifies a ledger switch.
 /// Walk nested grants and copy observations even inside current definitions.
@@ -39402,14 +39457,25 @@ fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
                 .iter()
                 .all(|key| object.contains_key(*key))
                 && <TriggerDefinition as Deserialize>::deserialize(value).is_ok_and(|def| {
-                    def.constraint == legacy
-                        && crate::game::triggers::grouped_graveyard_trigger(&def)
-                        && def.description.as_deref().is_some_and(|text| {
-                            let lower = text.to_lowercase();
-                            explicit_trigger_constraint(&lower) == legacy
-                                && (def.valid_card.as_ref().is_some_and(filter_requires_card)
-                                    || has_grouped_graveyard_card_head(&lower))
-                        })
+                    if def.constraint != legacy {
+                        return false;
+                    }
+                    let Some(description) = def.description.as_deref() else {
+                        return false;
+                    };
+                    let lower = description.to_lowercase();
+                    if explicit_trigger_constraint(&lower) != legacy {
+                        return false;
+                    }
+                    // Older parsers kept the entire unrecognized event head, without
+                    // a destination or card filter. Require that head on this ability.
+                    if let crate::types::triggers::TriggerMode::Unknown(head) = &def.mode {
+                        return has_grouped_graveyard_card_head(&head.to_lowercase())
+                            && has_grouped_graveyard_card_head(&lower);
+                    }
+                    crate::game::triggers::grouped_graveyard_trigger(&def)
+                        && (def.valid_card.as_ref().is_some_and(filter_requires_card)
+                            || has_grouped_graveyard_card_head(&lower))
                 }))
                 || object.values().any(contains_legacy_graveyard_trigger_limit)
         }
@@ -41849,12 +41915,10 @@ impl GameStateDecode {
         if !value.is_object() {
             return Err("persisted game state must be a JSON object".to_string());
         }
-        if contains_legacy_graveyard_trigger_limit(&value) {
+        if let Err(error) = admit_graveyard_trigger_limits(&value) {
             // Preserve the existing diagnostic when both ledgers are incompatible.
             reject_legacy_spells_cast_last_turn(&value)?;
-            return Err(
-                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger".into(),
-            );
+            return Err(error);
         }
         // Collected before any part of the value is split off or consumed:
         // `ResolutionStateWire` removes `resolution_frames` before the state
@@ -75426,33 +75490,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!loop_states_equal(&fresh, &legacy));
     }
 
-    fn with_recovered_payment_board(mut state: GameState) -> GameState {
-        state.waiting_for = WaitingFor::Priority {
-            player: PlayerId(0),
-        };
-        let checkpoint = state.clone();
-        state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
-            wire_version: 1,
-            owner: PlayerId(0),
-            root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
-                Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
-            ))),
-            transcript: vec![],
-            base_waiting_for: state.waiting_for.clone(),
-            resolving_trigger_context: None,
-            recovered: Some(Box::new(PaymentRecoveryCheckpoint {
-                state: Box::new(checkpoint),
-                events: vec![],
-                log_entries: vec![],
-                consumed: 0,
-            })),
-        }));
-        state
-    }
-
     #[test]
     fn missing_player_damage_history_on_recovered_board_is_checked_after_refresh() {
         use crate::game::scenario::{GameScenario, P0};
@@ -75628,229 +75665,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 inspect(state);
                 Ok(())
             })
-    }
-
-    fn assert_legacy_graveyard_limit_refused(wire: Value) {
-        let error = serde_json::from_value::<PersistedGameState>(wire)
-            .expect_err("the old limit must fail before rehydration");
-        assert_eq!(
-            error.to_string(),
-            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
-        );
-    }
-
-    #[test]
-    fn dellian_capture_refuses_both_legacy_ledgers_independently() {
-        let dump = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
-        let capture: Value =
-            serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
-        let original = &capture["gameState"];
-        let assert_casts_refused = |board: Value| {
-            let error = serde_json::from_value::<PersistedGameState>(board).unwrap_err();
-            assert_eq!(error.to_string(), LEGACY_SPELLS_CAST_LAST_TURN_ERROR);
-        };
-        assert_casts_refused(original.clone());
-        let mut without_total = original.clone();
-        without_total
-            .as_object_mut()
-            .unwrap()
-            .remove("spells_cast_last_turn");
-        assert_legacy_graveyard_limit_refused(without_total);
-
-        let mut setup = capture.clone();
-        record_captured_onsets(&mut setup);
-        let mut board = setup["gameState"].take();
-        assert_eq!(
-            board["objects"]["327"]["trigger_definitions"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        serde_json::from_value::<PersistedGameState>(board.clone())
-            .unwrap()
-            .into_game_state()
-            .unwrap();
-        board["spells_cast_last_turn"] = original["spells_cast_last_turn"].clone();
-        assert_casts_refused(board);
-    }
-
-    #[test]
-    fn legacy_graveyard_limit_without_card_rejects_arrivals_but_accepts_deaths() {
-        use crate::game::scenario::{GameScenario, P0};
-        use crate::game::scenario_db::GameScenarioDbExt;
-        let db = Arc::new(crate::test_support::load_fixture());
-        let mut scenario = GameScenario::new();
-        let sefris =
-            scenario.add_real_card(P0, "Sefris of the Hidden Ways", Zone::Battlefield, &db);
-        let infestation =
-            scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, &db);
-        scenario.add_real_card(P0, "Morbid Opportunist", Zone::Battlefield, &db);
-        scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, &db);
-        let state = scenario.build().state().clone();
-        let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        restore_with_installed_db(
-            serde_json::from_value(current.clone()).unwrap(),
-            &db,
-            |_| {},
-        )
-        .expect("the death and first-event limits remain valid");
-        for (id, slot) in [(sefris, 0), (infestation, 1)] {
-            let mut legacy = current.clone();
-            let def = legacy
-                .pointer_mut(&format!(
-                    "/state/objects/{}/base_trigger_definitions/{slot}",
-                    id.0
-                ))
-                .unwrap();
-            assert_eq!(def["constraint"]["max"], 1);
-            def["constraint"] = serde_json::json!({"type":"OncePerTurn"});
-            def["valid_card"]["type_filters"] = serde_json::json!(["Creature"]);
-            if id == infestation {
-                // v0.100.0 used controller scope and ignored the turn window.
-                def["valid_card"]["controller"] = serde_json::json!("You");
-                def["valid_card"]["properties"] = serde_json::json!([]);
-                def["condition"] = Value::Null;
-            } else {
-                // v0.119.0 stored Sefris with ownership but no Card qualifier.
-                assert_eq!(def["valid_card"]["properties"][0]["type"], "Owned");
-            }
-            assert_legacy_graveyard_limit_refused(legacy);
-        }
-    }
-
-    #[test]
-    fn legacy_graveyard_limit_is_rejected_on_either_board_and_stored_face() {
-        use crate::game::scenario::{GameScenario, P0};
-        use crate::game::scenario_db::GameScenarioDbExt;
-        let db = Arc::new(crate::test_support::load_fixture());
-        let mut scenario = GameScenario::new();
-        let scout = scenario.add_real_card(P0, "Sand Scout", Zone::Battlefield, &db);
-        let mdfc = scenario.add_real_card(P0, "Kazandu Mammoth", Zone::Hand, &db);
-        scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, &db);
-        let mut state = scenario.build().state().clone();
-        let source = &state.objects[&scout];
-        let key = source.trigger_definition_ref(&source.trigger_definitions[1]);
-        let origin = printed_trigger_origin(source, 1).unwrap();
-        let arrival = source.base_trigger_definitions[1].clone();
-        // A stored copy in slot zero, with a different display face and donor slot.
-        let stored = state
-            .objects
-            .get_mut(&mdfc)
-            .unwrap()
-            .back_face
-            .as_mut()
-            .unwrap();
-        stored.trigger_definitions = vec![arrival].into();
-        stored.trigger_printed_origins = vec![Some(origin)];
-        for spent in [false, true] {
-            if spent {
-                state.trigger_fire_counts_this_turn.insert(key.clone(), 1);
-            }
-            let board = with_recovered_payment_board(state.clone());
-            let trusted = serde_json::to_value(PersistedGameState::capture(board)).unwrap();
-            for (current, root) in [(trusted["state"].clone(), ""), (trusted, "/state")] {
-                let restored = restore_with_installed_db(
-                    serde_json::from_value(current.clone()).unwrap(),
-                    &db,
-                    |_| {},
-                )
-                .unwrap();
-                assert_eq!(
-                    restored.trigger_fire_counts_this_turn.get(&key).copied(),
-                    spent.then_some(1)
-                );
-                for path in ["", "/payment_transaction/recovered/state"] {
-                    for slot in [
-                        format!("objects/{}/base_trigger_definitions/1", scout.0),
-                        format!("objects/{}/back_face/trigger_definitions/0", mdfc.0),
-                    ] {
-                        let mut legacy = current.clone();
-                        let limit = legacy
-                            .pointer_mut(&format!("{root}{path}/{slot}/constraint"))
-                            .unwrap();
-                        assert_eq!(
-                            *limit,
-                            serde_json::json!({"type":"MaxTimesPerTurn","max":1})
-                        );
-                        *limit = if spent {
-                            serde_json::json!({"type":"OncePerTurn","spent_by":"Triggering"})
-                        } else {
-                            serde_json::json!({"type":"OncePerTurn"})
-                        };
-                        if spent {
-                            let board = legacy.pointer_mut(&format!("{root}{path}")).unwrap();
-                            board["trigger_fire_counts_this_turn"] = serde_json::json!([]);
-                            board["triggers_fired_this_turn"] = serde_json::json!([key]);
-                        }
-                        assert_legacy_graveyard_limit_refused(legacy);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_grants() {
-        use crate::types::ability::{TriggerConstraint, TriggerLimitSpend};
-        let db = crate::test_support::load_fixture();
-        let mut scout = db.get_face_by_name("Sand Scout").unwrap().triggers[1].clone();
-        let mut first = db.get_face_by_name("Crawling Sensation").unwrap().triggers[1].clone();
-        let mut state = GameState::new_two_player(42);
-        let id = crate::game::zones::create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Unprinted".into(),
-            Zone::Hand,
-        );
-        let object = state.objects.get_mut(&id).unwrap();
-        object.push_printed_trigger(first.clone());
-        // A grant's quoted restriction and a sibling's description cannot
-        // supply an explicit restriction for this first-event definition.
-        first
-            .description
-            .as_mut()
-            .unwrap()
-            .push_str(r#" It gains "This ability triggers only once each turn.""#);
-        object.push_printed_trigger(first.clone());
-        first.description = None;
-        object.push_printed_trigger(first);
-        let mut indicated = scout.clone();
-        indicated.constraint = Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::IndicatedAction,
-        });
-        object.push_printed_trigger(indicated);
-        let mut elsewhere = scout.clone();
-        elsewhere.destination = Some(Zone::Exile);
-        elsewhere.constraint = Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering,
-        });
-        object.push_printed_trigger(elsewhere);
-        let mut parent = scout.clone();
-        *parent.execute.as_mut().unwrap().effect = Effect::CreateEmblem {
-            statics: vec![],
-            triggers: vec![scout.clone()],
-        };
-        object.push_printed_trigger(parent);
-        let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        serde_json::from_value::<PersistedGameState>(current.clone())
-            .expect("unrelated and first-event limits remain valid");
-        scout.constraint = Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering,
-        });
-        for slot in ["5", "5/execute/effect/triggers/0"] {
-            let mut legacy = current.clone();
-            let definition = legacy
-                .pointer_mut(&format!(
-                    "/state/objects/{}/base_trigger_definitions/{slot}",
-                    id.0
-                ))
-                .unwrap();
-            assert_eq!(definition["constraint"]["max"], 1);
-            *definition = serde_json::to_value(&scout).unwrap();
-            assert_legacy_graveyard_limit_refused(legacy);
-        }
     }
 
     fn has_first_tap_reader(board: &GameState) -> bool {

@@ -5108,6 +5108,14 @@ fn collect_matching_triggers_inner(
                 ..
             } in firing_groups
             {
+                if super::trigger_matchers::prior_graveyard_arrival(
+                    state,
+                    trig_def,
+                    &match_context,
+                    &trigger_events,
+                ) {
+                    continue;
+                }
                 if batched_zone_change_replay_guard_applies(trig_def, &trigger_events)
                     && batched_zone_change_already_collected(
                         state,
@@ -5131,9 +5139,9 @@ fn collect_matching_triggers_inner(
                 // non-batched triggers and for other batched triggers without
                 // a concrete `valid_card` filter.
                 let subject_match_count = if groups_simultaneous_occurrences(trig_def) {
-                    super::trigger_matchers::count_trigger_subjects_in_batch(
+                    super::trigger_matchers::count_admitted_subjects(
                         state,
-                        trig_def.valid_card.as_ref(),
+                        trig_def,
                         &match_context,
                         &trigger_events,
                     )
@@ -5224,7 +5232,7 @@ fn collect_matching_triggers_inner(
                     // "the last [type] counter is removed" class) are safe
                     // today — but re-check every reader before widening.
                     batched: fires_once_per_batch(trig_def),
-                    constraint: trig_def.constraint.clone(),
+                    constraint: super::trigger_matchers::firing_constraint(trig_def).cloned(),
                 });
             }
         }
@@ -9106,6 +9114,14 @@ fn collect_latched_batched_zone_triggers(
         };
         let trigger_events: Vec<GameEvent> =
             admitted.iter().map(|(_, event)| event.clone()).collect();
+        if super::trigger_matchers::prior_graveyard_arrival(
+            state,
+            &latched.definition,
+            source_context,
+            &trigger_events,
+        ) {
+            continue;
+        }
         if batched_zone_change_replay_guard_applies(&latched.definition, &trigger_events)
             && batched_zone_change_already_collected(
                 state,
@@ -9139,9 +9155,9 @@ fn collect_latched_batched_zone_triggers(
             .as_ref()
             .map(|execute| (execute.modal.clone(), execute.mode_abilities.clone()))
             .unwrap_or_default();
-        let subject_match_count = super::trigger_matchers::count_trigger_subjects_in_batch(
+        let subject_match_count = super::trigger_matchers::count_admitted_subjects(
             state,
-            latched.definition.valid_card.as_ref(),
+            &latched.definition,
             source_context,
             &trigger_events,
         );
@@ -9190,7 +9206,7 @@ fn collect_latched_batched_zone_triggers(
             causes: cause_axis_events(state, trigger_events.iter().cloned()),
             trigger_events,
             batched: true,
-            constraint: latched.definition.constraint.clone(),
+            constraint: super::trigger_matchers::firing_constraint(&latched.definition).cloned(),
         };
         record_trigger_fired_with_ref(
             state,
@@ -14495,6 +14511,122 @@ fn is_paused_batch_discard(
         GameEvent::Discarded { player_id, source_id, .. }
             if *player_id == batch.player && *source_id == Some(batch.source_id)
     )
+}
+
+/// CR 603.10 + CR 608.2c: observe a completed effect discard before the next
+/// instruction can remove a continuous effect. CR 701.9a: only a delivered
+/// hand-to-graveyard move in the instruction's receipt is an arrival here.
+/// The synchronous scope supplies its event start. On resume earlier answers
+/// have their own collectors, so take only seats represented in this answer.
+pub(super) fn collect_completed_discard_arrivals(
+    state: &mut GameState,
+    events: &[GameEvent],
+    scoped_start: Option<usize>,
+    first_row: usize,
+) {
+    use crate::types::game_state::DiscardLedgerBinding;
+
+    let Some(receipt) = state.settled_discards_this_way.as_deref() else {
+        return;
+    };
+    if receipt.ledger_binding != DiscardLedgerBinding::Current
+        || receipt.pending_player_scope_source.is_some()
+        || !receipt.pending_player_scope_discarders.is_empty()
+        || state.pending_discard_batch.is_some()
+        || state.pending_replacement.is_some()
+        || triggered_mana_sidecar_owns_local_collection(state)
+    {
+        return;
+    }
+    // CR 400.7: require the very same move and successor in the receipt,
+    // the turn ledger and the original event, even after a replacement.
+    let mut arrivals = HashMap::new();
+    for discard in &receipt.discards {
+        let Some(row) = discard.public_departure.as_deref() else {
+            continue;
+        };
+        if row.from_zone != Some(Zone::Hand)
+            || row.to_zone != Zone::Graveyard
+            || !row.departure.is_moved()
+        {
+            continue;
+        }
+        let index = row.turn_zone_change_index;
+        if row.recorded_turn_number != state.turn_number
+            || row.recorded_zone_change_successor().is_none()
+            || state.zone_changes_this_turn.get(index) != Some(row)
+            || arrivals.insert(index, (discard.player, row)).is_some()
+        {
+            return;
+        }
+    }
+    if arrivals.is_empty() {
+        return;
+    }
+    let mut positions = Vec::new();
+    let mut seats = HashSet::new();
+    let mut seen = HashSet::new();
+    for (position, event) in events.iter().enumerate().skip(scoped_start.unwrap_or(0)) {
+        let GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Hand),
+            to: Zone::Graveyard,
+            record,
+        } = event
+        else {
+            continue;
+        };
+        let index = record.turn_zone_change_index;
+        if index < first_row {
+            continue;
+        }
+        if let Some(&(player, row)) = arrivals.get(&index) {
+            if *object_id != row.object_id || record.as_ref() != row || !seen.insert(index) {
+                return;
+            }
+            positions.push(position);
+            seats.insert(player);
+        }
+    }
+    let Some(&first) = positions.first() else {
+        return;
+    };
+    let start = scoped_start.unwrap_or(first);
+    // CR 608.2f + CR 603.2c: never split a seat's simultaneous discards
+    // around a replacement pause or another collector's custody.
+    if positions.len()
+        != arrivals
+            .values()
+            .filter(|(player, _)| scoped_start.is_some() || seats.contains(player))
+            .count()
+        || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
+            state,
+            start,
+            events.len(),
+        )
+    {
+        return;
+    }
+    let ordinary = uncollected_trigger_events_from(
+        state,
+        events,
+        start,
+        &state.consumed_before_priority_trigger_events,
+    );
+    let retained = paused_exit_retained_events(state);
+    if positions.iter().any(|position| {
+        ordinary.positions().binary_search(position).is_err()
+            || retained.contains(&events[*position])
+    }) {
+        return;
+    }
+    // CR 603.3b: queue only. Placement still belongs to the priority boundary.
+    collect_answer_ordinary_observers_matching(
+        state,
+        events,
+        start..events.len(),
+        |position, _| positions.binary_search(&position).is_ok(),
+    );
 }
 
 /// The shared body of the discard-occurrence collectors: queue `held`
@@ -24772,7 +24904,7 @@ fn check_trigger_constraint_with_ref(
         }
     }
 
-    let constraint = match &trig_def.constraint {
+    let constraint = match super::trigger_matchers::firing_constraint(trig_def) {
         Some(c) => c,
         None => return true, // No constraint — always fires
     };
@@ -57056,62 +57188,6 @@ pub mod tests {
             Some(2),
             "Prankster B should be 2/1 after receiving +1/+0 from A's trigger"
         );
-    }
-
-    /// No printed source supplies this exact set of sibling limits.
-    /// Sand Scout supplies the nearest printed ceiling for the selected occurrence.
-    #[test]
-    fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
-        let mut state = setup();
-        let mut pending = make_draw_pending_trigger(&mut state, "Watcher", PlayerId(0));
-        let source = pending.pending.source_id;
-        let watcher = state.objects.get_mut(&source).unwrap();
-        let ceiling = Some(TriggerConstraint::MaxTimesPerTurn { max: 1 });
-        for limit in [
-            None,
-            ceiling.clone(),
-            Some(TriggerConstraint::OncePerTurn {
-                spent_by: TriggerLimitSpend::Triggering,
-            }),
-            Some(TriggerConstraint::OncePerTurn {
-                spent_by: TriggerLimitSpend::IndicatedAction,
-            }),
-            Some(TriggerConstraint::MaxTimesPerTurn { max: 2 }),
-        ] {
-            let mut def = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
-            def.batched = true;
-            def.destination = Some(Zone::Graveyard);
-            def.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
-            def.constraint = limit;
-            watcher.push_printed_trigger(def);
-        }
-        let mut upkeep = TriggerDefinition::new(TriggerMode::Phase);
-        upkeep.constraint = ceiling;
-        watcher.push_printed_trigger(upkeep);
-        let context = trigger_source_context_for_latch(&state, &state.objects[&source]);
-        let doubler = crate::types::events::LatchedTriggerDoubler {
-            source: context.clone(),
-            cause: TriggerCause::Any,
-            affected: None,
-        };
-        assert_eq!(context.trigger_entries.len(), 6);
-        for (index, entry) in context.trigger_entries.iter().enumerate() {
-            let key = context.definition_ref(entry);
-            *pending.pending.ability = build_triggered_ability_from_context(
-                &state,
-                &entry.definition,
-                &context,
-                Some(&key),
-            );
-            assert_eq!(
-                pending.pending.ability.triggered_definition(),
-                Some(&entry.definition)
-            );
-            assert_eq!(
-                doubler_applies(&state, &pending, &doubler, None),
-                index != 1
-            );
-        }
     }
 
     fn make_draw_pending_trigger(

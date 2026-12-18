@@ -23,6 +23,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
+use serde_json::Value;
 
 // Verbatim Oracle text independently read from data/mtgjson/AtomicCards.json.
 const BLOODCHIEF: &str = "At the beginning of each end step, if an opponent lost 2 or more life this turn, you may put a quest counter on this enchantment. (Damage causes loss of life.)\nWhenever a card is put into an opponent's graveyard from anywhere, if this enchantment has three or more quest counters on it, you may have that player lose 2 life. If you do, you gain 2 life.";
@@ -3901,6 +3902,524 @@ fn restore_graveyard_game(save: serde_json::Value) -> GameRunner {
     GameRunner::from_state(restored)
 }
 
+/// Supplement the live Mutavault, MDFC and Garth games with delayed
+/// inspection of the original event, including before copy cessation.
+#[test]
+fn graveyard_arrival_uses_only_the_pinned_residence_and_requires_a_card() {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::game::triggers::{trigger_matcher, trigger_source_context_for_latch};
+    use engine::game::zones::{create_object, move_to_zone};
+    use engine::types::ability::TypedFilter;
+    use engine::types::events::GameEvent;
+    use engine::types::identifiers::{CardId, ObjectIncarnationRef};
+
+    let scalar = trigger_matcher(TriggerMode::ChangesZone).unwrap();
+    let grouped = trigger_matcher(TriggerMode::ChangesZoneAll).unwrap();
+
+    for (arrived, later, copy) in [
+        (CoreType::Land, CoreType::Creature, false),
+        (CoreType::Creature, CoreType::Land, false),
+        (CoreType::Creature, CoreType::Creature, true),
+    ] {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Observer".into(),
+            Zone::Battlefield,
+        );
+        let ctx = trigger_source_context_for_latch(&state, &state.objects[&source]);
+        let from = if copy { Zone::Stack } else { Zone::Battlefield };
+        let id = create_object(&mut state, CardId(2), PlayerId(0), "Subject".into(), from);
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.base_card_types.core_types = vec![arrived];
+        obj.card_types.core_types = vec![CoreType::Creature];
+        obj.is_copy = copy;
+        let mut events = Vec::new();
+        move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
+        let event = events
+            .iter()
+            .find(|e| matches!(e, GameEvent::ZoneChanged {object_id,..} if *object_id == id))
+            .unwrap();
+        let GameEvent::ZoneChanged { record, .. } = event else {
+            unreachable!()
+        };
+        let pin = ObjectIncarnationRef::from_object(&state.objects[&id]);
+        let before = record.trigger_source_context().unwrap().identity.reference;
+        assert_eq!(before.object_id, pin.object_id);
+        assert_eq!(before.incarnation + 1, pin.incarnation);
+        assert_eq!(state.objects[&id].card_types.core_types, [arrived]);
+        assert_eq!(state.objects[&id].is_copy, copy);
+        assert!(!state.objects[&id].is_token);
+        let check = |state: &GameState, expected: Option<&CoreType>| {
+            for (kind, tf) in [
+                (CoreType::Creature, TypeFilter::Creature),
+                (CoreType::Land, TypeFilter::Land),
+            ] {
+                let mut def = TriggerDefinition::new(TriggerMode::ChangesZone);
+                def.destination = Some(Zone::Graveyard);
+                def.valid_card = Some(TargetFilter::Typed(TypedFilter::card().with_type(tf)));
+                let wanted = expected == Some(&kind);
+                assert_eq!(scalar(event, &def, &ctx, state), wanted);
+                def.mode = TriggerMode::ChangesZoneAll;
+                def.batched = true;
+                assert_eq!(grouped(event, &def, &ctx, state), wanted);
+                if !copy {
+                    // CR 603.10a: a named battlefield departure still sees the creature.
+                    def.origin = Some(Zone::Battlefield);
+                    assert_eq!(
+                        grouped(event, &def, &ctx, state),
+                        kind == CoreType::Creature
+                    );
+                }
+            }
+        };
+        let expected = (!copy).then_some(&arrived);
+        check(&state, expected);
+        move_to_zone(&mut state, id, Zone::Battlefield, &mut Vec::new());
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.base_card_types.core_types = vec![later];
+        obj.card_types.core_types = vec![later];
+        move_to_zone(&mut state, id, Zone::Graveyard, &mut Vec::new());
+        assert_ne!(ObjectIncarnationRef::from_object(&state.objects[&id]), pin);
+        assert_eq!(state.objects[&id].card_types.core_types, [later]);
+        assert!(state.zone_changes_this_turn.iter().any(|row| {
+            row.from_zone == Some(Zone::Graveyard)
+                && row
+                    .trigger_source_context()
+                    .is_some_and(|ctx| ctx.identity.reference == pin)
+        }));
+        check(&state, expected);
+        if !copy {
+            // CR 730.2d: the merged permanent's top component can mask this card.
+            for top_token in [false, true] {
+                let mut merged = state.clone();
+                let object = merged.objects.get_mut(&id).unwrap();
+                object.is_token = top_token;
+                object.pre_merge_is_token = Some(!top_token);
+                assert_eq!(object.is_represented_by_a_card(), !top_token);
+                check(&merged, top_token.then_some(&arrived));
+            }
+        }
+        let mut missing = state.clone();
+        missing.objects.remove(&id);
+        check(&missing, None);
+        state.zone_changes_this_turn.clear();
+        check(&state, None);
+    }
+}
+
+#[test]
+fn graveyard_card_gate_requires_a_positive_noun_and_intrinsic_card() {
+    use engine::types::ability::{TriggerConstraint, TriggerLimitSpend, TypedFilter};
+    use engine::types::game_state::admit_graveyard_trigger_limits;
+
+    // Isolate the typed filter in the public admission check: no event text
+    // can supply the Card noun for these synthetic compound filters.
+    let requires_card = |filter: TargetFilter| {
+        let mut def = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+        def.destination = Some(Zone::Graveyard);
+        def.batched = true;
+        def.valid_card = Some(filter);
+        def.description = Some("This ability triggers only once each turn.".into());
+        def.constraint = Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        });
+        admit_graveyard_trigger_limits(&serde_json::to_value(def).unwrap()).is_err()
+    };
+    let card = TargetFilter::Typed(TypedFilter::card());
+    let other = TargetFilter::Typed(TypedFilter::creature());
+    assert!(requires_card(TargetFilter::And {
+        filters: vec![other.clone(), card.clone()]
+    }));
+    assert!(requires_card(TargetFilter::Or {
+        filters: vec![card.clone(), card.clone()]
+    }));
+    assert!(!requires_card(TargetFilter::Or {
+        filters: vec![other, card.clone()]
+    }));
+    assert!(!requires_card(TargetFilter::Or { filters: vec![] }));
+    assert!(!requires_card(TargetFilter::Not {
+        filter: Box::new(card)
+    }));
+}
+
+fn assert_legacy_graveyard_limit_refused(wire: Value) {
+    let error = serde_json::from_value::<PersistedGameState>(wire)
+        .expect_err("the old limit must fail before rehydration");
+    assert_eq!(
+        error.to_string(),
+        "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+    );
+}
+
+#[test]
+fn dellian_capture_refuses_both_legacy_ledgers_independently() {
+    use engine::types::game_state::{
+        dellian_loop_test_scenario, record_captured_onsets, record_captured_onsets_json,
+    };
+    let dump = include_bytes!("../fixtures/dellian_emblem_conqueror_4p.json.gz");
+    let capture: Value = serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
+    let original = &capture["gameState"];
+    let assert_casts_refused = |board: Value| {
+        let error = serde_json::from_value::<PersistedGameState>(board).unwrap_err();
+        assert_eq!(error.to_string(), "legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast");
+    };
+    assert_casts_refused(original.clone());
+    let mut without_total = original.clone();
+    without_total
+        .as_object_mut()
+        .unwrap()
+        .remove("spells_cast_last_turn");
+    assert_legacy_graveyard_limit_refused(without_total);
+
+    let mut setup = capture.clone();
+    record_captured_onsets(&mut setup);
+    let via_json: Value =
+        serde_json::from_str(&record_captured_onsets_json(&capture.to_string())).unwrap();
+    for document in [&setup, &via_json] {
+        let board = &document["gameState"];
+        assert_eq!(board["objects"], original["objects"]);
+        assert_eq!(board["deck_pools"], original["deck_pools"]);
+        assert_legacy_graveyard_limit_refused(board.clone());
+    }
+
+    let mut board = dellian_loop_test_scenario()["gameState"].take();
+    serde_json::from_value::<PersistedGameState>(board.clone())
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    board["spells_cast_last_turn"] = original["spells_cast_last_turn"].clone();
+    assert_casts_refused(board);
+}
+
+#[test]
+fn legacy_graveyard_limit_without_card_rejects_arrivals_but_accepts_deaths() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    let sefris = scenario.add_real_card(P0, "Sefris of the Hidden Ways", Zone::Battlefield, db);
+    let infestation = scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Morbid Opportunist", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
+    let current = capture_graveyard_game(&mut scenario.build());
+    assert_settled(&restore_graveyard_game(current.clone()));
+    for (id, slot) in [(sefris, 0), (infestation, 1)] {
+        let mut legacy = current.clone();
+        let def = legacy
+            .pointer_mut(&format!(
+                "/state/objects/{}/base_trigger_definitions/{slot}",
+                id.0
+            ))
+            .unwrap();
+        assert_eq!(def["constraint"]["max"], 1);
+        def["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+        def["valid_card"]["type_filters"] = serde_json::json!(["Creature"]);
+        if id == infestation {
+            // v0.100.0 used controller scope and ignored the turn window.
+            def["valid_card"]["controller"] = serde_json::json!("You");
+            def["valid_card"]["properties"] = serde_json::json!([]);
+            def["condition"] = Value::Null;
+        } else {
+            // v0.119.0 stored Sefris with ownership but no Card qualifier.
+            assert_eq!(def["valid_card"]["properties"][0]["type"], "Owned");
+        }
+        assert_legacy_graveyard_limit_refused(legacy);
+    }
+}
+
+#[test]
+fn legacy_graveyard_limit_is_rejected_on_either_board_and_stored_face() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    let scout = scenario.add_real_card(P0, "Sand Scout", Zone::Battlefield, db);
+    let mdfc = scenario.add_real_card(P0, "Kazandu Mammoth", Zone::Hand, db);
+    scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    let source = &state.objects[&scout];
+    let key = source.trigger_definition_ref(&source.trigger_definitions[1]);
+    let origin = engine::types::ability::TriggerPrintedOrigin {
+        printed_ref: source.base_printed_ref.clone().unwrap(),
+        printed_occurrence: 1,
+    };
+    let arrival = source.base_trigger_definitions[1].clone();
+    // A stored copy in slot zero, with a different display face and donor slot.
+    let stored = state
+        .objects
+        .get_mut(&mdfc)
+        .unwrap()
+        .back_face
+        .as_mut()
+        .unwrap();
+    stored.trigger_definitions = vec![arrival].into();
+    stored.trigger_printed_origins = vec![Some(origin)];
+    for spent in [false, true] {
+        if spent {
+            state.trigger_fire_counts_this_turn.insert(key.clone(), 1);
+        }
+        let board = engine::types::game_state::with_recovered_payment_board(state.clone());
+        let trusted = serde_json::to_value(PersistedGameState::capture(board)).unwrap();
+        for (current, root) in [(trusted["state"].clone(), ""), (trusted, "/state")] {
+            let restored = restore_graveyard_game(current.clone());
+            assert_eq!(
+                restored
+                    .state()
+                    .trigger_fire_counts_this_turn
+                    .get(&key)
+                    .copied(),
+                spent.then_some(1)
+            );
+            for path in ["", "/payment_transaction/recovered/state"] {
+                for slot in [
+                    format!("objects/{}/base_trigger_definitions/1", scout.0),
+                    format!("objects/{}/back_face/trigger_definitions/0", mdfc.0),
+                ] {
+                    let mut legacy = current.clone();
+                    let limit = legacy
+                        .pointer_mut(&format!("{root}{path}/{slot}/constraint"))
+                        .unwrap();
+                    assert_eq!(
+                        *limit,
+                        serde_json::json!({"type":"MaxTimesPerTurn","max":1})
+                    );
+                    *limit = if spent {
+                        serde_json::json!({"type":"OncePerTurn","spent_by":"Triggering"})
+                    } else {
+                        serde_json::json!({"type":"OncePerTurn"})
+                    };
+                    if spent {
+                        let board = legacy.pointer_mut(&format!("{root}{path}")).unwrap();
+                        board["trigger_fire_counts_this_turn"] = serde_json::json!([]);
+                        board["triggers_fired_this_turn"] = serde_json::json!([key]);
+                    }
+                    assert_legacy_graveyard_limit_refused(legacy);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_grants() {
+    use engine::types::ability::{TriggerConstraint, TriggerLimitSpend};
+    let db = shared_card_db().expect("integration card database");
+    let mut scout = db.get_face_by_name("Sand Scout").unwrap().triggers[1].clone();
+    let mut first = db.get_face_by_name("Crawling Sensation").unwrap().triggers[1].clone();
+    let mut state = GameState::new_two_player(42);
+    let id = engine::game::zones::create_object(
+        &mut state,
+        engine::types::identifiers::CardId(1),
+        PlayerId(0),
+        "Unprinted".into(),
+        Zone::Hand,
+    );
+    let object = state.objects.get_mut(&id).unwrap();
+    object.push_printed_trigger(first.clone());
+    // A grant's quoted restriction and a sibling's description cannot
+    // supply an explicit restriction for this first-event definition.
+    first
+        .description
+        .as_mut()
+        .unwrap()
+        .push_str(r#" It gains "This ability triggers only once each turn.""#);
+    object.push_printed_trigger(first.clone());
+    first.description = None;
+    object.push_printed_trigger(first);
+    let mut indicated = scout.clone();
+    indicated.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::IndicatedAction,
+    });
+    object.push_printed_trigger(indicated);
+    let mut elsewhere = scout.clone();
+    elsewhere.destination = Some(Zone::Exile);
+    elsewhere.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    object.push_printed_trigger(elsewhere);
+    let mut parent = scout.clone();
+    *parent.execute.as_mut().unwrap().effect = Effect::CreateEmblem {
+        statics: vec![],
+        triggers: vec![scout.clone()],
+    };
+    object.push_printed_trigger(parent);
+    // Unknown heads do not borrow a sibling's restriction or the description's event.
+    let mut unknown = scout.clone();
+    unknown.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    unknown.mode = TriggerMode::Unknown("whenever one or more creatures die".into());
+    object.push_printed_trigger(unknown.clone());
+    unknown.mode = TriggerMode::Unknown(
+        "whenever one or more land cards are put into your graveyard from anywhere".into(),
+    );
+    unknown.description = Some(
+        r#"Whenever one or more land cards are put into your graveyard from anywhere, target creature gains "This ability triggers only once each turn.""#.into(),
+    );
+    object.push_printed_trigger(unknown);
+    let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+    serde_json::from_value::<PersistedGameState>(current.clone())
+        .expect("unrelated and first-event limits remain valid");
+    scout.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    for slot in ["5", "5/execute/effect/triggers/0"] {
+        let mut legacy = current.clone();
+        let definition = legacy
+            .pointer_mut(&format!(
+                "/state/objects/{}/base_trigger_definitions/{slot}",
+                id.0
+            ))
+            .unwrap();
+        assert_eq!(definition["constraint"]["max"], 1);
+        *definition = serde_json::to_value(&scout).unwrap();
+        assert_legacy_graveyard_limit_refused(legacy);
+    }
+}
+
+fn assert_sand_warriors(runner: &GameRunner, expected: usize) {
+    assert_settled(runner);
+    let tokens = runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|o| o.is_token && o.card_types.subtypes == ["Sand", "Warrior"])
+        .collect::<Vec<_>>();
+    assert_eq!(tokens.len(), expected);
+    assert!(tokens.iter().all(|token| token.controller == P0));
+}
+
+// No printed source pairs these two abilities. Sand Scout and Titania both
+// see the same land card, but only Scout prints a firing ceiling.
+#[test]
+fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
+    use engine::types::ability::{TriggerConstraint, TriggerLimitSpend};
+
+    let db = shared_card_db().expect("integration card database");
+    let scout = db.get_face_by_name("Sand Scout").unwrap().triggers[1].clone();
+    let titania = db
+        .get_face_by_name("Titania, Voice of Gaea")
+        .unwrap()
+        .triggers[0]
+        .clone();
+    assert_eq!(scout.valid_card, titania.valid_card);
+    assert_eq!(titania.constraint, None);
+    for limit in [
+        None,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 2 }),
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        }),
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::IndicatedAction,
+        }),
+    ] {
+        for reverse in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let watcher = scenario.add_creature(P0, "Watcher", 2, 2).id();
+            scenario.add_real_card(P0, "Teysa Karlov", Zone::Battlefield, db);
+            let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+            let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db);
+            let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+            let mut runner = scenario.build();
+            let source = runner.state_mut().objects.get_mut(&watcher).unwrap();
+            let mut sibling = titania.clone();
+            sibling.constraint = limit.clone();
+            let mut siblings = [scout.clone(), sibling];
+            if reverse {
+                siblings.reverse();
+            }
+            for def in siblings {
+                source.push_printed_trigger(def);
+            }
+            add_mana(&mut runner, P0, ManaType::White, 2);
+            cast_until_resolved(&mut runner, summons, &[]);
+            assert_settled(&runner);
+            assert_eq!(
+                runner.state().objects[&forest].card_types.core_types,
+                [CoreType::Creature]
+            );
+            let before = life(&runner, P0);
+            add_mana(&mut runner, P0, ManaType::Black, 3);
+            cast_until_resolved(&mut runner, murder, &[forest]);
+            assert!(runner.state().graveyard_of(P0).contains(&forest));
+            // CR 603.2d: Teysa adds one Titania firing. Scout stays at one.
+            assert_teysa_triggers(&mut runner, &[watcher; 3]);
+            drain_to_optional_or_priority(&mut runner);
+            assert_sand_warriors(&runner, 1);
+            assert_eq!(life(&runner, P0), before + 4);
+        }
+    }
+}
+
+#[test]
+fn copied_crawling_infestation_rejects_the_legacy_unknown_trigger() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let infestation = scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, db);
+    let copy = scenario.add_real_card(P0, "Copy Enchantment", Zone::Hand, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    add_mana(&mut runner, P0, ManaType::Blue, 3);
+    runner.cast(copy).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("expected Copy Enchantment's entry replacement");
+    };
+    let index = candidates
+        .iter()
+        .position(|choice| choice.source_id == copy && choice.description != "Decline")
+        .unwrap();
+    runner.act(GameAction::ChooseReplacement { index }).unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::CopyTargetChoice { player: P0, source_id, valid_targets, .. }
+            if *source_id == copy && valid_targets.contains(&infestation)
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(infestation)),
+        })
+        .unwrap();
+
+    // CR 707.2: a current copy keeps the printed trigger through checked restore.
+    let mut save = capture_graveyard_game(&mut runner);
+    let restored = restore_graveyard_game(save.clone());
+    assert_settled(&restored);
+    let printed = &db
+        .get_face_by_name("Crawling Infestation")
+        .unwrap()
+        .triggers[1];
+    assert_eq!(
+        &restored.state().objects[&copy].trigger_definitions[1].definition,
+        printed
+    );
+
+    // The pre-fix export had an Unknown head and no zone, filters or turn condition.
+    // Reproduce that entry on the copy alone, leaving its donor current.
+    let slot = format!("/state/objects/{}/trigger_definitions/1/definition", copy.0);
+    let definition = save.pointer_mut(&slot).unwrap();
+    assert_eq!(*definition, serde_json::to_value(printed).unwrap());
+    definition["mode"] = serde_json::json!({
+        "Unknown": "whenever one or more creature cards are put into your graveyard from anywhere during your turn"
+    });
+    definition["constraint"] = serde_json::json!({"type": "OncePerTurn"});
+    definition["batched"] = serde_json::json!(false);
+    for field in ["valid_card", "destination", "valid_target", "condition"] {
+        definition[field] = serde_json::Value::Null;
+    }
+    let error = serde_json::from_value::<PersistedGameState>(save)
+        .err()
+        .expect("an obsolete copied Infestation trigger must not decode");
+    assert_eq!(
+        error.to_string(),
+        "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+    );
+}
+
 #[test]
 fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
     use engine::types::ability::{ContinuousModification, TriggerConstraint, TriggerPrintedOrigin};
@@ -3916,6 +4435,12 @@ fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
         let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
         let copy = scenario.add_real_card(P0, spell, Zone::Hand, db);
         let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+        let lands = std::array::from_fn::<_, 2, _>(|_| {
+            (
+                scenario.add_real_card(P0, "Forest", Zone::Battlefield, db),
+                scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db),
+            )
+        });
         let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
         let mut runner = scenario.build();
         engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
@@ -4008,13 +4533,22 @@ fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
                 .triggers[origin.printed_occurrence],
             printed
         );
-        let restored = restore_graveyard_game(current.clone());
+        let mut restored = restore_graveyard_game(current.clone());
         assert_settled(&restored);
         if !depart {
             assert_eq!(
                 restored.state().objects[&recipient].trigger_definitions[1].definition,
                 printed
             );
+            // CR 707.2 + CR 603.2c: the copy and original each have their own limit.
+            for ((land, rain), sources) in lands.into_iter().zip([vec![scout, recipient], vec![]]) {
+                add_mana(&mut restored, P0, ManaType::Red, 3);
+                cast_until_resolved(&mut restored, rain, &[land]);
+                assert!(restored.state().graveyard_of(P0).contains(&land));
+                assert_teysa_triggers(&mut restored, &sources);
+                drain_to_optional_or_priority(&mut restored);
+                assert_sand_warriors(&restored, 2);
+            }
         }
         let mut slots = vec![slot];
         if !depart {
@@ -4045,4 +4579,417 @@ fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
             );
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum SmallpoxDiscard {
+    Automatic,
+    Chosen,
+    LibraryOfLeng(bool),
+    BothPlayers(PlayerId),
+    Grouped,
+}
+
+fn disa_smallpox(discard: SmallpoxDiscard, named: &str) {
+    use SmallpoxDiscard::*;
+    let caster = if let BothPlayers(player) = discard {
+        player
+    } else {
+        P0
+    };
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let watcher = if matches!(discard, Grouped) {
+        scenario.add_real_card(P0, "Voracious Brood", Zone::Battlefield, db)
+    } else {
+        scenario.add_real_card(P0, "Disa the Restless", Zone::Battlefield, db)
+    };
+    scenario.add_real_card(P0, "Opalescence", Zone::Battlefield, db);
+    let conspiracy = scenario.add_real_card(P0, "Conspiracy", Zone::Hand, db);
+    let swift = scenario.add_real_card(P0, "Swift Reconfiguration", Zone::Hand, db);
+    let pox = scenario.add_real_card(caster, "Smallpox", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let leng = if let LibraryOfLeng(accept) = discard {
+        Some((
+            scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db),
+            accept,
+        ))
+    } else {
+        None
+    };
+    let opponent = if matches!(discard, BothPlayers(_)) {
+        let other = scenario.add_real_card(P1, "Grizzly Bears", Zone::Hand, db);
+        if caster == P1 {
+            scenario.add_real_card(P1, "Island", Zone::Library, db);
+        } else {
+            scenario.add_real_card(P1, "Island", Zone::Hand, db);
+        }
+        Some(other)
+    } else {
+        None
+    };
+    if !matches!(discard, Automatic) {
+        scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    }
+    let mut runner = scenario.build();
+    if matches!(discard, Grouped) {
+        // No printed grouped Lhurgoyf counter trigger. Keep Brood's
+        // quantity and use Disa's single exclusion clause as its subject.
+        let mut def = db.get_face_by_name("Voracious Brood").unwrap().triggers[0].clone();
+        assert_typed_subject(
+            &def.valid_card,
+            &[TypeFilter::Creature, TypeFilter::Card],
+            Some(ControllerRef::You),
+        );
+        assert!(matches!(
+            def.execute.as_ref().unwrap().effect.as_ref(),
+            Effect::PutCounter {
+                count: QuantityExpr::Ref {
+                    qty: engine::types::ability::QuantityRef::EventContextAmount
+                },
+                ..
+            }
+        ));
+        let disa = &db.get_face_by_name("Disa the Restless").unwrap().triggers[0];
+        assert_exclusion_subject(disa, TriggerMode::ChangesZone);
+        def.zone_change_clauses
+            .clone_from(&disa.zone_change_clauses);
+        // Disa stores the subject on the clause alone. A scalar recount
+        // would miss the accepted subject and leave the count unset.
+        def.valid_card.clone_from(&disa.valid_card);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&watcher)
+            .unwrap()
+            .install_trigger_base_definitions(vec![def].into())
+            .unwrap();
+    }
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    add_mana(&mut runner, P0, ManaType::Black, 5);
+    runner.cast(conspiracy).choose_option(named).resolve();
+    assert_settled(&runner);
+    add_mana(&mut runner, P0, ManaType::White, 1);
+    cast_until_resolved(&mut runner, swift, &[watcher]);
+    assert_settled(&runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&swift].attached_to, Some(watcher.into()));
+    assert!(state.objects[&watcher]
+        .card_types
+        .subtypes
+        .iter()
+        .any(|t| t == "Vehicle"));
+    assert_eq!(
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| state.objects[id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature))
+            .collect::<Vec<_>>(),
+        [conspiracy]
+    );
+    assert_eq!(state.objects[&bears].zone, Zone::Hand);
+    assert_eq!(state.objects[&bears].card_types.subtypes, [named]);
+    if caster == P1 {
+        runner.advance_to_upkeep();
+        runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(runner.state().active_player, P1);
+        assert_settled(&runner);
+    }
+    add_mana(&mut runner, caster, ManaType::Black, 2);
+    cast_until_resolved(&mut runner, pox, &[]);
+    let choose = |runner: &mut GameRunner, who, card| {
+        let WaitingFor::DiscardChoice {
+            player,
+            cards,
+            count,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Smallpox discard, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, who);
+        assert_eq!(*count, 1);
+        assert_eq!(cards.len(), 2);
+        assert!(cards.contains(&card));
+        runner
+            .act(GameAction::SelectCards { cards: vec![card] })
+            .unwrap();
+    };
+    if let Some(other) = opponent {
+        // CR 101.4: each player actually chooses, in active-player order.
+        if caster == P0 {
+            choose(&mut runner, P0, bears);
+            choose(&mut runner, P1, other);
+        } else {
+            choose(&mut runner, P1, other);
+            choose(&mut runner, P0, bears);
+        }
+        assert!(runner.state().graveyard_of(P1).contains(&other));
+    } else if !matches!(discard, Automatic) {
+        choose(&mut runner, P0, bears);
+    }
+    if let Some((leng, accept)) = leng {
+        answer_library_of_leng(&mut runner, leng, accept);
+        if accept {
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Library);
+            assert!(runner.state().graveyard_of(P0).contains(&conspiracy));
+            assert_settled(&runner);
+            return;
+        }
+    }
+    let state = runner.state();
+    assert!(state
+        .zone_changes_this_turn
+        .iter()
+        .any(|row| row.object_id == bears
+            && row.from_zone == Some(Zone::Hand)
+            && row.to_zone == Zone::Graveyard));
+    assert!(state.graveyard_of(P0).contains(&conspiracy));
+    assert!(state.graveyard_of(P0).contains(&bears));
+    assert_eq!(state.objects[&bears].card_types.subtypes, ["Bear"]);
+    // CR 603.10: Conspiracy still applied immediately after the discard.
+    if named == "Lhurgoyf" {
+        assert_teysa_triggers(&mut runner, &[watcher]);
+        let StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event: Some(event),
+            subject_match_count,
+            ..
+        } = &runner.state().stack[0].kind
+        else {
+            panic!("missing accepted discard event");
+        };
+        assert!(
+            matches!(event, engine::types::events::GameEvent::ZoneChanged {object_id, from: Some(Zone::Hand), to: Zone::Graveyard, ..} if *object_id == bears)
+        );
+        if matches!(discard, Grouped) {
+            assert_eq!(*subject_match_count, Some(1));
+            let definition = ability.triggered_definition().unwrap();
+            let matches = engine::game::triggers::trigger_matcher(definition.mode.clone()).unwrap();
+            assert!(!matches(
+                event,
+                definition,
+                ability.trigger_source.as_ref().unwrap(),
+                runner.state()
+            ));
+        }
+        drain_to_optional_or_priority(&mut runner);
+        if !matches!(discard, Grouped) {
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+            assert_eq!(runner.state().objects[&bears].controller, P0);
+        }
+    }
+    assert_settled(&runner);
+    if matches!(discard, Grouped) {
+        assert_eq!(
+            runner.state().objects[&watcher]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            u32::from(named == "Lhurgoyf")
+        );
+    }
+}
+
+#[test]
+fn disa_smallpox_prompted_discard() {
+    disa_smallpox(SmallpoxDiscard::Chosen, "Elf");
+    disa_smallpox(SmallpoxDiscard::Chosen, "Lhurgoyf");
+}
+
+#[test]
+fn disa_smallpox_automatic_discard() {
+    disa_smallpox(SmallpoxDiscard::Automatic, "Lhurgoyf");
+}
+
+#[test]
+fn disa_smallpox_both_players_choose_in_turn_order() {
+    for active in [P0, P1] {
+        disa_smallpox(SmallpoxDiscard::BothPlayers(active), "Lhurgoyf");
+    }
+}
+
+#[test]
+fn grouped_smallpox_counts_only_admitted_cards_after_the_grant_ends() {
+    disa_smallpox(SmallpoxDiscard::Grouped, "Elf");
+    disa_smallpox(SmallpoxDiscard::Grouped, "Lhurgoyf");
+}
+
+#[test]
+fn sensation_counts_lands_before_it_entered_this_turn() {
+    let db = shared_card_db().expect("integration card database");
+    for (destroy, owner, recover, wipe) in [
+        (false, P0, false, false),
+        (true, P0, false, false),
+        (true, P1, false, false),
+        (false, P0, false, true),
+        (true, P0, true, true),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let first = scenario.add_real_card(owner, "Forest", Zone::Battlefield, db);
+        let rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
+        let sensation = scenario.add_real_card(P0, "Crawling Sensation", Zone::Hand, db);
+        let second = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+        let regrowth = recover.then(|| scenario.add_real_card(P0, "Regrowth", Zone::Hand, db));
+        let fumigate = wipe.then(|| {
+            (
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db),
+                scenario.add_real_card(P0, "Fumigate", Zone::Hand, db),
+            )
+        });
+        let mut runner = scenario.build();
+        if destroy {
+            add_mana(&mut runner, P0, ManaType::Red, 3);
+            cast_until_resolved(&mut runner, rain, &[first]);
+            assert_settled(&runner);
+            assert!(runner.state().graveyard_of(owner).contains(&first));
+        }
+        if let Some(spell) = regrowth {
+            add_mana(&mut runner, P0, ManaType::Green, 2);
+            cast_until_resolved(&mut runner, spell, &[first]);
+            assert_settled(&runner);
+            assert_eq!(runner.state().objects[&first].zone, Zone::Hand);
+        }
+        if let Some((bears, spell)) = fumigate {
+            let prior_rows = runner.state().zone_changes_this_turn.len();
+            add_mana(&mut runner, P0, ManaType::White, 5);
+            cast_until_resolved(&mut runner, spell, &[]);
+            assert_settled(&runner);
+            assert!(runner.state().graveyard_of(P0).contains(&bears));
+            assert!(runner
+                .state()
+                .instruction_boundary_marks
+                .iter()
+                .any(|&mark| mark > prior_rows));
+            runner = restore_graveyard_game(capture_graveyard_game(&mut runner));
+            if recover {
+                assert_eq!(runner.state().objects[&first].zone, Zone::Hand);
+            }
+        }
+        add_mana(&mut runner, P0, ManaType::Green, 3);
+        cast_until_resolved(&mut runner, sensation, &[]);
+        assert_settled(&runner);
+        assert!(runner.state().battlefield.contains(&sensation));
+        add_mana(&mut runner, P0, ManaType::White, 2);
+        cast_until_resolved(&mut runner, summons, &[]);
+        assert_settled(&runner);
+        // CR 701.40a: the second Forest is a creature while manifested.
+        assert_eq!(
+            runner.state().objects[&second].card_types.core_types,
+            [CoreType::Creature]
+        );
+        add_mana(&mut runner, P0, ManaType::Black, 3);
+        cast_until_resolved(&mut runner, murder, &[second]);
+        assert!(runner.state().graveyard_of(P0).contains(&second));
+        assert_eq!(
+            runner.state().objects[&second].card_types.core_types,
+            [CoreType::Land]
+        );
+        // CR 603.2c: only the first matching event this turn qualifies.
+        let expected = if destroy && owner == P0 {
+            vec![]
+        } else {
+            vec![sensation]
+        };
+        assert_teysa_triggers(&mut runner, &expected);
+        drain_to_optional_or_priority(&mut runner);
+        assert_insects(&runner, expected.len());
+    }
+}
+
+#[test]
+fn sensation_first_event_follows_the_controller_and_resets_each_turn() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let sensation = scenario.add_real_card(P1, "Crawling Sensation", Zone::Battlefield, db);
+    let steal = scenario.add_real_card(P0, "Steal Enchantment", Zone::Hand, db);
+    let stones = std::array::from_fn::<_, 5, _>(|_| {
+        scenario.add_real_card(P0, "Millstone", Zone::Battlefield, db)
+    });
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    for (index, stone) in stones.into_iter().enumerate() {
+        if index == 2 {
+            add_mana(&mut runner, P0, ManaType::Blue, 2);
+            cast_until_resolved(&mut runner, steal, &[sensation]);
+            assert_settled(&runner);
+        } else if index == 4 {
+            runner.advance_to_upkeep();
+            assert_eq!(runner.state().active_player, P1);
+            assert_eq!(runner.state().phase, Phase::Upkeep);
+            assert_settled(&runner);
+        }
+        // CR 109.5 + CR 603.2c: each controller's first group of two lands
+        // qualifies, and only the active turn's earlier groups matter.
+        let player = if index < 2 { P1 } else { P0 };
+        assert_eq!(runner.state().objects[&sensation].controller, player);
+        let before = runner.state().graveyard_of(player).len();
+        add_mana(&mut runner, P0, ManaType::Colorless, 2);
+        activate_millstone_until_resolved(&mut runner, stone, player);
+        assert_eq!(runner.state().graveyard_of(player).len(), before + 2);
+        if index % 2 == 0 {
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(runner.state().stack[0].source_id, sensation);
+            assert_eq!(runner.state().stack[0].controller, player);
+            drain_to_optional_or_priority(&mut runner);
+        }
+        assert_settled(&runner);
+        let insects = runner
+            .state()
+            .battlefield
+            .iter()
+            .map(|id| &runner.state().objects[id])
+            .filter(|o| o.is_token && o.controller == player && o.card_types.subtypes == ["Insect"])
+            .count();
+        assert_eq!(insects, if index == 4 { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn disa_smallpox_library_of_leng_discard() {
+    disa_smallpox(SmallpoxDiscard::LibraryOfLeng(true), "Lhurgoyf");
+    disa_smallpox(SmallpoxDiscard::LibraryOfLeng(false), "Lhurgoyf");
+}
+
+fn answer_library_of_leng(runner: &mut GameRunner, leng: ObjectId, accept: bool) {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Library of Leng, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(candidates.len(), 2);
+    let decline = candidates
+        .iter()
+        .position(|choice| choice.description == "Decline")
+        .unwrap();
+    let apply = candidates
+        .iter()
+        .position(|choice| choice.source_id == leng && choice.description != "Decline")
+        .unwrap();
+    runner
+        .act(GameAction::ChooseReplacement {
+            index: if accept { apply } else { decline },
+        })
+        .unwrap();
 }
