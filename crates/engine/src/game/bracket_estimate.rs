@@ -185,7 +185,7 @@ impl Default for ComboDeclaration {
 /// When a declared combo can assemble: the follow-up the retired Bracket 3 line asked.
 /// Not a floor input since 2026-12-14 ("Gone is the "before turn six" phrasing…",
 /// Commander Brackets Beta Update, 2026-12-14). Retained as a wire type because saved
-/// decks, lobby seats and historical `BracketReason::OwnerComboAnswer` payloads carry it.
+/// decks, lobby seats and historical `BracketReasonSource::OwnerComboAnswer` payloads carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComboWindow {
