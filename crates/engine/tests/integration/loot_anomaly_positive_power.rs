@@ -18,8 +18,8 @@
 //!
 //! CR 510.1a makes a creature assign combat damage equal to its power, and a
 //! creature that would assign 0 or less assigns none. These cards' own text
-//! overrides that rule (CR 101.1). They change only
-//! the amount of combat damage assigned while power is negative: Loot (-2/4)
+//! overrides that rule (CR 101.1). Loot and Zimone
+//! use the magnitude of their negative power for combat damage: Loot (-2/4)
 //! assigns 2 and Zimone (-1/4) assigns 1, without changing their power. Per the
 //! 2026-08-21 Loot ruling, toughness-based assignment takes precedence when
 //! another effect says to use toughness.
@@ -229,8 +229,8 @@ fn loot_threshold_cannot_activate_with_six_graveyard_cards() {
 
 /// CR 510.1a + CR 101.1: with seven cards in the graveyard, sacrificing
 /// another creature activates Threshold and makes Loot a -4/4. As a blocker,
-/// Loot assigns 4 combat damage (the positive magnitude of -4), killing a
-/// 1/4 attacker while surviving its 1 damage.
+/// Loot assigns exactly 4 combat damage (the positive magnitude of -4) to a
+/// 3/5 attacker and survives its 3 damage.
 #[test]
 fn loot_threshold_sacrifices_creature_and_assigns_four_while_blocking() {
     let mut scenario = GameScenario::new();
@@ -240,7 +240,7 @@ fn loot_threshold_sacrifices_creature_and_assigns_four_while_blocking() {
         .add_creature_from_oracle(P0, "Loot, the Anomaly", -2, 4, LOOT_ORACLE)
         .id();
     let fodder = scenario.add_vanilla(P0, 1, 1);
-    let attacker = scenario.add_creature(P1, "Attacking Brute", 1, 4).id();
+    let attacker = scenario.add_creature(P1, "Thraben Purebloods", 3, 5).id();
     let mut runner = scenario.build();
 
     activate_loot_threshold(&mut runner, loot, fodder);
@@ -273,7 +273,7 @@ fn loot_threshold_sacrifices_creature_and_assigns_four_while_blocking() {
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
-        .expect("P1's 1/4 attacks");
+        .expect("P1's 3/5 attacks");
     for _ in 0..8 {
         if runner.waiting_for_kind() == "DeclareBlockers" {
             break;
@@ -289,23 +289,23 @@ fn loot_threshold_sacrifices_creature_and_assigns_four_while_blocking() {
     );
     runner
         .declare_blockers(&[(loot, attacker)])
-        .expect("Loot blocks the 1/4 attacker");
+        .expect("Loot blocks the 3/5 attacker");
 
     let outcome = runner.combat_damage();
     assert_eq!(
-        outcome.zone_of(attacker),
-        Zone::Graveyard,
-        "Loot's 4 combat damage must be lethal to the 1/4 attacker"
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        4,
+        "Loot must deal exactly 4 combat damage to the creature it blocks"
     );
     assert_eq!(
         outcome.zone_of(loot),
         Zone::Battlefield,
-        "Loot survives the 1/4 attacker's 1 damage"
+        "Loot survives the 3/5 attacker's 3 damage"
     );
     assert_eq!(
         runner.state().objects[&loot].damage_marked(Reader::Outside),
-        1,
-        "the blocked attacker deals its 1 power to Loot"
+        3,
+        "the blocked attacker deals its 3 power to Loot"
     );
     assert_eq!(
         outcome.life_delta(P0),

@@ -2488,11 +2488,9 @@ impl GameObject {
     /// precedence when both bases apply (Loot, the Anomaly ruling 2026-08-21),
     /// independent of effect order.
     pub fn apply_damage_assignment_basis(&mut self, basis: DamageAssignmentBasis) {
-        self.damage_assignment_basis = Some(match (self.damage_assignment_basis, basis) {
-            (Some(DamageAssignmentBasis::Toughness), _) | (_, DamageAssignmentBasis::Toughness) => {
-                DamageAssignmentBasis::Toughness
-            }
-            _ => DamageAssignmentBasis::PositivePower,
+        self.damage_assignment_basis = Some(match basis {
+            DamageAssignmentBasis::Toughness => basis,
+            DamageAssignmentBasis::PositivePower => self.damage_assignment_basis.unwrap_or(basis),
         });
     }
 
