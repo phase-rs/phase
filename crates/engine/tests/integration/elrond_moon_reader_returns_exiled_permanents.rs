@@ -15,7 +15,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -158,13 +158,20 @@ fn activate_elrond_and_commit(runner: &mut GameRunner, elrond: ObjectId, targets
 
 /// Assert that `delayed_index` is Elrond's tracked-set delayed return (never
 /// the previous `TrackedSetFiltered { filter: ParentTarget }` shape), that its
-/// tracked set holds `expected_members`, and that it pins their exile arrivals.
+/// tracked set exists with `expected_members`, and that it pins their exile
+/// arrivals. Returns the bound `TrackedSetId`.
 fn assert_elrond_delayed_return_pins(
     runner: &GameRunner,
     delayed_index: usize,
+    source: ObjectId,
     expected_members: &[ObjectId],
-) {
-    let delayed = &runner.state().delayed_triggers[delayed_index];
+) -> TrackedSetId {
+    let state = runner.state();
+    let delayed = &state.delayed_triggers[delayed_index];
+    assert_eq!(
+        delayed.source_id, source,
+        "delayed return must be from Elrond"
+    );
     let Effect::ChangeZoneAll {
         origin: Some(Zone::Exile),
         destination: Zone::Battlefield,
@@ -177,12 +184,11 @@ fn assert_elrond_delayed_return_pins(
             delayed.ability.effect
         );
     };
-    let mut actual_members = runner
-        .state()
+    let mut actual_members = state
         .tracked_object_sets
         .get(set_id)
-        .cloned()
-        .unwrap_or_default();
+        .unwrap_or_else(|| panic!("reach: Elrond's exile must publish tracked set {set_id:?}"))
+        .clone();
     let mut want_members = expected_members.to_vec();
     actual_members.sort_unstable();
     want_members.sort_unstable();
@@ -193,15 +199,16 @@ fn assert_elrond_delayed_return_pins(
 
     let mut expected_pins: Vec<ObjectIncarnationRef> = expected_members
         .iter()
-        .map(|id| ObjectIncarnationRef::of(*id, runner.state().objects[id].incarnation))
+        .map(|id| ObjectIncarnationRef::of(*id, state.objects[id].incarnation))
         .collect();
     let mut actual_pins = delayed.ability.target_incarnations.clone();
     expected_pins.sort_by_key(|pin| pin.object_id);
     actual_pins.sort_by_key(|pin| pin.object_id);
     assert_eq!(
         actual_pins, expected_pins,
-        "delayed return must pin only the legal target's exile arrival"
+        "delayed return must pin the exact expected exile arrivals"
     );
+    *set_id
 }
 
 /// CR 608.2b + CR 608.2c + CR 603.7a + CR 110.2: activate Elrond with two
@@ -279,7 +286,7 @@ fn elrond_with_one_target_made_illegal_before_resolution_returns_only_legal_arri
         "untargeted creature never left",
     );
     assert_eq!(runner.state().delayed_triggers.len(), 1);
-    assert_elrond_delayed_return_pins(&runner, 0, &[legal_borrowed]);
+    assert_elrond_delayed_return_pins(&runner, 0, elrond, &[legal_borrowed]);
 
     // 3. At the next end step, only `legal_borrowed` returns — under P1's
     // (its owner's) control — while `exiled_in_response` stays in exile.
@@ -363,7 +370,7 @@ fn elrond_zero_targets_publishes_empty_set_and_returns_nothing() {
         "Elrond with zero targets exiles nothing",
     );
     assert_eq!(runner.state().delayed_triggers.len(), 2);
-    assert_elrond_delayed_return_pins(&runner, 1, &[]);
+    let elrond_set = assert_elrond_delayed_return_pins(&runner, 1, p1_elrond, &[]);
     let ghostway_set = match &runner.state().delayed_triggers[0].ability.effect {
         Effect::ChangeZoneAll {
             target: TargetFilter::TrackedSet { id },
@@ -371,13 +378,15 @@ fn elrond_zero_targets_publishes_empty_set_and_returns_nothing() {
         } => *id,
         other => panic!("unexpected Ghostway effect: {other:?}"),
     };
-    let elrond_set = match &runner.state().delayed_triggers[1].ability.effect {
-        Effect::ChangeZoneAll {
-            target: TargetFilter::TrackedSet { id },
-            ..
-        } => *id,
-        other => panic!("unexpected Elrond effect: {other:?}"),
-    };
+    assert_eq!(
+        runner
+            .state()
+            .tracked_object_sets
+            .get(&ghostway_set)
+            .expect("reach: Ghostway published its tracked set")
+            .as_slice(),
+        &[p0_bear],
+    );
     assert_ne!(
         elrond_set, ghostway_set,
         "Elrond's zero-target resolution must publish its own empty set"
@@ -410,74 +419,5 @@ fn elrond_zero_targets_publishes_empty_set_and_returns_nothing() {
         p0_bear,
         Zone::Battlefield,
         "P0's Ghostway trigger returns P0's bear",
-    );
-}
-
-/// CR 400.7 + CR 603.7c: a permanent Elrond exiled that leaves exile and is
-/// exiled again before the end step is a new object and stays in exile.
-#[test]
-fn elrond_leaves_reexiled_permanent_in_exile() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_library_top(P0, &["Island", "Island", "Island"]);
-    let mut mana = elrond_pool();
-    mana.extend(pool(&[ManaType::White, ManaType::Black]));
-    scenario.with_mana_pool(P0, mana);
-    let untouched = add_creature(&mut scenario, P0, P0, "Grizzly Bears", 2, 2, "{1}{G}");
-    let reexiled = add_creature(&mut scenario, P0, P0, "Llanowar Elves", 1, 1, "{G}");
-    let elrond = add_elrond(&mut scenario, P0);
-    let pull = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Pull from Eternity",
-            true,
-            "Put target face-up exiled card into its owner's graveyard.",
-        )
-        .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
-        .id();
-    let cremate = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Cremate",
-            true,
-            "Exile target card from a graveyard.\nDraw a card.",
-        )
-        .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
-        .id();
-    let mut runner = scenario.build();
-
-    runner
-        .activate(elrond, 0)
-        .target_object(untouched)
-        .target_object(reexiled)
-        .resolve();
-
-    let elrond_arrival = runner.state().objects[&reexiled].incarnation;
-    assert_elrond_delayed_return_pins(&runner, 0, &[untouched, reexiled]);
-
-    let result = runner.cast(pull).target_object(reexiled).resolve();
-    assert_eq!(result.zone_of(reexiled), Zone::Graveyard);
-    let result = runner.cast(cremate).target_object(reexiled).resolve();
-    assert_eq!(result.zone_of(reexiled), Zone::Exile);
-    assert_ne!(
-        result.state().objects[&reexiled].incarnation,
-        elrond_arrival,
-        "Cremate's exile is a new object"
-    );
-
-    advance_to_end_step(&mut runner);
-    runner.advance_until_stack_empty();
-    assert!(runner.state().delayed_triggers.is_empty());
-    assert_zone(
-        &runner,
-        untouched,
-        Zone::Battlefield,
-        "the untouched exile arrival returns",
-    );
-    assert_zone(
-        &runner,
-        reexiled,
-        Zone::Exile,
-        "the re-exiled card is a new object and stays in exile",
     );
 }

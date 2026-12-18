@@ -21,7 +21,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::{ObjectId, TrackedSetId};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -156,6 +156,55 @@ fn assert_return_binds_own_empty_set(
             .expect("reach: the exile published a set")
             .is_empty(),
         "nothing was exiled, so \"those cards\" is no cards"
+    );
+}
+
+/// Exactly one return is pending, created by `source`, binding a published
+/// tracked set with `expected_members` and pinning each member's exile arrival.
+fn assert_return_binds_set_with_pins(
+    runner: &GameRunner,
+    source: ObjectId,
+    expected_members: &[ObjectId],
+) {
+    let state = runner.state();
+    assert_eq!(state.delayed_triggers.len(), 1, "reach: one return pending");
+    let delayed = &state.delayed_triggers[0];
+    assert_eq!(delayed.source_id, source);
+    let Effect::ChangeZoneAll {
+        origin: Some(Zone::Exile),
+        destination: Zone::Battlefield,
+        target: TargetFilter::TrackedSet { id },
+        ..
+    } = &delayed.ability.effect
+    else {
+        panic!(
+            "expected a return bound to the exiled set: {:?}",
+            delayed.ability.effect
+        );
+    };
+    let mut actual_members = state
+        .tracked_object_sets
+        .get(id)
+        .expect("reach: the exile published a set")
+        .clone();
+    let mut expected = expected_members.to_vec();
+    actual_members.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(
+        actual_members, expected,
+        "tracked set {id:?} must contain the exact exiled cards"
+    );
+
+    let mut expected_pins: Vec<ObjectIncarnationRef> = expected_members
+        .iter()
+        .map(|obj| ObjectIncarnationRef::of(*obj, state.objects[obj].incarnation))
+        .collect();
+    let mut actual_pins = delayed.ability.target_incarnations.clone();
+    expected_pins.sort_by_key(|pin| pin.object_id);
+    actual_pins.sort_by_key(|pin| pin.object_id);
+    assert_eq!(
+        actual_pins, expected_pins,
+        "CR 603.7c: delayed return must pin each exiled arrival's incarnation"
     );
 }
 
@@ -423,6 +472,7 @@ fn yorion_return_skips_a_card_exiled_again() {
         .expect("exile both chosen permanents");
     assert_zones(&runner, &[stays_exiled, reexiled], Zone::Exile);
     assert_zones(&runner, &[yorion], Zone::Battlefield);
+    assert_return_binds_set_with_pins(&runner, yorion, &[stays_exiled, reexiled]);
 
     reexile_via_pull_and_cremate(&mut runner, pull, cremate, reexiled);
 
