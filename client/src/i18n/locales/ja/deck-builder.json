@@ -351,6 +351,7 @@
     "addCommander": "ブラケット推定を見るには統率者を追加してください。",
     "axis": {
       "gameChangers": "ゲームチェンジャー",
+      "permanentFastMana": "パーマネント・ファストマナ",
       "massLandDenial": "大量土地破壊",
       "extraTurns": "追加ターン",
       "efficientTutors": "効率的なサーチ"

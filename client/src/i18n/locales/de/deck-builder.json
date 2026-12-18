@@ -351,6 +351,7 @@
     "addCommander": "Füge einen Kommandeur hinzu, um deine Bracket-Schätzung zu sehen.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Massenhafte Landzerstörung",
       "extraTurns": "Extrazüge",
       "efficientTutors": "Effiziente Tutoren"

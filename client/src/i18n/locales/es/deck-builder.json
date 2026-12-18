@@ -351,6 +351,7 @@
     "addCommander": "Añade un comandante para ver tu estimación de nivel.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Negación masiva de tierras",
       "extraTurns": "Turnos extra",
       "efficientTutors": "Tutores eficientes"

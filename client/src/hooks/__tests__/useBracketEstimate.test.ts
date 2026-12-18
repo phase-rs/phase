@@ -16,6 +16,7 @@ const mockEstimate: BracketEstimate = {
   tier: "upgraded",
   axes: {
     game_changers: { count: 1, contributing: ["Smothering Tithe"] },
+    permanent_fast_mana: { count: 0, contributing: [] },
     mass_land_denial: { count: 0, contributing: [] },
     extra_turns: { count: 0, contributing: [] },
     efficient_tutors: { count: 2, contributing: ["Demonic Tutor", "Vampiric Tutor"] },

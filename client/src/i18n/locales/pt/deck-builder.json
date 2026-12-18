@@ -351,6 +351,7 @@
     "addCommander": "Adicione um comandante para ver sua estimativa de bracket.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Negação em massa de terrenos",
       "extraTurns": "Turnos extras",
       "efficientTutors": "Tutores eficientes"

@@ -94,6 +94,7 @@ function makeEstimate(overrides: Partial<BracketEstimate> = {}): BracketEstimate
     tier: "optimized",
     axes: {
       game_changers: { count: 3, contributing: GAME_CHANGERS },
+      permanent_fast_mana: { count: 0, contributing: [] },
       mass_land_denial: { count: 0, contributing: [] },
       extra_turns: { count: 1, contributing: ["Time Warp"] },
       efficient_tutors: { count: 0, contributing: [] },
@@ -303,6 +304,77 @@ describe("BracketAuditPanel", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("These rule out declaring B1:")).toBeInTheDocument();
     expect(screen.getByText("Extra Turns: 1")).toBeInTheDocument();
+  });
+
+  it("titles a Permanent Fast Mana reason with the axis name and the engine's count", () => {
+    const fastMana = ["Mox Diamond", "Chrome Mox"];
+    const fastManaReason: BracketReason = {
+      floor: "optimized",
+      source: {
+        kind: "card_rule",
+        axis: "permanent_fast_mana",
+        comparator: "GE",
+        threshold: 1,
+        observed: 2,
+        tier_below: "upgraded",
+        allowed_below: 0,
+        cards: fastMana.map(deck),
+        combos: [],
+      },
+      official_line: "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+      source_document: "MTG Commander Format",
+      source_published: "2026-12-14",
+      source_url: "https://magic.wizards.com/en/formats/commander",
+      cuts: [{ kind: "remove_cards", count: 2, from: fastMana.map(deck) }],
+    };
+    // The engine's B4 PFM ladder (Phase 3 bracket_explanation: a_single_permanent_fast_mana_card_is_b4_and_sol_ring_is_not, with two PFM Game Changers instead of one)
+    // steps down through Upgraded, then Core on the Game Changers rule.
+    const gcReason: BracketReason = {
+      floor: "upgraded",
+      source: {
+        kind: "card_rule",
+        axis: "game_changers",
+        comparator: "GE",
+        threshold: 1,
+        observed: 2,
+        tier_below: "core",
+        allowed_below: 0,
+        cards: fastMana.map(deck),
+        combos: [],
+      },
+      official_line: "Brackets 1 and 2: no Game Changers",
+      source_document: "MTG Commander Format",
+      source_published: "2026-12-14",
+      source_url: "https://magic.wizards.com/en/formats/commander",
+      cuts: [{ kind: "remove_cards", count: 2, from: fastMana.map(deck) }],
+    };
+    renderPanel(
+      makeEstimate({
+        axes: {
+          ...makeEstimate().axes,
+          game_changers: { count: 2, contributing: fastMana },
+          permanent_fast_mana: { count: 2, contributing: fastMana },
+        },
+        explanation: {
+          why: [fastManaReason],
+          steps: [
+            { lands_on: "upgraded", reasons: [fastManaReason] },
+            { lands_on: "core", reasons: [gcReason] },
+          ],
+        },
+      }),
+    );
+    expect(screen.getByText("Permanent Fast Mana: 2")).toBeInTheDocument();
+    expect(screen.queryByText(/bracket\.axis\./)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mox Diamond" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Chrome Mox" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Permanent Fast Mana: 2/ }));
+    expect(screen.getByText("B3 allows none; this deck has 2.")).toBeInTheDocument();
+    expect(
+      screen.getByText("“Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category”"),
+    ).toBeInTheDocument();
+    // Reach-guard: the panel took the stepped-ladder branch, not the B2 base-floor branch.
+    expect(screen.queryByText(/Nothing in this deck raises it/)).not.toBeInTheDocument();
   });
 
   it("keeps both tab panels in the page, wired to their tabs, with only the selected one filled", () => {

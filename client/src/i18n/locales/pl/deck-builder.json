@@ -351,6 +351,7 @@
     "addCommander": "Dodaj dowódcę, aby zobaczyć szacowany poziom.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Masowe niszczenie lądów",
       "extraTurns": "Dodatkowe tury",
       "efficientTutors": "Efektywne tutory"

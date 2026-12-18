@@ -351,6 +351,7 @@
     "addCommander": "Add a commander to see your bracket estimate.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Mass Land Denial",
       "extraTurns": "Extra Turns",
       "efficientTutors": "Efficient Tutors"

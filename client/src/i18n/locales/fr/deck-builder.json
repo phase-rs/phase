@@ -351,6 +351,7 @@
     "addCommander": "Ajoutez un commandant pour voir l'estimation de votre palier.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Déni massif de terrains",
       "extraTurns": "Tours supplémentaires",
       "efficientTutors": "Tuteurs efficaces"

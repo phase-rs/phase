@@ -10,6 +10,7 @@ const estimate: BracketEstimate = {
   tier: "core",
   axes: {
     game_changers: { count: 0, contributing: [] },
+    permanent_fast_mana: { count: 0, contributing: [] },
     mass_land_denial: { count: 0, contributing: [] },
     extra_turns: { count: 0, contributing: [] },
     efficient_tutors: { count: 0, contributing: [] },
