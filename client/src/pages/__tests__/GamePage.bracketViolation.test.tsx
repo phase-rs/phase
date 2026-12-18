@@ -52,6 +52,7 @@ let capturedServerUrl: string | undefined;
 let capturedPile: string | undefined;
 let capturedGameId: string | undefined;
 let capturedFreshAiLaunch: boolean | undefined;
+let capturedLaunchAiSeats: unknown;
 
 const {
   mockCanActForWaitingState,
@@ -123,6 +124,7 @@ vi.mock("../../providers/GameProvider", () => ({
     children,
     gameId,
     freshAiLaunch,
+    launchAiSeats,
     onNoDeck,
     onWsEvent,
     onP2PEvent,
@@ -134,6 +136,7 @@ vi.mock("../../providers/GameProvider", () => ({
     children: React.ReactNode;
     gameId: string;
     freshAiLaunch?: boolean;
+    launchAiSeats?: unknown;
     onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
     onWsEvent?: (event: WsAdapterEvent) => void;
     onP2PEvent?: (event: P2PAdapterEvent) => void;
@@ -144,6 +147,7 @@ vi.mock("../../providers/GameProvider", () => ({
   }) => {
     capturedGameId = gameId;
     capturedFreshAiLaunch = freshAiLaunch;
+    capturedLaunchAiSeats = launchAiSeats;
     capturedOnNoDeck = onNoDeck;
     capturedOnWsEvent = onWsEvent;
     capturedOnP2PEvent = onP2PEvent;
@@ -502,6 +506,7 @@ beforeEach(() => {
   capturedServerUrl = undefined;
   capturedGameId = undefined;
   capturedFreshAiLaunch = undefined;
+  capturedLaunchAiSeats = undefined;
   capturedGameMenuProps = undefined;
   storeOverrides.adapter = null;
   storeOverrides.gameState = null;
@@ -2154,6 +2159,12 @@ describe("GamePage — rematch preserves the format the game was played with", (
   });
   afterEach(() => {
     MotionGlobalConfig.skipAnimations = false;
+  });
+
+  it("hands the launch's AI seats from router state to the provider", () => {
+    const aiSeats = [{ difficulty: "Hard", deckId: "precon:x" }];
+    renderGamePage({ pathname: "/game/launched", search: "?mode=ai", state: { aiSeats } });
+    expect(capturedLaunchAiSeats).toEqual(aiSeats);
   });
 
   it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {
