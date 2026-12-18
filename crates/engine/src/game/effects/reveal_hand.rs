@@ -167,10 +167,10 @@ pub fn resolve(
     // owner chooses.
     // Resolve dynamic choice_count if present, overriding static cardinality.
     let effective_cardinality = if let Some(qty) = &choice_count {
-    let resolved = resolve_quantity_with_targets(state, qty, ability).max(0) as u32;
-    ObjectSelectionCardinality::Exactly { count: resolved }
+        let resolved = resolve_quantity_with_targets(state, qty, ability).max(0) as u32;
+        ObjectSelectionCardinality::Exactly { count: resolved }
     } else {
-    cardinality
+        cardinality
     };
 
     if cardinality == ObjectSelectionCardinality::AnyNumber {

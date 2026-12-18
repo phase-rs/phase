@@ -6312,7 +6312,7 @@ pub(super) fn apply_clause_continuation(
             };
             let reveal_scope = previous.player_scope.clone();
             let Effect::RevealHand {
-                            choice_count: None,
+                choice_count: None,
                 target,
                 card_filter: existing,
                 choice_optional: existing_choice_optional,

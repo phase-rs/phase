@@ -257,7 +257,7 @@ fn last_rites_zero_discard_results_in_zero_choices() {
 
     // With 0 cards discarded, the reveal choice should have count 0
     // (or the RevealChoice should not be prompted at all if choice_count=0)
-    // CR 608.2d: choosing zero of an "up to N" selection is legal.
+    // CR 107.1c: "Discard any number" permits zero discards.
     // The RevealChoice prompt should still appear but with count=0, meaning
     // the only legal selection is the empty set.
     let WaitingFor::RevealChoice {

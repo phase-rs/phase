@@ -27422,7 +27422,7 @@ pub enum Effect {
         /// `Exactly { count: 1 }` (the default) is the historical post-reveal
         /// choice of one card from the revealed/looked-at hand. CR 107.1c +
         /// CR 701.20a: `AnyNumber` ("reveal any number of artifact cards in your
-        /// hand" u2014 Metalworker) makes the selection itself the reveal: only the
+        /// hand" — Metalworker) makes the selection itself the reveal: only the
         /// chosen cards are revealed, and zero is a legal choice. Orthogonal to
         /// `selection` (chosen vs. random) and to `choice_optional` (a "may").
         #[serde(
@@ -27436,6 +27436,7 @@ pub enum Effect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice_count: Option<QuantityExpr>,
     },
+    /// CR 701.20a: "You may reveal a [FILTER] card from your hand" — optional self-reveal
     /// from the controller's own hand. Distinct from `RevealHand` (target player, used for
     /// opponent-facing effects like Thoughtseize). If the controller's hand contains no
     /// card matching `filter`, or if the controller declines the prompt, `on_decline` runs.
