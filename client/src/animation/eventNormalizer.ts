@@ -1,8 +1,7 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
-import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
+import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
-import type { CardAnimationStyle } from "./types.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
   type CombatStrikeBand,

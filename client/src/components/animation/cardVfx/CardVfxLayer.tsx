@@ -112,7 +112,8 @@ interface FaceRequest {
 /** The scene runs at most one flight and one board effect per object; each
  *  may hold its veil. */
 type VeilSlot = "flight" | "board";
-type VeilHolds = Record<VeilSlot, number | null> & { release: () => void };
+interface VeilHold { holder: number; release: () => void }
+type VeilHolds = Record<VeilSlot, VeilHold | null>;
 interface QuietFlightWatcher {
   cancelled: () => boolean;
   landed: () => void;
@@ -1039,9 +1040,9 @@ class CardVfxController {
       // release; transfer its hand veil to this draw's scoped hold.
       const previous = this.veilHolds.get(objectId)?.flight;
       if (previous != null) {
-        this.cancelCommitWait(previous);
-        this.quietCancels.get(previous)?.();
-        this.release(objectId, "flight", previous);
+        this.cancelCommitWait(previous.holder);
+        this.quietCancels.get(previous.holder)?.();
+        this.release(objectId, "flight", previous.holder);
       }
       // A flight disposed synchronously inside startCardFlight already finished
       // this draw and released its veil; nothing is left to track or wait for.
@@ -1067,21 +1068,24 @@ class CardVfxController {
     return holder;
   }
 
-  // An object stays veiled while its flight or its board effect holds it. A
-  // new effect in a slot takes over its predecessor's hold, and any commit
-  // wait it was held under: a handoff, with no unveil in between.
+  // An object stays veiled while any of its holds stands, and each slot's
+  // hold covers its own scope: the union of live scopes applies, and a hold on
+  // an arrival surface survives a quiet hold scoped to a departed zone. A new
+  // effect in a slot takes over its predecessor's hold, and any commit wait it
+  // was held under: a handoff, with no unveil in between.
   private hold(objectId: ObjectId, slot: VeilSlot, holder: number, surface: FlightVeilScope = "all") {
-    const holds = this.veilHolds.get(objectId);
+    let holds = this.veilHolds.get(objectId);
     if (!holds) {
-      const release = holdFlightVeil(objectId, surface);
-      this.veilHolds.set(objectId, { flight: null, board: null, [slot]: holder, release });
-      return;
+      holds = { flight: null, board: null };
+      this.veilHolds.set(objectId, holds);
     }
+    const next = { holder, release: holdFlightVeil(objectId, surface) };
     const previous = holds[slot];
-    holds[slot] = holder;
+    holds[slot] = next;
     if (previous !== null) {
-      this.cancelCommitWait(previous);
-      this.quietCancels.get(previous)?.();
+      this.cancelCommitWait(previous.holder);
+      this.quietCancels.get(previous.holder)?.();
+      previous.release();
     }
   }
 
@@ -1135,7 +1139,7 @@ class CardVfxController {
     objectId: ObjectId, slot: VeilSlot, holder: number, snapshotSeq: number,
     quiet?: QuietRemovalVeilOptions & { look: "graveyard" | "exile"; retire?: () => void },
   ) {
-    if (this.veilHolds.get(objectId)?.[slot] !== holder) return;
+    if (this.veilHolds.get(objectId)?.[slot]?.holder !== holder) return;
     let released = false;
     const release = () => {
       released = true;
@@ -1206,11 +1210,12 @@ class CardVfxController {
   private release(objectId: ObjectId, slot: VeilSlot, holder: number) {
     if (slot === "board" && this.boardEffects.get(objectId) === holder) this.boardEffects.delete(objectId);
     const holds = this.veilHolds.get(objectId);
-    if (holds?.[slot] !== holder) return;
+    const held = holds?.[slot];
+    if (!held || held.holder !== holder) return;
     holds[slot] = null;
+    held.release();
     if (holds.flight !== null || holds.board !== null) return;
     this.veilHolds.delete(objectId);
-    holds.release();
   }
 
   // Context loss and unmount: every waiting event presents Classic, and every
@@ -1224,7 +1229,10 @@ class CardVfxController {
     for (const cancel of this.quietCancels.values()) cancel();
     for (const stop of this.commitWaits.values()) stop();
     this.commitWaits.clear();
-    for (const holds of this.veilHolds.values()) holds.release();
+    for (const holds of this.veilHolds.values()) {
+      holds.flight?.release();
+      holds.board?.release();
+    }
     this.veilHolds.clear();
     this.boardEffects.clear();
     this.sweeps.clear();

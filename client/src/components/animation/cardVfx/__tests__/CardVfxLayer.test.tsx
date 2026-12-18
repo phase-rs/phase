@@ -1490,6 +1490,84 @@ it("keeps a normal Hand->Battlefield flight's veil over the arriving permanent u
   expect(veiled(X)).toBe(false);
 });
 
+describe("CardVfxLayer per-slot veil holds", () => {
+  async function loadFace() {
+    const loader = faceLoader();
+    expect(loader).not.toBeNull();
+    await act(async () => {
+      if (loader) fireEvent.load(loader);
+    });
+  }
+
+  const quietGraveyardFlight = (): CardFlightSpec => ({
+    ...spec(X, { from: "Graveyard", to: "Exile", ownerId: 0 }, { startFace: face(X), endFace: null }),
+    removal: { departingSurface: "Graveyard" },
+  });
+
+  const boardStrike = (): DamageStrikeSpec => ({
+    kind: "damage",
+    snapshotSeq: queuedSeq(),
+    cause: "fire",
+    origin: { zone: "Stack", objectId: 20, ownerId: 0 },
+    target: { kind: "permanent", objectId: X, face: face(X) },
+    amount: 3,
+    pace: 1,
+    owningStepMs: 900,
+  });
+
+  it("keeps a board 'all' hold from hiding a later quiet Graveyard hold's arrival surface", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    anchor({ "data-stack-entry": "20" }, 600, 300);
+    addFace(anchor({ "data-permanent-card": String(X) }, 300, 100));
+
+    present(boardStrike());
+    await loadFace();
+    await advance(DAMAGE_CAUSE_IMPACT_MS + 6 * FRAME_MS);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    // The object is also quietly leaving the graveyard in the same batch.
+    // Its source must lie inside the stubbed 1024×768 canvas: a clipped
+    // quiet removal source presents Classic.
+    anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(X) }, 40, 600);
+    anchor({ "data-exile-pile": "0" }, 100, 600);
+    const quietClassic = present(quietGraveyardFlight());
+    expect(quietClassic).not.toHaveBeenCalled();
+    await loadFace();
+    await frames(1);
+    // Both holds stand: the board's "all" still covers everything.
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+
+    // The hit ends and releases only its own "all" hold.
+    await advance(HIT_S * 1000 + 4 * FRAME_MS);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+  });
+
+  it("covers the Battlefield for a normal Hand->Battlefield flight after a quiet Graveyard hold", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    // Inside the stubbed canvas bounds: a clipped quiet removal source
+    // presents Classic instead of starting a WebGL flight.
+    anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(X) }, 40, 600);
+    anchor({ "data-exile-pile": "0" }, 100, 600);
+    present(quietGraveyardFlight());
+    await loadFace();
+    await frames(1);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Graveyard")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+
+    handCard(X);
+    anchor({ "data-permanent-card": String(X) }, 300, 400);
+    const classic = present(spec(X, { from: "Hand", to: "Battlefield", ownerId: 0 }));
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+  });
+});
+
 describe("CardVfxLayer tiers", () => {
   function pointer(coarse: boolean) {
     vi.stubGlobal("matchMedia", (query: string) => ({
