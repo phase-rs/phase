@@ -50,6 +50,7 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useGameLayout } from "../hooks/useGameLayout.ts";
+import { useLaneGlide } from "../hooks/useLaneGlide.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
@@ -1413,6 +1414,7 @@ function GamePageContent({
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const layout = useGameLayout(splitBoardActive, isMobile, isCompactHeight);
   const { plan } = layout;
+  useLaneGlide(layout.root);
   usePublishBoardInsets(layout.battlefield, overlayRootRef, plan.gridTemplateColumns);
   const { gridTemplateRows, gridTemplateColumns, stack, rail } = plan;
   // The table wash is painted in the battlefield row's box and starts at the
@@ -1984,7 +1986,7 @@ function GamePageContent({
       <div
         ref={layout.root}
         data-board-scrollport={plan.frameScroll ? "" : undefined}
-        className={`relative min-h-0 min-w-0 flex-1 transition-[margin-left] duration-200 ease-in-out motion-reduce:transition-none ${PEEK_RESTORE_LANE}${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
+        className={`relative min-h-0 min-w-0 flex-1 ${PEEK_RESTORE_LANE}${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
       >
       <div
         data-board-grid=""

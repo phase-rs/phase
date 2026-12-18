@@ -1219,8 +1219,8 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
       expect(peeked - start, "the board settles one lane further right").toBeCloseTo(45, 0);
       expect(restored, "and returns to where it started").toBeCloseTo(start, 0);
       const steps = frames.slice(1).map((x, index) => x - frames[index]!);
-      // A 200ms ease-in-out moves under 10px a frame at 60Hz; 30 leaves room for a dropped frame and
-      // still fails the old one-frame 45px jump.
+      // The 200ms ease-in-out transform glide moves under 10px a frame at 60Hz; 30 leaves room for a
+      // dropped frame and still fails the old one-frame 45px jump.
       expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(30);
       expect(steps.filter((step) => step > 0.01).length, "the board glides right over several frames").toBeGreaterThanOrEqual(4);
       expect(steps.filter((step) => step < -0.01).length, "and back left over several frames").toBeGreaterThanOrEqual(4);
