@@ -2855,7 +2855,7 @@ function CollectEvidenceModal({
   if (!objects) return null;
 
   const total = Array.from(selected).reduce((sum, id) => sum + (manaValues[id] ?? 0), 0);
-  // CR 701.59a: both operands are engine-published; the engine re-validates the selection on SelectCards.
+  // CR 701.59a: adds the engine-published card values for display and compares the sum with the published minimum; the engine re-validates the selection on SelectCards.
   const isReady = total >= data.minimum_mana_value;
   // CR 608.2d + CR 701.59b: evidence collected by a resolving ability is not a
   // cost that can be backed out of; the engine rejects CancelCast for it.

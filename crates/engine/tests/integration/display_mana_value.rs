@@ -1,7 +1,7 @@
-//! The engine publishes each visible face-up object's mana value in `DerivedViews::mana_values`
-//! (CR 202.3), so a client never adds up a mana cost itself. Every row reads the served wire,
-//! `ClientGameStateRef::wrap`, the envelope engine-wasm, the server and P2P serialize. Cards
-//! are real, loaded from the committed card fixture; verbatim Oracle text:
+//! `DerivedViews::mana_values` carries the engine-reported mana values (CR 202.3) that the client
+//! sorts by and collects evidence with, so it never adds up a mana cost itself. Every row reads
+//! the served wire, `ClientGameStateRef::wrap`, the envelope engine-wasm, the server and P2P
+//! serialize. Cards are real, loaded from the committed card fixture; verbatim Oracle text:
 //!
 //! | Card | Mana cost | Oracle text |
 //! |---|---|---|

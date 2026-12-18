@@ -1469,16 +1469,19 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub back_face_spell_costs: HashMap<ObjectId, ManaCost>,
 
-    /// CR 202.3: the mana value of each object in the viewer's projection, from
-    /// `GameObject::effective_mana_value` (a split card off the stack counts both
-    /// halves, CR 202.3d; a transformed permanent uses its front face's cost,
-    /// CR 202.3b; an {X} spell on the stack counts the chosen X, CR 202.3e), so a
-    /// client never adds up a `mana_cost` itself. A face-down object has no entry
-    /// (CR 708.2a: no mana cost; CR 406.3a: a card exiled face down has no
-    /// characteristics), nor does an object whose mana value is 0
-    /// (CR 202.3 / CR 202.3a). On the served path `state` is the viewer
-    /// projection, which turns every card the viewer may not see face down
-    /// (CR 400.2), so the map carries nothing the projected object does not.
+    /// CR 202.3: nonzero results of `GameObject::effective_mana_value`, keyed by
+    /// object ID, so a client never adds up a `mana_cost` itself: a split card
+    /// with both halves loaded counts both off the stack (CR 202.3d), a
+    /// transformed permanent uses its front face's cost (CR 202.3b), and an {X}
+    /// spell on the stack counts the chosen X (CR 202.3e). An object marked face
+    /// down in the supplied state has no entry (CR 708.2a: no mana cost;
+    /// CR 406.3a: a card exiled face down has no characteristics), nor does one
+    /// whose mana value is 0. This map hides nothing itself: what a viewer may
+    /// see is decided by the projection the caller supplies (CR 400.2).
+    ///
+    /// It inherits the gaps of `effective_mana_value`: the door costs of a
+    /// battlefield Room, melded permanents, spells cast with disturb while on the
+    /// stack, and aftermath cards, whose second face is not loaded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mana_values: BTreeMap<ObjectId, u32>,
 

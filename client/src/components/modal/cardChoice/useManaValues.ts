@@ -4,8 +4,8 @@ import type { ManaValues } from "./gridSelection.ts";
 // Stable empty map so a state that publishes none never busts a memo.
 const NO_MANA_VALUES: ManaValues = {};
 
-/** The engine's mana value per object (CR 202.3). An object with no entry has
- *  mana value 0. */
+/** The engine-reported mana value per object (CR 202.3), empty when the snapshot
+ *  has no map. Readers count an object with no entry as 0. */
 export function useManaValues(): ManaValues {
   return useGameStore((s) => s.gameState?.derived?.mana_values) ?? NO_MANA_VALUES;
 }
