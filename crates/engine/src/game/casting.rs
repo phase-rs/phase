@@ -4565,10 +4565,10 @@ pub(crate) fn castable_from_current_zone(
         // during-resolution free-cast (Memory Plunder) may drive a cast on a card
         // still in its real origin zone — the one disjunct carrying no zone test.
         || (has_during_resolution_alt_cost_permission(state, obj, player) && normal_cost_route())
-        // CR 715.3a + CR 601.3: this object grant authorizes the Adventure
-        // proposal from the grantee's graveyard.
+        // CR 715.3a + CR 601.3: an object grant, or the Adventure face's own
+        // permission, authorizes the Adventure proposal from the graveyard.
         || (variant_override == Some(CastingVariant::Adventure)
-            && graveyard_adventure_permission_index(state, obj, player).is_some())
+            && graveyard_adventure_cast_permitted(state, obj, player))
         // CR 109.5: the would-be caster of a hand-origin alternative-cost grant is the player
         // the permission NAMES, not the card's owner, so the grant cannot ride the owner/hand
         // route below — an opponent-owned card in hand is refused before cost selection ever
@@ -5387,6 +5387,92 @@ fn has_collection_counter(obj: &crate::game::game_object::GameObject) -> bool {
         .copied()
         .unwrap_or(0)
         > 0
+}
+
+/// CR 601.3 + CR 715.3a: whether some permission lets `player` cast this card's
+/// Adventure face from their graveyard — an object grant
+/// ([`graveyard_adventure_permission_index`]) or the face's own text
+/// ([`adventure_face_own_graveyard_permission`]).
+fn graveyard_adventure_cast_permitted(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+) -> bool {
+    graveyard_adventure_permission_index(state, obj, player).is_some()
+        || adventure_face_own_graveyard_permission(state, obj, player)
+}
+
+/// CR 715.3a + CR 113.6f + CR 601.3: whether the Adventure face's own ability
+/// lets its owner cast it as an Adventure from their graveyard (Dark Tutor:
+/// "Cast only from your graveyard.").
+///
+/// In the graveyard the card has only its normal characteristics (CR 715.4),
+/// so the face's permission is not among the object's functioning statics and
+/// `graveyard_permission_sources` never sees it. But when the card is cast as
+/// an Adventure, only the alternative characteristics are evaluated to see if
+/// it can be cast (CR 715.3a), and an object's ability that modifies what zones
+/// that object can be cast from functions everywhere (CR 113.6f). The face's
+/// zone restriction travels with the same characteristics and is checked at
+/// announcement once the face is in use.
+///
+/// Fails closed: only the face's own unconditional, unlimited, rider-free
+/// permission naming the graveyard counts. This route applies no rider, so a
+/// permission carrying one must not authorize a cast through it.
+fn adventure_face_own_graveyard_permission(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+) -> bool {
+    // CR 109.5 + CR 400.1: "your graveyard" is the caster's own; each player
+    // has their own graveyard.
+    obj.owner == player
+        && state.object_in_players_zone(obj, Zone::Graveyard, player)
+        && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
+        // CR 715.3a: the stored face's definitions are the characteristics
+        // evaluated for the Adventure cast; no functioning gate applies to them
+        // until the face is in use.
+        && obj.back_face.as_ref().is_some_and(|face| {
+            face.static_definitions
+                .iter_all()
+                .any(is_own_unconditional_graveyard_cast_permission)
+        })
+}
+
+/// CR 601.3 + CR 113.6b: a card's own unconditional, unlimited, rider-free
+/// permission to cast it from its owner's graveyard. Destructured without `..`
+/// so a new permission rider must be classified here before it compiles.
+fn is_own_unconditional_graveyard_cast_permission(definition: &StaticDefinition) -> bool {
+    let StaticMode::GraveyardCastPermission {
+        frequency,
+        play_mode,
+        graveyard_destination_replacement,
+        extra_cost,
+        enters_with_counter,
+        enter_tapped,
+        required_cast_keyword,
+        pool,
+        cast_limit,
+        mana_spend_permission,
+        enters_modifications,
+    } = &definition.mode
+    else {
+        return false;
+    };
+    *frequency == CastFrequency::Unlimited
+        && *play_mode == CardPlayMode::Cast
+        && graveyard_destination_replacement.is_none()
+        && extra_cost.is_none()
+        && enters_with_counter.is_none()
+        && enter_tapped.is_unspecified()
+        && required_cast_keyword.is_none()
+        && *pool == crate::types::statics::GraveyardPermissionPool::OwnGraveyard
+        && cast_limit.is_unlimited()
+        && mana_spend_permission.is_none()
+        && enters_modifications.is_empty()
+        && definition.affected == Some(TargetFilter::SelfRef)
+        && definition.condition.is_none()
+        && definition.per_player_condition.is_none()
+        && definition.active_zones.contains(&Zone::Graveyard)
 }
 
 /// CR 601.3 + CR 715.3a: Select the standing permission for this object's
@@ -19241,9 +19327,10 @@ fn cast_face_choice_offered_from_zone(
         || (state.format_config.command_zone && obj.zone == Zone::Command && obj.is_commander)
 }
 
-/// CR 715.3a: A graveyard Adventure grant opens the alternative spell face.
+/// CR 715.3a: A graveyard Adventure grant, or the Adventure face's own
+/// graveyard permission, opens the alternative spell face.
 fn graveyard_adventure_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
-    graveyard_adventure_permission_index(state, obj, player).is_some()
+    graveyard_adventure_cast_permitted(state, obj, player)
         && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
 }
 

@@ -47243,3 +47243,100 @@ During your end step, Warrior tokens you control have "This token can't be sacri
         StaticMode::Other("CantBeSacrificed".into())
     );
 }
+
+/// CR 601.3 + CR 113.6f: Dark Tutor's whole-line "(Cast only from your
+/// graveyard. Then exile it.)" lowers to the face's own graveyard permission
+/// plus the restriction confining every cast of it to the graveyard — the same
+/// pair as Haakon's "You may cast this card from your graveyard, but not from
+/// anywhere else."
+#[test]
+fn parenthesized_own_cast_zone_rule_lowers_permission_and_restriction() {
+    use crate::types::ability::CastingRestriction;
+    let line = "(Cast only from your graveyard. Then exile it.)";
+    let (permission, restriction) =
+        try_parse_parenthesized_own_cast_zone_rule(line).expect("Dark Tutor's rule lowers");
+    assert_eq!(
+        restriction,
+        CastingRestriction::OnlyFromZones {
+            zones: vec![Zone::Graveyard],
+            pool: GraveyardPermissionPool::OwnGraveyard,
+        }
+    );
+    assert_eq!(permission.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(permission.active_zones, vec![Zone::Graveyard]);
+    assert!(permission.condition.is_none());
+    assert_eq!(permission.description.as_deref(), Some(line));
+    // The pair is exactly the one Haakon's exclusive sentence carries.
+    let haakon = "You may cast this card from your graveyard, but not from anywhere else.";
+    let (haakon_permission, haakon_restriction) =
+        try_parse_exclusive_own_cast_permission(haakon, &haakon.to_lowercase())
+            .expect("Haakon's sentence lowers");
+    assert_eq!(permission.mode, haakon_permission.mode);
+    assert_eq!(permission.affected, haakon_permission.affected);
+    assert_eq!(permission.active_zones, haakon_permission.active_zones);
+    assert_eq!(restriction, haakon_restriction);
+}
+
+/// The parenthetical is recognized only as a whole line holding exactly the
+/// cast-zone rule; other reminder text and near shapes stay reminder text.
+/// Dark Tutor is the only printed member, so every line but the first is a
+/// synthetic near miss of its rule (no printed card carries them).
+#[test]
+fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
+    for line in [
+        // Reminder text of a CR-defined rule (CR 205.4e legendary sorcery).
+        "(You may cast a legendary sorcery only if you control a legendary creature or planeswalker.)",
+        // Not parenthesized: a rules sentence, not this rule's statement.
+        "Cast only from your graveyard. Then exile it.",
+        // Trailing rules text after the parenthesis.
+        "(Cast only from your graveyard. Then exile it.) Draw a card.",
+        // A zone the permission authority does not model.
+        "(Cast only from your hand. Then exile it.)",
+        // Exile: no cast route reads an Adventure face's own exile permission.
+        "(Cast only from exile. Then exile it.)",
+        "(Cast only from your graveyard or from exile. Then exile it.)",
+        // An unmodeled rider after the zone.
+        "(Cast only from your graveyard during your turn. Then exile it.)",
+        // Without the resolution clause.
+        "(Cast only from your graveyard.)",
+    ] {
+        assert!(
+            try_parse_parenthesized_own_cast_zone_rule(line).is_none(),
+            "{line} must not lower"
+        );
+    }
+}
+
+/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// spell ability; the parenthesis is not dropped as reminder text.
+#[test]
+fn dark_tutor_face_carries_its_cast_zone_rule() {
+    use crate::types::ability::CastingRestriction;
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "(Cast only from your graveyard. Then exile it.)\nSearch your library for a card, put it into your hand or graveyard, then shuffle. You lose 3 life.",
+        "Dark Tutor",
+        &[],
+        &["Sorcery".to_string()],
+        &["Vengeance".to_string()],
+    );
+    assert_eq!(
+        parsed.casting_restrictions,
+        vec![CastingRestriction::OnlyFromZones {
+            zones: vec![Zone::Graveyard],
+            pool: GraveyardPermissionPool::OwnGraveyard,
+        }]
+    );
+    assert!(
+        parsed.statics.iter().any(
+            |s| matches!(s.mode, StaticMode::GraveyardCastPermission { .. })
+                && s.affected == Some(TargetFilter::SelfRef)
+                && s.active_zones == vec![Zone::Graveyard]
+        ),
+        "statics = {:?}",
+        parsed.statics
+    );
+    assert!(
+        !parsed.abilities.is_empty(),
+        "the spell ability still parses"
+    );
+}

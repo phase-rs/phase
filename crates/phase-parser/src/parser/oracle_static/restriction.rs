@@ -3059,6 +3059,85 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
     ))
 }
 
+/// CR 601.3 + CR 113.6f + CR 715.3d: "(Cast only from <zones>. Then exile it.)" — a
+/// whole-line parenthetical that is a face's only statement of its own cast-zone
+/// rule (Dark Tutor, the Adventure face of Hela, Mistress of Darkness). Its
+/// Vengeance spell type has no Comprehensive Rules entry, so unlike a keyword's
+/// reminder text the parenthesis restates no rule defined elsewhere: it is the
+/// rule.
+///
+/// The same two rules as Haakon's "You may cast this card from <zones>, but not
+/// from anywhere else" ([`try_parse_exclusive_own_cast_permission`]), with the
+/// same lowering: the face's own unlimited cast permission for those zones
+/// ([`own_unlimited_cast_permission`]) plus a [`CastingRestriction::OnlyFromZones`]
+/// that confines every cast of the face to them (CR 113.6f: it functions in every
+/// zone). "Then exile it." is the exile CR 715.3d applies as a spell cast as an
+/// Adventure resolves, which the stack already performs for every Adventure, so
+/// it adds no rule of its own. Every printed member is an Adventure face, whose
+/// own permission the engine reads when the card is cast as an Adventure
+/// (CR 715.3a).
+///
+/// Fails closed on the zone: the engine reads an Adventure face's own permission
+/// only from its owner's graveyard (`casting::adventure_face_own_graveyard_permission`),
+/// so a rule naming exile declines and stays reminder text rather than parsing
+/// to a permission no cast route reads.
+///
+/// [`CastingRestriction::OnlyFromZones`]: crate::types::ability::CastingRestriction::OnlyFromZones
+pub(crate) fn try_parse_parenthesized_own_cast_zone_rule(
+    line: &str,
+) -> Option<(StaticDefinition, crate::types::ability::CastingRestriction)> {
+    use nom::character::complete::char;
+    use nom::combinator::all_consuming;
+    use nom::sequence::{delimited, terminated};
+
+    let text = line.trim();
+    let lower = text.to_lowercase();
+    let (_, zones) = all_consuming(delimited(
+        char::<_, OracleError<'_>>('('),
+        terminated(
+            preceded(tag("cast only "), parse_cast_permission_zone_tail),
+            tag(". then exile it."),
+        ),
+        char(')'),
+    ))
+    .parse(lower.as_str())
+    .ok()?;
+    if zones != [Zone::Graveyard] {
+        return None;
+    }
+    let pool = GraveyardPermissionPool::OwnGraveyard;
+    Some((
+        own_unlimited_cast_permission(zones.clone(), pool).description(text.to_string()),
+        crate::types::ability::CastingRestriction::OnlyFromZones { zones, pool },
+    ))
+}
+
+/// CR 601.3 + CR 113.6b: a card's own unlimited, rider-free permission to cast
+/// it from `zones` — the shape [`try_parse_graveyard_cast_permission`] builds
+/// for "You may cast this card from <zones>." and
+/// [`own_unlimited_cast_permission_zones`] accepts. The ability states the zones
+/// it functions from (CR 113.6b), so they are its active zones.
+fn own_unlimited_cast_permission(
+    zones: Vec<Zone>,
+    pool: GraveyardPermissionPool,
+) -> StaticDefinition {
+    StaticDefinition::new(StaticMode::GraveyardCastPermission {
+        frequency: CastFrequency::Unlimited,
+        play_mode: CardPlayMode::Cast,
+        graveyard_destination_replacement: None,
+        extra_cost: None,
+        enters_with_counter: None,
+        enter_tapped: Default::default(),
+        required_cast_keyword: None,
+        pool,
+        cast_limit: PermissionCastLimit::Unlimited,
+        mana_spend_permission: None,
+        enters_modifications: Default::default(),
+    })
+    .affected(TargetFilter::SelfRef)
+    .active_zones(zones)
+}
+
 /// CR 601.3 + CR 113.6f: the zones of a card's OWN unlimited, rider-free cast
 /// permission ("You may cast this card from your graveyard [or from exile]"),
 /// with the permission's graveyard pool (CR 109.5: "your graveyard" is the
