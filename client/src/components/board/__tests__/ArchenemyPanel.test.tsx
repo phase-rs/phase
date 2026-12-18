@@ -340,10 +340,15 @@ describe("ArchenemyPanel scheme viewer", () => {
     });
 
     expect(useUiStore.getState().schemesDialogOpen).toBe(false);
+    // The key is still held, so it repeats with the viewer already closed.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", repeat: true, cancelable: true }));
+    });
     expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
 
-    // Reach guard: with the viewer closed, Escape cancels the same cast.
+    // Reach guard: with the viewer closed, a fresh Escape cancels the same cast.
     act(() => {
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", cancelable: true }));
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
     expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });

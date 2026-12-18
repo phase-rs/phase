@@ -84,16 +84,12 @@ export function useKeyboardShortcuts({
   }, []);
 
   useEffect(() => {
-    // `e.code`s of Space/Enter presses the ability chooser swallowed while it
-    // was open. The player may still be holding the key when the chooser
-    // closes (the press confirmed the choice), so the key's auto-repeats must
-    // not fall through to the game shortcuts. Cleared only by that key's
-    // keyup or by window blur.
+    // `e.code`s of presses an open dialog took: Space/Enter by the ability
+    // chooser, Escape by the scheme viewer. The player may still be holding the
+    // key when the dialog closes, so the key's auto-repeats must not fall
+    // through to the game shortcuts. Cleared only by that key's keyup or by
+    // window blur.
     const suppressedKeys = new Set<string>();
-    // Escapes owned by the visible scheme viewer, decided in the capture phase:
-    // its shell's window listener may run first and close it, so by the time
-    // this hook's bubbling handler runs the store can no longer say it was open.
-    const viewerEscapes = new WeakSet<KeyboardEvent>();
     let mounted = true;
     let tapping = false;
 
@@ -187,13 +183,6 @@ export function useKeyboardShortcuts({
       if (uiState.flexEditMode && e.key === "Escape") {
         e.preventDefault();
         uiState.setFlexEditMode(false);
-        return;
-      }
-
-      // An Escape the visible scheme viewer took (see the capture handler):
-      // its own shell closes it, and nothing behind it is cancelled.
-      if (viewerEscapes.has(e)) {
-        e.preventDefault();
         return;
       }
 
@@ -367,9 +356,11 @@ export function useKeyboardShortcuts({
       // The scheme viewer is read-only and its shell closes on Escape. While it
       // is visible it owns Escape, so closing it never also cancels a pending
       // cast or target pick behind it (the target picker is click-through, so
-      // the viewer can be opened mid-cast). A peeked viewer owns nothing.
+      // the viewer can be opened mid-cast). Decided in the capture phase: its
+      // shell's window listener may run first and close it. A peeked viewer
+      // owns nothing.
       if (e.key === "Escape" && ui.schemesDialogOpen && !ui.schemesDialogPeeked) {
-        viewerEscapes.add(e);
+        suppressedKeys.add(e.code || e.key);
       }
       // A chooser peeked off-screen is not in front of the player: it owns no
       // keys, so controls and dialogs on the visible page keep theirs.

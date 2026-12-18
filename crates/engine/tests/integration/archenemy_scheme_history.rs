@@ -26,7 +26,7 @@ use engine::game::visibility::filter_state_for_viewer;
 use engine::types::card::{CardFace, PrintedCardRef};
 use engine::types::card_printing::CardPrinting;
 use engine::types::card_type::CoreType;
-use engine::types::display_only::DisplayOnly;
+use engine::types::display_only::{rules_projection, DisplayOnly};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::GameState;
@@ -242,6 +242,11 @@ fn scheme_history_is_not_part_of_state_identity() {
     assert!(
         repetition_states_equal(&recorded, &unrecorded),
         "the repetition comparator ignores scheme history"
+    );
+    assert_eq!(
+        rules_projection(&recorded).expect("project"),
+        rules_projection(&unrecorded).expect("project"),
+        "the rules projection omits scheme history"
     );
     let saved = serde_json::to_value(&recorded).expect("save");
     assert_eq!(
