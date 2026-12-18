@@ -111,7 +111,7 @@ function boardState(seats: number, creatures: number, lands: number, crowdedView
     commanderId = next++;
     objects.push({
       ...object("isamaru", commanderId, 0, "Command"),
-      is_commander: true, commander_tax: 0, entered_battlefield_turn: null,
+      is_commander: true, commander_tax: 0,
     });
     const spellId = next++;
     const spellTypes = { supertypes: [], core_types: ["Sorcery"], subtypes: [] };
