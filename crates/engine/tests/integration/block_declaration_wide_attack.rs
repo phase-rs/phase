@@ -201,6 +201,20 @@ fn palace_guard_must_block_the_one_taunting_elf() {
         )),
         "every offered declaration blocks the Elf: {actions:?}"
     );
+    // Offering no declaration at all is the stall this fix removes, so the
+    // check above must not pass on an empty list: an offered block on the Elf
+    // must exist and be accepted.
+    let offered = actions
+        .iter()
+        .find_map(|action| match action {
+            GameAction::DeclareBlockers { assignments } => Some(assignments.clone()),
+            _ => None,
+        })
+        .expect("the engine offers at least one block declaration");
+    assert_small_work("declaring the offered block", || {
+        declare(&runner, P1, &offered)
+    })
+    .expect("the offered block on the Elf is accepted");
     for (blocked, legal) in [
         (vec![], false),
         (blocks(guard, &attackers[..WIDE - 1]), false),

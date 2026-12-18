@@ -6761,14 +6761,14 @@ fn validate_blockers_for_player_or_last_resort(
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
     budgets: BlockWitnessBudgets,
-) -> Result<(), String> {
+) -> Result<BlockAcceptance, String> {
     match validate_blockers_for_player_classified(
         state,
         player,
         assignments,
         TeamMaximumCheck::Enforce,
     ) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(BlockAcceptance::Validated),
         Err(BlockRefusal::HardRule(original)) => Err(original),
         Err(BlockRefusal::TeamMaximumOnly(original)) => {
             if remaining_defenders_after(state, player).is_empty() {
@@ -6780,32 +6780,67 @@ fn validate_blockers_for_player_or_last_resort(
             if sorted_block_pairs(&offer) != sorted_block_pairs(assignments) {
                 return Err(original);
             }
-            #[cfg(feature = "test-support")]
-            crate::game::perf_counters::record_block_last_resort_offer_accepted();
-            tracing::warn!(
-                ?player,
-                assignment_count = assignments.len(),
-                "accepted the engine's last-resort block declaration (CR 509.1c + CR 805.10d): the bounded search could not exhibit a fully validated declaration, so the engine's own best hard-legal declaration is accepted rather than stalling the game"
-            );
-            Ok(())
+            Ok(BlockAcceptance::LastResortOffer)
         }
     }
 }
 
-/// CR 509.1c + CR 805.10d: validate a block declaration for the production
-/// declare path using the active witness-search budgets (production, or the
-/// test-support override).
+/// How `apply` would admit a block declaration (CR 509.1c + CR 805.10d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockAcceptance {
+    /// The strict validator accepted it.
+    Validated,
+    /// It is exactly the engine's last-resort offer, accepted with only the
+    /// team-maximum check relaxed.
+    LastResortOffer,
+}
+
+/// CR 509.1c + CR 805.10d: whether `apply` accepts a block declaration, using
+/// the active witness-search budgets (production, or the test-support
+/// override). A read-only check: the AI gate and decision contract ask it
+/// without recording anything; `apply` records a last-resort acceptance only
+/// when it takes the declaration ([`record_block_acceptance`]).
 pub fn validate_block_declaration_for_apply(
     state: &GameState,
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
+    judge_block_declaration_for_apply(state, player, assignments).map(|_| ())
+}
+
+/// [`validate_block_declaration_for_apply`], reporting which path admitted
+/// the declaration so the declare path can record it.
+pub(crate) fn judge_block_declaration_for_apply(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> Result<BlockAcceptance, String> {
     validate_blockers_for_player_or_last_resort(
         state,
         player,
         assignments,
         current_block_witness_budgets(),
     )
+}
+
+/// CR 509.1c + CR 805.10d: record that the declare path took a block
+/// declaration. Only a last-resort acceptance is counted and logged: it is
+/// the one place a block is not proven to preserve the team maximum.
+pub(crate) fn record_block_acceptance(
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    acceptance: BlockAcceptance,
+) {
+    if acceptance != BlockAcceptance::LastResortOffer {
+        return;
+    }
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_block_last_resort_offer_accepted();
+    tracing::warn!(
+        ?player,
+        assignment_count = assignments.len(),
+        "accepted the engine's last-resort block declaration (CR 509.1c + CR 805.10d): the bounded search could not exhibit a fully validated declaration, so the engine's own best hard-legal declaration is accepted rather than stalling the game"
+    );
 }
 
 /// Memo of the CR 805.10d completion queries `validate_blockers_core` makes,
@@ -11465,8 +11500,10 @@ pub fn declare_blockers_for_player(
     assignments: &[(ObjectId, ObjectId)],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
-    validate_block_declaration_for_apply(state, player, assignments)?;
-    declare_blockers_for_player_validated(state, player, assignments, events)
+    let acceptance = judge_block_declaration_for_apply(state, player, assignments)?;
+    declare_blockers_for_player_validated(state, player, assignments, events)?;
+    record_block_acceptance(player, assignments, acceptance);
+    Ok(())
 }
 
 /// Land a block declaration that already passed

@@ -457,8 +457,12 @@ pub(super) fn handle_declare_blockers(
 
     // CR 509.1a-c: Validate the submitted whole declaration before quoting a
     // cost. A tax prompt must never bless an illegal or incomplete proposal.
-    super::combat::validate_block_declaration_for_apply(state, player, assignments)
+    let acceptance = super::combat::judge_block_declaration_for_apply(state, player, assignments)
         .map_err(EngineError::InvalidAction)?;
+    // CR 509.1c + CR 805.10d: `apply` takes the declaration here (it lands now
+    // or once its block tax is settled), so this is where a last-resort
+    // acceptance is recorded; read-only checks of the same declaration are not.
+    super::combat::record_block_acceptance(player, assignments, acceptance);
 
     // CR 509.1c + CR 509.1d: Enumerate UnlessPay block-tax static abilities after
     // finalizing the blocker declaration. Defending player pays or declines the

@@ -12009,6 +12009,7 @@ Whenever this creature attacks while you have the most life or are tied for most
 
         engine::game::combat::with_block_witness_budgets_for_test(0, 0, || {
             let contract = engine::ai_support::AiDecisionContract::issue(&state, GATE_P2);
+            engine::game::perf_counters::reset();
             let action = gate_blocker_declaration(
                 &state,
                 GATE_P2,
@@ -12027,8 +12028,18 @@ Whenever this creature attacks while you have the most life or are tied for most
                 contract.contains_action(&state, &action),
                 "the AI decision contract must accept the last-resort offer"
             );
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                0,
+                "checking the offer through the gate and the contract records nothing"
+            );
             engine::game::engine::apply(&mut state, GATE_P2, action)
                 .expect("apply accepts the last-resort offer");
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                1,
+                "apply records the last-resort acceptance once"
+            );
             assert!(
                 matches!(
                     state.waiting_for,
