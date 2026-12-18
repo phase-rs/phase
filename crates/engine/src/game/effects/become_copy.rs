@@ -515,6 +515,7 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::AddStaticMode { .. }
             | ContinuousModification::SwitchPowerToughness
             | ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFromPositivePower
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
             | ContinuousModification::ChangeController

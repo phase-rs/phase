@@ -231,6 +231,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -26469,6 +26470,90 @@ fn static_assigns_damage_from_toughness_self() {
     assert!(def
         .modifications
         .contains(&ContinuousModification::AssignDamageFromToughness));
+}
+
+#[test]
+fn static_assigns_damage_as_though_positive_power_conditional() {
+    // CR 510.1a + CR 107.1b: Loot, the Anomaly.
+    let def = parse_static_line(
+        "If ~'s power is negative, he assigns combat damage as though his power were positive.",
+    )
+    .expect("conditional positive-power assignment must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(def
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+    assert_eq!(def.condition, None);
+}
+
+#[test]
+fn static_assigns_damage_as_though_positive_power_self() {
+    // CR 510.1a + CR 107.1b: Zimone the Calculating.
+    let def = parse_static_line("~ assigns combat damage as though her power were positive.")
+        .expect("positive-power assignment must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(def
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+    assert_eq!(def.condition, None);
+}
+
+#[test]
+fn printed_positive_power_cards_route_static_and_leave_no_unimplemented() {
+    use crate::parser::oracle::parse_oracle_text;
+    let loot = parse_oracle_text(
+        "If Loot's power is negative, he assigns combat damage as though his power were positive.\nThreshold \u{2014} Sacrifice another creature or planeswalker: Loot gets -2/-0 until end of turn. Activate only if there are seven or more cards in your graveyard.",
+        "Loot, the Anomaly",
+        &[],
+        &["Creature".to_string()],
+        &["Beast".to_string(), "Horror".to_string()],
+    );
+    assert_eq!(loot.statics.len(), 1, "{:#?}", loot.statics);
+    assert!(loot.statics[0]
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+    assert_eq!(loot.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        loot.abilities.len(),
+        1,
+        "the activated Threshold ability must remain a non-Unimplemented ability: {:#?}",
+        loot.abilities
+    );
+    assert!(
+        matches!(*loot.abilities[0].effect, Effect::Pump { .. }),
+        "Loot's activated ability must lower to Pump, got {:?}",
+        loot.abilities[0].effect
+    );
+
+    let zimone = parse_oracle_text(
+        "Zimone assigns combat damage as though her power were positive.\nWhenever one or more cards are put into your graveyard from your library, Zimone becomes prepared.",
+        "Zimone the Calculating",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Warlock".to_string()],
+    );
+    assert_eq!(zimone.statics.len(), 1, "{:#?}", zimone.statics);
+    assert!(zimone.statics[0]
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+    assert_eq!(zimone.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        zimone.triggers.len(),
+        1,
+        "the graveyard trigger must remain parsed: {:#?}",
+        zimone.triggers
+    );
+    let execute = zimone.triggers[0]
+        .execute
+        .as_deref()
+        .expect("prepared trigger execute");
+    assert!(
+        matches!(*execute.effect, Effect::BecomePrepared { .. }),
+        "Zimone's trigger must lower to BecomePrepared, got {:?}",
+        execute.effect
+    );
 }
 
 #[test]

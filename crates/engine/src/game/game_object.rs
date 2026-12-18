@@ -1880,6 +1880,12 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub assigns_damage_from_toughness: bool,
 
+    /// CR 510.1a + CR 107.1b: This creature assigns combat damage equal to the
+    /// positive magnitude of its power when its power is negative (Loot, the
+    /// Anomaly; Zimone the Calculating). Set after object-characteristic layers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub assigns_damage_from_positive_power: bool,
+
     /// CR 510.1c: This creature assigns combat damage as though it weren't blocked.
     /// Set after object-characteristic layers.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2322,6 +2328,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         is_saddled: _,
         saddled_by: _,
         assigns_damage_from_toughness: _,
+        assigns_damage_from_positive_power: _,
         assigns_damage_as_though_unblocked: _,
         assigns_no_combat_damage: _,
         case_state: _,
@@ -3861,6 +3868,7 @@ impl GameObject {
             is_saddled: false,
             saddled_by: Vec::new(),
             assigns_damage_from_toughness: false,
+            assigns_damage_from_positive_power: false,
             assigns_damage_as_though_unblocked: false,
             assigns_no_combat_damage: false,
             case_state: None,
@@ -4444,6 +4452,7 @@ impl GameObject {
         self.printed_ref = self.base_printed_ref.clone();
         self.controller = self.base_controller.unwrap_or(self.owner);
         self.assigns_damage_from_toughness = false;
+        self.assigns_damage_from_positive_power = false;
         self.assigns_damage_as_though_unblocked = false;
         self.assigns_no_combat_damage = false;
         // The copy marker is cleared above; restore the art baseline with it

@@ -2273,6 +2273,48 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     )
 }
 
+/// CR 510.1a + CR 107.1b + CR 613.11: Parse the self-referential combat-damage
+/// assignment rule "~ assigns combat damage as though <poss> power were
+/// positive" and its conditional printed form "If ~'s power is negative, <nom>
+/// assigns combat damage as though <poss> power were positive" (Zimone the
+/// Calculating; Loot, the Anomaly). Both forms map to the same continuous rule
+/// modification: for nonnegative power the positive-magnitude rule equals power,
+/// so the leading negative-power guard is semantically redundant and the single
+/// typed modification covers both. Does not alter the creature's power.
+pub(crate) fn parse_assigns_damage_as_though_power_positive(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    type VE<'a> = OracleError<'a>;
+    let lower = tp.lower.trim().trim_end_matches('.').trim();
+    let self_ref = || alt((tag::<_, _, VE<'_>>("~"), tag("this creature")));
+    let self_possessive = || alt((tag::<_, _, VE<'_>>("~'s"), tag("this creature's")));
+    let bare = (
+        self_ref(),
+        tag(" assigns combat damage as though "),
+        parse_possessive_pronoun,
+        tag(" power were positive"),
+    );
+    let conditional = (
+        tag("if "),
+        alt((self_possessive(), parse_possessive_pronoun)),
+        tag(" power is negative, "),
+        alt((self_ref(), parse_nominative_pronoun)),
+        tag(" assigns combat damage as though "),
+        parse_possessive_pronoun,
+        tag(" power were positive"),
+    );
+    all_consuming(alt((value((), conditional), value((), bare))))
+        .parse(lower)
+        .ok()?;
+    Some(
+        StaticDefinition::continuous()
+            .affected(TargetFilter::SelfRef)
+            .modifications(vec![ContinuousModification::AssignDamageFromPositivePower])
+            .description(text.to_string()),
+    )
+}
+
 pub(crate) fn parse_attached_assigns_damage_from_toughness(
     tp: &TextPair<'_>,
     text: &str,

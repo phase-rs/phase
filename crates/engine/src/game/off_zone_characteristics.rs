@@ -915,6 +915,7 @@ fn modification_can_add_keyword_kind(
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -2696,6 +2697,7 @@ mod tests {
         let combat_assignment = || {
             vec![
                 ContinuousModification::AssignDamageFromToughness,
+                ContinuousModification::AssignDamageFromPositivePower,
                 ContinuousModification::AssignDamageAsThoughUnblocked,
                 ContinuousModification::AssignNoCombatDamage,
             ]

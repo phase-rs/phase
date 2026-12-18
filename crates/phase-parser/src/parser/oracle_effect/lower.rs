@@ -15647,6 +15647,7 @@ fn apply_where_x_continuous_modification(
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -15816,6 +15817,7 @@ fn rebind_target_anaphor_continuous_modification(
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

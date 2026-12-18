@@ -6204,6 +6204,9 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::GrantStaticAbility { .. } => "grant static ability".into(),
         ContinuousModification::SwitchPowerToughness => "switch P/T".into(),
         ContinuousModification::AssignDamageFromToughness => "damage from toughness".into(),
+        ContinuousModification::AssignDamageFromPositivePower => {
+            "damage from positive power".into()
+        }
         ContinuousModification::AssignDamageAsThoughUnblocked => {
             "damage as though unblocked".into()
         }

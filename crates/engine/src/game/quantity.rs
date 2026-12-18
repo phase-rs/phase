@@ -2799,6 +2799,7 @@ pub(crate) fn continuous_modification_dynamic_quantity(
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

@@ -6442,6 +6442,7 @@ fn reset_recipient_to_base(obj: &mut crate::game::game_object::GameObject) {
     // CR 613.11 + CR 510.1a: combat-assignment rule effects are re-derived every
     // pass, so the previous pass's grants must not persist through the reset.
     obj.assigns_damage_from_toughness = false;
+    obj.assigns_damage_from_positive_power = false;
     obj.assigns_damage_as_though_unblocked = false;
     obj.assigns_no_combat_damage = false;
     // CR 701.60c: re-derive the suspected designation's menace + "can't block"
@@ -7238,6 +7239,7 @@ fn modification_characteristic_writes_at(
         // ---- Writes no characteristic. ----
         // CR 510.1a: combat damage ASSIGNMENT rules, not characteristics.
         ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         // CR 121.1 + CR 613.1: consumed as an entry replacement at resolution and
@@ -10723,6 +10725,7 @@ fn is_combat_assignment_rule_modification(modification: &ContinuousModification)
     matches!(
         modification,
         ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFromPositivePower
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
     )
@@ -10778,6 +10781,9 @@ fn apply_combat_assignment_rule_effects_filtered(
                 match effect.modification {
                     ContinuousModification::AssignDamageFromToughness => {
                         obj.assigns_damage_from_toughness = true;
+                    }
+                    ContinuousModification::AssignDamageFromPositivePower => {
+                        obj.assigns_damage_from_positive_power = true;
                     }
                     ContinuousModification::AssignDamageAsThoughUnblocked => {
                         obj.assigns_damage_as_though_unblocked = true;
@@ -14864,6 +14870,7 @@ fn apply_continuous_effect_filtered(
                 obj.set_toughness(p);
             }
             ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFromPositivePower
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage => unreachable!(
                 "combat-damage assignment rule modifications are applied after layer evaluation"
@@ -15209,6 +15216,7 @@ pub(super) fn apply_type_or_color_values(
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

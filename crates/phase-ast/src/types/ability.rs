@@ -31004,6 +31004,7 @@ fn immediate_modification_target_slot_filter(
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
         | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFromPositivePower
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -49573,6 +49574,10 @@ pub enum ContinuousModification {
     /// CR 510.1c: This creature assigns combat damage equal to its toughness
     /// rather than its power.
     AssignDamageFromToughness,
+    /// CR 510.1a + CR 107.1b: This creature assigns combat damage equal to the
+    /// positive magnitude of its power when its power is negative (Loot, the
+    /// Anomaly; Zimone the Calculating). Does not change its power.
+    AssignDamageFromPositivePower,
     /// CR 510.1c: This creature assigns combat damage as though it weren't blocked.
     AssignDamageAsThoughUnblocked,
     /// CR 510.1a: This creature assigns no combat damage.

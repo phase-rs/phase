@@ -3598,6 +3598,7 @@ fn detect_dynamic_qty(
             m,
             ContinuousModification::AddKeywordWithDerivedCost { .. }
                 | ContinuousModification::AssignDamageFromToughness
+                | ContinuousModification::AssignDamageFromPositivePower
                 | ContinuousModification::AssignDamageAsThoughUnblocked
         )
     }) {

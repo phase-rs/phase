@@ -529,6 +529,7 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     // effect on the permanent, not a copiable value, so the copy does not inherit it.
     copy.extra_loyalty_activations_this_turn = 0;
     copy.assigns_damage_from_toughness = false;
+    copy.assigns_damage_from_positive_power = false;
     copy.assigns_damage_as_though_unblocked = false;
     copy.assigns_no_combat_damage = false;
     copy.transformed = false;

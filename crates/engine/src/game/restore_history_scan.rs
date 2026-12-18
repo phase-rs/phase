@@ -206,6 +206,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         is_saddled: _,
         saddled_by: _,
         assigns_damage_from_toughness: _,
+        assigns_damage_from_positive_power: _,
         assigns_damage_as_though_unblocked: _,
         assigns_no_combat_damage: _,
         room_unlocks: _,

@@ -437,6 +437,7 @@ fn continuous_modification_quantity(
         | CM::GrantStaticAbility { .. }
         | CM::SwitchPowerToughness
         | CM::AssignDamageFromToughness
+        | CM::AssignDamageFromPositivePower
         | CM::AssignDamageAsThoughUnblocked
         | CM::AssignNoCombatDamage
         | CM::ChangeController

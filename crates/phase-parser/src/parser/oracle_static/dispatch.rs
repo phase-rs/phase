@@ -1153,6 +1153,14 @@ pub(crate) fn parse_static_line_inner(
     if let Some(def) = parse_damage_not_removed_during_cleanup(&tp, &text) {
         return Some(def);
     }
+    // CR 510.1a + CR 107.1b: "If ~'s power is negative, <pronoun> assigns
+    // combat damage as though <poss> power were positive" / "~ assigns combat
+    // damage as though <poss> power were positive" (Loot, the Anomaly; Zimone
+    // the Calculating). Runs before the generic leading-if continuous parser so
+    // the self-scoped rule modification is not reduced to an unknown gate.
+    if let Some(def) = super::evasion::parse_assigns_damage_as_though_power_positive(&tp, &text) {
+        return Some(def);
+    }
     if let Some((keyword, _)) = nom_on_lower(&text, &lower, parse_global_damage_result_keyword) {
         return Some(
             StaticDefinition::new(StaticMode::DamageAsThoughSourceHad { keyword })

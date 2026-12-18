@@ -67,9 +67,11 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "chancellor of the tangle",
     "colfenor's urn",
     "dawnhand dissident",
+    "doran, the siege tower",
     "flourishing grapple",
     "kaheera, the orphanguard",
     "lion umbra",
+    "loot, the anomaly",
     "momentary blink",
     "prowl, stoic strategist",
     "rona, disciple of gix",
@@ -77,6 +79,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sphinx of foresight",
     "voltaic visionary",
     "witherbloom apprentice",
+    "zimone the calculating",
 }
 
 # A few non-test-named source files contain test-only card references or corpus

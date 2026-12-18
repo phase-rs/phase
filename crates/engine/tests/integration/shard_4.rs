@@ -351,6 +351,7 @@ mod lolth_emblem_recipient;
 mod look_and_exile_anaphor_bindings;
 mod look_at_prompt_departure;
 mod loop_only_dependency_fallback;
+mod loot_anomaly_positive_power;
 mod lose_control_this_turn_delayed_trigger;
 mod lose_hexproof_family;
 mod loses_game_look_back_9814;
