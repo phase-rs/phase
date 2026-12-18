@@ -1190,6 +1190,9 @@ select.select-dark option {
   :root {
     --game-mobile-hand-lift: 1rem;
     --game-player-row-height: min(calc(0.24 * (100dvh - var(--game-top-overlay-offset, 0px))), 190px);
+    /* The portrait hand row is taller than the default 18% band: the band holds the whole row, or the
+       hand covers the field. A slim bar's hand publishes its own, larger, floor over this. */
+    --hand-band-floor: var(--game-player-row-height);
     --game-mobile-pile-lift: 16rem;
     --game-mobile-command-lift: 0.5rem;
     --game-mobile-player-hud-lift: 0.5rem;
