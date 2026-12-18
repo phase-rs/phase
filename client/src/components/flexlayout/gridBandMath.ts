@@ -82,26 +82,3 @@ export function ratioFromPointerX(pointerX: number, left: number, right: number)
   if (right <= left) return 0.5;
   return (pointerX - left) / (right - left);
 }
-
-/** The lands share whose seam (the lands cell's right edge, or the support
- *  cell's when support is the left cell) stands at `pointerX`, given the two
- *  cells' live rects. The flex-grow room is the span between the cells less the
- *  lands cell's leading padding and the gap between them, so the seam sits
- *  under the pointer rather than on the lands cell's 8px padding. */
-export function landSupportShareFromPointerX(
-  pointerX: number,
-  lands: { left: number; right: number },
-  support: { left: number; right: number },
-  landsPadLeft = 0,
-): number {
-  if (lands.left <= support.left) {
-    const gap = Math.max(0, support.left - lands.right);
-    const room = support.right - lands.left - landsPadLeft - gap;
-    if (!(room > 0)) return 0.5;
-    return (pointerX - lands.left - landsPadLeft) / room;
-  }
-  const gap = Math.max(0, lands.left - support.right);
-  const room = lands.right - support.left - landsPadLeft - gap;
-  if (!(room > 0)) return 0.5;
-  return 1 - (pointerX - support.left) / room;
-}
