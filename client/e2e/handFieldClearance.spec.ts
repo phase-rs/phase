@@ -271,7 +271,8 @@ test.describe("1024x768 crowded viewer board", () => {
         expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
         const value = await fit();
         expect(value).toBeLessThan(1);
-        expect(value).toBeGreaterThanOrEqual(0.55);
+        // Above the floor: a board pinned at MIN_HEIGHT_FIT would also be clipped-free only by luck; the fit must find a real scale (about 0.84 here).
+        expect(value).toBeGreaterThan(0.6);
       }).toPass({ timeout: 10_000 });
     }
   });
