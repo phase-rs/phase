@@ -603,7 +603,6 @@ export function PlayerArea({
       // the width fit so the board scrolls as before.
       const scroller = middle.closest<HTMLElement>("[data-seat-rows-scroller]");
       const landCard = landCell.querySelector<HTMLElement>("[data-permanent-card]");
-      const supportCard = supportCell.querySelector<HTMLElement>("[data-permanent-card]");
       // A stretched neighbouring cell inflates scrollHeight without wrapping
       // these cards, so detect wrapping from the cards' own rows: the tops of
       // a wrapped row span more than half a card's height.
