@@ -25,7 +25,10 @@ const ENDING: Phase[] = ["End", "Cleanup"];
 /** `main` and `name` are words; `icon` is a combat step where the words do not
  *  fit; `dot` is a step that is not current and not a main (every one of them
  *  is still its own button, so any stop can be set with one press). */
-type StepLook = "main" | "name" | "icon" | "dot";
+type StepLook = "main" | "name" | "icon" | "dot" | "tile";
+
+/** Scratch: the stop-style option under review (set on <html data-stop-style>). */
+const STOP_STYLE = typeof document === "undefined" ? undefined : document.documentElement.dataset.stopStyle;
 
 /** A main or combat phase's ordinal this turn, when an effect has added one
  *  (CR 500.8). Read from the engine's own tally of steps begun, so an added
@@ -41,7 +44,8 @@ function useStepLabel(phase: Phase): string {
 
 /** One step: the same stop button in every look (`usePhaseStopCycle` is the
  *  only authority for what a click does). */
-function PhaseStep({ phase, look }: { phase: Phase; look: StepLook }) {
+function PhaseStep({ phase, look: wanted }: { phase: Phase; look: StepLook }) {
+  const look: StepLook = STOP_STYLE === "B" ? "tile" : wanted;
   const { t } = useTranslation("game");
   const tooltipId = useId();
   const currentPhase = useGameStore((s) => s.gameState?.phase);
@@ -62,7 +66,12 @@ function PhaseStep({ phase, look }: { phase: Phase; look: StepLook }) {
     "data-step-look": look,
     className: "two-mains-step group",
   };
-  const face = look === "dot" ? (
+  const face = look === "tile" ? (
+    <>
+      <PhaseIconFor phase={phase} className="h-3.5 w-3.5 shrink-0" />
+      {isActive && <span aria-hidden className="text-[12px] font-bold">{label}</span>}
+    </>
+  ) : look === "dot" ? (
     <span aria-hidden className={`two-mains-pip ${stop ? SCOPE_DOT_CLASS[stop.scope] : ""}`} />
   ) : (
     <>

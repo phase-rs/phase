@@ -2630,3 +2630,50 @@ select.select-dark option {
 [data-plate-badges][data-badge-cap="1"] > :nth-child(n + 2),
 [data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
 [data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }
+
+/* ---- Scratch: stop-style options under review (A, B, C). Not for merging as is. ---- */
+.two-mains-left, .two-mains-right { display: flex; align-items: center; min-width: 0; gap: 24px; }
+.two-mains-right { justify-content: flex-end; }
+:root[data-stop-style] [data-hud-bar-content] { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0; }
+:root[data-stop-style] .two-mains-left { justify-self: start; }
+:root[data-stop-style] .two-mains-right { justify-self: end; }
+/* Equal spacing: every gap in the track is the same. */
+:root[data-stop-style] .two-mains-track,
+:root[data-stop-style] .two-mains-group,
+:root[data-stop-style] .two-mains-combat { gap: 22px; }
+:root[data-stop-style] .two-mains-combat { padding: 0 22px; }
+:root[data-stop-style] .two-mains-group:empty { display: none; }
+:root[data-stop-style] .two-mains-step[data-step-look="dot"] { min-width: 12px; }
+:root[data-stop-style] .two-mains-stop { display: none; }
+:root[data-stop-style] .two-mains-step[data-phase-stop]:not([data-step-look="dot"]) { box-shadow: none; padding: 0; }
+:root[data-stop-style] .two-mains-step[data-phase-stop] > .two-mains-pip { box-shadow: none; width: 6px; height: 6px; }
+
+/* A: one mark for stops everywhere, a short scope-coloured bar under the step; the current
+   step is bold white text and nothing else. */
+:root[data-stop-style="A"] .two-mains-underline { display: none; }
+:root[data-stop-style="A"] .two-mains-step[data-phase-stop]::before {
+  content: ""; position: absolute; left: 50%; bottom: 3px; width: 16px; height: 3px; margin-left: -8px;
+  border-radius: 2px; background: var(--stop);
+}
+
+/* B: main's tiles, slimmed: every step a small tile, a stopped tile outlined in its scope colour,
+   the current tile wide. */
+:root[data-stop-style="B"] .two-mains-underline { display: none; }
+:root[data-stop-style="B"] .two-mains-track, :root[data-stop-style="B"] .two-mains-group, :root[data-stop-style="B"] .two-mains-combat { gap: 6px; }
+:root[data-stop-style="B"] .two-mains-combat { padding: 0 6px; background: none; }
+:root[data-stop-style="B"] .two-mains-track > *:nth-child(2), :root[data-stop-style="B"] .two-mains-track > *:nth-child(4) { margin: 0 8px; }
+:root[data-stop-style="B"] .two-mains-step[data-step-look="tile"] {
+  height: 26px; min-width: 26px; padding: 0 6px; gap: 5px; border-radius: 7px; flex-direction: row;
+  border: 1.5px solid transparent; color: #8896ab;
+}
+:root[data-stop-style="B"] .two-mains-step[data-step-look="tile"]::after { display: none; }
+:root[data-stop-style="B"] .two-mains-step[data-step-look="tile"][data-phase-done] { background: rgb(34 211 238 / 0.1); color: #a5e6f1; }
+:root[data-stop-style="B"] .two-mains-step[data-step-look="tile"][data-phase-current] { background: rgb(8 51 68 / 0.82); border-color: rgb(103 232 249 / 0.45); color: #fff; }
+:root[data-stop-style="B"] .two-mains-step[data-step-look="tile"][data-phase-stop] { border-color: var(--stop); background: rgb(255 255 255 / 0.08); color: #e2e8f0; }
+:root[data-stop-style="B"] .two-mains-step[data-step-look="tile"] .two-mains-stop, :root[data-stop-style="B"] .two-mains-step > .two-mains-pip { display: none; }
+
+/* C: colour is the stop. A stopped step takes its scope colour (word or dot, filled and a size up);
+   the current step is bold white with the underline. Nothing else is drawn. */
+:root[data-stop-style="C"] .two-mains-step[data-phase-stop]:not([data-step-look="dot"]) { color: var(--stop); }
+:root[data-stop-style="C"] .two-mains-step[data-phase-stop] > .two-mains-pip { width: 9px; height: 9px; }
+:root[data-stop-style="C"] .two-mains-step[data-phase-stop][data-phase-current] { color: #fff; text-shadow: 0 0 0 var(--stop); }

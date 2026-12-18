@@ -425,6 +425,7 @@ export function PlayerBar({
           data-hud-bar-content=""
           className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
         >
+        <div className="two-mains-left">
         {/* Life. While the seat is a legal target it is the button that answers
             the prompt. */}
         <TargetCluster
@@ -551,6 +552,7 @@ export function PlayerBar({
         >
           {step.turn}
         </span>
+        </div>
         {layout === "collapsed" ? (
           <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mr-3">
             {stepChip}
@@ -562,9 +564,11 @@ export function PlayerBar({
             <TwoMainsTrack compact={layout === "compact"} />
           </div>
         )}
+        <div className="two-mains-right">
         <span className="flex shrink-0 items-center empty:hidden">{nextUp}</span>
         <div data-glide="modes" className="two-mains-modes flex shrink-0 items-center">
           <PriorityModeChip />
+        </div>
         </div>
         </div>
       </div>
