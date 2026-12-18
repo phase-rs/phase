@@ -1175,6 +1175,23 @@ select.select-dark option {
   }
 }
 
+/* The middle row's fit scale, typed so a change of it glides. */
+@property --middle-row-fit {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+[data-middle-row-fit] {
+  transition: --middle-row-fit 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-middle-row-fit] {
+    transition: none;
+  }
+}
+
 [data-slim-player-hand] {
   --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
   /* How much of a resting card stands above the bar; the rest runs behind it.

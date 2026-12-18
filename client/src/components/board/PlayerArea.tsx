@@ -49,6 +49,9 @@ const MIN_ZONE_SCALE = 0.35;
 /** Smallest zoom an opponent row shrinks to when its cards wrap taller than the
  *  band; past it the band scrolls vertically rather than going illegible. */
 const MIN_WRAPPED_ROW_ZOOM = 0.5;
+/** The smallest scale at which the viewer's lands and support are shrunk to
+ *  share one line; below it they wrap as before. */
+const MIN_ONE_LINE_FIT = 0.75;
 /** Longer than the cards' layout and tap springs take to settle. */
 const ROW_SETTLE_MS = 900;
 
@@ -502,6 +505,13 @@ export function PlayerArea({
     };
     const measure = () => {
       if (!area.clientWidth || !area.clientHeight) return;
+      const landCell = lands.parentElement!;
+      landCell.style.minWidth = "";
+      // The scale on screen now, part-way through a glide if one is running.
+      // Every reading below is of a settled layout.
+      const shown = getComputedStyle(middle).getPropertyValue("--middle-row-fit").trim();
+      const first = !middle.dataset.middleRowFit;
+      middle.style.transition = "none";
       // The ordinary cells already exclude command and both flex gaps. In a
       // split seat their min-content width changes on collapse, so budget from
       // the independent track and command instead, never the summary's width.
@@ -537,7 +547,10 @@ export function PlayerArea({
       // The editor adds fixed-width labels and moving reorder handles to
       // scrollWidth. Shrinking cards cannot make those fit. Measure again
       // when editing ends and only the actual row remains.
-      if (flexEditMode) return;
+      if (flexEditMode) {
+        middle.style.transition = "";
+        return;
+      }
       const supportCell = support.parentElement!;
       // A wrapped support row takes height away from the creature lane.
       // Prefer a single line if it fits at a readable size next to the
@@ -556,9 +569,33 @@ export function PlayerArea({
       if (besideRail && measureWidth(MIN_WRAPPED_ROW_ZOOM) > middle.clientWidth + 1) {
         supportCell.style.removeProperty("min-width");
       }
-      const fit = measureMiddleRowFit(middle.clientWidth, measureWidth);
+      let fit = measureMiddleRowFit(middle.clientWidth, measureWidth);
       middle.style.setProperty("--middle-row-fit", String(fit));
+      // The width fit reads the lands after they have wrapped, so it cannot see
+      // them stacking into a column too tall for the seat. Where that cuts the
+      // board off, shrink the cards until lands and support share one line.
+      const scroller = middle.closest<HTMLElement>("[data-seat-rows-scroller]");
+      const landCard = landCell.querySelector<HTMLElement>("[data-permanent-card]");
+      if (besideRail && scroller && landCard
+        && scroller.scrollHeight > scroller.clientHeight + 1
+        && landCell.scrollHeight > landCard.offsetHeight * 1.5) {
+        const supportWidth = supportCell.style.minWidth;
+        landCell.style.minWidth = supportCell.style.minWidth = "max-content";
+        const oneLine = measureMiddleRowFit(middle.clientWidth, measureWidth);
+        if (oneLine >= MIN_ONE_LINE_FIT && measureWidth(oneLine) <= middle.clientWidth + 1) {
+          fit = oneLine;
+        } else {
+          landCell.style.minWidth = "";
+          supportCell.style.minWidth = supportWidth;
+        }
+        middle.style.setProperty("--middle-row-fit", String(fit));
+      }
       middle.dataset.middleRowFit = String(fit);
+      // Glide from the scale that was on screen; the first fit just appears.
+      if (!first && shown) middle.style.setProperty("--middle-row-fit", shown);
+      void middle.offsetWidth;
+      middle.style.transition = "";
+      middle.style.setProperty("--middle-row-fit", String(fit));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;

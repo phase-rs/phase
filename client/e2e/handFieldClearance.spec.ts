@@ -223,3 +223,25 @@ for (const [width, height, touch] of SIZES) {
     }
   });
 }
+
+// The lands and support row shrinks only where it would otherwise be cut off.
+for (const [width, height, fitted] of [[1024, 768, true], [1366, 768, false], [1920, 1080, false]] as const) {
+  test.describe(`${width}x${height} fit`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width < 1280 });
+    test("the middle row shrinks only when it cannot fit, and glides", async ({ page }) => {
+      await open(page, 2, 7, true);
+      const row = page.getByTestId("player-area-0").locator("[data-middle-row-fit]");
+      const fit = () => row.evaluate((el) => Number(el.getAttribute("data-middle-row-fit")));
+      if (fitted) {
+        await expect.poll(fit).toBeLessThan(1);
+        expect(await fit()).toBeGreaterThanOrEqual(0.75);
+      } else {
+        await expect.poll(fit).toBe(1);
+      }
+      const motion = () => row.evaluate((el) => getComputedStyle(el).transitionDuration);
+      await expect.poll(motion).toBe("0s"); // the fixture asks for reduced motion
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect.poll(motion).toBe("0.22s");
+    });
+  });
+}
