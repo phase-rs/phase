@@ -412,49 +412,53 @@ pub fn resolve(
         return Ok(());
     }
 
-    for obj_id in targets {
-        // CR 114.5: Emblems cannot be bounced
-        if state.objects.get(&obj_id).is_some_and(|o| o.is_emblem) {
-            continue;
-        }
-
-        // CR 400.3 + CR 603.10: Bounce moves the object from its current zone to
-        // the destination zone. Battlefield is the usual case; graveyard covers
-        // both LTB self-return triggers (Rancor class) and explicit
-        // graveyard-targeted return spells (Treasured Find class — `Card` typed
-        // filter scoped to graveyard via `InZone` property). CR 112.1 also lets
-        // return-to-hand effects move targeted spell objects off the stack;
-        // activated and triggered ability stack entries are not cards and are
-        // intentionally excluded here.
-        // CR 614.6: route each targeted bounce through the pipeline so
-        // destination redirects fire. A single applicable redirect never
-        // prompts; a CR 616.1 ordering choice (two simultaneous redirects) is
-        // parked by `move_object` itself — bail and let the replacement-choice
-        // resume path deliver the paused move. Any remaining targets are
-        // abandoned (single-target is the dominant shape, and no parsed card
-        // combines a multi-target bounce with a double destination redirect).
-        let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
-        let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
-            Some(destination)
-        } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
-            stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
-                if casting_variant.exiles_when_leaving_stack_for_any_reason() {
-                    Zone::Exile
-                } else {
-                    destination
-                }
-            })
-        } else {
-            None
-        };
-        if let Some(move_dest) = move_dest {
-            let req = ZoneMoveRequest::effect(obj_id, move_dest, ability.source_id);
-            if let ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice =
-                zone_pipeline::move_object(state, req, events)
-            {
-                return Ok(());
+    // CR 400.3 + CR 603.10 + CR 608.2c + CR 614.6: every targeted object moves
+    // to its destination as ONE simultaneous batch through the zone-change
+    // pipeline. Battlefield is the usual origin; graveyard covers both LTB
+    // self-return triggers (Rancor class) and explicit graveyard-targeted return
+    // spells (Treasured Find class — `Card` typed filter scoped to graveyard via
+    // `InZone` property). CR 112.1 also lets return-to-hand effects move targeted
+    // spell objects off the stack; activated and triggered ability stack entries
+    // are not cards and are intentionally excluded here.
+    //
+    // CR 616.1 + CR 903.9b: a replacement choice on one target (for example a
+    // commander's owner choosing between their hand and the command zone) parks
+    // the whole batch and resumes every remaining target after the choice, so a
+    // multi-target return cannot abandon the rest of its targets on the first
+    // pause. A batch that pauses returns before `EffectResolved`; the
+    // replacement-choice resume path drains the parked batch and finishes it.
+    let reqs: Vec<ZoneMoveRequest> = targets
+        .into_iter()
+        .filter_map(|obj_id| {
+            // CR 114.5: Emblems cannot be bounced
+            if state.objects.get(&obj_id).is_some_and(|o| o.is_emblem) {
+                return None;
             }
-        }
+            let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
+            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
+                Some(destination)
+            } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
+                stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
+                    if casting_variant.exiles_when_leaving_stack_for_any_reason() {
+                        Zone::Exile
+                    } else {
+                        destination
+                    }
+                })
+            } else {
+                None
+            };
+            move_dest.map(|move_dest| ZoneMoveRequest::effect(obj_id, move_dest, ability.source_id))
+        })
+        .collect();
+
+    if !reqs.is_empty()
+        && matches!(
+            zone_pipeline::move_objects_simultaneously_then(state, reqs, None, events),
+            BatchMoveResult::NeedsChoice
+        )
+    {
+        return Ok(());
     }
 
     events.push(GameEvent::EffectResolved {

@@ -44,6 +44,7 @@ mod additional_phase_recipient_kinds;
 mod advanced_reconstruction_regression;
 mod adventure_graveyard_death_grant;
 mod adventure_offer_castable_faces;
+mod aether_gale_multi_target_commander_return;
 mod affinity_payload_grammar;
 mod affinity_plural_subtype;
 mod afterlife_plural_arrival_rider;
