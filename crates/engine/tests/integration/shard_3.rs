@@ -140,6 +140,7 @@ mod elemental_spectacle_regression;
 mod elenda_torgaar_starting_life_runtime;
 mod elixir_gain_life_cards_shuffled;
 mod elixir_of_immortality_whole_graveyard;
+mod elrond_moon_reader_returns_exiled_permanents;
 mod elspeth_resplendent_conjoined_counter_choice;
 mod elusive_otter_repro;
 mod embiggen_typeline_pump;
