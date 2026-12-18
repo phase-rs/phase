@@ -34119,15 +34119,20 @@ fn assert_turn_damage_watcher(
     parsed: &crate::parser::oracle::ParsedAbilities,
 ) -> &AbilityDefinition {
     let watchers = parsed_delayed_triggers(parsed);
-    let [(
-        DelayedTriggerCondition::WheneverEvent {
-            trigger,
-            expiry: WheneverEventExpiry::EndOfTurn,
-        },
-        payload,
-    )] = watchers.as_slice()
-    else {
+    let [(condition, payload)] = watchers.as_slice() else {
         panic!("expected one turn-long damage watcher, got {watchers:?}");
+    };
+    assert_turn_damage_condition(condition);
+    payload
+}
+
+fn assert_turn_damage_condition(condition: &DelayedTriggerCondition) {
+    let DelayedTriggerCondition::WheneverEvent {
+        trigger,
+        expiry: WheneverEventExpiry::EndOfTurn,
+    } = condition
+    else {
+        panic!("expected a repeating watch through end of turn, got {condition:?}");
     };
     assert_eq!(trigger.mode, TriggerMode::DamageDone);
     assert_eq!(
@@ -34136,7 +34141,6 @@ fn assert_turn_damage_watcher(
     );
     assert_eq!(trigger.valid_source, Some(TargetFilter::ParentTarget));
     assert_eq!(trigger.valid_target, Some(TargetFilter::Player));
-    payload
 }
 
 /// SHAPE: CR 701.39a + CR 603.7b: both riders read the choice, and the
@@ -34221,12 +34225,45 @@ fn delayed_turn_damage_preserves_existing_heads() {
 
 #[test]
 fn delayed_turn_damage_requires_a_complete_event_and_window() {
+    // SHAPE: normalize the printed self-reference before clause parsing.
+    let printed =
+        "When that creature deals combat damage to a player this turn, convert Optimus Prime.";
+    let normalized = crate::parser::oracle_util::normalize_card_name_refs(
+        printed,
+        "Optimus Prime, Autobot Leader",
+    );
+    let text = normalized.trim_end_matches('.');
+    let clause = try_parse_whenever_this_turn(TextPair::new(text, &text.to_lowercase()))
+        .expect("the printed damage clause must enter the repeating path");
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = clause.effect
+    else {
+        panic!("expected a delayed trigger")
+    };
+    assert_turn_damage_condition(&condition);
+    assert!(matches!(
+        effect.effect.as_ref(),
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+
+    // Synthetic clauses isolate the admission checks. The nearest printed
+    // card is Optimus Prime, Autobot Leader.
     for text in [
+        // The event has no duration.
         "when that creature deals combat damage to a player, draw a card",
+        // The window ends at combat instead of cleanup.
         "when that creature deals combat damage to a player this combat, draw a card",
+        // The recipient has an unconsumed qualifier.
         "when that creature deals damage to a player of your choice this turn, draw a card",
+        // The turn belongs to the intervening condition.
         "when that creature deals damage, if you attacked this turn, draw a card",
+        // The event is a zone change.
         "when that creature dies this turn, draw a card",
+        // Only the reflexive trigger’s body mentions this turn.
         "when you do, creatures you control gain haste this turn",
     ] {
         assert!(

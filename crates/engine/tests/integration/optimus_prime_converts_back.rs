@@ -462,3 +462,57 @@ fn prevented_counter_placement_preserves_both_riders() {
         .is_empty());
     assert_riders(&runner, prime, chosen);
 }
+
+#[test]
+fn exiling_the_only_creature_in_response_leaves_no_bolster_choice() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    // CR 702.10b: Fervor lets the freshly cast Leader attack this turn.
+    scenario.add_real_card(P0, "Fervor", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+    let swords = scenario.add_real_card(P1, "Swords to Plowshares", Zone::Hand, db);
+    let (mut runner, prime) = cast_converted(scenario);
+    runner
+        .declare_attackers(&[(prime, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 1);
+    let attack = &runner.state().stack[0];
+    assert_eq!(attack.source_id, prime);
+    assert!(matches!(
+        attack.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    let attack_id = attack.id;
+
+    runner.act(GameAction::PassPriority).unwrap();
+    let cast = runner.cast(swords).target_objects(&[prime]).commit();
+    assert_eq!(cast.state().stack.len(), 2);
+    runner.resolve_top();
+    // CR 113.7a: the attack trigger remains on the stack without its source.
+    let state = runner.state();
+    assert_eq!(state.objects[&prime].zone, Zone::Exile);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, attack_id);
+    // CR 701.39a: the only remaining creature belongs to the opponent.
+    let creatures: Vec<_> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects[id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature)
+        })
+        .collect();
+    assert_eq!(creatures, [bears]);
+    assert_eq!(state.objects[&bears].controller, P1);
+
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(!state.objects[&bears].keywords.contains(&Keyword::Trample));
+    assert!(state.delayed_triggers.is_empty());
+}
