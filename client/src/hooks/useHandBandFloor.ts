@@ -4,7 +4,8 @@ import { useLayoutEffect } from "react";
 const HAND_CLEAR_PX = 11;
 
 /**
- * Publishes `--hand-band-floor`: the height the bottom band needs to hold the
+ * Publishes `--hand-plate-rise` (the plate's top above the row's bottom, which the
+ * hand band sits on) and `--hand-band-floor`: the height the bottom band needs to hold the
  * resting peeking hand (the plate's rise above the row's bottom, the hand's own
  * painted peek and a little clear space). The grid's bottom track never goes
  * below it, so the hand never covers the field. It reads only the hand and the
@@ -29,10 +30,12 @@ export function useHandBandFloor(active: boolean): void {
       }
       if (!probe || !row || !plate) {
         root.style.removeProperty("--hand-band-floor");
+        root.style.removeProperty("--hand-plate-rise");
         return;
       }
       const rise = Math.max(0, row.getBoundingClientRect().bottom - plate.getBoundingClientRect().top);
       const peek = probe.getBoundingClientRect().height;
+      root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
       root.style.setProperty("--hand-band-floor", `${Math.ceil(rise + peek + HAND_CLEAR_PX)}px`);
     }
     measure();
@@ -45,6 +48,7 @@ export function useHandBandFloor(active: boolean): void {
       mounts.disconnect();
       window.removeEventListener("resize", measure);
       root.style.removeProperty("--hand-band-floor");
+      root.style.removeProperty("--hand-plate-rise");
     };
   }, [active]);
 }

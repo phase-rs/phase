@@ -2276,7 +2276,7 @@ function GamePageContent({
               ? {
                   // The band's bottom edge is the plate's top. The hand sets its own resting
                   // peek (`--hand-card-peek`) above it; the rest of each card runs on behind.
-                  bottom: "var(--player-bar-clearance, 0px)",
+                  bottom: "var(--hand-plate-rise, var(--player-bar-clearance, 0px))",
                   height: "var(--game-player-row-height)",
                 }
               : undefined}
