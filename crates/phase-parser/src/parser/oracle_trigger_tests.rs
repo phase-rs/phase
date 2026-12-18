@@ -5750,6 +5750,7 @@ fn parse_wave_of_rats_dies_dealt_combat_damage_intervening_if() {
                     group_by: None,
                     damage_kind: crate::types::ability::DamageKindFilter::CombatOnly,
                     channel: DamageChannel::Total,
+                    window: crate::types::ability::TurnWindow::ThisTurn,
                 },
             },
             comparator: Comparator::GE,
@@ -9944,8 +9945,8 @@ fn trigger_haliya_end_step_with_life_condition() {
         execute.condition,
         Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -9974,8 +9975,8 @@ fn trigger_if_gained_life_no_number() {
         execute.condition,
         Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -10016,8 +10017,8 @@ fn trigger_if_gained_5_or_more_life() {
         def.condition,
         Some(TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -10044,8 +10045,8 @@ fn trigger_if_gained_4_or_more_life_angelic_accord() {
         def.condition,
         Some(TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -10069,8 +10070,8 @@ fn trigger_if_gained_life_this_turn_no_minimum() {
         def.condition,
         Some(TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -11547,7 +11548,9 @@ fn trigger_if_gained_or_lost_life_compound() {
                 c,
                 TriggerCondition::QuantityComparison {
                     lhs: QuantityExpr::Ref {
-                        qty: QuantityRef::LifeGainedThisTurn { .. }
+                        qty: QuantityRef::LifeGained {
+                            basis: crate::types::ability::LifeGainBasis::ThisTurn(_)
+                        }
                     },
                     ..
                 }
@@ -12047,7 +12050,7 @@ fn molten_echoes_chosen_type_filter_preserves_last_created_anaphors() {
     match &def.valid_card {
         Some(TargetFilter::Typed(typed)) => {
             assert!(
-                typed.properties.contains(&FilterProp::IsChosenCreatureType),
+                typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected IsChosenCreatureType prop on the trigger filter, got {:?}",
                 typed.properties
             );
@@ -24346,8 +24349,10 @@ fn hope_estheim_end_step_mill_keeps_you_quantity_controller_scoped() {
             assert!(matches!(
                 count,
                 QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller
+                        )
                     }
                 }
             ));
@@ -24389,13 +24394,15 @@ fn moseo_infusion_end_step_reanimate_binds_cmc_to_life_gained_this_turn() {
                         FilterProp::Cmc {
                             comparator: Comparator::LE,
                             value: QuantityExpr::Ref {
-                                qty: QuantityRef::LifeGainedThisTurn {
-                                    player: PlayerScope::Controller
+                                qty: QuantityRef::LifeGained {
+                                    basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                                        PlayerScope::Controller
+                                    )
                                 }
                             },
                         }
                     )),
-                    "expected Cmc{{LE, LifeGainedThisTurn{{Controller}}}} bound, got {:?}",
+                    "expected Cmc{{LE, LifeGained{{ThisTurn(Controller)}}}} bound, got {:?}",
                     typed.properties
                 );
             }
@@ -28251,8 +28258,8 @@ fn trigger_phase_with_if_condition() {
         def.condition,
         Some(TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -29254,6 +29261,7 @@ fn trigger_tymna_the_weaver_pays_and_draws_bound_x() {
     let bound_qty = QuantityExpr::Ref {
         qty: QuantityRef::PlayerCount {
             filter: PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::CombatOnly,
                 source: None,
 
@@ -29432,7 +29440,7 @@ fn trigger_coalition_relic_charge_counter_drain() {
             counter_type,
             count,
             target,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         } => {
             assert_eq!(
                 counter_type,
@@ -29466,6 +29474,9 @@ fn trigger_coalition_relic_charge_counter_drain() {
         !sub.optional,
         "sub-ability is not its own optional choice — only the root prompts the player"
     );
+
+    assert!(execute.declares_return_result.is_none());
+    assert!(sub.reads_return_result.is_none());
 
     match &*sub.effect {
         Effect::Mana {
@@ -33422,14 +33433,14 @@ fn fallback_if_hand_empty() {
 #[test]
 fn combinator_handles_gained_life() {
     // "if you gained life this turn" routes through the nom combinator,
-    // producing QuantityComparison with LifeGainedThisTurn.
+    // producing QuantityComparison with LifeGained.
     let (_, cond) = extract_if_condition("if you gained life this turn, draw a card");
     assert_eq!(
         cond.unwrap(),
         TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
             comparator: Comparator::GE,
@@ -36495,6 +36506,125 @@ fn first_time_during_each_opponent_turn_sets_per_opponent_constraint() {
     assert_eq!(
         def.constraint,
         Some(TriggerConstraint::OncePerOpponentPerTurn)
+    );
+}
+
+/// CR 603.2 + CR 109.5 + CR 603.4: Tale of Katara and Toph's granted trigger keeps its
+/// "for the first time during each of your turns" qualifier: an own-turn gate in the
+/// constraint slot plus the tapped object's first-tap history as an event-time
+/// condition (never rechecked on resolution).
+#[test]
+fn tale_of_katara_and_toph_granted_first_tap_each_own_turn() {
+    let parsed = parse_oracle_text(
+        "Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"",
+        "Tale of Katara and Toph",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("expected the static grant, got {:?}", parsed.statics);
+    };
+    let [ContinuousModification::GrantTrigger { trigger }] = grant.modifications.as_slice() else {
+        panic!("expected a granted trigger, got {grant:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::Taps);
+    assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringYourTurn)
+    );
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::FirstTimeObjectTappedThisTurn),
+        })
+    );
+    let execute = trigger.execute.as_deref().expect("granted trigger effect");
+    assert_eq!(
+        *execute.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
+}
+
+/// The own-turn qualifier leaves its siblings alone: "for the first time each turn"
+/// (Attended Healer) keeps its firing limit, and "during each of their turns"
+/// (Valgavoth) keeps its per-opponent limit, neither gaining a condition.
+#[test]
+fn first_time_own_turn_leaves_each_turn_and_their_turns_unchanged() {
+    let healer = parse_trigger_line(
+        "Whenever you gain life for the first time each turn, create a 1/1 white Cat creature token.",
+        "Attended Healer",
+    );
+    assert_eq!(healer.mode, TriggerMode::LifeGained);
+    assert_eq!(
+        healer.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering
+        })
+    );
+    assert_eq!(healer.condition, None);
+
+    let valgavoth = parse_trigger_line(
+        "Whenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.",
+        "Valgavoth, Harrower of Souls",
+    );
+    assert_eq!(valgavoth.mode, TriggerMode::LifeLost);
+    assert_eq!(
+        valgavoth.constraint,
+        Some(TriggerConstraint::OncePerOpponentPerTurn)
+    );
+    assert_eq!(valgavoth.condition, None);
+    // Reach guard: the printed short name "Valgavoth" is a self-reference.
+    let execute = valgavoth.execute.as_deref().expect("Valgavoth's effect");
+    assert!(
+        matches!(
+            &*execute.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "the counter goes on Valgavoth itself, got {:?}",
+        execute.effect
+    );
+}
+
+/// Coverage honesty: no first-life-gain history exists, so Cat Collector's
+/// "for the first time during each of your turns" is a strict failure instead of a
+/// trigger that drops the qualifier and fires on every life gain. Ajani's
+/// Pridemate's printed "Whenever you gain life" is the positive control.
+#[test]
+fn first_time_own_turn_without_history_is_strict_failure() {
+    let fenced = parse_trigger_line(
+        "Whenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.",
+        "Cat Collector",
+    );
+    assert!(
+        matches!(fenced.mode, TriggerMode::Unknown(_)),
+        "an unsupported own-turn first-time event must not parse as a live trigger, got {:?}",
+        fenced.mode
+    );
+    // Reach guard: a printed unqualified life-gain head (Ajani's Pridemate) is a
+    // live life-gain trigger, so the strict failure comes from the qualifier's
+    // lowering, not from the head.
+    let unqualified = parse_trigger_line(
+        "Whenever you gain life, put a +1/+1 counter on this creature.",
+        "Ajani's Pridemate",
+    );
+    assert_eq!(unqualified.mode, TriggerMode::LifeGained);
+    let execute = unqualified.execute.as_deref().expect("Pridemate's effect");
+    assert_eq!(
+        *execute.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
     );
 }
 
@@ -44147,6 +44277,7 @@ fn card_parking_hand_reveal_is_a_chosen_object_boundary_for_the_event_source_lif
     // (iv) Predicate units: the new arm keys on card-parking, not on "is a
     // RevealHand".
     let reveal = |card_filter: TargetFilter, choice_optional: bool| Effect::RevealHand {
+        choice_count: None,
         target: TargetFilter::Controller,
         card_filter,
         count: None,
@@ -48680,7 +48811,7 @@ fn counter_threshold_continuation_binds_remove_those_counters_to_counted_kind() 
                 counter_type: Some(counter_type),
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             "{name}"
         );
@@ -48729,7 +48860,7 @@ fn multi_instruction_counter_gate_binds_remove_those_counters_to_counted_kind() 
                 counter_type: Some(counter_type.clone()),
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             "{name}"
         );
@@ -49067,6 +49198,89 @@ fn where_x_consumer_slots(def: &AbilityDefinition, out: &mut Vec<(&'static str, 
     }
     def.effect
         .for_each_nested_definition(&mut |_, nested| where_x_consumer_slots(nested, out));
+}
+
+fn clamped_life_gain_amount() -> QuantityExpr {
+    QuantityExpr::ClampMin {
+        inner: Box::new(QuantityExpr::Ref {
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+            },
+        }),
+        minimum: 0,
+    }
+}
+
+fn assert_life_gain_pump(body: &AbilityDefinition) {
+    let Effect::Pump {
+        power, toughness, ..
+    } = body.effect.as_ref()
+    else {
+        panic!("expected a pump, got {:?}", body.effect);
+    };
+    let expected = PtValue::Quantity(clamped_life_gain_amount());
+    assert_eq!(power, &expected);
+    assert_eq!(toughness, &expected);
+}
+
+#[test]
+fn life_gain_where_x_frying_pan_granted_pump() {
+    let parsed = parse_oracle_text(
+        r#"Equipped creature has "Whenever you gain life, this creature gets +X/+X until end of turn, where X is the amount of life you gained.""#,
+        "Field-Tested Frying Pan",
+        &[],
+        &["Artifact".into()],
+        &["Equipment".into()],
+    );
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("expected a static grant, got {:?}", parsed.statics);
+    };
+    let [ContinuousModification::GrantTrigger { trigger }] = grant.modifications.as_slice() else {
+        panic!("expected a granted trigger, got {grant:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::LifeGained);
+    assert_life_gain_pump(trigger.execute.as_deref().expect("granted trigger body"));
+}
+
+#[test]
+fn life_gain_where_x_hurska_paid_reflexive_pump() {
+    let parsed = parse_oracle_text(
+        "Whenever you gain life, you may pay {G/W}. When you do, target creature gets +X/+X until end of turn, where X is the amount of life you gained.",
+        "Hurska Sweet-Tooth",
+        &[],
+        &["Creature".into()],
+        &["Bear".into()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", parsed.triggers);
+    };
+    assert_eq!(trigger.mode, TriggerMode::LifeGained);
+    let payment = trigger.execute.as_deref().expect("payment");
+    assert!(matches!(payment.effect.as_ref(), Effect::PayCost { .. }));
+    let child = payment.sub_ability.as_deref().expect("paid reflexive body");
+    assert_eq!(child.condition, Some(AbilityCondition::WhenYouDo));
+    assert_life_gain_pump(child);
+}
+
+#[test]
+fn life_gain_where_x_archimandrite_dynamic_power() {
+    let parsed = parse_oracle_text(
+        "Whenever you gain life, each Advisor, Artificer, and Monk you control gains vigilance and gets +X/+0 until end of turn, where X is the amount of life you gained.",
+        "The Archimandrite",
+        &[],
+        &["Creature".into()],
+        &["Human".into(), "Advisor".into()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", parsed.triggers);
+    };
+    assert_eq!(trigger.mode, TriggerMode::LifeGained);
+    let mut slots = Vec::new();
+    where_x_consumer_slots(
+        trigger.execute.as_deref().expect("trigger body"),
+        &mut slots,
+    );
+    assert_eq!(slots, [("AddDynamicPower", clamped_life_gain_amount())]);
 }
 
 /// Collect every serialized node's `type` tag, and the scope of every
@@ -52438,4 +52652,175 @@ fn damage_received_grouping_follows_the_event_subject() {
     );
     assert_eq!(source_led.mode, TriggerMode::DamageDone);
     assert_eq!(source_led.damage_received_grouping, PerEvent);
+}
+
+/// CR 111.1 + CR 113.6m + CR 120.2b + CR 122.1a + CR 500.1 + CR 603.4 + CR 608.2c:
+/// Full-card SHAPE test for verbatim **Command the Stage** (`fra #77`).
+/// Verifies both Sentence 1 (token creation + `DistinctFrom(LastCreated)` counter
+/// placement) and Sentence 2 (graveyard-only each-upkeep intervening-if checking
+/// opponent noncombat damage last turn, returning self from graveyard to hand)
+/// with zero `Effect::Unimplemented` and zero `parse_warnings`.
+#[test]
+fn command_the_stage_full_card_shape_and_graveyard_upkeep_trigger() {
+    use crate::types::ability::{DamageKindFilter, TurnWindow};
+
+    let parsed = parse_oracle_text(
+        "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n\
+         At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.",
+        "Command the Stage",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "expected zero parse_warnings for Command the Stage, got {:?}",
+        parsed.parse_warnings
+    );
+    assert!(parsed.statics.is_empty());
+    assert!(parsed.replacements.is_empty());
+
+    // Sentence 1: spell ability creates Cadet token then puts +1/+1 counter on
+    // each other Wizard token excluding `TargetFilter::LastCreated`.
+    assert_eq!(parsed.abilities.len(), 1);
+    let spell = &parsed.abilities[0];
+    assert_no_unimplemented(spell);
+    assert!(matches!(*spell.effect, Effect::Token { .. }));
+    let sub = spell
+        .sub_ability
+        .as_deref()
+        .expect("Sentence 1 must chain a PutCounterAll sub_ability");
+    match sub.effect.as_ref() {
+        Effect::PutCounterAll { target, .. } => {
+            assert!(
+                filter_contains_filter_prop(target, &|prop| matches!(
+                    prop,
+                    FilterProp::DistinctFrom { reference }
+                        if matches!(reference.as_ref(), TargetFilter::LastCreated)
+                )),
+                "PutCounterAll target must exclude LastCreated token, got {target:?}"
+            );
+        }
+        other => panic!("expected PutCounterAll sub_ability, got {other:?}"),
+    }
+
+    // Sentence 2: graveyard-only each-upkeep trigger with intervening-if
+    // `DamageDealtThisTurn(NoncombatOnly, LastTurn) >= 1` returning self from
+    // graveyard to hand.
+    assert_eq!(parsed.triggers.len(), 1);
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::Phase);
+    assert_eq!(trig.phase, Some(crate::types::phase::Phase::Upkeep));
+    assert_eq!(trig.trigger_zones, vec![Zone::Graveyard]);
+    assert_eq!(trig.constraint, None);
+    assert_eq!(
+        trig.condition,
+        Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::DamageDealtThisTurn {
+                    source: Box::new(TargetFilter::Any),
+                    target: Box::new(TargetFilter::And {
+                        filters: vec![
+                            TargetFilter::Player,
+                            TargetFilter::Typed(
+                                TypedFilter::default().controller(ControllerRef::Opponent)
+                            ),
+                        ],
+                    }),
+                    aggregate: AggregateFunction::Sum,
+                    group_by: None,
+                    damage_kind: DamageKindFilter::NoncombatOnly,
+                    channel: DamageChannel::Total,
+                    window: TurnWindow::LastTurn,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        })
+    );
+    let execute = trig.execute.as_deref().expect("trigger must have execute");
+    assert_no_unimplemented(execute);
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "expected ChangeZone(Graveyard -> Hand, SelfRef), got {:?}",
+        execute.effect
+    );
+}
+
+/// CR 500.1 + CR 603.4: Negative sibling **Marchesa, Resolute Monarch**
+/// (`mom #114`) uses `"since your last turn"` (multi-turn rolling window in
+/// multiplayer), which must NOT collapse to `DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`.
+#[test]
+fn marchesa_since_your_last_turn_does_not_lower_to_damage_last_turn() {
+    use crate::types::ability::TurnWindow;
+
+    // Positive reach-guard: Command the Stage's `"last turn"` upkeep trigger
+    // DOES lower to `DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`.
+    let cts = parse_oracle_text(
+        "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n\
+         At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.",
+        "Command the Stage",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    assert!(
+        cts.triggers.iter().any(|t| matches!(
+            t.condition,
+            Some(TriggerCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                ..
+            })
+        )),
+        "REACH: Command the Stage must lower to DamageDealtThisTurn(LastTurn)"
+    );
+
+    // Negative: verbatim Marchesa, Resolute Monarch face text.
+    let marchesa = parse_oracle_text(
+        "Menace, deathtouch\n\
+         Whenever Marchesa attacks, remove all counters from up to one target permanent.\n\
+         At the beginning of your upkeep, if you haven't been dealt combat damage since your last turn, you draw a card and you lose 1 life.",
+        "Marchesa, Resolute Monarch",
+        &["Menace".into(), "Deathtouch".into()],
+        &["Creature".into()],
+        &["Human".into(), "Noble".into()],
+    );
+    let upkeep = marchesa
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::Upkeep))
+        .expect(
+            "REACH: Marchesa must still emit its upkeep TriggerDefinition (not drop it or match only the attack trigger)",
+        );
+    assert!(
+        upkeep.condition.is_none(),
+        "Marchesa's \"since your last turn\" upkeep condition must not lower to a live condition (especially not DamageDealtThisTurn(LastTurn)), got {:?}",
+        upkeep.condition
+    );
+    let execute = upkeep
+        .execute
+        .as_deref()
+        .expect("REACH: Marchesa's upkeep trigger must carry a fail-closed execute node");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "unparsed_condition"
+        ),
+        "Marchesa's \"since your last turn\" upkeep clause must fail closed as Effect::Unimplemented {{ name: \"unparsed_condition\" }} rather than lowering to an unconditional draw, got {:?}",
+        execute.effect
+    );
 }

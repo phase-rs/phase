@@ -35,7 +35,9 @@ export function GameCardPreview() {
     : s.gameState?.derived?.public_pile_back_catalog_names?.[inspectedCardName]);
   const inspectedFaceIndex = useUiStore((s) => s.inspectedFaceIndex);
   const previewPlacement = useUiStore((s) => s.previewPlacement);
-  const isDragging = useUiStore((s) => s.isDragging);
+  const isDragging = useUiStore((s) =>
+    s.isDragging || s.cardCarrySettleOwners.size > 0 || s.mobileHandGesture?.phase === "return",
+  );
   const isReturningRefusal = useUiStore((s) => s.cardReturnPreviewOwners.size > 0);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
@@ -131,7 +133,8 @@ export function GameCardPreview() {
   // A sticky preview is an explicit request (long-press or a log card link),
   // so it must remain visible even when the hover-only Shift mode is selected.
   const previewSuppressed =
-    inspectionReplaced || isReturningRefusal || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
+    isDragging || isReturningRefusal || inspectionReplaced
+    || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
 
   return (
     <CardPreview
@@ -140,10 +143,16 @@ export function GameCardPreview() {
       objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
       backCatalogName={backCatalogName}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
-      mobileLayout={previewSticky || altHeld ? "modal" : "hover"}
       touchInspection={touchInspection}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
-      handSourceObjectId={inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null}
+      mobileLayout={
+        !previewSticky && !altHeld && (previewSource === "pointerHover" || previewSource === "playerHand" || inspectedCardName != null)
+          ? "hover"
+          : "modal"
+      }
+      handSourceObjectId={
+        inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null
+      }
     />
   );
 }

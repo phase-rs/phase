@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type GameLogEntry, type LogCategory, type ObjectId } from "../../adapter/types.ts";
+import { GAME_Z } from "../../constants/ui.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -21,6 +22,7 @@ import {
 } from "../../viewmodel/logSearch.ts";
 import { LogEntry } from "./LogEntry.tsx";
 import { copyText } from "../../services/copyText";
+import { PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
 
 const EMPTY_LOG: GameLogEntry[] = [];
 const VIEWS: LogView[] = ["timeline", "details", "diagnostics"];
@@ -51,6 +53,15 @@ function isNearBottom(element: HTMLDivElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 32;
 }
 
+// On short screens Filters can push even a bottom-scrolled list out of view.
+// Keep the list's follow tolerance separate from the outer viewport's rounding.
+function listEndVisible(body: HTMLDivElement | null): boolean {
+  const panel = body?.parentElement;
+  return !!body && !!panel && [body, panel].every(
+    (port) => port.scrollHeight - port.scrollTop - port.clientHeight <= 1,
+  );
+}
+
 export function GameLogPanel() {
   const { t } = useTranslation("game");
   const logHistory = useGameStore((s) => s.logHistory ?? EMPTY_LOG);
@@ -71,6 +82,7 @@ export function GameLogPanel() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [copyStatus, setCopyStatus] = useState<"success" | "failure" | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastGameSessionRef = useRef(gameSessionGeneration);
   const copyResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -148,17 +160,17 @@ export function GameLogPanel() {
       setUnreadCount(0);
       return;
     }
-    if (nextLogSeq == null || previousLogSeq == null || nextLogSeq < previousLogSeq) {
+    if (nextLogSeq == null || (previousLogSeq != null && nextLogSeq < previousLogSeq)) {
       setUnreadCount(0);
       return;
     }
     if (nextLogSeq === previousLogSeq) return;
     const newEntries = rows.filter(
-      (row) => row.type === "entry" && timelineRowSeq(row) > previousLogSeq,
+      (row) => row.type === "entry" && (previousLogSeq == null || timelineRowSeq(row) > previousLogSeq),
     ).length;
     if (newEntries === 0) return;
     const element = scrollRef.current;
-    if (element && nearBottomRef.current) {
+    if (element && nearBottomRef.current && listEndVisible(bodyRef.current)) {
       requestAnimationFrame(() => {
         element.scrollTop = element.scrollHeight;
       });
@@ -173,7 +185,18 @@ export function GameLogPanel() {
 
   const jumpToLatest = useCallback(() => {
     const element = scrollRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
+    if (element) {
+      element.scrollTop = element.scrollHeight;
+      // Reveal the list as well as its last event on a short screen.
+      const body = bodyRef.current;
+      if (body) {
+        body.scrollTop = body.scrollHeight;
+        // When even the two pinned rows fill the panel, let its header
+        // scroll away to leave a complete event above the safe edge.
+        const panel = body.parentElement;
+        if (panel) panel.scrollTop = panel.scrollHeight;
+      }
+    }
     nearBottomRef.current = true;
     setUnreadCount(0);
   }, []);
@@ -182,7 +205,7 @@ export function GameLogPanel() {
     const element = scrollRef.current;
     if (!element) return;
     nearBottomRef.current = isNearBottom(element);
-    if (nearBottomRef.current) setUnreadCount(0);
+    if (nearBottomRef.current && listEndVisible(bodyRef.current)) setUnreadCount(0);
   }, []);
 
   const toggleCategory = (category: LogCategory) => {
@@ -242,85 +265,119 @@ export function GameLogPanel() {
 
   return (
         <aside
+          data-game-log-panel=""
+          onScroll={handleScroll}
           role="region"
           aria-label={t("log.panelLabel")}
-          className="relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0"
+          // Above the board at all times: a carried card passes behind the log, and nothing that
+          // overhangs the board can take its pointer.
+          style={{ zIndex: GAME_Z.gameLog }}
+          // In the half-height log, keep the header and view targets at 44px
+          // and the event text within its 20px line even at a large root font.
+          // A banner plus the top safe inset can push the fallback into the
+          // log. Reserve its lane through scrolling. Keep header padding
+          // unchanged because it measures the space available without the tab.
+          className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[--restore-end:calc(max(64px,3rem_+_2px)_+_48px_+_env(safe-area-inset-left,0px))] [body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[&>div:not([data-log-header])]:pl-[var(--restore-end)]! relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:overflow-y-auto max-lg:[container:game-log/size] max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
         >
-          <div className="flex items-center justify-between border-b border-gray-700 px-3 py-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-300">{t("log.title")}</h3>
-            <div className="flex items-center gap-1">
-              <button type="button" onClick={() => void handleCopy()} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
-              <button type="button" onClick={handleExport} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.exportFiltered", { count: filteredEntries.length })}>{t("log.export")}</button>
-              <button type="button" onClick={() => setLogPanelOpenByUser(false)} className="min-h-11 min-w-11 rounded text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.closeLog")}>×</button>
+          <div data-log-header="" className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))]">
+            <h3 className="ml-[max(0px,var(--restore-end,0px)_-_12px)] max-lg:[body:has([data-un-launcher])_&]:ml-[max(0px,var(--restore-end,0px)_-_64px_-_env(safe-area-inset-left,0px))] shrink-[99] truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
+            <div className="flex min-w-0 items-center gap-1 [@container_game-log_(height<105px)]:[&>button]:px-0.5">
+              <button type="button" onClick={() => void handleCopy()} className="min-h-11 min-w-0 truncate rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
+              <button type="button" onClick={handleExport} className="min-h-11 min-w-0 truncate rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.exportFiltered", { count: filteredEntries.length })}>{t("log.export")}</button>
+              <button type="button" onClick={() => setLogPanelOpenByUser(false)} className="min-h-11 min-w-11 rounded leading-none text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.closeLog")}>×</button>
             </div>
           </div>
 
-          <div role="group" className="flex gap-1 border-b border-gray-800 px-3 py-1.5" aria-label={t("log.viewLabel")}>
-            {VIEWS.map((candidate) => (
-              <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
-            ))}
-            <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>
-          </div>
-          {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
-
-          <div className="border-b border-gray-800 px-3 py-2">
-            <button type="button" onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} className="min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.filters", { count: categoryFilter.size + (turnFilter == null ? 0 : 1) + (searchQuery ? 1 : 0) })}</button>
-            {filtersOpen && (
-              <div className="space-y-2 pt-2">
-                <label className="sr-only" htmlFor="game-log-search">{t("log.searchLabel")}</label>
-                <input id="game-log-search" type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t("log.searchPlaceholder")} className="min-h-11 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-[11px] text-gray-200 placeholder:text-gray-600 focus:border-cyan-500 focus:outline-none" />
-                <label className="block text-[10px] text-gray-300">
-                  {t("log.turnFilterLabel")}
-                  <select
-                    value={turnFilter ?? ""}
-                    onChange={(event) => setTurnFilter(event.target.value ? Number(event.target.value) : null)}
-                    className="mt-1 min-h-11 w-full rounded border border-gray-700 bg-gray-950 px-2 text-xs text-gray-200 focus:border-cyan-500 focus:outline-none"
-                  >
-                    <option value="">{t("log.allTurns")}</option>
-                    {availableTurns.map((turn) => <option key={turn} value={turn}>{t("log.turnChip", { turn })}</option>)}
-                  </select>
-                </label>
-                <div className="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
-                  {LOG_CATEGORIES.map((category) => <button key={category} type="button" onClick={() => toggleCategory(category)} aria-pressed={categoryFilter.has(category)} className={`min-h-11 rounded px-2 text-[9px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${categoryFilter.has(category) ? "bg-indigo-600 text-white" : "bg-gray-800 text-white"}`}>{t(CATEGORY_LABEL_KEYS[category])}</button>)}
-                </div>
-                <button type="button" onClick={clearFilters} className="min-h-11 rounded px-2 text-[10px] text-cyan-300 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.clearFilters")}</button>
-              </div>
+          <div data-log-views="" role="group" className={`[@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:[&>span]:shrink-[99] flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:pl-[max(12px,env(safe-area-inset-left,0px))] max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
+            {/* Keep Jump outside the horizontal scrollport when safe insets,
+                the launcher and Restore leave less than three touch targets. */}
+            <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] max-lg:[&>button]:min-w-11 max-lg:[&>button]:[overflow-wrap:anywhere]">
+              {VIEWS.map((candidate) => (
+                <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
+              ))}
+            </div>
+            {unreadCount > 0 ? (
+              // When the view row itself can scroll away, pin the shortcut to
+              // the safe corner and reserve its width in the header.
+              <button
+                type="button"
+                data-log-jump=""
+                onClick={jumpToLatest}
+                aria-label={t("log.jumpToLatest", { count: unreadCount })}
+                title={t("log.jumpToLatest", { count: unreadCount })}
+                className="[@container_game-log_(height<105px)]:fixed [@container_game-log_(height<105px)]:z-10 [@container_game-log_(height<105px)]:right-[env(safe-area-inset-right,0px)] [@container_game-log_(height<105px)]:bottom-[env(safe-area-inset-bottom,0px)] ml-auto min-h-11 min-w-11 shrink-0 rounded bg-cyan-700 px-1 text-[11px] font-medium tabular-nums text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200"
+              >
+                ↓ {unreadCount > 99 ? "99+" : unreadCount}
+              </button>
+            ) : (
+              <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>
             )}
           </div>
+          {/* Position both scrollports so absolutely positioned screen-reader
+              labels can't extend the panel past the list when jumping.
+              Reserve one 37px event plus 8px on each side. If the header must
+              scroll away, keep the board's fixed Restore slot clear of the list. */}
+          <div ref={bodyRef} onScroll={handleScroll} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:min-h-[min(100%,53px)] [@container_game-log_(height<105px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
+            {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
-          <div ref={scrollRef} role="region" tabIndex={0} aria-label={t("log.title")} onScroll={handleScroll} className="select-text flex-1 overflow-y-auto px-2 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
-            {rows.length === 0 ? (
-              <div className="py-4 text-center text-xs text-gray-500">
-                <p>{t("log.noMatchingEvents")}</p>
-                <button type="button" onClick={clearFilters} className="mt-2 min-h-11 rounded px-2 text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
-                  {t("log.clearFilters")}
-                </button>
-              </div>
-            ) : rows.map((row) => row.type === "entry" ? (
-              <LogEntry
-                key={row.entry.seq}
-                entry={row.entry}
-                categoryLabel={t(CATEGORY_LABEL_KEYS[row.entry.category])}
-                showCategoryLabel={view !== "timeline"}
-                onInspectObjectSticky={inspectLogCardSticky}
-              />
-            ) : (
-              <div
-                key={`divider-${row.divider.seq}`}
-                data-boundary={row.divider.turnSegments ? "Turn" : row.divider.boundary}
-                className={row.divider.turnSegments
-                  ? "my-3 rounded-md border-y border-cyan-700/70 bg-cyan-950/35 px-2 py-2 text-center text-xs font-bold uppercase tracking-[0.14em] text-cyan-100 shadow-sm"
-                  : "my-2 border-y border-gray-700/80 bg-gray-800/30 px-2 py-1.5 text-center text-[11px] font-semibold uppercase tracking-wider text-gray-300"}
-              >
-                {row.divider.turnSegments
-                  ? `${segmentsToPlainText(row.divider.turnSegments)} · `
-                  : row.divider.turn > 0 && `${t("log.turnChip", { turn: row.divider.turn })} · `}
-                {t(`phaseName.${row.divider.phase}`)}
-              </div>
-            ))}
+            <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "shrink-0 overflow-y-auto max-h-[max(116px,60%)]" : "shrink-0"}`}>
+              <button type="button" onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} className="block min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.filters", { count: categoryFilter.size + (turnFilter == null ? 0 : 1) + (searchQuery ? 1 : 0) })}</button>
+              {filtersOpen && (
+                <div className="space-y-2 pt-2">
+                  <label className="sr-only" htmlFor="game-log-search">{t("log.searchLabel")}</label>
+                  <input id="game-log-search" type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t("log.searchPlaceholder")} className="block min-h-11 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-[11px] text-gray-200 placeholder:text-gray-600 focus:border-cyan-500 focus:outline-none" />
+                  <label className="block text-[10px] text-gray-300">
+                    {t("log.turnFilterLabel")}
+                    <select
+                      value={turnFilter ?? ""}
+                      onChange={(event) => setTurnFilter(event.target.value ? Number(event.target.value) : null)}
+                      className="mt-1 min-h-11 w-full rounded border border-gray-700 bg-gray-950 px-2 text-xs text-gray-200 focus:border-cyan-500 focus:outline-none"
+                    >
+                      <option value="">{t("log.allTurns")}</option>
+                      {availableTurns.map((turn) => <option key={turn} value={turn}>{t("log.turnChip", { turn })}</option>)}
+                    </select>
+                  </label>
+                  <div className="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
+                    {LOG_CATEGORIES.map((category) => <button key={category} type="button" onClick={() => toggleCategory(category)} aria-pressed={categoryFilter.has(category)} className={`min-h-11 rounded px-2 text-[9px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${categoryFilter.has(category) ? "bg-indigo-600 text-white" : "bg-gray-800 text-white"}`}>{t(CATEGORY_LABEL_KEYS[category])}</button>)}
+                  </div>
+                  <button type="button" onClick={clearFilters} className="min-h-11 rounded px-2 text-[10px] text-cyan-300 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.clearFilters")}</button>
+                </div>
+              )}
+            </div>
+
+            <div ref={scrollRef} role="region" tabIndex={0} aria-label={t("log.title")} onScroll={handleScroll} className="relative select-text [@container_game-log_(height<53px)]:py-0 flex-1 min-h-[min(100%,112px)] overflow-y-auto px-2 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
+              {rows.length === 0 ? (
+                <div className="py-4 text-center text-xs text-gray-500">
+                  <p>{t("log.noMatchingEvents")}</p>
+                  <button type="button" onClick={clearFilters} className="mt-2 min-h-11 rounded px-2 text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
+                    {t("log.clearFilters")}
+                  </button>
+                </div>
+              ) : rows.map((row) => row.type === "entry" ? (
+                <LogEntry
+                  key={row.entry.seq}
+                  entry={row.entry}
+                  categoryLabel={t(CATEGORY_LABEL_KEYS[row.entry.category])}
+                  showCategoryLabel={view !== "timeline"}
+                  onInspectObjectSticky={inspectLogCardSticky}
+                />
+              ) : (
+                <div
+                  key={`divider-${row.divider.seq}`}
+                  data-boundary={row.divider.turnSegments ? "Turn" : row.divider.boundary}
+                  className={row.divider.turnSegments
+                    ? "my-3 rounded-md border-y border-cyan-700/70 bg-cyan-950/35 px-2 py-2 text-center text-xs font-bold uppercase tracking-[0.14em] text-cyan-100 shadow-sm"
+                    : "my-2 border-y border-gray-700/80 bg-gray-800/30 px-2 py-1.5 text-center text-[11px] font-semibold uppercase tracking-wider text-gray-300"}
+                >
+                  {row.divider.turnSegments
+                    ? `${segmentsToPlainText(row.divider.turnSegments)} · `
+                    : row.divider.turn > 0 && `${t("log.turnChip", { turn: row.divider.turn })} · `}
+                  {t(`phaseName.${row.divider.phase}`)}
+                </div>
+              ))}
+            </div>
           </div>
-          {unreadCount > 0 && <button type="button" onClick={jumpToLatest} className="m-2 min-h-11 rounded bg-cyan-700 px-3 text-xs font-medium text-white shadow focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200">{t("log.jumpToLatest", { count: unreadCount })}</button>}
-          <p className="sr-only" aria-live="polite">{copyStatus === "success" ? t("log.copySuccess") : copyStatus === "failure" ? t("log.copyFailure") : filterSummary}</p>
+          <p className="sr-only top-0" aria-live="polite">{copyStatus === "success" ? t("log.copySuccess") : copyStatus === "failure" ? t("log.copyFailure") : filterSummary}</p>
         </aside>
   );
 }

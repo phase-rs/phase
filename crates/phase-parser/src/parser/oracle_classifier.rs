@@ -661,6 +661,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::parse_damage_prevention_disabled_static(lower.trim()).is_ok() {
+        return true;
+    }
+
     if super::oracle_static::is_tiered_enters_with_additional_counters_static(lower) {
         return true;
     }
@@ -680,6 +684,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
     // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
     // rather than their toughness." (Zilortha, Strength Incarnate).
     if super::oracle_static::is_lethal_damage_determined_by_power_static(lower) {
+        return true;
+    }
+
+    if super::oracle_static::is_global_damage_result_static(lower) {
         return true;
     }
 

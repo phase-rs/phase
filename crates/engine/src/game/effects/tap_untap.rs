@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::game::replacement::{self, ReplacementResult};
@@ -77,6 +78,7 @@ pub(super) fn tap_untap_target_ids(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         TargetFilter::TrackedSet {
             id: TrackedSetId(0),
         } => state
@@ -214,8 +216,9 @@ fn resolve_single(
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         };
     }
@@ -295,7 +298,7 @@ pub(crate) fn process_one_untap(
                     .objects
                     .get(&object_id)
                     .ok_or(EffectError::ObjectNotFound(object_id))?
-                    .counters
+                    .counters(Reader::Rule)
                     .contains_key(&CounterType::Stun);
                 // CR 122.1d: any attempted untap, including an effect-driven
                 // untap, removes one stun counter instead. CR 101.2 keeps the
@@ -423,7 +426,8 @@ fn prompt_resolution_tap_untap_choice(
         return true;
     }
 
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: ability.controller,
         cards: eligible,
@@ -456,7 +460,7 @@ fn prompt_resolution_tap_untap_choice(
         // duration rides the round-trip.
         duration: None,
         privacy_zones: None,
-    };
+    });
     true
 }
 
@@ -469,8 +473,10 @@ fn mass_tap_state_selection(
     target: &TargetFilter,
 ) -> Vec<ObjectId> {
     let effective_filter = crate::game::effects::resolved_object_filter(state, ability, target);
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per scan.
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     state
         .battlefield
         .iter()
@@ -519,7 +525,7 @@ fn resolve_all(
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return Ok(());
         }
     }
@@ -1095,7 +1101,9 @@ mod tests {
         );
         let object = state.objects.get_mut(&faerie).unwrap();
         object.tapped = true;
-        object.counters.insert(CounterType::Stun, 2);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 2);
         let duration_id = install_stun_duration(&mut state, faerie);
         let mut events = Vec::new();
 
@@ -1122,7 +1130,9 @@ mod tests {
 
         assert!(state.objects[&faerie].tapped);
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
         assert!(events.iter().any(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1, .. } if *object_id == faerie)));
@@ -1182,7 +1192,7 @@ mod tests {
             .objects
             .get_mut(&faerie)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let duration_id = install_stun_duration(&mut state, faerie);
         assert!(
@@ -1196,7 +1206,9 @@ mod tests {
         let mut events = Vec::new();
         resolve_set_tap_state(&mut state, &make_untap_ability(faerie), &mut events).unwrap();
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
         assert!(
@@ -1229,13 +1241,15 @@ mod tests {
             .objects
             .get_mut(&faerie)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let duration_id = install_stun_duration(&mut state, faerie);
         let mut events = Vec::new();
         resolve_set_tap_state(&mut state, &make_untap_ability(faerie), &mut events).unwrap();
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             None
         );
         assert_eq!(state.resolved_rules_journal.entries().iter().filter(|entry| matches!(&entry.command,

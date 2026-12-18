@@ -41,6 +41,14 @@ describe("useCardHover", () => {
     });
   }
 
+  it("tags real mouse hover on a narrow tablet as passive, not a modal inspection", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    render(<CardHoverHarness />);
+    fireEvent.pointerEnter(screen.getByTestId("card"), { pointerType: "mouse" });
+    expect(useUiStore.getState().inspectedObjectId).toBe(OBJECT_ID);
+    expect(useUiStore.getState().previewSource).toBe("pointerHover");
+  });
+
   it("closes the preview when a mouse pointer leaves", () => {
     render(<CardHoverHarness />);
     const card = screen.getByTestId("card");

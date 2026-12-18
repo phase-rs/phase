@@ -150,21 +150,10 @@ const seamReading = (page: Page) => page.evaluate(() => {
             : describe(top);
     return { y, owner };
   };
-  // Down the mark's own height: the first point that is not the grip's, and who owns it (null when the grip owns all of it).
-  let coveredBy: string | null = null;
-  let coveredY: number | null = null;
-  for (let y = bar.y; y <= bar.y + bar.height && coveredBy === null; y += 2) {
-    const reading = probe(y);
-    if (reading.owner !== "grip") { coveredBy = reading.owner; coveredY = y; }
-  }
-  // Strictly above the painted mark, down the handle's own invisible hit area: the first point that is the grip's.
-  let above: number | null = null;
-  for (let y = box.y + 4; y < bar.y && above === null; y += 4) if (probe(y).owner === "grip") above = y;
   const lands = document.querySelector("[data-flex-zone='lands-col']")!.getBoundingClientRect();
   const support = document.querySelector("[data-flex-zone='support-col']")!.getBoundingClientRect();
   return {
     x, y: bar.y + bar.height / 2, markTop: bar.y, markHeight: bar.height, handleTop: box.y, handleHeight: box.height,
-    coveredBy, coveredY, above,
     top: probe(bar.y + bar.height * 0.15), centre: probe(bar.y + bar.height / 2), bottom: probe(bar.y + bar.height * 0.85),
     landsWidth: lands.width, supportWidth: support.width,
   };
@@ -175,25 +164,15 @@ const seamReading = (page: Page) => page.evaluate(() => {
 // mark must still be the grip's, at every size from a tablet to 1080p, with the game
 // log closed and open. Those legs press the mark itself and fail when the strip is
 // what lies over it, even if some unpainted part of the handle still takes a drag.
-// At 3840x2160 the settled hand fan paints a hand card over the mark (same on main), so
-// that size has its own test. It requires, with the log closed and open alike, that a
-// hand card owns the press where the mark is covered (never the strip, and never the
-// grip: if the card lost that press the test fails), and that the grip owns a point
-// above the painted mark, where the drag then starts. The presses are real mouse
-// events (the touch contexts only set the device flags), and no style is injected to
-// clear the way.
+// The reserved hand band keeps even the 4K fan clear of the mark.
 const sizes = [
   [1024, 768, true], [1366, 1024, true], [1024, 1366, true], [1440, 900, false], [1920, 1080, false], [3840, 2160, false],
 ] as const;
 for (const [width, height, touch] of sizes) {
-  // Where the settled fan covers the mark, a press cannot start on it (a hand card takes it, by design).
-  const fanCoversMark = width >= 3840;
   test.describe(`${width}x${height}${touch ? " touch" : ""}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch });
     for (const log of ["closed", "open"] as const) {
-      const title = fanCoversMark
-        ? `a hand card covers the grip mark, and a drag from the grip's hit area above the mark moves the seam with the log ${log}`
-        : `the lands/support seam follows a drag from the grip's visible mark with the log ${log}`;
+      const title = `the lands/support seam follows a drag from the grip's visible mark with the log ${log}`;
       test(title, async ({ page }, testInfo) => {
         await load(page, 2);
         if (log === "open") await openLog(page);
@@ -214,22 +193,8 @@ for (const [width, height, touch] of sizes) {
         const before = await seamReading(page);
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
 
-        // Premise (plain matchers, so the received value names what is in the way): the hand's strip never lies over
-        // the grip's mark (its empty box lets presses through), at its top, centre or bottom. A hand card may: it keeps its own press.
-        expect([before.top.owner, before.centre.owner, before.bottom.owner]).not.toContain("hand strip");
-
-        let pressY: number;
-        if (fanCoversMark) {
-          // The mark is covered by a hand card, which owns the press at that point (a dead or lower card would leave the grip there).
-          expect(before.coveredBy).toBe("hand card");
-          // The drag starts where the grip owns the press, above the painted mark.
-          expect(before.above).not.toBeNull();
-          pressY = before.above!;
-          expect(pressY).toBeLessThan(before.markTop);
-        } else {
-          expect(before.centre.owner).toBe("grip");
-          pressY = before.centre.y;
-        }
+        expect([before.top.owner, before.centre.owner, before.bottom.owner]).toEqual(["grip", "grip", "grip"]);
+        const pressY = before.centre.y;
 
         // The strip only lets presses through where it is empty: a hand card still takes the press on its visible top.
         const cardHit = await page.evaluate(() => Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")).some((card) => {
@@ -255,3 +220,60 @@ for (const [width, height, touch] of sizes) {
     }
   });
 }
+
+// A second finger on a grip takes the drag over; the first finger's moves no longer resize, and its cancel leaves the second's drag
+// running. Real touches through the DevTools protocol; only the single cancel is a dispatched event (the protocol cancels every finger).
+test.describe("two fingers on one grip", () => {
+  test.use({ viewport: { width: 1366, height: 1024 }, hasTouch: true });
+  for (const [grip, axis] of [["lands-support", "x"], ["bottom", "y"]] as const) {
+    test(`the ${grip} grip follows only the finger that pressed it last`, async ({ page }) => {
+      await load(page, 2);
+      await page.keyboard.press("Control+Shift+L");
+      const splitter = page.locator(`[data-flex-splitter='${grip}']`).first();
+      await expect(splitter).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => {
+        (window as unknown as { presses: number[] }).presses = [];
+        window.addEventListener("pointerdown", (e) => (window as unknown as { presses: number[] }).presses.push(e.pointerId), true);
+      });
+      const centre = () => splitter.evaluate((el, along) => { const r = el.getBoundingClientRect(); return along === "x" ? r.x + r.width / 2 : r.y + r.height / 2; }, axis);
+      // The seam's painted mark for the column grip; a point of the band's grip clear of anything over it.
+      const press = await splitter.evaluate((el) => {
+        const r = (el.firstElementChild ?? el).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      const client = await page.context().newCDPSession(page);
+      const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: Array<{ id: number; x: number; y: number }>) =>
+        client.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+      const along = (offset: number) => (axis === "x" ? { x: press.x + offset, y: press.y } : { x: press.x, y: press.y - offset });
+      const frames = () => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      // The column seam snaps back to an even split within 4% of the board, so its drags go four times as far as the band's.
+      const reach = axis === "x" ? 4 : 1;
+      // Finger 1 starts the drag.
+      const start = await centre();
+      const first = { id: 1, ...press };
+      await touch("touchStart", [first]);
+      await touch("touchMove", [{ id: 1, ...along(40 * reach) }]);
+      await expect.poll(async () => Math.abs((await centre()) - start)).toBeGreaterThan(10);
+      // Finger 2 presses the grip where it now is and takes the drag over.
+      await frames();
+      const there = await splitter.evaluate((el) => { const r = (el.firstElementChild ?? el).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      const second = { id: 2, x: there.x + (axis === "y" ? 40 : 0), y: there.y + (axis === "x" ? 12 : 0) };
+      await touch("touchStart", [{ id: 1, ...along(40 * reach) }, second]);
+      await frames();
+      const held = await centre();
+      const ids = await page.evaluate(() => (window as unknown as { presses: number[] }).presses);
+      expect(new Set(ids).size, `two pointers pressed (${ids.join(",")})`).toBe(2);
+      // Finger 1 moves on: the grip stays where finger 2 holds it.
+      await touch("touchMove", [{ id: 1, ...along(-80 * reach) }, second]);
+      await frames();
+      expect(Math.abs((await centre()) - held), "the first finger's move resizes nothing").toBeLessThanOrEqual(2);
+      // Finger 1 is cancelled mid-drag; finger 2 still drags.
+      await splitter.evaluate((el, id) => el.dispatchEvent(new PointerEvent("pointercancel", { pointerId: id, pointerType: "touch", bubbles: true })), ids[0]);
+      const moved = { id: 2, x: second.x + (axis === "x" ? -60 * reach : 0), y: second.y + (axis === "y" ? 60 : 0) };
+      await touch("touchMove", [{ id: 1, ...along(-80 * reach) }, moved]);
+      await expect.poll(async () => Math.abs((await centre()) - held)).toBeGreaterThan(10);
+      await touch("touchEnd", []);
+    });
+  }
+});

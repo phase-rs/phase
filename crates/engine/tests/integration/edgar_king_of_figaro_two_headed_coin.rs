@@ -21,6 +21,7 @@
 //! LOSS that the run reports as a WIN is Edgar's fixed result, which is what
 //! makes each runtime assertion revert-failing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_wins_first_coin_flip_set_each_turn;
 use engine::game::visibility::filter_state_for_viewer;
@@ -71,7 +72,6 @@ fn seed_for(outcomes: &[bool]) -> u64 {
 fn pin(state: &mut GameState, outcomes: &[bool]) {
     let seed = seed_for(outcomes);
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -211,7 +211,7 @@ fn cast_pinned(
 
 fn luck_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("luck".to_string()))
         .copied()
         .unwrap_or(0)
@@ -899,13 +899,13 @@ fn a_fixed_flip_consumes_the_same_rng_as_an_unfixed_one() {
             let cast = runner.cast(stitch).commit();
             drop(cast);
             pin(runner.state_mut(), &[L]);
-            let before = runner.state().rng_word_pos;
+            let before = runner.state().rng.high_water();
             let expected = if with_edgar { W } else { L };
             assert_eq!(
                 flips(&drive_to_rest(&mut runner).events),
                 vec![(P0, expected)]
             );
-            runner.state().rng_word_pos - before
+            runner.state().rng.high_water() - before
         })
         .collect();
     assert_eq!(positions[0], positions[1], "same draw consumption");

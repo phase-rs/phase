@@ -133,7 +133,9 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       expect(await rows.evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-checked")))).toEqual(["true", "false", "false", "false"]);
       await expect(menu.getByText("✓", { exact: true }).filter({ visible: true })).toHaveCount(1);
       for (const row of await rows.all()) {
-        await row.scrollIntoViewIfNeeded();
+        // Nearest-edge scrolling can round a fractional row bottom out of the
+        // scrollport. Aim for the centre and require the entire row on screen.
+        await row.evaluate((item) => item.scrollIntoView({ block: "center" }));
         await expect(row).toBeInViewport({ ratio: 1 });
         await expect(row).toHaveAccessibleDescription(/\S/);
         expect(await row.evaluate((button) => Array.from(button.querySelectorAll("span"))

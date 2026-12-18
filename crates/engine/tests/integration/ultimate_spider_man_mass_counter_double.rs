@@ -22,6 +22,7 @@
 //! recipe), so every asserted counter delta comes solely from the resolved
 //! trigger.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -47,7 +48,7 @@ const CONTROL_MASS_MULTIPLY: &str =
 
 fn counters(runner: &GameRunner, id: ObjectId, counter: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)

@@ -10,6 +10,7 @@
 //! precondition is inverted: the recorded id must be ABSENT and re-application
 //! must fail closed rather than silently duplicating the token.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::mana::ManaCost;
@@ -200,7 +201,10 @@ fn copy_token_birth_journals_and_replays_exactly() {
         "CR 707.2: the copy acquires the copiable name of the original"
     );
     assert_eq!(
-        (token.power, token.toughness),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "CR 707.2: the copy acquires the original's copiable power and toughness"
     );
@@ -281,8 +285,14 @@ fn copy_token_birth_journals_and_replays_exactly() {
         "replay installs the same copied body the resolve path built"
     );
     assert_eq!(
-        (replayed.power, replayed.toughness),
-        (token.power, token.toughness)
+        (
+            replayed.power(Reader::Outside),
+            replayed.toughness(Reader::Outside)
+        ),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        )
     );
     assert_eq!(
         replayed.tapped, token.tapped,
@@ -456,13 +466,19 @@ fn copy_token_birth_folds_immediate_exceptions_and_replays_them() {
     // must NOT reproduce them. Asserting the birth body stays 0/0 is what proves
     // the birth command does not double-apply another family's work.
     assert_eq!(
-        (replayed.power, replayed.toughness),
+        (
+            replayed.power(Reader::Outside),
+            replayed.toughness(Reader::Outside)
+        ),
         (Some(0), Some(0)),
         "CR 707.9b: replay installs the exception's base body only — the CR 122.6a \
          entry counters belong to the counters family, not to the birth command"
     );
     assert_eq!(
-        (token.power, token.toughness),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
         (Some(6), Some(6)),
         "reach guard: the live token really did receive the six +1/+1 counters, so \
          the 0/0 replay body above is a deliberate exclusion, not a missing effect"

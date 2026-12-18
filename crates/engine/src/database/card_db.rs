@@ -74,6 +74,9 @@ pub(crate) struct RawFace {
     text: Arc<String>,
     record: std::ops::Range<usize>,
     header: FaceHeader,
+    // Validation sees the full grammar before discarding it. Deferred test
+    // loaders conservatively leave every record eligible for indexing.
+    may_read_damage: bool,
     face: OnceLock<Box<CardFace>>,
 }
 
@@ -248,6 +251,7 @@ pub struct CardDatabase {
     /// and deduplicated. Built on first use and shared by every game seeded from this
     /// database; the database is immutable once loaded.
     pub(crate) card_names: OnceLock<Arc<[String]>>,
+    pub(crate) damage_readers: crate::game::player_damage_history::ReaderIndex,
 }
 
 impl CardDatabase {
@@ -344,6 +348,10 @@ impl CardDatabase {
                         face: FaceSlot::Raw(Box::new(RawFace {
                             text: Arc::clone(&text),
                             record: range,
+                            may_read_damage:
+                                crate::game::player_damage_history::has_reader_or_producer(
+                                    &entry.face,
+                                ),
                             header: FaceHeader::from_face(entry.face),
                             face: OnceLock::new(),
                         })),
@@ -369,6 +377,7 @@ impl CardDatabase {
                             text: Arc::clone(&text),
                             record: range,
                             header,
+                            may_read_damage: true,
                             face: OnceLock::new(),
                         })),
                         legalities: aux.legalities,
@@ -471,6 +480,7 @@ impl CardDatabase {
             creature_type_vocabulary,
             valid_subtypes: OnceLock::new(),
             card_names: OnceLock::new(),
+            damage_readers: Default::default(),
         }
     }
 
@@ -809,6 +819,27 @@ impl CardDatabase {
         })
     }
 
+    /// Preserve draw order. A prepare sibling can contribute even when the
+    /// front's own validated grammar contains no readers or producers.
+    pub(crate) fn potential_damage_readers(&self) -> impl Iterator<Item = (&str, &CardFace)> {
+        self.search_face_keys.iter().filter_map(|key| {
+            let slot = self.face_index.0.get(key)?;
+            if let FaceSlot::Raw(raw) = slot {
+                if !raw.may_read_damage
+                    && raw
+                        .header
+                        .scryfall_oracle_id
+                        .as_deref()
+                        .and_then(|id| self.get_layout_kind(id))
+                        != Some(LayoutKind::Prepare)
+                {
+                    return None;
+                }
+            }
+            Some((key.as_str(), slot.face()))
+        })
+    }
+
     /// Test support: how many faces have been typed so far.
     #[cfg(feature = "test-support")]
     pub fn typed_face_count(&self) -> usize {
@@ -1072,38 +1103,47 @@ pub(crate) fn build_search_face_keys(
     keyed.into_iter().map(|(_, _, key)| key.clone()).collect()
 }
 
-/// CR 205.2b + CR 205.3m + CR 308.1: subtype categories are disjoint — a
+/// CR 205.2b + CR 205.3g + CR 205.3h + CR 205.3i + CR 205.3j + CR 205.3k +
+/// CR 205.3m + CR 205.3q + CR 308.1: subtype categories are disjoint — a
 /// creature type (shared by Creature and Kindred, legacy Tribal, faces) never
-/// appears on a non-creature face, while land/artifact/enchantment subtypes
-/// always have pure non-creature representatives in the corpus. MTGJSON
+/// appears on a non-creature face, while land/artifact/enchantment/spell/
+/// planeswalker/battle subtypes belong to their own fixed CR lists. MTGJSON
 /// flattens every face's subtypes into a single array, so a multi-type creature
-/// face ("Land Creature — Forest Dryad", "Artifact Creature — Equipment
-/// Construct", "Enchantment Creature — Shrine") carries non-creature subtypes
-/// (Forest, Equipment, Shrine) alongside the genuine creature type. Collect
-/// candidate subtypes from creature/kindred/tribal faces, then subtract every
-/// subtype that also appears on any non-creature face — those are
-/// land/artifact/enchantment/spell types, never creature types. Returns the
-/// sorted, deduped creature-type vocabulary.
+/// or kindred face ("Land Creature — Forest Dryad", "Artifact Creature —
+/// Equipment Construct", "Kindred Artifact — Wizard Vehicle") carries
+/// non-creature subtypes alongside the genuine creature type. Collect candidate
+/// subtypes from creature/kindred/tribal faces, then subtract both the
+/// canonical non-creature subtype tables and every subtype observed on a
+/// non-creature face (case-insensitively), preserving canonical casing. Returns
+/// the sorted, deduped creature-type vocabulary.
 pub(crate) fn collect_creature_type_vocabulary<'a>(
     card_types: impl Iterator<Item = &'a CardType>,
 ) -> Vec<String> {
     let mut creature_candidates: HashSet<&str> = HashSet::new();
-    let mut non_creature_subtypes: HashSet<&str> = HashSet::new();
+    let mut non_creature_subtypes_lower: HashSet<String> =
+        crate::types::card_type::fixed_noncreature_subtypes()
+            .map(str::to_ascii_lowercase)
+            .collect();
     for card_type in card_types {
         let core_types = &card_type.core_types;
         let is_creature_face = core_types.contains(&CoreType::Creature)
             || core_types.contains(&CoreType::Kindred)
             || core_types.contains(&CoreType::Tribal);
-        let bucket = if is_creature_face {
-            &mut creature_candidates
+        if is_creature_face {
+            creature_candidates.extend(card_type.subtypes.iter().map(String::as_str));
         } else {
-            &mut non_creature_subtypes
-        };
-        bucket.extend(card_type.subtypes.iter().map(String::as_str));
+            non_creature_subtypes_lower.extend(
+                card_type
+                    .subtypes
+                    .iter()
+                    .map(|subtype| subtype.to_ascii_lowercase()),
+            );
+        }
     }
     let mut sorted: Vec<String> = creature_candidates
-        .difference(&non_creature_subtypes)
-        .map(|s| s.to_string())
+        .into_iter()
+        .filter(|subtype| !non_creature_subtypes_lower.contains(&subtype.to_ascii_lowercase()))
+        .map(str::to_string)
         .collect();
     sorted.sort();
     sorted

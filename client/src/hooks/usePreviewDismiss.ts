@@ -71,6 +71,8 @@ export function usePreviewDismiss() {
 
     function isOverPreview(x: number, y: number): boolean {
       return Array.from(document.querySelectorAll<HTMLElement>("[data-card-preview]")).some((preview) => {
+        // A zoom hidden on its way out is not on screen to click.
+        if (preview.style.visibility === "hidden") return false;
         const rect = preview.getBoundingClientRect();
         return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
       });

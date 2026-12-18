@@ -11,6 +11,7 @@
 //!
 //! Every test card uses verbatim MTGJSON / Scryfall Oracle text.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::ai_support::legal_actions;
@@ -470,7 +471,8 @@ fn v3_yuriko_and_hand_to_hand_exempt_mana_abilities_during_combat() {
             assert!(
                 runner
                     .act(GameAction::TapLandForMana {
-                        selection: forest_sel
+                        selection: forest_sel,
+                        payment_mode: CastPaymentMode::Auto,
                     })
                     .is_ok(),
                 "CR 605.1a: Forest mana ability must succeed during combat (yuriko={use_yuriko}, player={player:?})"
@@ -900,7 +902,8 @@ fn v5_grand_abolisher_and_myrel_block_opponents_during_your_turn_and_follow_cont
         assert!(
             runner
                 .act(GameAction::TapLandForMana {
-                    selection: synod_selection.clone()
+                    selection: synod_selection.clone(),
+                    payment_mode: CastPaymentMode::Auto,
                 })
                 .is_err(),
             "Artifact Land Seat of the Synod must be rejected by TapLandForMana under Grand Abolisher / Myrel"
@@ -914,7 +917,8 @@ fn v5_grand_abolisher_and_myrel_block_opponents_during_your_turn_and_follow_cont
         assert!(
             runner
                 .act(GameAction::TapLandForMana {
-                    selection: forest_sel
+                    selection: forest_sel,
+                    payment_mode: CastPaymentMode::Auto,
                 })
                 .is_ok(),
             "non-artifact Land Forest must remain activatable under Grand Abolisher / Myrel"
@@ -938,7 +942,8 @@ fn v5_grand_abolisher_and_myrel_block_opponents_during_your_turn_and_follow_cont
         assert!(runner.act(activate_action(p1_elves, 0)).is_ok());
         assert!(runner
             .act(GameAction::TapLandForMana {
-                selection: synod_selection
+                selection: synod_selection,
+                payment_mode: CastPaymentMode::Auto,
             })
             .is_ok());
         assert!(runner.act(activate_action(p1_greed, 0)).is_ok());
@@ -1156,7 +1161,8 @@ fn v7_multi_authority_attribution_yuriko_and_grand_abolisher_together() {
         find_mana_selection(&runner, P1, p1_forest).expect("P1's Forest must remain activatable");
     assert!(runner
         .act(GameAction::TapLandForMana {
-            selection: forest_sel
+            selection: forest_sel,
+            payment_mode: CastPaymentMode::Auto,
         })
         .is_ok());
 
@@ -1506,10 +1512,10 @@ fn v8_station_and_saddle_preflight_and_runtime_symmetry() {
     unlocked.state_mut().turn_number = 2;
     {
         let obj = unlocked.state_mut().objects.get_mut(&seedship).unwrap();
-        obj.base_power = Some(4);
-        obj.base_toughness = Some(5);
-        obj.power = Some(4);
-        obj.toughness = Some(5);
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(5));
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(5));
     }
     clear_summoning_sickness(&mut unlocked, &[pilot, possum]);
     set_priority_window(&mut unlocked, P0, Phase::PreCombatMain, P0);
@@ -1711,7 +1717,10 @@ fn v9_loyalty_fast_path_teferi_master_of_time_and_mycosynth_lattice() {
             "positive reach-guard: Teferi [+1] must be legal in PreCombatMain under Yuriko"
         );
         assert!(runner.act(activate_action(teferi, plus_one_idx)).is_ok());
-        assert_eq!(runner.state().objects[&teferi].loyalty, Some(4));
+        assert_eq!(
+            runner.state().objects[&teferi].loyalty(Reader::Outside),
+            Some(4)
+        );
     }
 
     // Subtest 2: Under Grand Abolisher (P0) during P0's PreCombatMain:
@@ -1748,7 +1757,10 @@ fn v9_loyalty_fast_path_teferi_master_of_time_and_mycosynth_lattice() {
             runner.act(activate_action(teferi, plus_one_idx)).is_ok(),
             "plain Planeswalker Teferi [+1] must be allowed under Grand Abolisher"
         );
-        assert_eq!(runner.state().objects[&teferi].loyalty, Some(4));
+        assert_eq!(
+            runner.state().objects[&teferi].loyalty(Reader::Outside),
+            Some(4)
+        );
     }
 
     // (b) With Mycosynth Lattice on the battlefield (Layer 4 turns Teferi into an Artifact Planeswalker),
@@ -1801,7 +1813,10 @@ fn v9_loyalty_fast_path_teferi_master_of_time_and_mycosynth_lattice() {
             plus_one_idx
         ));
         assert!(runner.act(activate_action(teferi, plus_one_idx)).is_ok());
-        assert_eq!(runner.state().objects[&teferi].loyalty, Some(4));
+        assert_eq!(
+            runner.state().objects[&teferi].loyalty(Reader::Outside),
+            Some(4)
+        );
     }
 }
 
@@ -2027,8 +2042,8 @@ fn v11_triggered_abilities_unaffected_and_full_playability_yuriko_and_myrel() {
             "Myrel must create X={expected_count} Soldier tokens (with_extra_soldier={with_extra_soldier})"
         );
         for tok in tokens {
-            assert_eq!(tok.power, Some(1));
-            assert_eq!(tok.toughness, Some(1));
+            assert_eq!(tok.power(Reader::Outside), Some(1));
+            assert_eq!(tok.toughness(Reader::Outside), Some(1));
             assert!(tok.color.is_empty(), "Soldier tokens must be colorless");
             assert!(tok.card_types.core_types.contains(&CoreType::Artifact));
             assert!(tok.card_types.core_types.contains(&CoreType::Creature));
@@ -2102,8 +2117,8 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         assert_eq!(clone_a.state().stack.len(), 1);
         assert!(obj.face_down);
         assert!(obj.name.is_empty());
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(clone_a.state().players[P0.0 as usize].mana_pool.total(), 0);
     }
     resolve_all(&mut clone_a);
@@ -2112,8 +2127,8 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.face_down);
         assert!(obj.name.is_empty());
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     // Clone B ({3} colorless mana): GameAction::CastSpell auto-routes to face-down cast,
@@ -2134,8 +2149,8 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         assert_eq!(clone_b.state().stack.len(), 1);
         assert!(obj.face_down);
         assert!(obj.name.is_empty());
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(clone_b.state().players[P0.0 as usize].mana_pool.total(), 0);
     }
     resolve_all(&mut clone_b);
@@ -2143,8 +2158,8 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         let obj = &clone_b.state().objects[&willbender];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.face_down);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     // Clone C ({3}{U} mana): GameAction::CastSpell surfaces AlternativeCastChoice::FaceDown;
@@ -2182,8 +2197,8 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         assert_eq!(clone_c.state().stack.len(), 1);
         assert!(obj.face_down);
         assert!(obj.name.is_empty());
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(clone_c.state().players[P0.0 as usize].mana_pool.total(), 1);
     }
     resolve_all(&mut clone_c);
@@ -2191,8 +2206,8 @@ fn yuriko_combat_lock_blocks_all_face_down_cast_actions_for_willbender() {
         let obj = &clone_c.state().objects[&willbender];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.face_down);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     // Locked scenario: add printed Yuriko, Blade of the Mighty at Phase::BeginCombat with {3}{U}.

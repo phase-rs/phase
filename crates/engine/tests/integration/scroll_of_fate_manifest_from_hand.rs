@@ -25,6 +25,7 @@
 //! CR 608.2c: the Manifest sub-ability reads the chosen card the choose
 //! forwarded.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::AbilityKind;
@@ -140,8 +141,12 @@ fn scroll_of_fate_activated_ability_manifests_a_chosen_noncreature_hand_card() {
         "a face-down card has no super-/subtypes (CR 701.40a), got {:?}",
         a.card_types
     );
-    assert_eq!(a.power, Some(2), "manifested A is a 2/2");
-    assert_eq!(a.toughness, Some(2), "manifested A is a 2/2");
+    assert_eq!(a.power(Reader::Outside), Some(2), "manifested A is a 2/2");
+    assert_eq!(
+        a.toughness(Reader::Outside),
+        Some(2),
+        "manifested A is a 2/2"
+    );
     assert_eq!(
         a.mana_cost,
         ManaCost::NoCost,

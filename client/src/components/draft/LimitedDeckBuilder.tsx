@@ -1,12 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { AnimatePresence, motion } from "framer-motion";
 
-import { useCardImage } from "../../hooks/useCardImage";
 import { useDeckCardData } from "../../hooks/useDeckCardData";
-import { useLongPress } from "../../hooks/useLongPress";
-import { BASIC_LAND_NAMES } from "../../constants/game";
-import { useDraftStore } from "../../stores/draftStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { formatMetadata } from "../../data/formatRegistry";
 import {
@@ -18,7 +13,6 @@ import { menuButtonClass } from "../menu/buttonStyles";
 import { PopoverMenu } from "../menu/PopoverMenu";
 import { CommanderPanel } from "../deck-builder/CommanderPanel";
 import { ExportDeckControl } from "../deck-builder/ExportDeckControl";
-import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import type { GameFormat } from "../../adapter/types";
 import { countDeckEntriesByName, expandParsedDeck, type DeckEntry, type ParsedDeck } from "../../services/deckParser";
 import {
@@ -28,29 +22,30 @@ import {
 import { draftSubmissionToParsedDeck } from "../../services/draftDeckAutosave";
 import { netCompanionFromPoolSideboard } from "../../services/savedDeckProjection";
 import { companionHasDraftedCopyOutsideDeck } from "../../viewmodel/limitedCompanion";
-import type {
-  DraftCardInstance,
-  DraftPlayerView,
-  DraftPoolGroupKind,
-} from "../../adapter/draft-adapter";
-import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import {
-  axisKinds,
-  EMPTY_POOL_FILTER,
-  fetchPoolFilterOptions,
-  filterPoolListing,
-  poolFilterActive,
-  toggleKind,
-} from "../../viewmodel/limitedPoolFilter";
-import type { PoolFilter, PoolFilterOptions } from "../../adapter/draft-adapter";
-import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
+  analyzeWorkspaceDeck,
+  type DeckRegistrationRoute,
+  type DraftCardInstance,
+  type DraftPlayerView,
+  type DraftWorkspaceDeckAnalysis,
+  type DraftWorkspaceDeckRequest,
+  type DraftWorkspaceVirtualCopy,
+} from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
-import type { DraftWorkspaceState } from "./workspace/types";
+import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
+import {
+  activateWorkspaceInstance,
+  clearWorkspaceDeck,
+  normalizeWorkspaceForBoardGeometry,
+  projectWorkspaceRegistration,
+  resolveDraftWorkspacePolicy,
+  workspaceAdditionCapacity,
+} from "./workspace/workspacePlacement";
 import {
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   type DraftWorkspacePreferences,
@@ -62,24 +57,7 @@ import {
   projectWorkspacePartition,
 } from "./workspace/workspaceProjection";
 
-// Shared enter/exit for cards moving between the pool and the deck.
-const CARD_MOTION = {
-  layout: true,
-  initial: { opacity: 0, scale: 0.85 },
-  animate: { opacity: 1, scale: 1 },
-  exit: { opacity: 0, scale: 0.85 },
-  transition: { duration: 0.18, ease: "easeOut" as const },
-};
-
 // ── Constants ───────────────────────────────────────────────────────────
-
-const BASIC_LANDS = [
-  { name: "Plains", color: "W", colorClass: "bg-yellow-200" },
-  { name: "Island", color: "U", colorClass: "bg-blue-400" },
-  { name: "Swamp", color: "B", colorClass: "bg-slate-400" },
-  { name: "Mountain", color: "R", colorClass: "bg-red-500" },
-  { name: "Forest", color: "G", colorClass: "bg-green-500" },
-] as const;
 
 const LAND_COLOR_CLASSES: Record<string, string> = {
   Plains: "bg-yellow-200",
@@ -90,91 +68,12 @@ const LAND_COLOR_CLASSES: Record<string, string> = {
   Wastes: "bg-neutral-300",
 };
 
-// Stable empty defaults so the controlled path's memo dependencies do not
-// churn on every render when a caller omits a facade prop.
-const EMPTY_MAIN_DECK: string[] = [];
-const EMPTY_LAND_COUNTS: Record<string, number> = {};
 const DECKBUILDING_INTERACTION = {
   interactionGeneration: 0,
   interactionGenerationCause: "lifecycle",
   pickInteractionLocked: false,
   pendingPickIntent: null,
 } as const;
-
-// ── Card image tile ─────────────────────────────────────────────────────
-
-interface CardTileProps {
-  card: DraftCardInstance;
-  count?: number;
-  dimmed?: boolean;
-  onClick: () => void;
-  onHover: (info: CardHoverInfo | null) => void;
-}
-
-function CardTile({ card, count, dimmed, onClick, onHover }: CardTileProps) {
-  const cardName = card.name ?? "";
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(cardName, {
-    size: "normal",
-    sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number },
-  });
-  const hoverInfo = {
-    name: cardName,
-    sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number },
-  };
-  const { handlers, firedRef } = useLongPress(() => onHover(hoverInfo));
-
-  const handleClick = () => {
-    if (firedRef.current) {
-      firedRef.current = false;
-      return;
-    }
-    onClick();
-  };
-
-  return (
-    <button
-      onClick={handleClick}
-      onMouseEnter={() => onHover(hoverInfo)}
-      onMouseLeave={() => onHover(null)}
-      {...handlers}
-      className={`relative cursor-pointer overflow-hidden rounded-[14px] ring-1 ring-white/10 transition-all duration-150 hover:scale-[1.02] hover:ring-white/20
-        ${dimmed ? "opacity-70 hover:opacity-90" : ""}`}
-    >
-      {isLoading ? (
-        <div className="flex aspect-[488/680] animate-pulse items-center justify-center bg-white/5">
-          <span className="px-2 text-center text-xs text-white/40">{cardName}</span>
-        </div>
-      ) : !src ? (
-        <div
-          className="flex aspect-[488/680] items-center justify-center bg-white/5"
-          role="img"
-          aria-label={cardName}
-        >
-          <span className="px-2 text-center text-xs text-white/40">{cardName}</span>
-        </div>
-      ) : (
-        <img
-          src={src}
-          {...getCardImageSrcSetProps(src, rungs)}
-          alt={cardName}
-          draggable={false}
-          onError={() => advanceFailedSource?.(src)}
-          className="aspect-[488/680] w-full object-cover"
-        />
-      )}
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-1.5 py-1">
-        <span className="line-clamp-1 text-[10px] leading-tight text-white/80">
-          {cardName}
-        </span>
-      </div>
-      {count !== undefined && count > 1 && (
-        <div className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-[10px] font-bold text-white">
-          {count}
-        </div>
-      )}
-    </button>
-  );
-}
 
 // ── Land row ────────────────────────────────────────────────────────────
 
@@ -184,18 +83,20 @@ interface LandRowProps {
   count: number;
   onDecrement: () => void;
   onIncrement: () => void;
+  incrementDisabled?: boolean;
+  locked?: boolean;
 }
 
-function LandRow({ name, colorClass, count, onDecrement, onIncrement }: LandRowProps) {
+function LandRow({ name, colorClass, count, onDecrement, onIncrement, incrementDisabled, locked }: LandRowProps) {
   const { t } = useTranslation("draft");
   return (
-    <div className="flex items-center gap-2">
+    <div data-land-row={name} className="flex items-center gap-2">
       <div className={`h-3 w-3 shrink-0 rounded-full ${colorClass}`} />
       <span className="flex-1 text-sm text-white/60">{name}</span>
       <button
         type="button"
         onClick={onDecrement}
-        disabled={count <= 0}
+        disabled={locked || count <= 0}
         aria-label={t("limitedDeck.removeCard", { name })}
         className={menuButtonClass({ tone: "neutral", size: "icon", disabled: count <= 0, className: "font-bold" })}
       >
@@ -205,6 +106,7 @@ function LandRow({ name, colorClass, count, onDecrement, onIncrement }: LandRowP
       <button
         type="button"
         onClick={onIncrement}
+        disabled={locked || incrementDisabled}
         aria-label={t("limitedDeck.addCard", { name })}
         className={menuButtonClass({ tone: "neutral", size: "icon", className: "font-bold" })}
       >
@@ -216,52 +118,19 @@ function LandRow({ name, colorClass, count, onDecrement, onIncrement }: LandRowP
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
-function groupByName(
-  cards: DraftCardInstance[],
-  nameList: string[],
-): { card: DraftCardInstance; count: number }[] {
-  const countMap = new Map<string, number>();
-  for (const name of nameList) {
-    countMap.set(name, (countMap.get(name) ?? 0) + 1);
-  }
-
-  const seen = new Set<string>();
-  const groups: { card: DraftCardInstance; count: number }[] = [];
-  for (const card of cards) {
-    if (!seen.has(card.name) && countMap.has(card.name)) {
-      seen.add(card.name);
-      groups.push({ card, count: countMap.get(card.name)! });
-    }
-  }
-
-  return groups;
-}
-
-function computeRemainingPool(
-  pool: DraftCardInstance[],
-  mainDeck: string[],
-): DraftCardInstance[] {
-  const deckCounts = new Map<string, number>();
-  for (const name of mainDeck) {
-    deckCounts.set(name, (deckCounts.get(name) ?? 0) + 1);
-  }
-
-  const remaining: DraftCardInstance[] = [];
-  const used = new Map<string, number>();
-  for (const card of pool) {
-    const usedCount = used.get(card.name) ?? 0;
-    const deckCount = deckCounts.get(card.name) ?? 0;
-    if (usedCount < deckCount) {
-      used.set(card.name, usedCount + 1);
-    } else {
-      remaining.push(card);
-    }
-  }
-  return remaining;
-}
-
 function sameOrderedNames(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((name, index) => name === right[index]);
+}
+
+function countNames(names: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return counts;
+}
+
+/** An order-independent identity for a deck's name multiset. */
+function multisetKey(counts: ReadonlyMap<string, number>): string {
+  return JSON.stringify([...counts].sort(([left], [right]) => left.localeCompare(right)));
 }
 
 function namesAreBacked(names: readonly string[], counts: ReadonlyMap<string, number>): boolean {
@@ -302,6 +171,15 @@ function useCommanderDesignation({
   const eligibilityFailed = result !== null && "failed" in result;
   const commandersRef = useRef(commanders);
   const requestGenerationRef = useRef(0);
+  // Advanced by every designation edit the PLAYER intends (set, partner check,
+  // remove) and by nothing automatic -- candidate answers and the pruning of
+  // unbacked names leave it alone. Clear's Undo restores a designation only
+  // while this still equals the revision Clear recorded.
+  const userRevisionRef = useRef(0);
+  // While set, the designation was just restored for the Undo workspace whose
+  // name multiset is `deckKey`; until that workspace is observed, the cleared
+  // input it replaces cannot prune the restored names.
+  const restoreGuardRef = useRef<{ deckKey: string } | null>(null);
   const deckCounts = useMemo(
     () => countDeckEntriesByName(deckEntries),
     [deckEntries],
@@ -343,6 +221,7 @@ function useCommanderDesignation({
 
   const handleSetCommander = useCallback((cardName: string) => {
     if (!commanderCandidateNames?.includes(cardName)) return;
+    userRevisionRef.current += 1;
     const premise = [...commandersRef.current];
     const generation = ++requestGenerationRef.current;
     void (async () => {
@@ -377,6 +256,7 @@ function useCommanderDesignation({
   }, [commanderCandidateNames, draftSetCodes]);
 
   const handleRemoveCommander = useCallback((cardName: string) => {
+    userRevisionRef.current += 1;
     requestGenerationRef.current += 1;
     setCommanders((current) => {
       const index = current.indexOf(cardName);
@@ -388,6 +268,12 @@ function useCommanderDesignation({
   }, []);
 
   useEffect(() => {
+    const guard = restoreGuardRef.current;
+    if (guard !== null) {
+      // The cleared deck the restore replaces never prunes the restored names.
+      if (guard.deckKey !== multisetKey(deckCounts)) return;
+      restoreGuardRef.current = null;
+    }
     setCommanders((current) => {
       const remaining = new Map(deckCounts);
       const next = current.filter((name) => {
@@ -403,12 +289,35 @@ function useCommanderDesignation({
     });
   }, [deckCounts]);
 
+  const userRevision = useCallback(() => userRevisionRef.current, []);
+
+  /**
+   * Restore a designation for an accepted Undo. `deckNames` is the exact name
+   * multiset of the workspace the store installed for that Undo. CR 903.3: a
+   * commander is a card of the deck, so each designated card must be present in
+   * the restored deck -- the names are restored only when that multiset holds
+   * at least as many copies of each name as are designated -- and any pending
+   * edit begun against the cleared deck is abandoned.
+   */
+  const restoreDesignation = useCallback((names: readonly string[], deckNames: readonly string[]) => {
+    const counts = countNames(deckNames);
+    if (names.length === 0 || !namesAreBacked(names, counts)) return false;
+    requestGenerationRef.current += 1;
+    restoreGuardRef.current = { deckKey: multisetKey(counts) };
+    const next = [...names];
+    commandersRef.current = next;
+    setCommanders(next);
+    return true;
+  }, []);
+
   return {
     commanders,
     eligibilityFailed,
     commanderCandidateNames,
     handleSetCommander,
     handleRemoveCommander,
+    userRevision,
+    restoreDesignation,
     designationSatisfied: commanders.length >= commandersRequired,
   };
 }
@@ -734,25 +643,88 @@ function useCommanderDraftCompatibility({
   };
 }
 
+type WorkspaceDeckAnalysisState =
+  | { status: "pending" }
+  | { status: "resolved"; analysis: DraftWorkspaceDeckAnalysis }
+  | { status: "error" };
+
+const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
+
+/**
+ * The engine's reading of the current workspace's Deck: card types, curve,
+ * mana symbols, basic-land identity and Clear's dispositions. Keyed by the
+ * exact view and workspace it was asked about: `current` is only ever the
+ * answer for this pair, so nothing ACTS on a stale classification. While the
+ * next answer is pending, `display` keeps showing the previous one, so the
+ * statistics and land rows do not blink out (or drop focus) on every edit.
+ */
+function useWorkspaceDeckAnalysis(
+  view: DraftPlayerView,
+  workspace: DraftWorkspaceState,
+): {
+  current: WorkspaceDeckAnalysisState;
+  display: WorkspaceDeckAnalysisState;
+  /** Ask again -- after a failed card-data load, it refetches the export. */
+  retry: () => void;
+} {
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const request = useMemo<DraftWorkspaceDeckRequest>(() => {
+    // The Deck alone: its statistics and Clear's dispositions both read it.
+    const virtualDeck: DraftWorkspaceVirtualCopy[] = workspace.virtualBasics
+      .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
+      .map((basic) => ({ instance_id: basic.instanceId, name: basic.name, zone: "deck" }));
+    return {
+      physical_deck: view.pool.filter((card) => workspace.placements[card.instance_id]?.zone === "deck"),
+      virtual_deck: virtualDeck,
+      authorized_addition_names: [...new Set([
+        ...view.addable_cards,
+        ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
+      ])],
+    };
+    // `attempt` is a dependency only: a retry builds a new request to ask again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, workspace, attempt]);
+  const [answer, setAnswer] = useState<{
+    request: DraftWorkspaceDeckRequest;
+    state: WorkspaceDeckAnalysisState;
+  } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    analyzeWorkspaceDeck(request).then(
+      (analysis) => {
+        if (!cancelled) setAnswer({ request, state: { status: "resolved", analysis } });
+      },
+      () => {
+        if (!cancelled) setAnswer({ request, state: { status: "error" } });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [request]);
+  const current = answer?.request === request ? answer.state : PENDING_ANALYSIS;
+  return { current, display: current.status === "pending" && answer !== null ? answer.state : current, retry };
+}
+
+/** The same drafted copies, in the same order: the pool a workspace's placements refer to. */
+function sameDraftedPool(left: readonly DraftCardInstance[], right: readonly DraftCardInstance[]): boolean {
+  return left === right
+    || (left.length === right.length && left.every((card, index) => card.instance_id === right[index]!.instance_id));
+}
+
+/** One readiness verdict, read by every deck status and every Submit control. */
+interface DeckReadiness {
+  ready: boolean;
+  label: string;
+}
+
 // ── Main component ──────────────────────────────────────────────────────
 
 interface LimitedDeckBuilderProps {
-  view?: DraftPlayerView | null;
-  mainDeck?: string[];
-  landCounts?: Record<string, number>;
-  onAddToDeck?: (cardName: string) => void;
-  onRemoveFromDeck?: (cardName: string) => void;
-  onSetLandCount?: (landName: string, count: number) => void;
-  /**
-   * Receives the designated commanders (CR 903.3 / CR 702.124h) and companion (CR 702.139a).
-   * The argument reaches `DraftAction::SubmitDeck`: through
-   * `multiplayerDraftStore.submitDeck` on the P2P transport, and
-   * on the local wasm path.
-   */
-  onSubmitDeck?: (commanders: string[], companion?: string | null) => Promise<void> | void;
   submissionError?: string | null;
   showSuggestions?: boolean;
-  local?: WorkspaceDeckBuilderController;
+  local: WorkspaceDeckBuilderController;
   responsiveLayout?: ResponsiveDraftLayout;
   responsiveHeightMode?: "viewport" | "container";
 }
@@ -765,7 +737,7 @@ interface WorkspaceDeckBuilderControllerBase {
   workspace: DraftWorkspaceState;
   preferences: DraftWorkspacePreferences;
   interactionLocked: boolean;
-  onWorkspaceChange: (next: DraftWorkspaceState) => void;
+  onWorkspaceChange: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => void | boolean;
   onPreferencesChange: (next: DraftWorkspacePreferences) => void;
   onSubmitDeck: (commanders?: string[], companion?: string | null) => void | Promise<void>;
   /**
@@ -775,11 +747,26 @@ interface WorkspaceDeckBuilderControllerBase {
    */
   initialCompanion?: string | null;
   onCardHover?: (info: CardHoverInfo | null) => void;
+  /**
+   * How this deck's submission registers -- by exact drafted copy (the
+   * default) or by name -- and so what its exported sideboard is (CR 100.4b).
+   */
+  registrationRoute?: DeckRegistrationRoute;
 }
 
 export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
   capabilities?: { kind: "editable-pool"; suggestions: boolean };
-  onAddBasicLand: (name: string) => void;
+  /**
+   * Install Clear's result, or its Undo, against `baseline`. Returns the
+   * workspace the store actually installed (after its own reconciliation), or
+   * `null` when the store refused the change.
+   */
+  onWorkspaceTransaction: (
+    next: DraftWorkspaceState,
+    baseline: WorkspaceEditBaseline,
+  ) => DraftWorkspaceState | null;
+  /** Add one copy of an authorized name; `false` reports that the store refused it. */
+  onAddBasicLand: (name: string) => boolean | void;
   onRemoveBasicLand: (name: string) => void;
   onAutoSuggestDeck?: () => void | Promise<void>;
   onAutoSuggestLands?: () => void | Promise<void>;
@@ -796,568 +783,20 @@ function isEditableWorkspaceController(
   return controller.capabilities?.kind !== "fixed-pool";
 }
 
-export function LimitedDeckBuilder(props: LimitedDeckBuilderProps = {}) {
-  if (props.local) {
-    return (
-      <WorkspaceDeckBuilder
-        controller={props.local}
-        submissionError={props.submissionError ?? null}
-        showSuggestions={props.showSuggestions ?? true}
-        responsiveLayout={props.responsiveLayout ?? "desktop"}
-        responsiveHeightMode={props.responsiveHeightMode ?? "viewport"}
-      />
-    );
-  }
-  return <ControlledDeckBuilder {...props} />;
-}
-
-// Name-count controlled path retained unchanged for Pod/Traditional callers
-// that still supply their own deck/land facades and mutation callbacks.
-function ControlledDeckBuilder({
-  view: viewOverride,
-  mainDeck: mainDeckOverride,
-  landCounts: landCountsOverride,
-  onAddToDeck,
-  onRemoveFromDeck,
-  onSetLandCount,
-  onSubmitDeck,
-  submissionError = null,
-  showSuggestions = true,
-}: LimitedDeckBuilderProps = {}) {
-  const { t } = useTranslation("draft");
-  const quickView = useDraftStore((s) => s.view);
-  const autoSuggestDeck = useDraftStore((s) => s.autoSuggestDeck);
-  const autoSuggestLands = useDraftStore((s) => s.autoSuggestLands);
-  const quickSubmitDeck = useDraftStore((s) => s.submitDeck);
-  const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
-
-  const view = viewOverride !== undefined ? viewOverride : quickView;
-  const mainDeck = mainDeckOverride ?? EMPTY_MAIN_DECK;
-  const landCounts = landCountsOverride ?? EMPTY_LAND_COUNTS;
-  const addToDeck: (cardName: string) => void = onAddToDeck ?? (() => {});
-  const removeFromDeck: (cardName: string) => void = onRemoveFromDeck ?? (() => {});
-  const setLandCount: (landName: string, count: number) => void = onSetLandCount ?? (() => {});
-  const submitDeck = onSubmitDeck ?? quickSubmitDeck;
-
-  const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
-  const [addableQuery, setAddableQuery] = useState("");
-  const [poolFilter, setPoolFilter] = useState<PoolFilter>(EMPTY_POOL_FILTER);
-  const [keptInstanceIds, setKeptInstanceIds] = useState<string[] | null>(null);
-  const [poolFilterFailed, setPoolFilterFailed] = useState(false);
-  const [legacyFilterOptions, setLegacyFilterOptions] =
-    useState<PoolFilterOptions | null>(null);
-  const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const pool = useMemo(() => view?.pool ?? [], [view?.pool]);
-
-  // ── CR 903.3 commander designation ────────────────────────────────────
-  // Every hook below stays ABOVE the `if (!view) return null` guard.
-  const commandersRequired = view?.commanders_required ?? 0;
-  const deckFormat = commandersRequired > 0 ? "CommanderDraft" : null;
-  const deckFormatConfig = deckFormat ? formatMetadata(deckFormat)?.default_config : undefined;
-  const designationRequired = commandersRequired > 0;
-  const draftSetCodes = useMemo(() => view?.draft_set_codes ?? [], [view?.draft_set_codes]);
-  const fillers = useMemo(
-    () => view?.grantable_commander_fillers ?? [],
-    [view?.grantable_commander_fillers],
-  );
-
-  const remainingPool = useMemo(
-    () => computeRemainingPool(pool, mainDeck),
-    [pool, mainDeck],
-  );
-
-  // #7507 + #7546 review: the ENGINE is the single filtering authority. The
-  // display sends the listing, the engine-delivered groups and the typed
-  // filter; it renders exactly the returned instance ids. React holds only
-  // the presentation state (which chips are pressed, the query text).
-  const poolGroups = view?.pool_groups ?? EMPTY_DRAFT_POOL_GROUPS;
-  useEffect(() => {
-    if (!poolFilterActive(poolFilter)) {
-      setKeptInstanceIds(null);
-      setPoolFilterFailed(false);
-      return;
-    }
-    let stale = false;
-    filterPoolListing(remainingPool, poolFilter)
-      .then((ids) => {
-        if (stale) return;
-        setKeptInstanceIds(ids);
-        setPoolFilterFailed(false);
-      })
-      .catch(() => {
-        if (stale) return;
-        // Engine unavailable: show the unfiltered listing rather than an
-        // empty grid — the display must not interpret the data itself — and
-        // SAY so, so the grid cannot silently contradict the active controls
-        // (review round 3).
-        setKeptInstanceIds(null);
-        setPoolFilterFailed(true);
-      });
-    return () => {
-      stale = true;
-    };
-  }, [remainingPool, poolFilter]);
-  // Review round 5: a view that predates the option fields (legacy) gets its
-  // control options from the ENGINE's stateless path — never from the lossy
-  // exclusive presentation buckets, and never reconstructed here. A v11 view
-  // with a non-empty pool always carries non-empty option lists
-  // (classification is total), so empty lists + a non-empty pool identify
-  // the legacy shape. While the call is pending or failed, the axes stay
-  // hidden rather than mis-offered.
-  const isLegacyView =
-    pool.length > 0 &&
-    poolGroups.type_filter_options.length === 0 &&
-    poolGroups.color_filter_options.length === 0;
-  useEffect(() => {
-    if (!isLegacyView) {
-      setLegacyFilterOptions(null);
-      return;
-    }
-    // Do not display the prior legacy pool's engine-owned options while this
-    // pool's stateless request is pending.
-    setLegacyFilterOptions(null);
-    let stale = false;
-    fetchPoolFilterOptions(pool)
-      .then((options) => {
-        if (!stale) setLegacyFilterOptions(options);
-      })
-      .catch(() => {
-        if (!stale) setLegacyFilterOptions(null);
-      });
-    return () => {
-      stale = true;
-    };
-  }, [isLegacyView, pool]);
-  const typeChipKinds = isLegacyView
-    ? (legacyFilterOptions?.types ?? [])
-    : poolGroups.type_filter_options;
-  const colorChipKinds = isLegacyView
-    ? (legacyFilterOptions?.colors ?? [])
-    : poolGroups.color_filter_options;
-  const rarityChipKinds = isLegacyView
-    ? (legacyFilterOptions?.rarities ?? [])
-    : axisKinds(poolGroups.rarity_groups);
-
-  const displayedPool = useMemo(() => {
-    if (keptInstanceIds === null) return remainingPool;
-    const kept = new Set(keptInstanceIds);
-    return remainingPool.filter((card) => kept.has(card.instance_id));
-  }, [remainingPool, keptInstanceIds]);
-
-  const deckGroups = useMemo(
-    () => groupByName(pool, mainDeck),
-    [pool, mainDeck],
-  );
-
-  const totalLands = useMemo(
-    () => Object.values(landCounts).reduce((sum, n) => sum + n, 0),
-    [landCounts],
-  );
-
-  // The designation candidates: every card actually IN the deck, including
-  // addable-card copies, so a granted CR 903.13e filler can be designated.
-  //
-  // Merged BY NAME, because the two sources are disjoint but their names are
-  // not: `deckGroups` is the drafted pool moved into the main deck, while
-  // `landCounts` holds the addable rows -- which is where the CR 903.13e
-  // granted filler is offered. A player who drafts a copy of *The Prismatic
-  // Piper* AND takes the granted one is named by both. Left unmerged, that
-  // renders the candidate twice under one React key and, worse, makes the
-  // prune effect's `new Map(...)` keep only the LAST entry, so it believes one
-  // copy exists while the deck holds two. Counts SUM: `validate_limited_deck`
-  // step 5 is `designated <= in_deck`, a quantity over copies, so the count
-  // must be faithful rather than merely non-zero.
-  const commanderDeckEntries = useMemo<DeckEntry[]>(() => {
-    const byName = new Map<string, number>();
-    for (const { card, count } of deckGroups) {
-      byName.set(card.name, (byName.get(card.name) ?? 0) + count);
-    }
-    for (const [name, count] of Object.entries(landCounts)) {
-      if (count > 0) byName.set(name, (byName.get(name) ?? 0) + count);
-    }
-    return [...byName].map(([name, count]) => ({ name, count }));
-  }, [deckGroups, landCounts]);
-
-  const {
-    commanders,
-    eligibilityFailed,
-    commanderCandidateNames,
-    handleSetCommander,
-    handleRemoveCommander,
-    designationSatisfied,
-  } = useCommanderDesignation({
-    commandersRequired,
-    deckFormat,
-    deckEntries: commanderDeckEntries,
-    draftSetCodes,
-  });
-  const {
-    companion,
-    companionCandidates,
-    handleSetCompanion,
-    handleRemoveCompanion,
-  } = useLimitedCompanion({
-    pool,
-    mainDeckNames: mainDeck,
-    // CR 100.4b: the designation is a pool card outside the main deck. Take a
-    // main-deck copy only when no copy is already outside it.
-    onCompanionSelect: (cardName) => {
-      const poolCopies = pool.filter((card) => card.name === cardName).length;
-      const mainCopies = mainDeck.filter((name) => name === cardName).length;
-      if (mainCopies > 0 && poolCopies <= mainCopies) {
-        removeFromDeck(cardName);
-      }
-    },
-  });
-  const effectiveFormat: GameFormat | null = commandersRequired > 0
-    ? "CommanderDraft"
-    : (companion ? "Limited" : null);
-  const enforceCompatibility = designationRequired || companion !== null;
-
-  const compatibility = useCommanderDraftCompatibility({
-    enforceCompatibility,
-    selectedFormat: effectiveFormat,
-    draftSetCodes,
-    main: commanderDeckEntries,
-    commanders,
-    companion,
-    // CR 100.2b + CR 702.139b: only a companion's condition reads the minimum.
-    minDeckSize: companion ? view?.min_deck_size : undefined,
-  });
-  const { cardDataCache } = useDeckCardData(
-    commanderDeckEntries.map((entry) => entry.name),
-  );
-  const colorDistribution = compatibility.colorDistribution;
-
-  const totalCards = mainDeck.length + totalLands;
-  const minDeckSize = view?.min_deck_size ?? 40;
-  const addableCards = useMemo(() => {
-    const base = view?.addable_cards ?? BASIC_LANDS.map((land) => land.name);
-    // CR 903.13e: a filler is NOT `addable_cards` (which means unlimited) — it
-    // is capped and commander-conditioned, and BOTH halves are the engine's:
-    // `FillerExceedsGrant` fires on `added > max_copies` (commanders-independent,
-    // so it already fires today) and `FillerNotUsedAsCommander` fires on
-    // `added > designated`. Nothing is capped client-side.
-    //
-    // The submission channel now carries the designation to
-    // `apply_submit_deck`, so `designated` is the player's real count at
-    // `validate_limited_deck` and the affordance is live: designate the added
-    // copies and they are accepted, leave them undesignated and
-    // `FillerNotUsedAsCommander` refuses them. Capping or hiding it
-    // client-side instead would be client legality, which the engine owns.
-    //
-    // Every granted name is offered: a mixed-set draft concedes one per
-    // contained set, and the engine caps each on its own name.
-    return [...base, ...fillers.map((granted) => granted.card_name)];
-  }, [view?.addable_cards, fillers]);
-  const filteredAddableCards = useMemo(() => {
-    const query = addableQuery.trim().toLowerCase();
-    return query
-      ? addableCards.filter((name) => name.toLowerCase().includes(query))
-      : addableCards;
-  }, [addableCards, addableQuery]);
-  // CR 903.3: a Commander deck needs a designated commander. The UPPER bound
-  // (CR 702.124g, at most two) is the engine's — `MAX_COMMANDER_DESIGNATIONS` in
-  // draft-core and `TooManyCommanders`. This surface additionally cannot submit
-  // a third: `handleSetCommander`'s pair arm appends only inside a functional
-  // updater that re-checks `prev.length === 1` against live state, so
-  // concurrent in-flight partner queries cannot stack designations. Every other
-  // `setCommanders` writer here only shrinks the list.
-  const deckValid = totalCards >= minDeckSize
-    && designationSatisfied
-    && compatibility.compatible;
-  const displayedSubmissionError = submissionError ?? localSubmissionError;
-
-  useEffect(() => {
-    setLocalSubmissionError(null);
-  }, [mainDeck, landCounts]);
-
-  const handleSubmit = async () => {
-    if (isSubmitting || !deckValid) return;
-    setLocalSubmissionError(null);
-    setIsSubmitting(true);
-    try {
-      const designatedCommanders = commandersRequired > 0 ? commanders : [];
-      if (companion) {
-        await submitDeck(designatedCommanders, companion);
-      } else {
-        await submitDeck(designatedCommanders);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setLocalSubmissionError(message || t("limitedDeck.submitFailed"));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  if (!view) return null;
-
+export function LimitedDeckBuilder({
+  local, submissionError = null, showSuggestions = true,
+  responsiveLayout = "desktop", responsiveHeightMode = "viewport",
+}: LimitedDeckBuilderProps) {
   return (
-    <div className="flex h-full flex-col gap-4">
-      <HoverCardPreview
-        card={hoveredCard}
-        mode={draftCardPreviewMode}
-        hoverDelayMs={0}
-        mobileLayout="compact"
-        onDismiss={() => setHoveredCard(null)}
-      />
-      <DeckStatus spells={mainDeck.length} lands={totalLands} min={minDeckSize} />
-
-      <div className="flex min-h-0 flex-1 gap-6">
-        {/* Left column: Pool + Main Deck */}
-        <div className="flex min-w-0 flex-[7] flex-col gap-6 overflow-y-auto">
-          {/* Pool section */}
-          <section>
-            <h3 className="mb-3 text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-slate-500">
-              {t("limitedDeck.poolHeading", { count: remainingPool.length })}
-            </h3>
-            <div className="mb-3 flex flex-col gap-2">
-              <input
-                type="search"
-                value={poolFilter.query}
-                onChange={(event) =>
-                  setPoolFilter((prev) => ({ ...prev, query: event.target.value }))
-                }
-                placeholder={t("limitedDeck.searchPool")}
-                aria-label={t("limitedDeck.searchPool")}
-                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none placeholder:text-white/25 focus:border-emerald-400/50"
-              />
-              <PoolFilterChips
-                kinds={typeChipKinds}
-                selected={poolFilter.types}
-                onToggle={(kind) =>
-                  setPoolFilter((prev) => ({ ...prev, types: toggleKind(prev.types, kind) }))
-                }
-              />
-              <PoolFilterChips
-                kinds={colorChipKinds}
-                selected={poolFilter.colors}
-                onToggle={(kind) =>
-                  setPoolFilter((prev) => ({ ...prev, colors: toggleKind(prev.colors, kind) }))
-                }
-              />
-              <PoolFilterChips
-                kinds={rarityChipKinds}
-                selected={poolFilter.rarities}
-                onToggle={(kind) =>
-                  setPoolFilter((prev) => ({
-                    ...prev,
-                    rarities: toggleKind(prev.rarities, kind),
-                  }))
-                }
-              />
-              {poolFilterFailed && (
-                <p role="alert" className="text-xs text-amber-300/80">
-                  {t("limitedDeck.filterUnavailable")}
-                </p>
-              )}
-            </div>
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
-              <AnimatePresence mode="popLayout" initial={false}>
-                {displayedPool.map((card) => (
-                  <motion.div key={card.instance_id} {...CARD_MOTION}>
-                    <CardTile
-                      card={card}
-                      dimmed
-                      onClick={() => addToDeck(card.name)}
-                      onHover={setHoveredCard}
-                    />
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
-            {remainingPool.length === 0 ? (
-              <p className="py-4 text-sm text-white/30">{t("limitedDeck.allAdded")}</p>
-            ) : (
-              displayedPool.length === 0 &&
-              poolFilterActive(poolFilter) && (
-                <p className="py-4 text-sm text-white/30">
-                  {t("limitedDeck.noFilterMatches")}
-                </p>
-              )
-            )}
-          </section>
-
-          {/* Main deck section */}
-          <section>
-            <h3 className="mb-3 text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-slate-500">
-              {t("limitedDeck.mainDeck")}
-            </h3>
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
-              <AnimatePresence mode="popLayout" initial={false}>
-                {deckGroups.map(({ card, count }) => (
-                  <motion.div key={card.instance_id} {...CARD_MOTION}>
-                    <CardTile
-                      card={card}
-                      count={count}
-                      onClick={() => removeFromDeck(card.name)}
-                      onHover={setHoveredCard}
-                    />
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
-            {mainDeck.length === 0 && (
-              <p className="py-4 text-sm text-white/30">
-                {t("limitedDeck.emptyDeckHint")}
-              </p>
-            )}
-          </section>
-        </div>
-
-        {/* Right column: Lands, Mana Curve, Actions */}
-        <div className="flex min-w-[220px] flex-[3] flex-col gap-6 overflow-y-auto">
-          {/* Land counts */}
-          <section>
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-slate-500">
-                {t("limitedDeck.addableCards")}
-              </h3>
-              {showSuggestions && (
-                <button
-                  type="button"
-                  onClick={autoSuggestLands}
-                  className={menuButtonClass({ tone: "neutral", size: "xs", ghost: true })}
-                >
-                  {t("limitedDeck.autoLands")}
-                </button>
-              )}
-            </div>
-            <input
-              type="search"
-              value={addableQuery}
-              onChange={(event) => setAddableQuery(event.target.value)}
-              placeholder={t("limitedDeck.searchAddableCards")}
-              aria-label={t("limitedDeck.searchAddableCards")}
-              className="mb-3 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none placeholder:text-white/25 focus:border-emerald-400/50"
-            />
-            <div className="flex flex-col gap-2">
-              {filteredAddableCards.map((name) => (
-                <LandRow
-                  key={name}
-                  name={name}
-                  colorClass={LAND_COLOR_CLASSES[name] ?? "bg-cyan-300"}
-                  count={landCounts[name] ?? 0}
-                  onDecrement={() => setLandCount(name, (landCounts[name] ?? 0) - 1)}
-                  onIncrement={() => setLandCount(name, (landCounts[name] ?? 0) + 1)}
-                />
-              ))}
-            </div>
-          </section>
-
-          {/* CR 903.3 commander designation */}
-          {designationRequired && deckFormatConfig && (
-            <section className="flex flex-col gap-2">
-              {eligibilityFailed && (
-                <p role="alert" className="text-xs text-amber-300/80">
-                  {t("limitedDeck.commanderUnavailable")}
-                </p>
-              )}
-              {fillers.map((granted) => (
-                <p key={granted.card_name} className="text-xs text-white/45">
-                  {t("limitedDeck.grantedFiller", {
-                    name: granted.card_name,
-                    maximum: granted.max_copies,
-                  })}
-                </p>
-              ))}
-              {/* CR 903.5a: `commanderDeckEntries` still contains every designated
-                  card — the designation is a label on a deck card, not an extra
-                  card beside the deck — so the panel is told not to add the
-                  commanders back. */}
-              <CommanderPanel
-                commanders={commanders}
-                deck={commanderDeckEntries}
-                deckComposition="commanders-inside"
-                cardDataCache={cardDataCache}
-                deckSizeRule={deckFormatConfig.deck_size}
-                commanderCandidates={commanderCandidateNames}
-                onSetCommander={handleSetCommander}
-                onRemoveCommander={handleRemoveCommander}
-                companion={companion ?? undefined}
-                companionCandidates={companionCandidates}
-                onSetCompanion={handleSetCompanion}
-                onRemoveCompanion={handleRemoveCompanion}
-                onCardHover={setHoveredCard}
-                formatValidationReasons={compatibility.reasons}
-                commanderColorIdentity={compatibility.commanderColorIdentity}
-              />
-              {compatibility.unavailable && (
-                <p role="alert" className="text-xs text-amber-300/80">
-                  {t("limitedDeck.compatibilityUnavailable")}
-                </p>
-              )}
-              {!designationSatisfied && (
-                <p className="text-xs text-white/55">{t("limitedDeck.commanderRequired")}</p>
-              )}
-            </section>
-          )}
-
-          {/* Companion designation for non-Commander limited decks */}
-          {!designationRequired && companionCandidates && companionCandidates.length > 0 && (
-            <LimitedCompanionPanel
-              companion={companion}
-              companionCandidates={companionCandidates}
-              onSetCompanion={handleSetCompanion}
-              onRemoveCompanion={handleRemoveCompanion}
-              onCardHover={setHoveredCard}
-              compatibilityReasons={compatibility.reasons}
-              compatibilityPending={compatibility.pending}
-              compatibilityUnavailable={compatibility.unavailable}
-              isCompatible={compatibility.compatible}
-            />
-          )}
-
-          {/* Mana curve */}
-          <section>
-            <ManaCurve pool={pool} cards={mainDeck} colorDistribution={colorDistribution} />
-          </section>
-
-          {/* Actions */}
-          <section className="flex flex-col gap-3">
-            {showSuggestions && (
-              <button
-                type="button"
-                onClick={autoSuggestDeck}
-                className={menuButtonClass({ tone: "neutral", size: "sm", className: "w-full" })}
-              >
-                {t("limitedDeck.suggestDeck")}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void handleSubmit()}
-              disabled={!deckValid || isSubmitting}
-              className={menuButtonClass({
-                tone: "emerald",
-                size: "md",
-                disabled: !deckValid || isSubmitting,
-                className: "w-full",
-              })}
-            >
-              {t("limitedDeck.submitDeck")}
-            </button>
-            {displayedSubmissionError && (
-              <p
-                role="alert"
-                className="rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-sm text-red-100"
-              >
-                <span className="font-medium">{t("limitedDeck.validationTitle")}: </span>
-                {displayedSubmissionError}
-              </p>
-            )}
-          </section>
-        </div>
-      </div>
-    </div>
+    <WorkspaceDeckBuilder
+      controller={local}
+      submissionError={submissionError}
+      showSuggestions={showSuggestions}
+      responsiveLayout={responsiveLayout}
+      responsiveHeightMode={responsiveHeightMode}
+    />
   );
 }
-
-// ── Workspace-backed local deckbuilder ──────────────────────────────────
 
 function WorkspaceDeckBuilder({
   controller,
@@ -1399,6 +838,44 @@ function WorkspaceDeckBuilder({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
   const [requestedLands, setRequestedLands] = useState<Record<string, number>>({});
+  /** Why the picker's queue no longer holds everything the player queued. */
+  const [pickerNotice, setPickerNotice] = useState<"reduced" | "refused" | null>(null);
+
+  const [clearEntry, setClearEntry] = useState<{
+    before: DraftWorkspaceState;
+    /** The workspace the store actually installed for Clear. */
+    after: DraftWorkspaceState;
+    view: DraftPlayerView;
+    preferences: DraftWorkspacePreferences;
+    returned: number;
+    removed: number;
+    /** CR 903.3: the ordered designation Clear's deck change pruned. */
+    commanders: readonly string[];
+    commanderRevision: number;
+  } | null>(null);
+  // Undo stands while the workspace is the one Clear left, for the same drafted
+  // pool -- not the same view object: a pod re-broadcasts fresh views (another
+  // seat reconnecting, say) without touching this deck. Undo itself is checked
+  // against the view the store holds now.
+  const clearAccepted = clearEntry !== null && sameDraftedPool(clearEntry.view.pool, view.pool)
+    && clearEntry.preferences === preferences && workspaceStatesEqual(clearEntry.after, workspace);
+  useEffect(() => {
+    if (clearEntry !== null && !clearAccepted) setClearEntry(null);
+  }, [clearAccepted, clearEntry]);
+
+  const handleWorkspaceChange = (next: DraftWorkspaceState) => {
+    const accepted = onWorkspaceChange(next, { view, workspace });
+    if (accepted !== false && next !== workspace) setClearEntry(null);
+    return accepted;
+  };
+  // A suggestion retires Clear's Undo only by installing a changed workspace;
+  // a refused or no-op suggestion leaves it available.
+  const handleSuggestDeck = () => {
+    void editableController?.onAutoSuggestDeck?.();
+  };
+  const handleSuggestLands = () => {
+    void editableController?.onAutoSuggestLands?.();
+  };
 
   const pool = view.pool;
   // Deck status, curve, land controls and validation all read the one
@@ -1413,10 +890,6 @@ function WorkspaceDeckBuilder({
     ),
     [workspace],
   );
-  const spellNames = useMemo(() => [
-    ...deckCards.filter((card) => !/\bland\b/i.test(card.type_line)).map((card) => card.name),
-    ...deckVirtualBasics.filter((card) => !BASIC_LAND_NAMES.has(card.name)).map((card) => card.name),
-  ], [deckCards, deckVirtualBasics]);
   const deckNames = useMemo(() => projectDeckNames(workspace, pool), [workspace, pool]);
   const commanderDeckEntries = useMemo(() => countProjectedNames(deckNames), [deckNames]);
   const commandersRequired = view.commanders_required;
@@ -1434,6 +907,8 @@ function WorkspaceDeckBuilder({
     commanderCandidateNames,
     handleSetCommander,
     handleRemoveCommander,
+    userRevision: commanderUserRevision,
+    restoreDesignation,
     designationSatisfied,
   } = useCommanderDesignation({
     commandersRequired,
@@ -1483,10 +958,19 @@ function WorkspaceDeckBuilder({
   const enforceCompatibility = designationRequired || companion !== null;
 
   // Use the same deck projection and companion handling as draft autosave.
+  // CR 100.4b: before a match the sideboard is the registration's, as the
+  // engine resolves it for this deck's route (never an addition staged in the
+  // Pool; on a names route an added copy counts for its drafted twin); while
+  // the engine is not prepared the export carries the main deck alone. In a
+  // Bo3 match's sideboarding every added copy was registered, so a sided-out
+  // one stays in the sideboard.
   const exportableDeck = useMemo(
     () => netCompanionFromPoolSideboard(
       draftSubmissionToParsedDeck(
-        projectWorkspacePartition(workspace, pool),
+        poolChangesEnabled
+          ? projectWorkspaceRegistration(workspace, pool, controller.registrationRoute ?? "exact-copies")
+            ?? { mainDeck: projectDeckNames(workspace, pool), sideboard: [] }
+          : projectWorkspacePartition(workspace, pool),
         commandersRequired > 0 ? commanders : [],
         // CR 100.4b: exported only while an actual outside-the-deck copy backs
         // it, so one drafted card never exports as two.
@@ -1494,7 +978,8 @@ function WorkspaceDeckBuilder({
       ),
       effectiveFormat ?? "Limited",
     ),
-    [workspace, pool, commandersRequired, commanders, companion, companionBacked, effectiveFormat],
+    [workspace, pool, poolChangesEnabled, controller.registrationRoute, commandersRequired, commanders, companion,
+      companionBacked, effectiveFormat],
   );
   const compatibility = useCommanderDraftCompatibility({
     enforceCompatibility,
@@ -1510,15 +995,67 @@ function WorkspaceDeckBuilder({
     commanderDeckEntries.map((entry) => entry.name),
   );
   const colorDistribution = compatibility.colorDistribution;
-  const totalLands = useMemo(
-    () => deckCards.filter((card) => /\bland\b/i.test(card.type_line)).length
-      + deckVirtualBasics.filter((card) => BASIC_LAND_NAMES.has(card.name)).length,
-    [deckCards, deckVirtualBasics],
+  // One engine reading of the projected Deck feeds every status, curve and
+  // statistics display, and Clear.
+  const {
+    current: deckAnalysisState,
+    display: displayedAnalysisState,
+    retry: retryDeckAnalysis,
+  } = useWorkspaceDeckAnalysis(view, workspace);
+  // Actions (Clear, the picker) read only the answer for THIS workspace.
+  const deckAnalysis = deckAnalysisState.status === "resolved" ? deckAnalysisState.analysis : null;
+  // Displays read the latest answer, which is this workspace's once it arrives.
+  const displayedAnalysis = displayedAnalysisState.status === "resolved" ? displayedAnalysisState.analysis : null;
+  const deckStatistics = displayedAnalysis?.statistics ?? null;
+  // The status breakdown sits beside the LIVE card count, so it reads only the
+  // answer for this exact workspace: a previous snapshot's land count against
+  // the current total could read as a negative spell count. While the current
+  // answer is pending the breakdown is withheld.
+  const currentStatistics = deckAnalysis?.statistics ?? null;
+  const deckBreakdown = currentStatistics === null
+    ? undefined
+    : { spells: currentStatistics.spells, lands: currentStatistics.lands };
+  const cardDataFailed = deckAnalysisState.status === "error";
+  const statisticsLabel = displayedAnalysisState.status === "pending"
+    ? t("limitedDeck.statisticsPending")
+    : displayedAnalysisState.status === "error"
+      ? t("limitedDeck.cardDataUnavailable")
+      : t("limitedDeck.statisticsUnavailable");
+  // Shown wherever a control waits on the card data that failed to load.
+  const cardDataNotice = cardDataFailed && (
+    <p role="alert" data-card-data-unavailable className="flex flex-wrap items-center gap-2 text-xs text-amber-300/80">
+      {t("limitedDeck.cardDataUnavailable")}
+      <button type="button" onClick={retryDeckAnalysis}
+        className={menuButtonClass({ tone: "neutral", size: "xs" })}
+      >{t("limitedDeck.retryCardData")}</button>
+    </p>
   );
+  // The engine's addition capabilities for the installed workspace. Absent
+  // only while the draft engine is unprepared, when every virtual copy stays
+  // put and nothing can be added.
+  const workspacePolicy = useMemo(() => resolveDraftWorkspacePolicy(workspace, view), [workspace, view]);
+  const deckOnlyIds = useMemo<ReadonlySet<string>>(
+    () => new Set(workspacePolicy?.virtual_deck_only_ids
+      ?? workspace.virtualBasics.map(({ instanceId }) => instanceId)),
+    [workspacePolicy, workspace],
+  );
+  const additionCapacity = (name: string) => workspaceAdditionCapacity(workspacePolicy, name);
   const minDeckSize = view.min_deck_size ?? 40;
-  const deckValid = deckNames.length >= minDeckSize
-    && designationSatisfied
-    && compatibility.compatible;
+  // CR 100.2b + CR 903.3: the minimum first, then the designation, then the
+  // selected format's compatibility -- the order the phone dock always used.
+  const readiness: DeckReadiness = deckNames.length < minDeckSize
+    ? { ready: false, label: t("limitedDeck.moreNeeded", { count: minDeckSize - deckNames.length }) }
+    : !designationSatisfied
+      ? { ready: false, label: t("limitedDeck.commanderRequired") }
+      : !compatibility.compatible
+        ? {
+            ready: false,
+            label: compatibility.reasons[0] ?? t(compatibility.pending
+              ? "limitedDeck.compatibilityPending"
+              : "limitedDeck.compatibilityUnavailable"),
+          }
+        : { ready: true, label: t("limitedDeck.readyToSubmit") };
+  const deckValid = readiness.ready;
   const phoneLayout = responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape";
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
   const tabletLandscapeLayout = responsiveLayout === "tablet-landscape";
@@ -1526,7 +1063,6 @@ function WorkspaceDeckBuilder({
   const displayedSubmissionError = submissionError ?? localSubmissionError;
   const dragController = useDraftWorkspaceDrag({
     enabled: !interactionLocked,
-    workspaceProjectionEnabled: responsiveLayout === "desktop",
     retainLastValidWorkspaceTarget: true,
     readPickInteraction: () => DECKBUILDING_INTERACTION,
     subscribePickInteraction: () => () => {},
@@ -1551,7 +1087,7 @@ function WorkspaceDeckBuilder({
   };
 
   const handleSubmit = async () => {
-    if (isSubmitting || !deckValid) return;
+    if (isSubmitting || interactionLocked || !deckValid) return;
     setLocalSubmissionError(null);
     setIsSubmitting(true);
     try {
@@ -1569,23 +1105,178 @@ function WorkspaceDeckBuilder({
     }
   };
 
-  const requestedLandTotal = Object.values(requestedLands).reduce((sum, count) => sum + count, 0);
+  // Every name the event authorizes, classified by the engine. A basic land
+  // sits in the snow or the ordinary partition by its Snow supertype; any
+  // other addition (a custom spell, a nonbasic land, an unknown name) is
+  // listed under both.
+  const additionsByName = new Map((displayedAnalysis?.additions ?? []).map((addition) => [addition.name, addition]));
+  const pickerNames = [...new Set(view.addable_cards)];
+  // Authorization and capacity come from the stateless policy, so the picker
+  // adds with or without card data. Only its presentation needs the engine's
+  // classification: until it arrives (or if card data fails to load) the snow
+  // partition is not drawn and every authorized name is listed together.
+  const classified = displayedAnalysis !== null;
+  const hasSnow = pickerNames.some((name) => {
+    const addition = additionsByName.get(name);
+    return addition?.basic_land === true && addition.snow === true;
+  });
+  const showSnow = hasSnow && snowCovered;
+  // A row with copies queued stays listed whatever the partition, so nothing
+  // queued is ever out of sight (or out of the batch).
+  const visiblePickerNames = pickerNames.filter((name) => {
+    const addition = additionsByName.get(name);
+    return (requestedLands[name] ?? 0) > 0
+      || addition?.basic_land !== true || (addition.snow === true) === showSnow;
+  });
+  // "Add Lands" only once the engine has confirmed every authorized choice is a
+  // land; while classification is pending, failed or unresolved for any name,
+  // the picker may be adding a spell, so it says "Add Cards".
+  const offersNonlands = pickerNames.some((name) => additionsByName.get(name)?.land !== true);
+  const pickerLabel = offersNonlands ? t("limitedDeck.addCards") : t("limitedDeck.addLands");
+  // The engine's capacity admits the queue in picker order: each name up to
+  // its own capacity, the whole batch up to the shared remaining capacity.
+  const remainingMaterialization = workspacePolicy?.remaining_materialization ?? 0;
+  const admittedQueue = (() => {
+    let shared = remainingMaterialization;
+    const admitted: Record<string, number> = {};
+    for (const name of pickerNames) {
+      const take = Math.min(requestedLands[name] ?? 0, additionCapacity(name), shared);
+      if (take > 0) admitted[name] = take;
+      shared -= take;
+    }
+    return admitted;
+  })();
+  const queueExceedsCapacity = pickerNames.some((name) => (requestedLands[name] ?? 0) > (admittedQueue[name] ?? 0));
+  const requestedLandTotal = pickerNames.reduce((sum, name) => sum + (requestedLands[name] ?? 0), 0);
+  // Capacity can shrink while the picker is open (Auto Lands, another seat's
+  // edit arriving, a repair): the queue is cut back to what is still admitted,
+  // visibly, rather than left to be refused on confirmation.
+  const admittedQueueKey = JSON.stringify(admittedQueue);
+  useEffect(() => {
+    if (!queueExceedsCapacity) return;
+    setRequestedLands(JSON.parse(admittedQueueKey) as Record<string, number>);
+    setPickerNotice("reduced");
+  }, [queueExceedsCapacity, admittedQueueKey]);
+  const pickerIncrementDisabled = (name: string) => requestedLandTotal >= remainingMaterialization
+    || (requestedLands[name] ?? 0) >= additionCapacity(name);
+  const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
   const handleAddLands = (close: () => void) => {
-    if (editableController === null || requestedLandTotal === 0) return;
-    for (const land of BASIC_LANDS) {
-      const count = requestedLands[land.name] ?? 0;
-      const name = snowCovered ? `Snow-Covered ${land.name}` : land.name;
-      for (let index = 0; index < count; index += 1) {
-        editableController.onAddBasicLand(name);
+    if (interactionLocked || editableController === null || requestedLandTotal === 0) return;
+    // Re-validated at confirmation: a queue the engine no longer admits in
+    // full is cut back and shown, not partly refused out of sight.
+    if (queueExceedsCapacity) {
+      setRequestedLands(admittedQueue);
+      setPickerNotice("reduced");
+      return;
+    }
+    // Each addition re-reads the store's latest workspace and the engine's
+    // capacity on it. A refused copy stops the batch: what was not added stays
+    // queued and the picker stays open to say so.
+    const remaining: Record<string, number> = { ...requestedLands };
+    for (const name of pickerNames) {
+      while ((remaining[name] ?? 0) > 0) {
+        if (editableController.onAddBasicLand(name) === false) {
+          setRequestedLands(remaining);
+          setPickerNotice("refused");
+          return;
+        }
+        remaining[name] -= 1;
       }
     }
     setRequestedLands({});
+    setPickerNotice(null);
     close();
   };
 
+  const basicLandIds = new Set(displayedAnalysis?.basic_land_ids ?? []);
+  const physicalBasics = deckCards.filter(({ instance_id }) => basicLandIds.has(instance_id));
+  const virtualBasics = deckVirtualBasics.filter(({ instanceId }) => basicLandIds.has(instanceId));
+  const phoneDeckBasicIds = new Set([
+    ...physicalBasics.map(({ instance_id }) => instance_id),
+    ...virtualBasics.map(({ instanceId }) => instanceId),
+  ]);
+  const phoneBasicCounts = new Map<string, number>();
+  for (const { name } of [...physicalBasics, ...virtualBasics]) {
+    phoneBasicCounts.set(name, (phoneBasicCounts.get(name) ?? 0) + 1);
+  }
+  const phoneDeckSection = editableController && phoneBasicCounts.size > 0 && (
+    <section className="space-y-2 border-t border-white/10 p-3">
+      <h3 className="text-xs font-semibold">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
+      {[...phoneBasicCounts].map(([name, count]) => (
+        <LandRow key={name} name={name} colorClass={landColor(name)} count={count}
+          locked={interactionLocked}
+          incrementDisabled={additionCapacity(name) <= 0}
+          onIncrement={() => editableController.onAddBasicLand(name)}
+          onDecrement={() => {
+            if (virtualBasics.some((card) => card.name === name)) {
+              editableController.onRemoveBasicLand(name);
+              return;
+            }
+            const physical = physicalBasics.find((card) => card.name === name);
+            if (physical) handleWorkspaceChange(activateWorkspaceInstance(
+              workspace, pool, view.pool_groups, preferences, physical.instance_id,
+            ));
+          }}
+        />
+      ))}
+    </section>
+  );
+  // Clear acts only on the engine's classification of THIS workspace; while it
+  // is pending (or unavailable) Clear waits rather than guessing.
+  const canClear = deckAnalysis !== null && (
+    deckAnalysis.nonbasic_physical_deck_ids.length > 0 || deckAnalysis.removable_virtual_ids.length > 0
+  );
+  const clearControl = editableController && (
+    <button type="button" disabled={interactionLocked || !canClear}
+      className={menuButtonClass({ tone: "neutral", size: "xs", className: phoneLayout ? "min-h-11" : undefined })}
+      onClick={() => {
+        if (deckAnalysis === null) return;
+        const { workspace: next, returned, removed } = clearWorkspaceDeck(
+          workspace, pool, view.pool_groups, preferences, deckAnalysis,
+        );
+        if (next === workspace) return;
+        const after = normalizeWorkspaceForBoardGeometry(next, pool, view.pool_groups, preferences);
+        const installed = editableController.onWorkspaceTransaction(after, { view, workspace });
+        if (installed === null) return;
+        setClearEntry({
+          before: workspace,
+          after: installed,
+          view,
+          preferences,
+          returned,
+          removed,
+          commanders: [...commanders],
+          commanderRevision: commanderUserRevision(),
+        });
+      }}
+    >{t("limitedDeck.clearDeck")}</button>
+  );
+  const clearFeedback = clearAccepted && (
+    <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+      {clearEntry.returned > 0 && t("limitedDeck.returnedToPool", { count: clearEntry.returned })}
+      {clearEntry.removed > 0 && t("limitedDeck.removedAdditions", { count: clearEntry.removed })}
+      <button type="button" disabled={interactionLocked || editableController === null}
+        className={menuButtonClass({ tone: "neutral", size: "xs" })}
+        onClick={() => {
+          if (editableController === null) return;
+          const entry = clearEntry;
+          const installed = editableController.onWorkspaceTransaction(entry.before, { view, workspace });
+          // A refused Undo keeps its entry and the current designation.
+          if (installed === null) return;
+          // CR 903.3: the designation Clear pruned comes back with the deck it
+          // designated -- unless the player has edited it since Clear.
+          if (entry.commanderRevision === commanderUserRevision()) {
+            restoreDesignation(entry.commanders, projectDeckNames(installed, pool));
+          }
+          setClearEntry(null);
+        }}
+      >{t("limitedDeck.undoClear")}</button>
+    </div>
+  );
+
   const landPicker = (label: string, compactTouchTarget = false) => poolChangesEnabled ? (
     <PopoverMenu
-      ariaLabel={t("limitedDeck.addLands")}
+      ariaLabel={pickerLabel}
       variant="dialog"
       menuWidthPx={288}
       renderTrigger={({ ref, open, toggle }) => (
@@ -1593,6 +1284,7 @@ function WorkspaceDeckBuilder({
           ref={ref}
           type="button"
           aria-expanded={open}
+          disabled={interactionLocked}
           aria-haspopup="dialog"
           onClick={toggle}
           className={menuButtonClass({
@@ -1607,38 +1299,54 @@ function WorkspaceDeckBuilder({
     >
       {(close) => (
         <div className="p-4">
+          {pickerNotice !== null && (
+            <p role="status" data-picker-queue-notice className="mb-3 text-xs text-amber-300/80">
+              {t(pickerNotice === "reduced" ? "limitedDeck.queueReduced" : "limitedDeck.queueRefused")}
+            </p>
+          )}
+          {!classified && !cardDataFailed && (
+            <p role="status" data-picker-classification-pending className="mb-3 text-xs text-white/55">
+              {t("limitedDeck.cardDetailsPending")}
+            </p>
+          )}
+          {cardDataNotice && <div className="mb-3">{cardDataNotice}</div>}
           <div className="flex flex-col gap-2">
-            {BASIC_LANDS.map((land) => (
+            {visiblePickerNames.map((name) => (
               <LandRow
-                key={land.name}
-                name={land.name}
-                colorClass={land.colorClass}
-                count={requestedLands[land.name] ?? 0}
+                key={name}
+                name={name}
+                colorClass={landColor(name)}
+                count={requestedLands[name] ?? 0}
+                locked={interactionLocked}
+                incrementDisabled={pickerIncrementDisabled(name)}
                 onDecrement={() => setRequestedLands((counts) => ({
                   ...counts,
-                  [land.name]: Math.max(0, (counts[land.name] ?? 0) - 1),
+                  [name]: Math.max(0, (counts[name] ?? 0) - 1),
                 }))}
                 onIncrement={() => setRequestedLands((counts) => ({
                   ...counts,
-                  [land.name]: (counts[land.name] ?? 0) + 1,
+                  [name]: (counts[name] ?? 0) + 1,
                 }))}
               />
             ))}
           </div>
           <div className="mt-4 flex items-center justify-between gap-3">
-            <label className="flex min-h-9 items-center gap-2 text-sm text-white/70">
+            {hasSnow && <label className="flex min-h-9 items-center gap-2 text-sm text-white/70">
               <input
                 type="checkbox"
-                checked={snowCovered}
+                checked={showSnow}
+                // A display filter only: queued copies and notices stay as they are
+                // (a queued row stays listed in either partition).
                 onChange={(event) => setSnowCovered(event.target.checked)}
                 className="accent-jade"
               />
               {t("limitedDeck.snowCovered")}
-            </label>
+            </label>}
             {suggestionsEnabled && editableController?.onAutoSuggestLands && (
               <button
                 type="button"
-                onClick={() => void editableController.onAutoSuggestLands?.()}
+                onClick={handleSuggestLands}
+                disabled={interactionLocked}
                 className={menuButtonClass({
                   tone: "neutral",
                   size: "xs",
@@ -1651,7 +1359,7 @@ function WorkspaceDeckBuilder({
           </div>
           <button
             type="button"
-            disabled={requestedLandTotal === 0}
+            disabled={interactionLocked || requestedLandTotal === 0}
             onClick={() => handleAddLands(close)}
             className={menuButtonClass({
               tone: "emerald",
@@ -1660,7 +1368,7 @@ function WorkspaceDeckBuilder({
               className: "mt-3 w-full",
             })}
           >
-            {t("limitedDeck.addLands")}
+            {pickerLabel}
           </button>
         </div>
       )}
@@ -1668,20 +1376,20 @@ function WorkspaceDeckBuilder({
   ) : null;
 
   const landControls = poolChangesEnabled ? (
-    landPicker(t("limitedDeck.addLands"))
+    landPicker(pickerLabel, tabletLayout)
   ) : null;
   const suggestDeckVisible = editableController?.onAutoSuggestDeck !== undefined;
   const suggestDeckEnabled = suggestDeckVisible && !interactionLocked;
   const suggestDeckControl = suggestDeckVisible ? (
     <button
       type="button"
-      onClick={() => void editableController?.onAutoSuggestDeck?.()}
+      onClick={handleSuggestDeck}
       disabled={!suggestDeckEnabled}
       className={menuButtonClass({
         tone: "emerald",
         size: "sm",
         disabled: !suggestDeckEnabled,
-        className: "w-full",
+        className: phoneLayout ? "min-h-11" : undefined,
       })}
     >
       {t("limitedDeck.suggestDeck")}
@@ -1707,11 +1415,8 @@ function WorkspaceDeckBuilder({
     >
       {() => (
         <div data-deck-stats-overlay className="grid max-h-[min(76vh,720px)] gap-5 overflow-y-auto p-4">
-          <ManaCurve pool={pool} cards={spellNames} colorDistribution={colorDistribution} />
-          <DeckStatistics
-            cards={deckCards}
-            virtualCardNames={deckVirtualBasics.map((card) => card.name)}
-          />
+          <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} />
+          <DeckStatistics analysis={displayedAnalysis} unavailableLabel={statisticsLabel} />
         </div>
       )}
     </PopoverMenu>
@@ -1728,27 +1433,29 @@ function WorkspaceDeckBuilder({
     />
   );
   const desktopDeckControls = responsiveLayout === "desktop" ? (
-    <div data-desktop-deck-controls className="ml-auto grid min-w-0 grid-cols-[auto_auto_auto_minmax(0,1fr)] items-center gap-1">
+    <div data-desktop-deck-controls className="flex flex-wrap items-center gap-1">
       {landControls}
       {deckStatsControl}
       {exportControl}
       {suggestDeckControl}
+      {clearControl}
+      {cardDataNotice}
     </div>
-  ) : <>{landControls}{exportControl}</>;
+  ) : <>{landControls}{exportControl}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
-    (phoneLayout || tabletLayout) ? t("limitedDeck.addLands") : t("limitedDeck.lands"),
+    (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
     phoneLayout || tabletLayout,
   );
   const desktopSubmitControl = (
     <button
       type="button"
       onClick={() => void handleSubmit()}
-      disabled={!deckValid || isSubmitting}
+      disabled={!deckValid || isSubmitting || interactionLocked}
       className={menuButtonClass({
         tone: "emerald",
         size: "md",
-        disabled: !deckValid || isSubmitting,
+        disabled: !deckValid || isSubmitting || interactionLocked,
         className: "w-full",
       })}
     >
@@ -1764,6 +1471,11 @@ function WorkspaceDeckBuilder({
       {displayedSubmissionError}
     </p>
   );
+  const tabletPortraitDeckBar = poolChangesEnabled && responsiveLayout === "tablet-portrait";
+  const desktopDeckRail = poolChangesEnabled && responsiveLayout === "desktop";
+  const emptyDeckHint = deckNames.length === 0 && (
+    <p className="px-2 text-xs text-fg-muted">{t("limitedDeck.emptyDeckHint")}</p>
+  );
   const workspaceBoard = (
     <DraftWorkspace
       pool={pool}
@@ -1772,11 +1484,33 @@ function WorkspaceDeckBuilder({
       preferences={preferences}
       interactionLocked={interactionLocked}
       dragController={dragController}
-      deckControls={desktopDeckControls}
+      deckControls={desktopDeckRail
+        ? <>{desktopDeckControls}{clearFeedback}{emptyDeckHint}</>
+        : desktopDeckControls}
       compactDeckControls={<>{compactLandControls}{exportControl}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
-      onWorkspaceChange={onWorkspaceChange}
+      fixedPool={!poolChangesEnabled}
+      deckOnlyIds={deckOnlyIds}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
+      phoneDeckBasicIds={phoneDeckBasicIds}
+      phoneDeckSection={phoneDeckSection}
+      phoneAnalysis={(
+        <aside data-mobile-builder-analysis className="shrink-0 px-3 pb-3">
+          <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+        </aside>
+      )}
+      tabletDeckBarStatus={tabletPortraitDeckBar && (
+        <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+      )}
+      deckSummary={<>
+        {!desktopDeckRail && emptyDeckHint}
+        {!desktopDeckRail && clearFeedback}
+        {!tabletLayout && <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />}
+        {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />}
+        {!tabletLayout && desktopSubmitControl}
+      </>}
+      onWorkspaceChange={handleWorkspaceChange}
       onPreferencesChange={onPreferencesChange}
       onCardHover={handleHover}
     />
@@ -1801,6 +1535,8 @@ function WorkspaceDeckBuilder({
               name={granted.card_name}
               colorClass="bg-cyan-300"
               count={deckVirtualBasics.filter((card) => card.name === granted.card_name).length}
+              locked={interactionLocked}
+              incrementDisabled={additionCapacity(granted.card_name) <= 0}
               onDecrement={() => editableController.onRemoveBasicLand(granted.card_name)}
               onIncrement={() => editableController.onAddBasicLand(granted.card_name)}
             />
@@ -1910,7 +1646,9 @@ function WorkspaceDeckBuilder({
           ? responsiveHeightMode === "container"
             ? "flex h-full min-h-0 flex-col gap-1 overflow-hidden"
             : "flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-1 overflow-hidden"
-          : "flex h-full flex-col gap-4"}
+          : desktopDeckRail
+            ? `flex min-h-min flex-col gap-4 overflow-hidden ${responsiveHeightMode === "container" ? "flex-1" : "h-[calc(100dvh_-_12rem)]"}`
+            : "flex h-full flex-col gap-4"}
     >
       <HoverCardPreview
         card={hoveredCard}
@@ -1919,7 +1657,7 @@ function WorkspaceDeckBuilder({
         mobileLayout="compact"
         onDismiss={() => handleHover(null)}
       />
-      {!phoneLayout && (
+      {!phoneLayout && (!poolChangesEnabled || tabletLayout) && (
         <>
         <div
           data-desktop-deck-status-actions={responsiveLayout === "desktop" ? "" : undefined}
@@ -1927,13 +1665,14 @@ function WorkspaceDeckBuilder({
             ? "grid grid-cols-[minmax(0,1fr)_minmax(0,calc(var(--collapsed-sideboard-card-width)_+_2px))] gap-[clamp(4px,1vw,16px)]"
             : "flex items-center gap-2"}
         >
-          <DeckStatus
-            spells={spellNames.length}
-            lands={totalLands}
+          {!poolChangesEnabled && <DeckStatus
+            total={deckNames.length}
+            breakdown={deckBreakdown}
             min={minDeckSize}
+            readiness={readiness}
             className={responsiveLayout === "desktop" || tabletLayout ? "w-full flex-1" : undefined}
-          />
-          {responsiveLayout === "desktop" && desktopSubmitControl}
+          />}
+          {!poolChangesEnabled && responsiveLayout === "desktop" && desktopSubmitControl}
           {tabletLayout && (
             <div className="ml-auto flex items-center gap-2">
               {compactCommanderControls}
@@ -1941,9 +1680,9 @@ function WorkspaceDeckBuilder({
             </div>
           )}
         </div>
-        {responsiveLayout === "desktop" && !designationRequired && !companionControls && submissionAlert}
         </>
       )}
+      {responsiveLayout === "desktop" && !designationRequired && !companionControls && submissionAlert}
 
       {tabletLayout ? (
         <>
@@ -1970,8 +1709,8 @@ function WorkspaceDeckBuilder({
                 >
                   <div data-tablet-landscape-builder-slot="curve" className="min-w-0">
                     <ManaCurve
-                      pool={pool}
-                      cards={spellNames}
+                      curve={deckStatistics?.curve ?? null}
+                      unavailableLabel={statisticsLabel}
                       colorDistribution={colorDistribution}
                       presentation="compact"
                     />
@@ -1980,13 +1719,13 @@ function WorkspaceDeckBuilder({
                     data-tablet-landscape-builder-slot="average"
                     className="flex min-w-0 items-center justify-center"
                   >
-                    <AverageManaCost cards={deckCards} />
+                    <AverageManaCost mean={deckStatistics?.mean_mana_value ?? null} />
                   </div>
                   {suggestDeckVisible && (
                     <div data-tablet-landscape-builder-slot="suggest" className="min-w-0">
                       <button
                         type="button"
-                        onClick={() => void editableController?.onAutoSuggestDeck?.()}
+                        onClick={handleSuggestDeck}
                         disabled={!suggestDeckEnabled}
                         className={menuButtonClass({
                           tone: "emerald",
@@ -2003,11 +1742,11 @@ function WorkspaceDeckBuilder({
                     <button
                       type="button"
                       onClick={() => void handleSubmit()}
-                      disabled={!deckValid || isSubmitting}
+                      disabled={!deckValid || isSubmitting || interactionLocked}
                       className={menuButtonClass({
                         tone: "emerald",
                         size: "sm",
-                        disabled: !deckValid || isSubmitting,
+                        disabled: !deckValid || isSubmitting || interactionLocked,
                         className: "w-full",
                       })}
                     >
@@ -2021,10 +1760,10 @@ function WorkspaceDeckBuilder({
               <>
                 <div data-tablet-builder-summary className="grid grid-cols-4 gap-3 overflow-hidden">
                   <section className="col-span-3 min-w-0">
-                    <ManaCurve pool={pool} cards={spellNames} colorDistribution={colorDistribution} />
+                    <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} />
                   </section>
                   <section className="col-span-1 flex min-w-0 items-center justify-center">
-                    <AverageManaCost cards={deckCards} />
+                    <AverageManaCost mean={deckStatistics?.mean_mana_value ?? null} />
                   </section>
                 </div>
                 {submissionAlert && <div className="mt-2">{submissionAlert}</div>}
@@ -2032,7 +1771,7 @@ function WorkspaceDeckBuilder({
                   {suggestDeckVisible && (
                     <button
                       type="button"
-                      onClick={() => void editableController?.onAutoSuggestDeck?.()}
+                      onClick={handleSuggestDeck}
                       disabled={!suggestDeckEnabled}
                       className={menuButtonClass({
                         tone: "emerald",
@@ -2047,11 +1786,11 @@ function WorkspaceDeckBuilder({
                   <button
                     type="button"
                     onClick={() => void handleSubmit()}
-                    disabled={!deckValid || isSubmitting}
+                    disabled={!deckValid || isSubmitting || interactionLocked}
                     className={menuButtonClass({
                       tone: "emerald",
                       size: "md",
-                      disabled: !deckValid || isSubmitting,
+                      disabled: !deckValid || isSubmitting || interactionLocked,
                       className: "w-full",
                     })}
                   >
@@ -2072,14 +1811,14 @@ function WorkspaceDeckBuilder({
             {workspaceBoard}
           </div>
 
-          {phoneLayout && (
+          {phoneLayout && !poolChangesEnabled && (
             <aside
               data-mobile-builder-analysis
               className="shrink-0 space-y-3 border-t border-white/10 pt-3"
             >
               <ManaCurve
-                pool={pool}
-                cards={spellNames}
+                curve={deckStatistics?.curve ?? null}
+                unavailableLabel={statisticsLabel}
                 colorDistribution={colorDistribution}
                 presentation="compact"
               />
@@ -2103,34 +1842,27 @@ function WorkspaceDeckBuilder({
           data-mobile-builder-submit-dock
           className="fixed inset-x-[9px] bottom-0 z-40 flex min-h-[calc(59px_+_env(safe-area-inset-bottom))] items-center gap-2.5 border-t border-jade/30 bg-slate-950 px-2.5 py-[7px] shadow-[0_-12px_30px_rgba(0,0,0,0.42)]"
         >
-          <div className="flex min-w-0 flex-1 items-baseline gap-2">
-            <strong className="shrink-0 text-xs text-fg">{t("workspace.count.deck", { count: deckNames.length })}</strong>
-            <span data-mobile-deck-remaining className="truncate text-[9px] text-fg-muted">
-              {deckValid
-                ? t("limitedDeck.readyToSubmit")
-                : deckNames.length < minDeckSize
-                  ? t("limitedDeck.moreNeeded", { count: minDeckSize - deckNames.length })
-                  : !designationSatisfied
-                    ? t("limitedDeck.commanderRequired")
-                    : compatibility.reasons[0]
-                      ?? (compatibility.pending
-                        ? t("limitedDeck.compatibilityPending")
-                        : compatibility.unavailable
-                          ? t("limitedDeck.compatibilityUnavailable")
-                          : t("limitedDeck.compatibilityUnavailable"))
-              }
-            </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <strong className="shrink-0 text-xs text-fg">
+              {t("workspace.zone.deck")} {deckNames.length} {t("limitedDeck.cardCount", { min: minDeckSize })}
+            </strong>
+            <div className="flex flex-wrap items-baseline gap-x-1 text-[10px] text-fg-muted">
+              {deckBreakdown !== undefined && <span data-mobile-deck-breakdown>
+                {t("limitedDeck.spellCount", { count: deckBreakdown.spells })} + {t("limitedDeck.landCount", { count: deckBreakdown.lands })} ·
+              </span>}
+              <span data-mobile-deck-remaining>{readiness.label}</span>
+            </div>
           </div>
           {compactCommanderControls}
           {compactCompanionControls}
           <button
             type="button"
             onClick={() => void handleSubmit()}
-            disabled={!deckValid || isSubmitting}
+            disabled={!deckValid || isSubmitting || interactionLocked}
             className={menuButtonClass({
               tone: "emerald",
               size: "md",
-              disabled: !deckValid || isSubmitting,
+              disabled: !deckValid || isSubmitting || interactionLocked,
             })}
           >
             {t("limitedDeck.submitDeck")}
@@ -2143,27 +1875,41 @@ function WorkspaceDeckBuilder({
 
 // ── Deck status bar ─────────────────────────────────────────────────────
 
-function DeckStatus({ spells, lands, min, className }: { spells: number; lands: number; min: number; className?: string }) {
+function DeckStatus({ total, breakdown: counts, min, readiness, className, compact = false }: {
+  total: number;
+  /** The engine's spell and land counts for this exact Deck, when known. */
+  breakdown?: { spells: number; lands: number };
+  min: number;
+  /** The builder's one readiness verdict; the same one Submit is gated by. */
+  readiness: DeckReadiness;
+  className?: string;
+  compact?: boolean;
+}) {
   const { t } = useTranslation("draft");
-  const total = spells + lands;
-  const valid = total >= min;
-  const remaining = Math.max(0, min - total);
+  const valid = readiness.ready;
   const pct = Math.min(100, (total / min) * 100);
+
+  const count = <>{total} <span className="text-white/40">{t("limitedDeck.cardCount", { min })}</span></>;
+  const breakdown = counts === undefined ? null : (
+    <span>{t("limitedDeck.spellCount", { count: counts.spells })} + {t("limitedDeck.landCount", { count: counts.lands })}</span>
+  );
+  const status = valid
+    ? <span className="font-medium text-emerald-300">{readiness.label}</span>
+    : <span className="text-white/55">{readiness.label}</span>;
+
+  if (compact) {
+    return <span data-deck-status className="flex flex-wrap items-baseline gap-x-3">
+      <span className="text-fg">{count}</span>
+      {breakdown}
+      {status}
+    </span>;
+  }
 
   return (
     <div data-deck-status className={`rounded-[16px] border border-white/10 bg-black/18 px-4 py-3 backdrop-blur-md ${className ?? ""}`}>
       <div className="flex items-baseline justify-between">
-        <span className="text-sm font-medium text-white">
-          {total} <span className="text-white/40">{t("limitedDeck.cardCount", { min })}</span>
-        </span>
-        <span className="text-xs text-white/45">
-          {t("limitedDeck.spellCount", { count: spells })} · {t("limitedDeck.landCount", { count: lands })}
-          {valid ? (
-            <span className="ml-2 font-medium text-emerald-300">{t("limitedDeck.readyToSubmit")}</span>
-          ) : (
-            <span className="ml-2 text-white/55">{t("limitedDeck.moreNeeded", { count: remaining })}</span>
-          )}
-        </span>
+        <span className="text-sm font-medium text-white">{count}</span>
+        <span className="text-xs text-white/45">{breakdown}<span className="ml-2">{status}</span></span>
       </div>
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/8">
         <div
@@ -2171,49 +1917,6 @@ function DeckStatus({ spells, lands, min, className }: { spells: number; lands: 
           style={{ width: `${pct}%` }}
         />
       </div>
-    </div>
-  );
-}
-
-// ── Pool filter chips (#7507) ───────────────────────────────────────────
-
-/**
- * One filter axis as toggle chips. The offered kinds are exactly the groups
- * the engine delivered for this pool (`axisKinds`), in engine order; labels
- * come from the shared engine-kind label map. An axis with fewer than two
- * groups offers no narrowing and renders nothing.
- */
-function PoolFilterChips({
-  kinds,
-  selected,
-  onToggle,
-}: {
-  kinds: DraftPoolGroupKind[];
-  selected: DraftPoolGroupKind[];
-  onToggle: (kind: DraftPoolGroupKind) => void;
-}) {
-  const { t } = useTranslation("draft");
-  if (kinds.length < 2) return null;
-  return (
-    <div className="flex flex-wrap gap-1">
-      {kinds.map((kind) => (
-        <button
-          key={kind}
-          type="button"
-          aria-pressed={selected.includes(kind)}
-          onClick={() => onToggle(kind)}
-          // 44pt coarse-pointer floor in BOTH dimensions (index.css),
-          // relaxed only for fine pointers — a wide touch device keeps the
-          // full target (review round 4).
-          className={`min-h-[44px] min-w-[44px] rounded-full px-3 py-1 text-xs transition-colors pointer-fine:min-h-0 pointer-fine:min-w-0 pointer-fine:px-2.5 ${
-            selected.includes(kind)
-              ? "bg-white/10 text-white"
-              : "text-white/40 hover:bg-white/5 hover:text-white/70"
-          }`}
-        >
-          {t(POOL_GROUP_LABEL_KEYS[kind])}
-        </button>
-      ))}
     </div>
   );
 }

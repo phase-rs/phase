@@ -1622,11 +1622,107 @@ describe("GameProvider native AI routing", () => {
     expect(loadDraftRun).not.toHaveBeenCalled();
   });
 
+  it("keeps live WASM progress on a broker change and consumes fresh intent once", async () => {
+    preferences.nativeEngineEnabled = false;
+    const game = (broker: boolean, difficulty: string) => (
+      <GameProvider gameId="started" mode="ai" freshAiLaunch useBroker={broker} difficulty={difficulty}><div /></GameProvider>
+    );
+    const view = render(game(false, "Medium"));
+    await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
+    const saved = gameStateFactory.withPlayers(0, 1).build({ turn_number: 7 });
+    Object.assign(gameStoreState, { gameState: saved });
+    vi.mocked(loadGame).mockResolvedValue(saved);
+    await act(async () => view.rerender(game(true, "Medium")));
+    expect(gameStoreState.gameState).toBe(saved);
+    expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
+
+    // A genuine setup change on the same PUSH must now consult persistence.
+    view.rerender(game(true, "Hard"));
+    await waitFor(() => expect(gameStoreState.resumeGame).toHaveBeenCalledWith(
+      "started", expect.anything(), saved, expect.anything(),
+    ));
+    expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, "multiplayer"] as const)("initializes a fresh WASM launch from %s despite a refused checkpoint lock", async (source) => {
+    preferences.nativeEngineEnabled = false;
+    const refused = new DOMException("Lock refused", "SecurityError");
+    vi.mocked(loadGame).mockRejectedValue(refused);
+    loadGameStrict.mockRejectedValue(refused);
+    const onNoDeck = vi.fn();
+    render(<GameProvider gameId="fresh-rematch" mode="ai" source={source} freshAiLaunch onNoDeck={onNoDeck}><div /></GameProvider>);
+    await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
+    expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
+    expect(onNoDeck).not.toHaveBeenCalled();
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(loadGameStrict).not.toHaveBeenCalled();
+  });
+
+  it.each(["fresh", "saved", "unreadable"] as const)("keeps a %s launch separate from a refused native checkpoint probe", async (route) => {
+    const refused = new DOMException("Checkpoint lock refused", "SecurityError");
+    const saved = gameStateFactory.withPlayers(0, 1).build();
+    // Both readers see the same transient refusal. Only the strict reader
+    // can distinguish a failed IndexedDB read from confirmed absence.
+    const probe = vi.fn<typeof loadGame>().mockRejectedValueOnce(refused);
+    if (route === "unreadable") probe.mockRejectedValue(refused);
+    else probe.mockResolvedValue(route === "saved" ? saved : null);
+    loadGameStrict.mockImplementation(probe);
+    vi.mocked(loadGame).mockImplementation(probe);
+    const onNoDeck = vi.fn();
+    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck}><div /></GameProvider>);
+    if (route === "fresh") {
+      await waitFor(() => expect(saveActiveGame).toHaveBeenCalledWith(expect.objectContaining({
+        id: "refused-probe", nativeSession: expect.objectContaining({ gameCode: "NATIVE-SESSION" }),
+      })));
+      expect(saveActiveGame).toHaveBeenCalledOnce();
+      expect(ensureNativeEngine).toHaveBeenCalledOnce();
+      expect(gameStoreState.setEngineMode).toHaveBeenCalledWith("native");
+      // Deck preparation can consult the shared card database even on native.
+      expect(nativeAdapters).toHaveLength(1);
+      expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+      expect(gameStoreState.adapter).toBe(nativeAdapters[0]);
+    } else {
+      if (route === "saved") {
+        await waitFor(() => expect(gameStoreState.resumeGame).toHaveBeenCalledWith(
+          "refused-probe", expect.anything(), saved, expect.anything(),
+        ));
+      } else {
+        await waitFor(() => expect(onNoDeck).toHaveBeenCalledWith(refused.message));
+        expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
+      }
+      expect(gameStoreState.initGame).not.toHaveBeenCalled();
+      expect(ensureNativeEngine).not.toHaveBeenCalled();
+      expect(saveActiveGame).not.toHaveBeenCalled();
+      expect(clearActiveGame).not.toHaveBeenCalled();
+    }
+    expect(loadGameStrict).toHaveBeenCalledTimes(2);
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(multiplayerState.showToast).not.toHaveBeenCalled();
+  });
+
+  it("abandons a pending native checkpoint retry on unmount", async () => {
+    const refusal = new DOMException("Checkpoint lock refused", "SecurityError");
+    let finish!: () => void;
+    loadGameStrict.mockRejectedValueOnce(refusal).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve(null);
+    }));
+    const view = render(<GameProvider gameId="retry-unmount" mode="ai"><div /></GameProvider>);
+    await waitFor(() => expect(loadGameStrict).toHaveBeenCalledTimes(2));
+    view.unmount();
+    await act(async () => { finish(); });
+    expect(ensureNativeEngine).not.toHaveBeenCalled();
+    expect(gameStoreState.initGame).not.toHaveBeenCalled();
+    expect(saveActiveGame).not.toHaveBeenCalled();
+    expect(multiplayerState.showToast).not.toHaveBeenCalled();
+  });
+
   it("falls back to WASM when release parity rejects the native engine", async () => {
     nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
 
     render(
-      <GameProvider gameId="native-parity" mode="ai">
+      <GameProvider gameId="native-parity" mode="ai" pile="Pile A">
         <div />
       </GameProvider>,
     );
@@ -1639,7 +1735,7 @@ describe("GameProvider native AI routing", () => {
     });
     expect(ensureNativeEngine).toHaveBeenCalledWith({ release: { version: "0.0.0-test" } });
     expect(saveActiveGame).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "native-parity", mode: "ai" }),
+      expect.objectContaining({ id: "native-parity", mode: "ai", pile: "Pile A" }),
     );
     expect(wasmAdapters).toHaveLength(1);
     expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
@@ -1662,7 +1758,7 @@ describe("GameProvider native AI routing", () => {
     nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
 
     render(
-      <GameProvider gameId="native-fallback-seats" mode="ai">
+      <GameProvider gameId="native-fallback-seats" mode="ai" pile="Pile A">
         <div />
       </GameProvider>,
     );
@@ -1678,13 +1774,34 @@ describe("GameProvider native AI routing", () => {
         id: "native-fallback-seats",
         difficulty: "VeryHard",
         aiSeats: hostSeats,
+        pile: "Pile A",
       }),
+    );
+  });
+
+  it("uses the launch's seats after a native fallback when the game's pointer was not stored", async () => {
+    preferences.aiSeats = [{ difficulty: "VeryEasy", deckId: "Random" }, { difficulty: "VeryEasy", deckId: "Random" }];
+    const launchAiSeats = [{ difficulty: "Hard", deckId: "saved:One" }, { difficulty: "Easy", deckId: null }];
+    nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
+
+    render(
+      <GameProvider gameId="unstored-seats" mode="ai" difficulty="Hard" playerCount={3} launchAiSeats={launchAiSeats}>
+        <div />
+      </GameProvider>,
+    );
+
+    await waitFor(() => expect(createGameLoopController).toHaveBeenCalledOnce());
+    expect(createGameLoopController).toHaveBeenCalledWith(expect.objectContaining({
+      aiSeats: [{ playerId: 1, difficulty: "Hard" }, { playerId: 2, difficulty: "Easy" }],
+    }));
+    expect(saveActiveGame).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "unstored-seats", difficulty: "Hard", aiSeats: launchAiSeats }),
     );
   });
 
   it("writes a native resume pointer and suspends (no concede) on exit", async () => {
     const view = render(
-      <GameProvider gameId="native-resume-write" mode="ai">
+      <GameProvider gameId="native-resume-write" mode="ai" pile="Pile A">
         <div />
       </GameProvider>,
     );
@@ -1707,6 +1824,7 @@ describe("GameProvider native AI routing", () => {
         expect.objectContaining({
           id: "native-resume-write",
           mode: "ai",
+          pile: "Pile A",
           nativeSession: expect.objectContaining({
             gameCode: "NATIVE-SESSION",
             playerToken: "native-token",

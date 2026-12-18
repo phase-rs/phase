@@ -170,10 +170,47 @@ pub(crate) struct AnimationSpec {
     pub(crate) dynamic_power: Option<crate::types::ability::QuantityExpr>,
     pub(crate) dynamic_toughness: Option<crate::types::ability::QuantityExpr>,
     pub(crate) colors: Option<Vec<ManaColor>>,
-    pub(crate) keywords: Vec<Keyword>,
+    /// The members of the "with …" / "and has …" grant list, each classified
+    /// once where the list is split (`classify_animation_grant`).
+    pub(crate) grants: Vec<AnimationGrant>,
     pub(crate) types: Vec<String>,
     pub(crate) supertypes: Vec<crate::types::card_type::Supertype>,
     pub(crate) remove_all_abilities: bool,
+}
+
+/// One member of an animation's grant list ("with vigilance and all creature
+/// types"). The members of one list belong to different layers, so each is
+/// classified when the list is split and lowered by
+/// `AnimationGrant::modification`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) enum AnimationGrant {
+    /// CR 613.1f: a keyword ability, added in layer 6.
+    Keyword(Keyword),
+    /// CR 205.3m + CR 613.1d: every creature type, a layer-4 type change. It
+    /// is not the Changeling keyword (CR 702.73a), so removing abilities
+    /// leaves the types in place.
+    AllCreatureTypes,
+}
+
+impl AnimationGrant {
+    /// The continuous modification this grant member applies.
+    pub(crate) fn modification(&self) -> ContinuousModification {
+        match self {
+            AnimationGrant::Keyword(keyword) => ContinuousModification::AddKeyword {
+                keyword: keyword.clone(),
+            },
+            AnimationGrant::AllCreatureTypes => ContinuousModification::AddAllCreatureTypes,
+        }
+    }
+
+    /// CR 613.1d: whether this member is a type change (layer 4) rather than
+    /// an ability (layer 6).
+    pub(crate) fn is_type_change(&self) -> bool {
+        match self {
+            AnimationGrant::Keyword(_) => false,
+            AnimationGrant::AllCreatureTypes => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -451,6 +488,10 @@ pub(crate) enum ContinuationAst {
         /// CR 608.2c: how the consuming clause refers to the card chosen from
         /// the revealed hand.
         binding: RevealChoiceBinding,
+        /// CR 608.2c + CR 608.2d: the printed "for each <quantity>" count of the
+        /// choice ("… a nonland card from it for each card discarded this way"
+        /// — Last Rites); `None` keeps the single-card choice.
+        choice_count: Option<QuantityExpr>,
     },
     ManaRestriction {
         restrictions: Vec<ManaSpendRestriction>,
@@ -560,6 +601,7 @@ pub(crate) enum ContinuationAst {
     ChoicePartitionDestinations {
         chosen_destination: Zone,
         rest_destination: Zone,
+        rest_enter_tapped: crate::types::zones::EtbTapState,
     },
     /// "Put those cards/the chosen cards on top ..." after a search/dig/choice
     /// producer.
@@ -1469,12 +1511,14 @@ impl TargetedImperativeAst {
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             } => Self::Discard {
                 count: replace_fixed_quantity(count, quantity),
                 random,
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             },
             other => other,
         }
@@ -1593,6 +1637,10 @@ pub(crate) enum TargetedImperativeAst {
         /// (e.g., "discard a creature card" — Dokuchi Silencer). `None` means
         /// any card in the discarding player's hand is legal.
         filter: Option<TargetFilter>,
+        /// Fewest cards the player may choose for an `up_to` discard: 0 for
+        /// "any number of" (CR 107.1c: "any number" includes zero), 1 for "one
+        /// or more" (a minimum set by the card's own text).
+        min_count: usize,
     },
     /// CR 701.9a: Back-reference discard — "discard that card" / "discard those
     /// cards" — discards a specific card identified by the parent effect's
@@ -2010,6 +2058,9 @@ pub(crate) enum HandRevealImperativeAst {
         /// CR 608.2d + CR 107.1c: how many `card_filter` cards are selected
         /// (`AnyNumber` for "reveal any number of [type] cards").
         cardinality: crate::types::ability::ObjectSelectionCardinality,
+        /// CR 608.2c + CR 608.2d: the fused choice's printed "for each
+        /// <quantity>" count; `None` keeps `cardinality`.
+        choice_count: Option<crate::types::ability::QuantityExpr>,
     },
     /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
@@ -2538,7 +2589,7 @@ pub(crate) enum ZoneCounterImperativeAst {
         /// permanents", "from each creature you control"); see
         /// `Effect::RemoveCounter::scope`. Always `Single` when
         /// `exact_selection` or `multi_target` is set.
-        scope: EffectScope,
+        scope: crate::types::ability::CounterRemovalScope,
         /// CR 115.1d + CR 122.1: A fixed `each of N <permanents>` phrase is
         /// an untargeted resolution-time selection, not N target slots.
         exact_selection: Option<u32>,
@@ -4118,6 +4169,7 @@ mod duration_distribution_tests_7923 {
             // which is what this duration fixture models — NOT the
             // `LandLookCompanion` half of an alternative-cost grant.
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            play_window: None,
         }
     }
 

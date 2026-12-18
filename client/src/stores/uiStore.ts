@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { BlockOffer } from "../game/choiceDraft";
 import type {
   ObjectAction,
   ObjectId,
@@ -23,7 +24,7 @@ export type BlockerAssignments = Map<ObjectId, Set<ObjectId>>;
 export type PreviewPlacement = "cursor" | "side";
 type PreviewInput = "touch" | "other";
 /** Where a preview was opened, for a surface that must close only its own. */
-export type PreviewSource = "playerHand" | "stack";
+export type PreviewSource = "playerHand" | "stack" | "pointerHover";
 export type DebugContextMenuSurface =
   | "game"
   | "zone-viewer"
@@ -87,7 +88,7 @@ export interface ScryOutcomePayload {
  * ever become true; offsets and the release threshold are presentation only. */
 export interface MobileHandGesture {
   objectId: ObjectId;
-  phase: "preview" | "drag";
+  phase: "preview" | "drag" | "submitted" | "return";
   sourceOrigin: {
     bottom: number;
     centerX: number;
@@ -98,9 +99,15 @@ export interface MobileHandGesture {
   };
   offsetX: number;
   offsetY: number;
+  /** Finger offset from the source card's center at pickup. */
+  grabX?: number;
+  grabY?: number;
+  /** An above-line refusal or a cast submission the engine refused. */
+  refused?: boolean;
+  /** Settles the animated refusal that owns this exact return pose. */
+  completeReturn?: () => void;
   playable: boolean;
   castReady: boolean;
-  refused?: boolean;
 }
 
 // Guard against spurious mouseleave events caused by Framer Motion layout
@@ -321,6 +328,9 @@ interface UiStoreState {
   selectedObjectId: ObjectId | null;
   hoveredObjectId: ObjectId | null;
   inspectedObjectId: ObjectId | null;
+  focusedRemovalObjectId: ObjectId | null;
+  hoveredRemovalObjectId: ObjectId | null;
+  removalCandidateIds: ReadonlySet<ObjectId> | null;
   /** Public printed-card name retained by a historical log entry when its live
    * object is no longer in the current game state. */
   inspectedCardName: string | null;
@@ -348,6 +358,12 @@ interface UiStoreState {
    *  band of attacker ids). Empty when no bands are declared. */
   attackerBands: ObjectId[][];
   blockerAssignments: BlockerAssignments;
+  /** The engine-room offer `blockerAssignments` is drafted against (see
+   *  `game/choiceDraft.ts`). Null until the live blocker prompt's own rooms are
+   *  bound; edits are refused without a bound offer. Owned by
+   *  `useBindBlockOffer`, which rebinds it per decision and clears it when the
+   *  prompt ends. */
+  blockOffer: BlockOffer | null;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
   /** The input that opened the preview: a touch inspection gets the tap-enabled overlay
@@ -384,6 +400,8 @@ interface UiStoreState {
   /** The subset of hold owners whose desktop drag suppresses the hover
    *  preview. */
   draggingGestureOwners: ReadonlySet<string>;
+  /** Visual-only clip claims; never part of the priority hold. */
+  cardCarrySettleOwners: ReadonlySet<symbol>;
   /** Refused returns hide previews without holding the priority decision. */
   cardReturnPreviewOwners: ReadonlySet<string>;
   /**
@@ -428,6 +446,15 @@ interface UiStoreState {
    *  inherit Tailwind's `transform` containing block and shrink the
    *  dialog. See DialogHost.tsx:113-122 for the contract. */
   enchantmentsDialogPlayer: number | null;
+  /** When true, the Archenemy `SchemesDialog` is open (active schemes at full
+   *  size plus the engine-provided scheme history). In uiStore for the same
+   *  reason as `enchantmentsDialogPlayer`: the dialog must render inside
+   *  `<DialogHost>` to anchor to the viewport. */
+  schemesDialogOpen: boolean;
+  /** True while the open `SchemesDialog` is slid away by the dialog host's
+   *  peek. Mirrored by `DialogHost`; the keyboard hook lets only a visible
+   *  viewer own Escape. */
+  schemesDialogPeeked: boolean;
   /** When non-null, the AttachmentFan is open: a centered spread of this host
    *  plus every permanent (Aura / Equipment / Fortification) attached to it,
    *  each card carrying its own live selection affordance. Opened by clicking
@@ -562,13 +589,6 @@ interface UiStoreActions {
   selectAllAttackers: (ids: ObjectId[]) => void;
   setAttackerBands: (bands: ObjectId[][]) => void;
   setPendingBlocker: (id: ObjectId | null) => void;
-  assignBlocker: (blockerId: ObjectId, attackerId: ObjectId) => void;
-  removeBlockerAssignment: (blockerId: ObjectId, attackerId?: ObjectId) => void;
-  /** Replace one blocker's assignments that lie within `groupIds` with
-   *  `attackerIds`, keeping its assignments outside the group untouched, and
-   *  dropping the blocker's key entirely when the result is empty. Mirrors
-   *  `setGroupSelectedAttackers`'s group-scoped replace. */
-  setGroupBlockerAssignments: (blockerId: ObjectId, groupIds: ObjectId[], attackerIds: ObjectId[]) => void;
   clearCombatSelection: () => void;
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
@@ -613,9 +633,12 @@ interface UiStoreActions {
   setPendingAbilityChoice: (choice: { objectId: ObjectId; actions: ObjectAction[] } | null) => void;
   setAbilityChoicePeeked: (peeked: boolean) => void;
   setEnchantmentsDialogPlayer: (id: number | null) => void;
+  setSchemesDialogOpen: (open: boolean) => void;
+  setSchemesDialogPeeked: (peeked: boolean) => void;
   setAttachmentFanHost: (id: ObjectId | null) => void;
   setMobileHandOpen: (open: boolean) => void;
   setMobileHandGesture: (gesture: MobileHandGesture | null) => void;
+  setCardCarrySettling: (owner: symbol, settling: boolean) => void;
   setHandFilter: (filter: FilterKey) => void;
   toggleDebugPanel: () => void;
   setDebugPanelTab: (tab: "console" | "actions") => void;
@@ -679,6 +702,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   selectedObjectId: null,
   hoveredObjectId: null,
   inspectedObjectId: null,
+  focusedRemovalObjectId: null,
+  hoveredRemovalObjectId: null,
+  removalCandidateIds: null,
   inspectedCardName: null,
   inspectedFaceIndex: 0,
   previewPlacement: "cursor",
@@ -692,6 +718,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   pendingBlocker: null,
   attackerBands: [],
   blockerAssignments: new Map(),
+  blockOffer: null,
   combatClickHandler: null,
   previewSticky: false,
   previewInput: null,
@@ -704,6 +731,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   isDragging: false,
   cardGestureHoldOwners: new Set(),
   draggingGestureOwners: new Set(),
+  cardCarrySettleOwners: new Set(),
   cardReturnPreviewOwners: new Set(),
   boardChoiceLayerActive: false,
   showTurnBanner: false,
@@ -720,6 +748,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   abilityChoicePromptSeq: 0,
   abilityChoicePeeked: false,
   enchantmentsDialogPlayer: null,
+  schemesDialogOpen: false,
+  schemesDialogPeeked: false,
   attachmentFanHostId: null,
   mobileHandOpen: false,
   mobileHandGesture: null,
@@ -1011,50 +1041,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setPendingBlocker: (id) => set({ pendingBlocker: id }),
 
-  assignBlocker: (blockerId, attackerId) =>
-    set((state) => {
-      const next = new Map(state.blockerAssignments);
-      const attackerIds = new Set(next.get(blockerId));
-      attackerIds.add(attackerId);
-      next.set(blockerId, attackerIds);
-      return { blockerAssignments: next };
-    }),
-
-  removeBlockerAssignment: (blockerId, attackerId) =>
-    set((state) => {
-      const next = new Map(state.blockerAssignments);
-      if (attackerId === undefined) {
-        next.delete(blockerId);
-      } else {
-        const attackerIds = new Set(next.get(blockerId));
-        attackerIds.delete(attackerId);
-        if (attackerIds.size === 0) {
-          next.delete(blockerId);
-        } else {
-          next.set(blockerId, attackerIds);
-        }
-      }
-      return { blockerAssignments: next };
-    }),
-
-  setGroupBlockerAssignments: (blockerId, groupIds, attackerIds) =>
-    set((state) => {
-      const groupIdSet = new Set(groupIds);
-      const outsideGroup = new Set(
-        Array.from(state.blockerAssignments.get(blockerId) ?? []).filter(
-          (id) => !groupIdSet.has(id),
-        ),
-      );
-      const next = new Map(state.blockerAssignments);
-      const merged = new Set([...outsideGroup, ...attackerIds]);
-      if (merged.size === 0) {
-        next.delete(blockerId);
-      } else {
-        next.set(blockerId, merged);
-      }
-      return { blockerAssignments: next };
-    }),
-
   clearCombatSelection: () =>
     set({
       combatMode: null,
@@ -1097,6 +1083,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         draggingGestureOwners: dragging,
         isDragging: dragging.size > 0,
       };
+    }),
+  setCardCarrySettling: (owner, settling) =>
+    set((state) => {
+      if (state.cardCarrySettleOwners.has(owner) === settling) return state;
+      const owners = new Set(state.cardCarrySettleOwners);
+      if (settling) owners.add(owner);
+      else owners.delete(owner);
+      return { cardCarrySettleOwners: owners };
     }),
   suppressCardReturnPreview: (owner, options) => {
     // A refusal is not a mouseleave: neither a pinned preview nor a hover
@@ -1252,6 +1246,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     })),
   setAbilityChoicePeeked: (peeked) => set({ abilityChoicePeeked: peeked }),
   setEnchantmentsDialogPlayer: (id) => set({ enchantmentsDialogPlayer: id }),
+  setSchemesDialogOpen: (open) => set({ schemesDialogOpen: open }),
+  setSchemesDialogPeeked: (peeked) => set({ schemesDialogPeeked: peeked }),
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
   setMobileHandGesture: (gesture) => set({ mobileHandGesture: gesture }),

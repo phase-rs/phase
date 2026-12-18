@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -21,14 +22,13 @@ use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AssistState, CastOccurrence,
     CastOpponentChoicePurpose, CastPaymentMode, CastTimingRoute, CastingPermissionIndex,
-    CastingVariant, ConvokeMode, CostResume, CounterCostChoice, CounterRemoveChoice,
-    DeferredHandDiscardCost, DeferredLifeGainCost, DeferredSpellSacrifice, DistributionUnit,
-    FinalizePrePaymentChecks, GameState, ManaAbilityCostParent, ManaAbilityResume,
-    ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind, PendingCast,
-    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterRemoval,
-    PendingDiscardForCostResume, PendingSacrificeCostCompletion, PrepaidSpellFinalization,
-    SpellCostSource, StackEntry, StackEntryKind, StackPaidSnapshot, StagedLifeGains,
-    TargetSelectionSlot, WaitingFor,
+    CastingVariant, ConvokeMode, CostResume, CounterCostChoice, DeferredHandDiscardCost,
+    DeferredLifeGainCost, DeferredSpellSacrifice, DistributionUnit, FinalizePrePaymentChecks,
+    GameState, ManaAbilityCostParent, ManaAbilityResume, ManaTriggerFixedPointResume,
+    PausedCounterCostRemoval, PayCostKind, PendingCast, PendingCostMoveCompletion,
+    PendingCostMoveResume, PendingCounterRemoval, PendingDiscardForCostResume,
+    PendingSacrificeCostCompletion, PrepaidSpellFinalization, SpellCostSource, StackEntry,
+    StackEntryKind, StackPaidSnapshot, StagedLifeGains, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
@@ -62,10 +62,11 @@ use super::ability_utils::{
     assign_selected_slots_in_chain, auto_select_targets_for_ability,
     begin_target_selection_for_ability, build_target_slots, build_target_slots_labelled,
     build_target_slots_with_distribution_cap, declared_targets_in_chain,
-    has_departed_target_announcer, park_announcing_receipt, prompt_actor_for_selection,
-    random_select_targets_for_ability, reelect_departed_announcers, replay_announcing_receipt,
-    target_constraints_from_modal, KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection,
-    TargetAssignmentPolicy, TargetCostSignature,
+    has_departed_target_announcer, has_legal_target_assignment_for_ability,
+    park_announcing_receipt, prompt_actor_for_selection, random_select_targets_for_ability,
+    reelect_departed_announcers, replay_announcing_receipt, target_constraints_from_modal,
+    KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection, TargetAssignmentPolicy,
+    TargetCostSignature,
 };
 use super::effects::life::StagedLifeGainOutcome;
 use super::life_costs::{LifeGainCostRecipients, PayLifeCostResult};
@@ -145,6 +146,13 @@ pub(crate) fn commit_copy_cast(
     // CR 707.12: a cast copy is a new object created for this cast, not the
     // card, so no effect's latched source can be the cast's predecessor.
     stamp_cast_occurrence_on_stack_spell(state, copy_id, occurrence, None)?;
+    // CR 601.2i: the copy's stack entry carries the occurrence too, recorded as
+    // an edit so a replayed removal sees the entry this cast left.
+    stack::edit_stack_entry(state, copy_id, |entry| {
+        if let Some(ability) = entry.ability_mut() {
+            ability.set_cast_occurrence_recursive(Some(occurrence));
+        }
+    });
     let copy = state
         .objects
         .get(&copy_id)
@@ -153,10 +161,10 @@ pub(crate) fn commit_copy_cast(
     Ok(())
 }
 
-/// CR 601.2i: Attach the ledger-minted identity to the finalized stack spell
-/// and every complete resolved-ability graph it carries. `cast_card` is the
-/// card as it was before this cast moved it to the stack (CR 601.2a); `None`
-/// for a cast copy (CR 707.12).
+/// CR 601.2i: Attach the ledger-minted identity to the finalized stack spell.
+/// The caller stamps the resolved-ability graph its stack entry carries.
+/// `cast_card` is the card as it was before this cast moved it to the stack
+/// (CR 601.2a); `None` for a cast copy (CR 707.12).
 pub(crate) fn stamp_cast_occurrence_on_stack_spell(
     state: &mut GameState,
     object_id: ObjectId,
@@ -165,19 +173,9 @@ pub(crate) fn stamp_cast_occurrence_on_stack_spell(
 ) -> Result<(), EngineError> {
     validate_cast_occurrence_stack_spell_carrier(state, object_id)?;
 
-    state
-        .objects
-        .get_mut(&object_id)
-        .expect("validated stack spell object exists")
-        .cast_occurrence = Some(occurrence);
-    if let Some(ability) = state
-        .stack
-        .iter_mut()
-        .find(|entry| entry.id == object_id)
-        .and_then(StackEntry::ability_mut)
-    {
-        ability.set_cast_occurrence_recursive(Some(occurrence));
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_occurrence = Some(occurrence);
+    });
     end_until_event_durations_on_cast(state, object_id, cast_card);
     Ok(())
 }
@@ -237,13 +235,7 @@ fn end_until_event_durations_on_cast(
         })
         .map(|effect| effect.id)
         .collect();
-    if ended.is_empty() {
-        return;
-    }
-    state
-        .transient_continuous_effects
-        .retain(|effect| !ended.contains(&effect.id));
-    state.layers_dirty.mark_full();
+    state.retire_and_journal_continuous_effects(|_, effect| ended.contains(&effect.id));
 }
 
 pub(crate) fn validate_cast_occurrence_stack_spell_carrier(
@@ -3247,6 +3239,15 @@ fn handle_decide_kicker_cost(
 
     pending.ability.context.additional_cost_paid = true;
     pending.ability.context.kickers_paid.push(variant);
+    // CR 702.33d: once the controller declares the intention to pay a kicker
+    // cost, the spell has been "kicked". Stamp it on the spell object now
+    // (before cost payment, when `state.pending_cast` is withheld) so the
+    // payment-time `SpellMeta` snapshot can answer kicked-spell spend
+    // restrictions such as Elfhame Druid's "{G}{G} ... only to cast kicked
+    // spells".
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.kickers_paid.push(variant);
+    });
     // CR 601.2b + CR 601.2f + CR 702.33d: Kicker is declared before total cost is
     // locked in. Recompute now so "kicked spell" cost reducers see the paid kicker
     // through `state.pending_cast` before mana payment.
@@ -3312,10 +3313,29 @@ fn next_kicker_option(
     None
 }
 
-fn next_offerable_kicker_option(
+/// Which feasibility checks a kicker offer must pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KickerOfferContext {
+    /// Castability probes payment alone; its caller checks the declaration's
+    /// targets separately against the projected cast state.
+    PaymentProbe,
+    /// A live announcement prompt before its targets are declared may offer
+    /// only a kicker whose resulting declaration can also declare its required
+    /// targets (CR 702.33g).
+    Announcement,
+    /// A live prompt reached outside the deferred-target path: the spell's
+    /// targets are already declared, or the spell is modal with its modes and
+    /// targets still ahead (the modal guard above skips this check), so target
+    /// existence must not reject the kicker here; CR 608.2b checks legality at
+    /// resolution.
+    TargetsDeclared,
+}
+
+pub(crate) fn next_offerable_kicker_option(
     state: &mut GameState,
     player: PlayerId,
     pending: &mut PendingCast,
+    context: KickerOfferContext,
 ) -> Result<
     Option<(
         KickerVariant,
@@ -3333,6 +3353,18 @@ fn next_offerable_kicker_option(
         // resulting total cost is payable. Preview the kicked state so reducers
         // such as Vine Gecko participate, and skip an unavailable and/or
         // kicker so a later, payable kicker remains selectable.
+        if context == KickerOfferContext::Announcement
+            && !kicker_declaration_targets_are_feasible(state, player, pending, variant)
+        {
+            if repeatability.is_repeatable() {
+                pending.additional_cost_flow = None;
+                return Ok(None);
+            }
+            if !pending.declined_kickers.contains(&variant) {
+                pending.declined_kickers.push(variant);
+            }
+            continue;
+        }
         let mut preview = pending.clone();
         preview.ability.context.additional_cost_paid = true;
         preview.ability.context.kickers_paid.push(variant);
@@ -3351,6 +3383,87 @@ fn next_offerable_kicker_option(
             pending.declined_kickers.push(variant);
         }
     }
+}
+
+/// CR 601.2b + CR 601.2c + CR 702.33g: whether the kicker declaration's target
+/// requirements can be met by the same target-declaration authority the live
+/// cast uses. A paid override that declares its own targets (Blood Beckoning's
+/// two-target replacement) is judged on the paid chain; one that inherits the
+/// parent target (Shivan Fire's damage override) preserves the base target
+/// requirement.
+fn kicker_declaration_targets_are_feasible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    variant: KickerVariant,
+) -> bool {
+    if pending.deferred_modal_choice.is_some() {
+        // CR 601.2b + CR 700.2a: a modal spell's modes are chosen after the
+        // kicker decision, and the placeholder carries only the first mode.
+        // Its target legality cannot reject the kicker before the mode prompt;
+        // the mode prompt evaluates legality under the announced kicker context.
+        return true;
+    }
+    if super::casting::requires_additional_cost_declaration_before_targets(&pending.ability) {
+        let mut declared = pending.clone();
+        declared.ability.context.additional_cost_paid = true;
+        declared.ability.context.kickers_paid.push(variant);
+        stamp_pending_ability_context_recursive(&mut declared);
+        let constraints =
+            super::casting::additional_cost_paid_declaration_target_constraints(&pending.ability);
+        return target_declaration_is_feasible(state, player, &declared, constraints);
+    }
+    let constraints = if pending.target_constraints.is_empty() {
+        pending.ability.target_constraints.as_slice()
+    } else {
+        pending.target_constraints.as_slice()
+    };
+    let mut base = pending.clone();
+    base.ability.context.additional_cost_paid = false;
+    stamp_pending_ability_context_recursive(&mut base);
+    target_declaration_is_feasible(state, player, &base, constraints)
+}
+
+fn target_declaration_is_feasible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    constraints: &[crate::types::game_state::TargetSelectionConstraint],
+) -> bool {
+    if pending.chosen_modes.is_empty() {
+        return match super::ability_utils::announcing_target_assignment_exists(
+            state,
+            &pending.ability,
+            pending.distribute.as_ref(),
+            constraints,
+        ) {
+            Ok(feasible) => feasible,
+            Err(_) => {
+                // Mirror castability's chosen-X fallback: an unresolved X target
+                // declaration is not yet proven infeasible, but only when the
+                // cast has an X source to announce.
+                super::ability_utils::ability_target_legality_needs_chosen_x(
+                    &pending.ability,
+                    pending.distribute.as_ref(),
+                ) && (required_additional_cost_can_declare_x(state, player, pending.object_id)
+                    .is_some()
+                    || state
+                        .objects
+                        .get(&pending.object_id)
+                        .is_some_and(|object| cost_has_x(&object.mana_cost)))
+            }
+        };
+    }
+    let Ok((target_slots, _)) = build_deferred_target_slots(state, pending) else {
+        return false;
+    };
+    target_slots.is_empty()
+        || has_legal_target_assignment_for_ability(
+            state,
+            &pending.ability,
+            &target_slots,
+            constraints,
+        )
 }
 
 fn handle_decide_repeatable_additional_cost(
@@ -3755,58 +3868,61 @@ pub(crate) fn restore_conspire_payment_origin(state: &mut GameState) {
         WaitingFor::PayCost { resume: CostResume::SpellCost { cost, .. }, .. }
             if cost.as_ref() == tap_cost
     );
-    if let WaitingFor::OptionalCostChoice { origin, cost, .. } = &mut state.waiting_for {
-        if *origin == AdditionalCostOrigin::Other && *cost == conspire {
-            *origin = AdditionalCostOrigin::Conspire;
+    state.edit_waiting_for(|waiting_for| {
+        if let WaitingFor::OptionalCostChoice { origin, cost, .. } = waiting_for {
+            if *origin == AdditionalCostOrigin::Other && *cost == conspire {
+                *origin = AdditionalCostOrigin::Conspire;
+            }
         }
-    }
+    });
     for owner in PendingCastOwner::ALL {
-        let Some(pending) = state.pending_cast_at_mut(owner) else {
-            continue;
-        };
-        for instance in &mut pending.additional_cost_queue {
-            if instance.origin == AdditionalCostOrigin::Other && instance.cost == conspire {
-                instance.origin = AdditionalCostOrigin::Conspire;
+        state.edit_pending_cast_at(owner, |pending| {
+            for instance in &mut pending.additional_cost_queue {
+                if instance.origin == AdditionalCostOrigin::Other && instance.cost == conspire {
+                    instance.origin = AdditionalCostOrigin::Conspire;
+                }
             }
-        }
-        let tap_is_declared = selecting
-            || pending
-                .deferred_tapped_permanents
-                .iter()
-                .any(|tap| &tap.cost == tap_cost);
-        let payments = &mut pending.ability.context.additional_cost_payments;
-        if tap_is_declared
-            && !payments
-                .iter()
-                .any(|payment| payment.origin == AdditionalCostOrigin::Conspire)
-        {
-            if let Some(payment) = payments.iter_mut().rev().find(|payment| {
-                payment.origin == AdditionalCostOrigin::Other
-                    && payment.origin_ordinal == 0
-                    && payment.count == 1
-            }) {
-                payment.origin = AdditionalCostOrigin::Conspire;
+            let tap_is_declared = selecting
+                || pending
+                    .deferred_tapped_permanents
+                    .iter()
+                    .any(|tap| &tap.cost == tap_cost);
+            let payments = &mut pending.ability.context.additional_cost_payments;
+            if tap_is_declared
+                && !payments
+                    .iter()
+                    .any(|payment| payment.origin == AdditionalCostOrigin::Conspire)
+            {
+                if let Some(payment) = payments.iter_mut().rev().find(|payment| {
+                    payment.origin == AdditionalCostOrigin::Other
+                        && payment.origin_ordinal == 0
+                        && payment.count == 1
+                }) {
+                    payment.origin = AdditionalCostOrigin::Conspire;
+                }
             }
-        }
+        });
     }
 }
 
 pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
-    if let WaitingFor::OptionalCostChoice {
-        origin,
-        cost: AdditionalCost::Optional { .. },
-        pending_cast,
-        ..
-    } = &mut state.waiting_for
-    {
-        if pending_cast.additional_cost_prompt.is_none() {
-            pending_cast.additional_cost_prompt = pending_cast
-                .additional_cost_queue
-                .first()
-                .filter(|instance| instance.origin == *origin)
-                .map(AdditionalCostInstance::key);
+    state.edit_waiting_for(|waiting_for| {
+        if let WaitingFor::OptionalCostChoice {
+            origin,
+            cost: AdditionalCost::Optional { .. },
+            pending_cast,
+            ..
+        } = waiting_for
+        {
+            if pending_cast.additional_cost_prompt.is_none() {
+                pending_cast.additional_cost_prompt = pending_cast
+                    .additional_cost_queue
+                    .first()
+                    .filter(|instance| instance.origin == *origin)
+                    .map(AdditionalCostInstance::key);
+            }
         }
-    }
+    });
 }
 
 pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(), String> {
@@ -4200,9 +4316,12 @@ pub(crate) fn finish_pending_cost_or_cast(
         Some(AdditionalCost::Kicker { .. })
     ) {
         if pending.deferred_target_selection {
-            if let Some((_, current_cost, repeatability)) =
-                next_offerable_kicker_option(state, player, &mut pending)?
-            {
+            if let Some((_, current_cost, repeatability)) = next_offerable_kicker_option(
+                state,
+                player,
+                &mut pending,
+                KickerOfferContext::Announcement,
+            )? {
                 // CR 702.33c/d: present the live Kicker cost (not a laundered
                 // Optional) so the frontend can render a kicker-aware modal and
                 // know whether the kicker is repeatable.
@@ -4232,9 +4351,12 @@ pub(crate) fn finish_pending_cost_or_cast(
                 );
             }
         }
-        if let Some((_, current_cost, repeatability)) =
-            next_offerable_kicker_option(state, player, &mut pending)?
-        {
+        if let Some((_, current_cost, repeatability)) = next_offerable_kicker_option(
+            state,
+            player,
+            &mut pending,
+            KickerOfferContext::TargetsDeclared,
+        )? {
             // CR 702.33c/d: present the live Kicker cost (not a laundered Optional)
             // so the frontend renders the kicker re-prompt with the running kick count.
             let times_kicked = pending.ability.context.kickers_paid.len() as u32;
@@ -5155,9 +5277,9 @@ fn refresh_deferred_cast_cost_paid_object(
         return;
     };
     refreshed.refresh_capture_from_live(state);
-    if let Some(spell_obj) = state.objects.get_mut(&pending.object_id) {
-        spell_obj.cast_cost_paid_object = Some(refreshed);
-    }
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.cast_cost_paid_object = Some(refreshed);
+    });
 }
 
 fn bind_paid_cost_object(pending: &mut PendingCast, mut snapshot: CostPaidObjectSnapshot) {
@@ -5192,11 +5314,11 @@ fn stamp_spell_cast_cost_paid_object(
     {
         return;
     }
-    if let Some(spell_obj) = state.objects.get_mut(&pending.object_id) {
-        if snapshot.can_replace_cost_referent(spell_obj.cast_cost_paid_object.as_ref()) {
-            spell_obj.cast_cost_paid_object = Some(snapshot);
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        if snapshot.can_replace_cost_referent(stamp.cast_cost_paid_object.as_ref()) {
+            stamp.cast_cost_paid_object = Some(snapshot);
         }
-    }
+    });
 }
 
 /// CR 400.7j + CR 701.9c: the settled cost-paid referent a completed discard
@@ -7393,9 +7515,9 @@ pub(super) fn answer_spell_sacrifice_consult(
         unreachable!("a spell sacrifice consult requires a parked batch");
     };
     batch.deliveries.push_back(outcome);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     resume_sacrifice_for_cost(state, events, cost_event_start)
 }
 
@@ -7581,9 +7703,9 @@ pub(crate) fn abandon_stale_resolution_sacrifice_cursor(
         state,
         super::lifecycle::DelayedTerminalDisposition::Removed,
     );
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     Some(state.waiting_for.clone())
 }
 
@@ -8026,9 +8148,9 @@ pub(crate) fn resume_sacrifice_for_cost(
                 state,
                 super::lifecycle::DelayedTerminalDisposition::Removed,
             );
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
             return Ok(state.waiting_for.clone());
         }
         match super::sacrifice::sacrifice_permanent(state, chosen[index], player, events)
@@ -8928,7 +9050,7 @@ pub(crate) fn handle_remove_counter_for_cost(
         let removable = state
             .objects
             .get(&object_id)
-            .and_then(|obj| obj.counters.get(&concrete_counter))
+            .and_then(|obj| obj.counters(Reader::Ability).get(&concrete_counter))
             .copied()
             .unwrap_or(0);
         let to_remove = removable.min(remaining);
@@ -8973,92 +9095,18 @@ pub(crate) fn handle_remove_counter_distribution_for_cost(
         ));
     }
 
-    let mut seen = HashSet::new();
-    let mut total = 0u32;
-    for choice in distribution {
-        if choice.count == 0 {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution amounts must be positive".to_string(),
-            ));
-        }
-        if !seen.insert((choice.object_id, choice.counter_type.clone())) {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution contains duplicate counter choices".to_string(),
-            ));
-        }
-        if !legal_permanents.contains(&choice.object_id) {
-            return Err(EngineError::InvalidAction(
-                "Selected permanent not eligible for counter removal".to_string(),
-            ));
-        }
-        if matches!(
-            &counter_type,
-            crate::types::counter::CounterMatch::OfType(required) if required != &choice.counter_type
-        ) {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution uses the wrong counter type".to_string(),
-            ));
-        }
-        let removable = state
-            .objects
-            .get(&choice.object_id)
-            .and_then(|obj| obj.counters.get(&choice.counter_type))
-            .copied()
-            .unwrap_or(0);
-        if removable < choice.count {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution exceeds removable counters".to_string(),
-            ));
-        }
-        total = total.saturating_add(choice.count);
-    }
+    let available = super::effects::counters::counter_removal_budgets(
+        state,
+        legal_permanents.iter().copied(),
+        &counter_type,
+    );
+    let total = super::effects::counters::validate_counter_selection(&available, distribution)
+        .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
     if total != count {
         return Err(EngineError::InvalidAction(format!(
             "Counter distribution must total {count}, got {total}",
         )));
     }
-
-    // CR 107.1c: shared single-authority per-type budget invariant. Project the
-    // per-object distribution to per-type totals and validate against the per-type
-    // available budget summed across the eligible permanents, using the same
-    // `validate_counter_selection` the effect-path `RemoveCountersChoice` handler
-    // uses. This keeps one authority for "count <= available per type" across both
-    // counter-removal surfaces. It is a strictly non-regressing guard: the
-    // per-object `removable` checks above are tighter (each choice.count is bounded
-    // by a single object's counters, and choice objects are distinct legal
-    // permanents), so any distribution they accept also satisfies this aggregate.
-    let mut per_type: Vec<CounterRemoveChoice> = Vec::new();
-    for choice in distribution {
-        if let Some(entry) = per_type
-            .iter_mut()
-            .find(|e| e.counter_type == choice.counter_type)
-        {
-            entry.count = entry.count.saturating_add(choice.count);
-        } else {
-            per_type.push(CounterRemoveChoice {
-                counter_type: choice.counter_type.clone(),
-                count: choice.count,
-            });
-        }
-    }
-    let mut available_by_type: Vec<(crate::types::counter::CounterType, u32)> = Vec::new();
-    for &obj_id in legal_permanents {
-        let Some(obj) = state.objects.get(&obj_id) else {
-            continue;
-        };
-        for (ct, &n) in &obj.counters {
-            if n == 0 {
-                continue;
-            }
-            if let Some(entry) = available_by_type.iter_mut().find(|(t, _)| t == ct) {
-                entry.1 = entry.1.saturating_add(n);
-            } else {
-                available_by_type.push((ct.clone(), n));
-            }
-        }
-    }
-    super::effects::counters::validate_counter_selection(&available_by_type, &per_type)
-        .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
 
     // CR 118.3 + CR 601.2h: every choice is validated above against the
     // counters present, and each names a distinct (object, counter type), so
@@ -9384,7 +9432,7 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.power)
+        .and_then(|obj| obj.power(Reader::Ability))
         .filter(|&p| p > 0)
         .unwrap_or(0)
 }
@@ -9395,10 +9443,12 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
 /// enumerator, and the payment gates: if even the clamped total of every
 /// eligible creature falls short, no subset can satisfy the threshold (any
 /// signed subset total is <= its clamped twin).
+/// CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn tap_creatures_total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .map(|&id| tap_creature_power_contribution(state, id))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        ids.iter()
+            .map(|&id| tap_creature_power_contribution(state, id)),
+    )
 }
 
 /// CR 107.1b + CR 208.1 + CR 601.2f: Sum the CURRENT SIGNED power of a set of
@@ -9407,16 +9457,15 @@ pub(crate) fn tap_creatures_total_power(state: &GameState, ids: &[ObjectId]) -> 
 /// chosen subset — shared by the selection validator, the AI legality probe,
 /// and the collective session's combined check — so every seam agrees on
 /// which submitted subsets are legal.
+/// CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .map(|&id| {
-            state
-                .objects
-                .get(&id)
-                .and_then(|obj| obj.power)
-                .unwrap_or(0)
-        })
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(ids.iter().map(|&id| {
+        state
+            .objects
+            .get(&id)
+            .and_then(|obj| obj.power(Reader::Ability))
+            .unwrap_or(0)
+    }))
 }
 
 /// CR 118.3 + CR 701.26a: Complete the tap-creatures cost after player selection.
@@ -10984,6 +11033,7 @@ fn surface_next_interactive_activation_cost_leg(
                 .filter_map(|object_id| state.objects.get(object_id))
                 .map(|obj| {
                     super::casting::removable_counter_count_for_cost_selection(
+                        state,
                         obj,
                         counter_type,
                         selection,
@@ -11125,8 +11175,10 @@ fn surface_next_interactive_activation_cost_leg(
                 );
             }
             super::replacement::ReplacementResult::NeedsChoice(choosing_player) => {
-                state.waiting_for =
-                    super::replacement::replacement_choice_waiting_for(choosing_player, state);
+                state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                    choosing_player,
+                    state,
+                ));
             }
         }
         state.pending_cost_move_resume = Some(PendingCostMoveResume::ActivationMillPayment {
@@ -15542,6 +15594,7 @@ fn pay_additional_cost_with_source(
                     .filter_map(|object_id| state.objects.get(object_id))
                     .map(|obj| {
                         super::casting::removable_counter_count_for_cost_selection(
+                            state,
                             obj,
                             counter_type,
                             selection,
@@ -16233,6 +16286,7 @@ pub(super) fn activation_tap_x_max(
                 requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
                 filter,
             } => Some(count(filter)),
+            #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
             AbilityCost::Composite { costs } => {
                 costs.iter().filter_map(|leg| bound(leg, count)).min()
             }
@@ -16308,6 +16362,7 @@ fn additional_cost_x_max(
             .try_into()
             .unwrap_or(u32::MAX),
         ),
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::Discard {
             filter: Some(filter),
             ..
@@ -16391,6 +16446,7 @@ fn additional_cost_x_max(
                 .unwrap_or(u32::MAX),
             )
         }
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::RemoveCounter {
             target,
             count,
@@ -16413,6 +16469,7 @@ fn additional_cost_x_max(
                 .filter_map(|object_id| state.objects.get(&object_id))
                 .map(|obj| {
                     super::casting::removable_counter_count_for_cost_selection(
+                        state,
                         obj,
                         counter_type,
                         *selection,
@@ -16426,6 +16483,7 @@ fn additional_cost_x_max(
                 },
             )
         }
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::Composite { costs } => costs
             .iter()
             .filter_map(|cost| {
@@ -16469,6 +16527,7 @@ pub(super) fn bounded_blight_cost_max(
         AbilityCost::Blight {
             count: crate::types::ability::BlightCount::AnnouncedX { maximum },
         } => Some(bounded_blight_x_max(state, player, source, maximum)),
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         AbilityCost::Composite { costs } => costs
             .iter()
             .filter_map(|cost| bounded_blight_cost_max(state, player, source, cost))
@@ -17622,7 +17681,7 @@ pub(super) fn pay_and_push_with_lock(
                             && o.card_types
                                 .core_types
                                 .contains(&crate::types::card_type::CoreType::Creature)
-                            && o.power.is_some_and(|p| p > 0)
+                            && o.power(Reader::Keyword).is_some_and(|p| p > 0)
                             && !crate::game::restrictions::object_cant_tap(state, o.id)
                             && !crate::game::restrictions::payment_tap_reserved(state, o.id)
                     })
@@ -18270,9 +18329,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
                     .count() as u32
             })
             .unwrap_or(0);
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.phyrexian_life_paid = phyrexian_life_paid;
-        }
+        crate::game::zones::stamp_cast(state, object_id, |stamp| {
+            stamp.phyrexian_life_paid = phyrexian_life_paid;
+        });
     }
 
     let cast_transformed = cascade_cast_transformed
@@ -18290,9 +18349,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // not just the front half. Set explicitly (`== Fuse`) for every cast so a
     // previously cancelled fuse can never leave a stale marker on a later,
     // non-fused cast of the same card object.
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.fused_split_spell = casting_variant == CastingVariant::Fuse;
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.fused_split_spell = casting_variant == CastingVariant::Fuse;
+    });
 
     if prepaid_actual_mana_spent.is_none() {
         let resume_at_resolution_depth = state.resolution_stack.len();
@@ -18564,30 +18623,21 @@ fn finalize_cast_with_phyrexian_choices_inner(
         ability.effect,
         crate::types::ability::Effect::Unimplemented { .. }
     ) && ability.targets.is_empty();
-    // CR 601.2a + CR 601.2i: every cast spell carries its cast provenance on
-    // the object itself, not only on its ability context. The engine-synthesized
-    // `WasCast` guard on the spell's own cast triggers (Cascade, CR 702.85a) is
-    // rechecked when the trigger resolves, while the spell is still on the
-    // stack and before `stack.rs` copies the context onto the resolving spell.
-    // Copies never reach here (CR 707.10: a copy of a spell isn't cast).
     // CR 400.7d + CR 608.2k: Publish the accepted printed referent even
     // when an ETB-only spell will drop its placeholder ability. The public
     // delivery check keeps the existing hidden-discard publication rule.
-    let printed_referent = ability.cost_paid_object.as_ref().filter(|snapshot| {
-        snapshot.cost_origin == AdditionalCostOrigin::Printed
-            && (snapshot.resolution_read_zone.is_some()
-                || state
-                    .objects
-                    .get(&snapshot.object_id)
-                    .is_some_and(|paid| paid.zone.is_public()))
-    });
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.cast_from_zone = Some(source_zone);
-        obj.cast_controller = Some(player);
-        if let Some(snapshot) = printed_referent {
-            obj.cast_cost_paid_object = Some(snapshot.clone());
-        }
-    }
+    let printed_referent = ability
+        .cost_paid_object
+        .as_ref()
+        .filter(|snapshot| {
+            snapshot.cost_origin == AdditionalCostOrigin::Printed
+                && (snapshot.resolution_read_zone.is_some()
+                    || state
+                        .objects
+                        .get(&snapshot.object_id)
+                        .is_some_and(|paid| paid.zone.is_public()))
+        })
+        .cloned();
     // CR 601.2a: Consume the permission that admitted the spell at announcement.
     let elected_library_grant = ability
         .context
@@ -18617,64 +18667,61 @@ fn finalize_cast_with_phyrexian_choices_inner(
             })
         });
     let stack_ability = (!is_placeholder).then_some(ability);
-
-    // CR 107.3m: Apply the paid-X snapshot to the object (after the placeholder
-    // branch has already taken a mutable borrow). Done unconditionally so that
-    // non-placeholder paths (permanents whose on-resolve ability also references
-    // CostXPaid, e.g. future cards) share the same source-of-truth lookup.
-    if let Some(x) = cost_x_paid {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cost_x_paid = Some(x);
+    let cast_timing = cast_timing_permission.map(|route| (route.permission(), state.turn_number));
+    // CR 601.2a + CR 601.2i: every cast spell carries its cast provenance on
+    // the object itself, not only on its ability context. The engine-synthesized
+    // `WasCast` guard on the spell's own cast triggers (Cascade, CR 702.85a) is
+    // rechecked when the trigger resolves, while the spell is still on the
+    // stack and before `stack.rs` copies the context onto the resolving spell.
+    // Copies never reach here (CR 707.10: a copy of a spell isn't cast).
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_from_zone = Some(source_zone);
+        stamp.cast_controller = Some(player);
+        if let Some(snapshot) = printed_referent {
+            stamp.cast_cost_paid_object = Some(snapshot);
         }
-    }
-    if !convoked_creatures.is_empty() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.convoked_creatures = convoked_creatures;
+        // CR 107.3m: Stash the paid X value on the permanent so replacement
+        // effects ("enters with X counters") and ETB triggers that reference
+        // the cost X (`QuantityRef::CostXPaid`) resolve after the spell leaves
+        // the stack, placeholder or real ability alike.
+        if let Some(x) = cost_x_paid {
+            stamp.cost_x_paid = Some(x);
         }
-    }
-    // CR 603.4 + CR 702.33d: Stamp kicker payments onto the spell-on-stack
-    // object so cast-triggers ("When you cast this spell, if it was kicked,
-    // ...") can evaluate their intervening-'if' AdditionalCostPaid condition.
-    // Cast-triggers resolve BEFORE the spell does (CR 603.3), so the
-    // permanent-entry stamp in stack.rs is too late for them. The stamped
-    // Vec<KickerVariant> also carries multikicker counts (CR 702.33c). Mirrors
-    // the cost_x_paid / convoked_creatures stamps directly above.
-    if !kickers_paid.is_empty() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.kickers_paid.clone_from(&kickers_paid);
+        if !convoked_creatures.is_empty() {
+            stamp.convoked_creatures = convoked_creatures;
         }
-    }
-    // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object (kickers_paid
-    // pattern) so delivery / future permanent ETB consumers can read it after the
-    // spell leaves the stack.
-    if gift_recipient.is_some() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.gift_recipient = gift_recipient;
+        // CR 603.4 + CR 702.33d: Stamp kicker payments onto the spell-on-stack
+        // object so cast-triggers ("When you cast this spell, if it was kicked,
+        // ...") can evaluate their intervening-'if' AdditionalCostPaid
+        // condition. Cast-triggers resolve BEFORE the spell does (CR 603.3), so
+        // the permanent-entry stamp in stack.rs is too late for them. The
+        // stamped Vec<KickerVariant> also carries multikicker counts
+        // (CR 702.33c). Overwrite unconditionally so an unkicked recast can
+        // never retain an earlier declaration's stamp.
+        stamp.kickers_paid.clone_from(&kickers_paid);
+        // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object
+        // (kickers_paid pattern) so delivery / future permanent ETB consumers
+        // can read it after the spell leaves the stack.
+        if gift_recipient.is_some() {
+            stamp.gift_recipient = gift_recipient;
         }
-    }
-    // CR 700.2a + CR 700.2d + CR 601.2b: Stamp chosen modal-mode indices onto the
-    // spell-on-stack object so cast-triggers (Riku: "the number of times you chose
-    // a mode for that spell") read the mode count. Cast-triggers resolve before the
-    // spell — see the kickers_paid stamp directly above for the CR-603 ordering
-    // rationale, which is why a permanent-entry stamp would be too late. Empty for
-    // non-modal spells.
-    if !chosen_modes.is_empty() {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.chosen_modes.clone_from(&chosen_modes);
+        // CR 700.2a + CR 700.2d + CR 601.2b: Stamp chosen modal-mode indices
+        // onto the spell-on-stack object so cast-triggers (Riku: "the number of
+        // times you chose a mode for that spell") read the mode count. Empty
+        // for non-modal spells.
+        if !chosen_modes.is_empty() {
+            stamp.chosen_modes.clone_from(&chosen_modes);
         }
-    }
-    if additional_cost_payment_count > 0 {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.additional_cost_payment_count = additional_cost_payment_count;
-            obj.additional_cost_payments
+        if additional_cost_payment_count > 0 {
+            stamp.additional_cost_payment_count = additional_cost_payment_count;
+            stamp
+                .additional_cost_payments
                 .clone_from(&additional_cost_payments);
         }
-    }
-    if let Some(route) = cast_timing_permission {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_timing_permission = Some((route.permission(), state.turn_number));
+        if let Some(timing) = cast_timing {
+            stamp.cast_timing_permission = Some(timing);
         }
-    }
+    });
 
     let exile_play_permission_source = if source_zone == Zone::Exile {
         state.objects.get(&object_id).and_then(|obj| {
@@ -18918,9 +18965,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // which `replacement::find_applicable_replacements` offers as a CR 616.1
     // candidate when it resolves onto the battlefield. Stack-scoped: cleared at
     // every Stack exit and on a copy (CR 707.10).
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.cast_permission_enter_tapped = static_perm_entry_riders.enter_tapped;
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_permission_enter_tapped = static_perm_entry_riders.enter_tapped;
+    });
 
     // CR 205.1b + CR 613.1d: A `CastFromZone` grant whose rider was "… is a
     // [type] in addition to its other types" records the
@@ -18991,35 +19038,29 @@ fn finalize_cast_with_phyrexian_choices_inner(
         super::layers::flush_layers(state);
     }
 
-    if casting_variant == CastingVariant::Foretell {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Foretell,
-                state.turn_number,
-            ));
-        }
-    }
     // CR 702.176a: Tag the stack object so stack resolution can read the impending
     // cost-paid marker and place time counters when the permanent enters.
-    if casting_variant == CastingVariant::Impending {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Impending,
-                state.turn_number,
-            ));
-        }
-    }
     // CR 702.187b + CR 608.2c: tag the on-stack spell with the mayhem alt-cost
     // marker so a resolving sorcery's own "if this spell's mayhem cost was paid,
     // … instead" modal reads it via `ability.source_id`. Sorceries never enter
     // the battlefield, so the `stack.rs` ETB re-stamp path does not apply — this
     // finalize-time stamp is authoritative.
-    if casting_variant == CastingVariant::Mayhem {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Mayhem,
-                state.turn_number,
-            ));
+    for (variant, paid) in [
+        (
+            CastingVariant::Foretell,
+            crate::types::ability::CastVariantPaid::Foretell,
+        ),
+        (
+            CastingVariant::Impending,
+            crate::types::ability::CastVariantPaid::Impending,
+        ),
+        (
+            CastingVariant::Mayhem,
+            crate::types::ability::CastVariantPaid::Mayhem,
+        ),
+    ] {
+        if casting_variant == variant {
+            crate::game::engine_replacement::stamp_cast_variant_paid(state, object_id, paid);
         }
     }
     // CR 702.102b + CR 709.4d: A fused split spell on the stack has the combined
@@ -19072,11 +19113,6 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let expected_old_paid_facts = state
         .stack_paid_facts
         .insert(object_id, resulting_paid_facts.clone());
-    let expected_old_cast_occurrence = state
-        .objects
-        .get(&object_id)
-        .and_then(|object| object.cast_occurrence);
-
     let crime_candidate = deferred_life_resume_pending
         .is_some_and(|pending| pending.crime_candidate)
         || super::casting::targets_commit_crime(state, &announced_targets, player);
@@ -19307,6 +19343,21 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let occurrence = super::ledger::record_spell_cast(state, player, record)
         .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
+    // CR 601.2i: the entry's ability graph carries the occurrence; the
+    // finalization below records it in `resulting_kind`.
+    if let Some(ability) = state
+        .stack
+        .get_mut(entry_position)
+        .and_then(StackEntry::ability_mut)
+    {
+        ability.set_cast_occurrence_recursive(Some(occurrence));
+    }
+    // The stamp journals its own provenance edit, so the finalization's
+    // precondition is the occurrence that edit left.
+    let expected_old_cast_occurrence = state
+        .objects
+        .get(&object_id)
+        .and_then(|object| object.cast_occurrence);
     if let Some(source) = resolution_cast_window_source {
         super::effects::publish_resolution_cast_spell(state, source, object_id);
     }
@@ -19356,12 +19407,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 700.14: Track cumulative mana spent on spells this turn for Expend triggers.
     // Uses actual mana deducted from pool (accounts for cost reduction, convoke, etc.).
     if actual_mana_spent > 0 {
-        let cumulative = state
-            .mana_spent_on_spells_this_turn
-            .entry(player)
-            .or_insert(0);
-        *cumulative += actual_mana_spent;
-        let new_cumulative = *cumulative;
+        crate::game::ledger::record_turn_tally_by(
+            state,
+            crate::types::resolved_commands::ResolvedTurnTally::ManaSpentOnSpells { player },
+            actual_mana_spent,
+        )
+        .expect("mana-spent tally precondition is read from the live ledger");
+        let new_cumulative = state.mana_spent_on_spells_this_turn[&player];
         events.push(GameEvent::ManaExpended {
             player_id: player,
             amount_spent: actual_mana_spent,
@@ -20144,6 +20196,7 @@ fn option_units_for_context(
 
 /// CR 107.4h: ordinary colored payment should use an interchangeable non-snow
 /// unit before consuming the only unit eligible for a pending snow symbol.
+#[expect(clippy::disallowed_methods, reason = "auto-tap source preference")]
 fn auto_tap_matching_unit(units: &[AutoTapUnit], need: &AutoTapNeed) -> Option<usize> {
     units
         .iter()
@@ -20200,6 +20253,7 @@ fn find_least_flexible_source(
     let (acceptable, _, requires_two_or_more_color_source, _, required_supertype) =
         &needs[need_idx];
     for exclude_reserved in [true, false] {
+        #[expect(clippy::disallowed_methods, reason = "auto-tap source preference")]
         let least_flexible = available
             .iter()
             .filter(|opt| {
@@ -20789,6 +20843,24 @@ fn collect_sorted_auto_tap_source_options(
         sources: available,
         mana_trigger_sources,
     }
+}
+
+/// CR 601.2g + CR 605.3a: the sources an automatic payment chooses among, in
+/// its order, each with its rows.
+pub(crate) fn auto_tap_source_rows(
+    state: &GameState,
+    player: PlayerId,
+) -> Vec<(ObjectId, Vec<ManaSourceOption>)> {
+    let mut grouped: Vec<(ObjectId, Vec<ManaSourceOption>)> = Vec::new();
+    for option in
+        collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None).sources
+    {
+        match grouped.iter_mut().find(|(id, _)| *id == option.object_id) {
+            Some((_, rows)) => rows.push(option),
+            None => grouped.push((option.object_id, vec![option])),
+        }
+    }
+    grouped
 }
 
 fn cached_auto_tap_sources<'a>(
@@ -22189,6 +22261,7 @@ fn plan_auto_tap_rows_with_bundle_order(
     // Phyrexian shards are deprioritized since they can be paid with life.
     // LCV: for each shard, prefer the least flexible source (fewest color options).
     for _ in 0..needs.len() {
+        #[expect(clippy::disallowed_methods, reason = "auto-tap search order")]
         let best_idx = (0..needs.len()).filter(|&i| !assigned[i]).min_by_key(|&i| {
             auto_tap_need_priority(
                 available,
@@ -24145,6 +24218,7 @@ fn finalize_mana_payment_with_resume(
                 pending.activation_cost_snapshot.as_deref(),
                 super::casting::ActivationCostGuardSite::ManaResume,
             )?;
+            let pays_mana_leg = !pending.cost.is_without_paying_mana();
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -24246,6 +24320,15 @@ fn finalize_mana_payment_with_resume(
                         return Ok(state.waiting_for.clone());
                     }
                 }
+            }
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
+            // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
+            // after X) has paid nothing and stays cancellable.
+            if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
+                pending.mark_activation_cost_committed();
             }
             pending.cost = ManaCost::NoCost;
             pending.prepaid_actual_mana_spent = Some(0);
@@ -24564,9 +24647,9 @@ fn stamp_convoked_creatures(
     if convoked_creatures.is_empty() {
         return;
     }
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.convoked_creatures = convoked_creatures.to_vec();
-    }
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.convoked_creatures = convoked_creatures.to_vec();
+    });
 }
 
 /// CR 107.4f + CR 601.2f: Resume cast completion after the caster submits their
@@ -24651,6 +24734,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 pending.activation_cost_snapshot.as_deref(),
                 super::casting::ActivationCostGuardSite::PhyrexianResume,
             )?;
+            let pays_mana_leg = !pending.cost.is_without_paying_mana();
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -24695,6 +24779,15 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                         return Ok(state.waiting_for.clone());
                     }
                 }
+            }
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
+            // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
+            // after X) has paid nothing and stays cancellable.
+            if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
+                pending.mark_activation_cost_committed();
             }
             pending.cost = ManaCost::NoCost;
             pending.prepaid_actual_mana_spent = Some(0);
@@ -25805,7 +25898,7 @@ mod tests {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection } if selection.mana_type == color)
+                GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
                 })
                 .unwrap()
                 .clone();
@@ -26346,8 +26439,14 @@ mod tests {
                         result.assert_hand_drawn(P0, 1);
                         result.assert_zone(&[source], Zone::Graveyard);
                     } else {
-                        assert_eq!(result.state().objects[&source].power, Some(6));
-                        assert_eq!(result.state().objects[&source].toughness, Some(5));
+                        assert_eq!(
+                            result.state().objects[&source].power(Reader::Outside),
+                            Some(6)
+                        );
+                        assert_eq!(
+                            result.state().objects[&source].toughness(Reader::Outside),
+                            Some(5)
+                        );
                     }
                     assert_eq!(result.events().iter().filter(|event| matches!(event,
                         GameEvent::ManaAdded { source_id, mana_type: ManaType::Red, .. } if mountains.contains(source_id))).count(), 1);
@@ -26507,8 +26606,14 @@ mod tests {
             if let Some(mountain) = mountain {
                 assert!(runner.state().objects[&mountain].tapped);
                 runner.activate(weird, 0).resolve();
-                assert_eq!(runner.state().objects[&weird].power, Some(2));
-                assert_eq!(runner.state().objects[&weird].toughness, Some(3));
+                assert_eq!(
+                    runner.state().objects[&weird].power(Reader::Outside),
+                    Some(2)
+                );
+                assert_eq!(
+                    runner.state().objects[&weird].toughness(Reader::Outside),
+                    Some(3)
+                );
             } else {
                 assert!(runner
                     .act(GameAction::ActivateAbility {
@@ -26517,7 +26622,10 @@ mod tests {
                         payment_mode: CastPaymentMode::Auto
                     })
                     .is_err());
-                assert_eq!(runner.state().objects[&weird].power, Some(1));
+                assert_eq!(
+                    runner.state().objects[&weird].power(Reader::Outside),
+                    Some(1)
+                );
             }
             assert!(runner.state().players[0]
                 .mana_pool
@@ -26712,7 +26820,7 @@ mod tests {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection } if selection.mana_type == color)
+                GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
                 })
                 .unwrap()
                 .clone();
@@ -27138,7 +27246,7 @@ mod tests {
                     .iter()
                     .find(|action| {
                         matches!(action,
-                    crate::types::actions::GameAction::TapLandForMana { selection }
+                    crate::types::actions::GameAction::TapLandForMana { selection, .. }
                     if selection.mana_type == ManaType::Colorless)
                     })
                     .unwrap()
@@ -27540,6 +27648,7 @@ mod tests {
             paused_at_index,
             completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                 frame: Box::new(OptionalEffectFrame {
+                    completed_look: Default::default(),
                     parked_poll: None,
                     ability: Box::new(ability),
                     trigger_event: None,
@@ -28123,8 +28232,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Free-cast spell carrying the rider, targeting the bear.
@@ -28625,7 +28734,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
 
         let cost = AbilityCost::RemoveCounter {
@@ -28727,8 +28836,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&plain).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         // Build the pending spell cast (NOT an activated ability: index None so
@@ -29001,8 +29110,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&plain).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         // TWO legal damage targets so deferred target selection is AMBIGUOUS and
@@ -29022,10 +29131,10 @@ mod tests {
             );
             let obj = state.objects.get_mut(&victim).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let mut pending = make_pending(spell);
@@ -29738,7 +29847,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&sacrifice).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
 
         let mut events = Vec::new();
@@ -30191,10 +30300,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&host).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         let glamdring = create_object(
@@ -30288,7 +30397,7 @@ mod tests {
         // CR 601.2f + CR 107.1b: a reduction can never take a cost below 0 —
         // an oversized equipped creature (power 9 against a {6} spell) floors
         // the generic cost at 0, it does not go negative or panic.
-        state.objects.get_mut(&host).unwrap().power = Some(9);
+        state.objects.get_mut(&host).unwrap().set_power(Some(9));
         assert_eq!(
             cost(&state, caster, instant),
             Some(ManaCost::generic(0)),
@@ -30386,7 +30495,12 @@ mod tests {
         // raw field poke) — power becomes 4 + 3 = 7.
         let outcome = runner.cast(pump).target_object(host).resolve();
         assert_eq!(
-            outcome.state().objects.get(&host).unwrap().power,
+            outcome
+                .state()
+                .objects
+                .get(&host)
+                .unwrap()
+                .power(Reader::Outside),
             Some(7),
             "pump must raise the equipped creature's power to 7"
         );
@@ -31308,8 +31422,8 @@ mod tests {
                     "nonland" if eligible => obj.card_types.core_types.push(CoreType::Land),
                     "creature" if eligible => {
                         obj.card_types.core_types = vec![CoreType::Artifact];
-                        obj.base_power = None;
-                        obj.base_toughness = None;
+                        obj.set_copiable_base_power(None);
+                        obj.set_copiable_base_toughness(None);
                     }
                     _ => {}
                 }
@@ -31942,7 +32056,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let token_effect = Effect::Token {
@@ -32028,7 +32143,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1)
@@ -36362,9 +36477,10 @@ it for each time it was kicked.\n{T}: Add {C} for each charge counter on this ar
             .objects
             .get(&object_id)
             .and_then(|o| {
-                o.counters.get(&crate::types::counter::CounterType::Generic(
-                    "charge".to_string(),
-                ))
+                o.counters(Reader::Outside)
+                    .get(&crate::types::counter::CounterType::Generic(
+                        "charge".to_string(),
+                    ))
             })
             .copied()
             .unwrap_or(0)
@@ -36892,7 +37008,8 @@ many tokens that are copies of it.)";
         assert!(
             offspring_bears
                 .iter()
-                .any(|obj| obj.power == Some(1) && obj.toughness == Some(1)),
+                .any(|obj| obj.power(Reader::Outside) == Some(1)
+                    && obj.toughness(Reader::Outside) == Some(1)),
             "the granted-Offspring copy must be 1/1"
         );
     }
@@ -37372,7 +37489,7 @@ its replicate cost was paid.)\nDraw a card.";
             .objects
             .get(&id)
             .and_then(|o| {
-                o.counters
+                o.counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Minus1Minus1)
             })
             .copied()
@@ -38851,12 +38968,7 @@ its replicate cost was paid.)\nDraw a card.";
                 },
             ),
             ("untap", AbilityCost::Untap),
-            (
-                "say phrase",
-                AbilityCost::SayPhrase {
-                    phrase: "the secret word".into(),
-                },
-            ),
+            ("say phrase", AbilityCost::say_phrase("the secret word")),
             ("loyalty", AbilityCost::Loyalty { amount: -1 }),
             (
                 "self sacrifice",
@@ -39416,8 +39528,16 @@ its replicate cost was paid.)\nDraw a card.";
                 .card_types
                 .core_types
                 .push(CoreType::Creature);
-            state.objects.get_mut(&id).unwrap().base_power = Some(2);
-            state.objects.get_mut(&id).unwrap().base_toughness = Some(2);
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .set_copiable_base_power(Some(2));
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .set_copiable_base_toughness(Some(2));
         }
         let targets: Vec<_> = (0..target_count)
             .map(|index| {
@@ -39435,8 +39555,16 @@ its replicate cost was paid.)\nDraw a card.";
                     .card_types
                     .core_types
                     .push(CoreType::Creature);
-                state.objects.get_mut(&id).unwrap().base_power = Some(2);
-                state.objects.get_mut(&id).unwrap().base_toughness = Some(1);
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_copiable_base_power(Some(2));
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_copiable_base_toughness(Some(1));
                 id
             })
             .collect();
@@ -41683,7 +41811,7 @@ its replicate cost was paid.)\nDraw a card.";
                 board("{T}: Target creature gets +2/+0 until a player casts a noncreature spell.");
             activate(&mut board);
             let bird = board.bird;
-            let power = |runner: &GameRunner| runner.state().objects[&bird].power;
+            let power = |runner: &GameRunner| runner.state().objects[&bird].power(Reader::Outside);
             assert_eq!(power(&board.runner), Some(3), "reach: the pump applies");
 
             board.runner.cast(board.bear).resolve();
@@ -41906,7 +42034,7 @@ its replicate cost was paid.)\nDraw a card.";
             let mut runner: GameRunner = scenario.build();
             let counters = |runner: &GameRunner| {
                 runner.state().objects[&bearer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)

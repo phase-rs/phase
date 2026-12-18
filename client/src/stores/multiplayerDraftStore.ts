@@ -17,35 +17,39 @@ import { activateOwnGameSleeve } from "../services/gameSleeves";
 import { create, type StateCreator } from "zustand";
 
 import type {
+  DeckRegistrationRoute,
   DraftCardInstance,
   DraftPlayerView,
   DraftViewPresentation,
+  LocalFifoSelection,
   PairingView,
   SeatPublicView,
   SharedStackPileDecision,
   StandingEntry,
 } from "../adapter/draft-adapter";
-import { draftViewPresentation } from "../adapter/draft-adapter";
-import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, SubmitResult } from "../adapter/types";
+import { draftSelectionPickCount, draftViewPresentation, draftViewPrompt, sameDraftPrompt } from "../adapter/draft-adapter";
+import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, GameState, MatchScore, PlayerId, SubmitResult } from "../adapter/types";
+import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import type { AcceptedDraftDeckOwner, DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
-import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
-import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
-import { BASIC_LAND_NAMES } from "../constants/game";
+import type { DraftCardPlacement, DraftWorkspaceState, WorkspaceEditBaseline } from "../components/draft/workspace/types";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
 import { ordinaryP2PDraftRoute, usesExactP2PDraftDecks } from "../adapter/p2p-draft-host";
 import { captureSubmissionArtPreferences, captureSeatSleeve, submitDeckList } from "../services/deckSubmission";
 import {
+  addWorkspaceAddition,
   appendWorkspaceInstanceToResolvedDestination,
+  applyWorkspaceSuggestion,
   createDraftWorkspaceState,
-  makeInteractiveVirtualBasicInstanceId,
+  DEFAULT_PHYSICAL_DRAFT_ZONE,
   placeArrivingPoolCards,
-  reconcileWorkspaceState,
+  projectWorkspaceRegistration,
+  reconcileDraftWorkspace,
+  registeredWorkspace,
   unplacedPoolIds,
   updateWorkspacePlacement,
 } from "../components/draft/workspace/workspacePlacement";
 import { getArrivingCardBoardPreferences } from "../components/draft/workspace/workspacePreferences";
 import {
-  addVirtualBasic,
   countProjectedNames,
   makeVirtualBasicInstanceId,
   projectWorkspaceLandCounts,
@@ -58,6 +62,9 @@ import {
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { createGameLoopController, type GameLoopController } from "../game/controllers/gameLoopController";
 import { processRemoteUpdate } from "../game/dispatch";
+import { clearPromptOverlayState } from "../game/sessionCleanup";
+import { recoverFullTerminal } from "../services/fullTerminalRecovery";
+import { sameFullSessionKey } from "../services/fullSessionKey";
 import type { P2PGuestAdapter, P2PHostAdapter } from "../adapter/p2p-adapter";
 import type { SeatKind, SeatMutation } from "../multiplayer/seatTypes";
 import type { HostResult, JoinResult } from "../network/connection";
@@ -67,7 +74,8 @@ import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
-import { useGameStore } from "./gameStore";
+import { nextGameSessionGeneration, useGameStore } from "./gameStore";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart, type PriorityModeAtLoad } from "./loadedReturnMode";
 import {
   DraftPodHostAdapter,
   preflightDraftPodHostRecovery,
@@ -86,10 +94,16 @@ import {
 import type { DraftGuestRecoveryFailure, DraftGuestRecoveryPointer } from "../adapter/p2p-draft-guest";
 import {
   ServerDraftAdapter,
+  nativeDraftAttachmentEnded,
+  nativeDraftReadingsOf,
   type CreateDraftSettings,
+  type NativeDraftMatchIdentity,
+  type NativeDraftReadings,
   type ServerDraftAdapterEvent,
 } from "../adapter/server-draft-adapter";
+import type { FullSessionKey } from "../adapter/ws-adapter";
 import {
+  bindNativeDraftMatch,
   canonicalNativeDraftEndpoint,
   clearActiveDraftPodFor,
   clearActiveDraftGuest,
@@ -110,6 +124,8 @@ import {
   loadDraftGuestSession,
   loadDraftSettlementOutbox,
   loadNativeDraftCapability,
+  loadNativeDraftMatch,
+  releaseNativeDraftMatch,
   sameActiveDraftGuestCapture,
   saveActiveDraftPod,
   saveDraftIntergameCommands,
@@ -137,7 +153,7 @@ import {
   type DraftIntergameCommandAck,
   type DraftIntergameCommandPayload,
 } from "../services/intergameCommandLedger";
-import { exactAddedIds, poolMultiplicity } from "./draftPickAcknowledgement";
+import { acknowledgesSelection, poolMultiplicity } from "./draftPickAcknowledgement";
 import type {
   DraftAutoPickPlacementHints,
   DraftInteractionGenerationCause,
@@ -158,6 +174,11 @@ export type DraftRole = "host" | "guest";
 export type DraftTransport = "p2p" | "native";
 
 export const DRAFT_OFFLINE_ERROR = "offline.startUnavailable";
+/**
+ * A native start the server refused while the readings beside the displayed
+ * view say it waits for seats: the lobby reads it as the published filled count.
+ */
+export const DRAFT_START_SEATS_UNFILLED = "lobby.seatsFilled";
 /** The pod store's error key for a saved pod the draft engine refuses. */
 export const DRAFT_RECOVERY_INCOMPATIBLE_ERROR = "podError.incompatible";
 /** The pod store's error key for a recovery that could not connect or start. */
@@ -296,6 +317,16 @@ export function isMultiplayerDraftPodLive(
 }
 
 /** The phases the pod page shows on its drafting workspace. */
+/**
+ * How a pod seat's deck submission registers, and so what its sideboard is
+ * (CR 100.4b): a P2P seat on a names-only route (`submitDeck`'s branch on
+ * `usesExactP2PDraftDecks`) registers by name; a native seat and an exact P2P
+ * route register their exact drafted copies.
+ */
+export function podDeckRegistrationRoute(native: boolean, view: DraftPlayerView): DeckRegistrationRoute {
+  return native || usesExactP2PDraftDecks(view) ? "exact-copies" : "names";
+}
+
 export function isDraftPodWorkspacePhase(phase: MultiplayerDraftPhase): boolean {
   return phase === "drafting" || phase === "review";
 }
@@ -381,6 +412,22 @@ export function intergamePromptKey(
     : null;
 }
 
+/** Whether the socket a native seat's game runs on is still the seat's: `lost` once it closed. */
+export type NativeMatchConnection = "open" | "lost";
+
+/** The game a native seat plays for one draft match, as the server announced and started it. */
+export interface NativeMatchSeat {
+  gameId: string;
+  matchId: string;
+  fullKey: FullSessionKey;
+  yourPlayer: PlayerId;
+  /** The opponent's player in the game, as the server assigned it. */
+  opponentPlayer: PlayerId;
+  opponentName: string;
+  /** Whether the socket this seat's game runs on is still the seat's. */
+  connection: NativeMatchConnection;
+}
+
 export interface PairingInfo {
   round: number;
   table: number;
@@ -400,6 +447,12 @@ interface MultiplayerDraftState {
   draftCode: string | null;
   seatIndex: number | null;
   view: DraftPlayerView | null;
+  /**
+   * The readings the server published beside `view`, written with it; null
+   * for a view that arrived without them, for every P2P view, and once the
+   * native attachment that published them has ended or its view was refused.
+   */
+  nativeReadings: NativeDraftReadings | null;
   seats: SeatPublicView[];
   joined: number;
   total: number;
@@ -413,7 +466,12 @@ interface MultiplayerDraftState {
   workspaceState: DraftWorkspaceState | null;
   pendingPickIntent: PendingDraftPickIntent | null;
   interactionGeneration: number;
-  /** Always `"lifecycle"`: this store moves `interactionGeneration` only when it replaces the session. */
+  /**
+   * What issued `interactionGeneration`, published in the same update as it:
+   * `"lifecycle"` when an owner's install, a leave or a reset replaced the
+   * session; `"accepted-selection"` when a pick's own accepted view moved the
+   * engine's prompt; `"engine-prompt"` when any other view moved it.
+   */
   interactionGenerationCause: DraftInteractionGenerationCause;
   pickInteractionLocked: boolean;
   workspaceSyncError: string | null;
@@ -437,6 +495,12 @@ interface MultiplayerDraftState {
   intergameWorkspaceState: DraftWorkspaceState | null;
   matchPairing: DraftMatchLaunch | null;
   matchAdapter: unknown | null;
+  /**
+   * A native seat's game for the current draft match, bound once the server
+   * accepted that match's `GameStarted`; null before then and on every other
+   * transport. Its seat is the server's `your_player`.
+   */
+  nativeMatchSeat: NativeMatchSeat | null;
   /**
    * The Commander pod's launch into ONE shared N-seat game.
    *
@@ -561,13 +625,14 @@ interface MultiplayerDraftActions {
   autoPickCard: (placementHints?: DraftAutoPickPlacementHints) => Promise<DraftPickOutcome>;
   /** Ask the authoritative pod host to suggest basics for the current deckbuilding workspace. */
   autoSuggestLands: () => Promise<void>;
-  setWorkspaceState: (next: DraftWorkspaceState) => void;
+  setWorkspaceState: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => boolean;
   setWorkspacePlacement: (instanceId: string, placement: DraftCardPlacement) => void;
-  addBasicLand: (name: string) => void;
+  /** Add one authorized copy; `false` when the store or the engine refused it. */
+  addBasicLand: (name: string) => boolean;
   removeBasicLand: (name: string) => void;
   retryWorkspaceSync: () => Promise<void>;
   setIntergameWorkspaceState: (next: DraftWorkspaceState) => void;
-  /** Both: submit the built deck. */
+  /** Both: submit the built deck. Rejects when the submission did not commit. */
   submitDeck: (commanders?: string[], companion?: string | null) => Promise<void>;
   /** Host: kick a player from the pod. */
   kickPlayer: (seat: number, reason?: string) => void;
@@ -634,9 +699,9 @@ interface MultiplayerDraftActions {
   reportActiveMatchConcession: (concedingGamePlayer?: number) => Promise<void>;
   /** Host: advance to the next round (Casual mode). */
   advanceRound: () => void;
-  /** Host: override a match result (Casual mode). */
+  /** Host: override a match result (a Casual pod's pairings; natively also a pairing that holds a bot seat). */
   overrideMatchResult: (matchId: string, winnerSeat: number | null) => void;
-  /** Host: replace a disconnected player with a bot (Casual mode). */
+  /** Host: replace a seat's player with a bot (natively, any seat but the host's own). */
   replaceSeatWithBot: (seat: number) => void;
   /** Both: submit sideboard between Bo3 games. */
   submitSideboard: (matchId: string, mainDeck: string[], sideboard: Array<{ name: string; count: number }>) => void;
@@ -660,8 +725,12 @@ interface OwnerLifetime {
   readonly generation: number;
   /** Ends the event gate, which delivers only while this owner is installed. */
   readonly unsubscribe: () => void;
-  /** The route abort binding for this owner. */
-  readonly route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
+  /**
+   * The route abort binding for this owner: the route signal whose abort ends
+   * it, and its listener; null for an owner no route ends: one opened with no
+   * route, and a native owner Start Match handed to its match.
+   */
+  route: { readonly signal: AbortSignal; readonly listener: () => void } | null;
 }
 
 /** The tab's one installed draft owner. Each install is a new object, so identity says whether it is still installed. */
@@ -706,6 +775,24 @@ function installedHost(): DraftPodHostAdapter | null {
 function installedGuest(): DraftPodGuestAdapter | null {
   const owner = installedDraftOwner;
   return owner?.role === "guest" ? owner.adapter : null;
+}
+
+type InstalledNativeOwner = Extract<InstalledDraftOwner, { readonly role: "native" }>;
+
+function installedNative(): InstalledNativeOwner | null {
+  const owner = installedDraftOwner;
+  return owner?.role === "native" ? owner : null;
+}
+
+/**
+ * Whether a native command's continuation may still write: its owner is still
+ * installed (the route's end detaches it before the disposed adapter's
+ * rejection arrives) and its lifecycle is still the store's (a reset ends the
+ * lifecycle without detaching the owner, so a pending result still resolves).
+ * Checked after every await of a native command, before any write.
+ */
+function isCurrentNativeOwner(owner: InstalledNativeOwner): boolean {
+  return installedDraftOwner === owner && owner.lifetime.generation === lifecycleGeneration;
 }
 
 /**
@@ -1144,6 +1231,14 @@ const DRAFT_MATCH_FORMAT_CONFIG = FORMAT_DEFAULTS.Limited;
  */
 export const COMMANDER_P2P_SEAT_CEILING = 6;
 let lifecycleGeneration = 0;
+/**
+ * Source of every published `interactionGeneration`: one monotone counter for
+ * an owner's install, a leave, a reset and every prompt move alike, so no
+ * value is issued twice. Separate from `lifecycleGeneration`, which gates
+ * in-flight operations and must not move when the engine's prompt does, and
+ * from `draftOwnerGeneration`, which a pod-page exit compares.
+ */
+let interactionGenerationCounter = 0;
 let workspaceRevision = 0;
 let exclusivePickToken: symbol | null = null;
 // Reset by the same lifecycle generation that fences installed owner events.
@@ -1167,6 +1262,11 @@ function cloneWorkspace(state: DraftWorkspaceState): DraftWorkspaceState {
   };
 }
 
+function nextInteractionGeneration(): number {
+  interactionGenerationCounter += 1;
+  return interactionGenerationCounter;
+}
+
 function beginDraftLifecycle(): number {
   lifecycleGeneration += 1;
   clearTerminalPresentation();
@@ -1185,34 +1285,6 @@ function workspaceFacades(workspace: DraftWorkspaceState, view: DraftPlayerView)
     mainDeck: projectWorkspaceMainDeck(workspace, view.pool),
     landCounts: projectWorkspaceLandCounts(workspace),
   };
-}
-
-function mergeSuggestedVirtualBasics(
-  workspace: DraftWorkspaceState,
-  pool: DraftPlayerView["pool"],
-  suggestions: Readonly<Record<string, number>>,
-): DraftWorkspaceState {
-  let next = workspace;
-  for (const basic of workspace.virtualBasics) {
-    if (BASIC_LAND_NAMES.has(basic.name)) {
-      next = removeVirtualBasic(next, basic.instanceId);
-    }
-  }
-
-  let remaining = MAX_MATERIALIZED_VIRTUAL_BASICS - next.virtualBasics.length;
-  for (const name of Object.keys(suggestions).sort()) {
-    if (!BASIC_LAND_NAMES.has(name)) continue;
-    const suggestion = suggestions[name];
-    if (!Number.isSafeInteger(suggestion) || suggestion < 0) continue;
-    const count = Math.min(suggestion, remaining);
-    for (let index = 0; index < count; index += 1) {
-      const instanceId = makeInteractiveVirtualBasicInstanceId(next, pool);
-      next = addVirtualBasic(next, pool, { instanceId, name });
-    }
-    remaining -= count;
-    if (remaining === 0) break;
-  }
-  return next;
 }
 
 function activeWorkspaceAdapter(): DraftPodHostAdapter | DraftPodGuestAdapter | null {
@@ -1251,19 +1323,40 @@ function publishWorkspace(workspace: DraftWorkspaceState): Promise<void> {
   );
 }
 
+/**
+ * Installs a view with its workspace. The interaction generation follows the
+ * engine's prompt, never card ids: when the view moves the prompt (session,
+ * seat, generation), the same update publishes a new `interactionGeneration`,
+ * its `cause`, and clears `selectedCard`, so the pack's choices reset with it.
+ * A tail arrival (same prompt) and every legacy view (no prompt) keep all
+ * three.
+ */
 function installWorkspace(input: {
   view: DraftPlayerView;
   base: DraftWorkspaceState;
   publish: boolean;
   patch?: Partial<MultiplayerDraftState>;
+  cause?: Exclude<DraftInteractionGenerationCause, "lifecycle">;
 }): DraftWorkspaceState {
-  const workspace = reconcileWorkspaceState(input.base, input.view.pool);
+  const workspace = reconcileDraftWorkspace(input.base, input.view).workspace;
   const current = useMultiplayerDraftStore.getState();
+  const promptMoved = !sameDraftPrompt(
+    current.view === null ? null : draftViewPrompt(current.view),
+    draftViewPrompt(input.view),
+  );
   const next = {
     ...input.patch,
     ...workspaceFacades(workspace, input.view),
     view: input.view,
+    nativeReadings: nativeDraftReadingsOf(input.view),
     workspaceState: workspace,
+    ...(promptMoved
+      ? {
+        interactionGeneration: nextInteractionGeneration(),
+        interactionGenerationCause: input.cause ?? "engine-prompt",
+        selectedCard: null,
+      }
+      : {}),
   };
   useMultiplayerDraftStore.setState(
     next.phase !== undefined && next.phase !== current.phase
@@ -1300,7 +1393,7 @@ type MultiplayerPickRequest =
   | {
       kind: "auto-pick";
       instanceIds: readonly string[];
-      destination: "deck";
+      destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE;
       placementHints?: DraftAutoPickPlacementHints;
     };
 
@@ -1311,7 +1404,7 @@ function intentForPick(request: MultiplayerPickRequest): PendingDraftPickIntent 
     case "draft-effect":
       return { kind: "draft-effect", instanceIds: request.instanceIds, destination: request.destination, placementHint: request.placementHint };
     case "auto-pick":
-      return { kind: "auto-pick", destination: "deck" };
+      return { kind: "auto-pick", destination: DEFAULT_PHYSICAL_DRAFT_ZONE };
   }
 }
 
@@ -1329,9 +1422,29 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
     return { status: "rejected", reason: "invalid-request" };
   }
   const state = useMultiplayerDraftStore.getState();
-  const adapter = activeWorkspaceAdapter();
-  if (!adapter || !state.view || !state.workspaceState) return { status: "rejected", reason: "invalid-request" };
+  const native = installedNative();
+  const adapter = native === null ? activeWorkspaceAdapter() : null;
+  if ((!native && !adapter) || !state.view || !state.workspaceState) return { status: "rejected", reason: "invalid-request" };
   if (draftViewPresentation(state.view).isReadOnly) return { status: "rejected", reason: "invalid-request" };
+  // The draft-effect cards this selection uses, which leave the pool when it is accepted.
+  const returned = request.kind === "draft-effect" ? [request.effectCardInstanceId] : [];
+  // A native FIFO view takes one selection on the prompt it was composed on.
+  // Its size is the engine's count for that selection, effect included, and
+  // expiry belongs to core's clock, so no client heuristic sizes one.
+  let selection: LocalFifoSelection | null = null;
+  if (native && state.view.flow === "FifoAsync") {
+    const prompt = draftViewPrompt(state.view);
+    if (request.kind === "auto-pick" || prompt === null) return { status: "rejected", reason: "invalid-request" };
+    const count = draftSelectionPickCount(state.view, returned[0] ?? null);
+    if (count === null || request.instanceIds.length !== count) return { status: "rejected", reason: "invalid-request" };
+    // Burns: this route composes none yet; core refuses a prompt that requires them.
+    selection = {
+      prompt_id: prompt,
+      picked_card_instance_ids: [...request.instanceIds],
+      burned_card_instance_ids: [],
+      effect_card_instance_ids: returned,
+    };
+  }
 
   const token = Symbol("pick");
   exclusivePickToken = token;
@@ -1341,17 +1454,31 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
   useMultiplayerDraftStore.setState({ pendingPickIntent: intent, pickInteractionLocked: true });
   const isFresh = () => generation === lifecycleGeneration
     && exclusivePickToken === token
-    && activeWorkspaceAdapter() === adapter;
+    && (native ? installedDraftOwner === native : activeWorkspaceAdapter() === adapter);
   const cleanup = () => {
     if (exclusivePickToken !== token) return;
     exclusivePickToken = null;
     pendingGuestPick = null;
     useMultiplayerDraftStore.setState({ pendingPickIntent: null, pickInteractionLocked: false });
   };
+  // Whatever the command's outcome, the native display may have moved past
+  // the view this store holds while the pick held the token.
+  const settled = (outcome: DraftPickOutcome): DraftPickOutcome => {
+    if (native) installSettledNativeView(native);
+    return outcome;
+  };
 
   try {
     let acknowledgedView: GuestPickReceipt;
-    if (state.role === "host" && installedHost() === adapter) {
+    if (native) {
+      acknowledgedView = selection
+        ? await native.adapter.select(selection)
+        : request.kind === "draft-effect"
+          ? await native.adapter.submitPickWithDraftEffect(request.effectCardInstanceId, request.instanceIds)
+          : await native.adapter.submitPick(request.instanceIds);
+    } else if (!adapter) {
+      acknowledgedView = null;
+    } else if (state.role === "host" && installedHost() === adapter) {
       acknowledgedView = request.kind === "draft-effect"
         ? await adapter.submitPickWithDraftEffect(request.effectCardInstanceId, [...request.instanceIds])
         : await adapter.submitPick([...request.instanceIds]);
@@ -1372,64 +1499,32 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
     if (!isFresh()) return { status: "ignored", reason: "stale" };
     if (!acknowledgedView) {
       cleanup();
-      return { status: "rejected", reason: "adapter" };
+      return settled({ status: "rejected", reason: "adapter" });
     }
-    const added = exactAddedIds(before, poolMultiplicity(acknowledgedView.pool));
+    // The picked cards enter the pool and the draft-effect cards it used leave it.
     const expected = request.instanceIds;
-    const valid = added !== null
-      && added.length === expected.length
-      && expected.every((instanceId) => added.includes(instanceId));
+    const valid = new Set(expected).size === expected.length
+      && acknowledgesSelection(before, poolMultiplicity(acknowledgedView.pool), expected, returned);
     if (!valid) {
       cleanup();
-      return { status: "rejected", reason: "unacknowledged" };
+      return settled({ status: "rejected", reason: "unacknowledged" });
     }
-    // Sorted placement for a pick that resolved no hint of its own. The pod page
-    // resolves one in `handleConfirmPick` and `handleAutoPick`, but
-    // `PackDisplay`'s `request` dispatches `pickCard`,
-    // `pickCardStep` and `pickCardWithDraftEffect` with no hint at all, and `applyDestination` then
-    // falls back to `placement.column` — reconcile's column-0 default.
-    //
-    // Ids this request places itself, which the arriving pass must leave alone.
-    //
-    // A `sideboard` destination, because the pass is deck-only: the card still
-    // carries reconcile's `"deck"` default when the pass runs, so the pass would
-    // stamp a deck-geometry column that `applyDestination` carries into the
-    // sideboard, to be clamped by `normalizeWorkspaceForBoardGeometry` to that
-    // zone's last column once it overflows the narrower sideboard.
-    //
-    // A `placementHint`, because `applyDestination` falls back per FIELD:
-    // `placementHint?.row ?? placement.row`. A drag that hits a column but no
-    // row band omits `row` (`useDraftWorkspaceDrag` sends none when
-    // `target.row === null`), so on a two-row board the pass would decide that
-    // card's row through the engine classification instead of leaving the
-    // reconcile default the hint path has always fallen back to. That card's own
-    // column is unaffected — the hint always wins there — so `row` is the whole
-    // of what this arm protects.
-    //
-    // `auto-pick` types its `destination` as the literal `"deck"`, and carries
-    // per-id hints rather than one.
+    // An answer the transport delivers together with its socket's close
+    // settles after the close: the connection-lost screen stands and nothing
+    // of the answer is installed (`installNativeDraftView`).
+    if (nativeDraftAttachmentEnded(acknowledgedView)) {
+      cleanup();
+      return settled({ status: "acknowledged" });
+    }
+    // Explicit destinations and hints own their geometry, including omitted rows.
     const ownPlacement = request.kind === "auto-pick"
       ? request.instanceIds.filter((instanceId) => request.placementHints?.[instanceId] !== undefined)
-      : request.placementHint !== undefined || request.destination !== "deck"
+      : request.placementHint !== undefined || request.destination !== DEFAULT_PHYSICAL_DRAFT_ZONE
         ? request.instanceIds
         : [];
-    // BEFORE the `applyDestination` below, and the order is load-bearing — do
-    // not move this under it. For a multi-id hint-less DECK pick — what
-    // `PackDisplay`'s `request` sends as `pickCardWithDraftEffect(effect, ids,
-    // destination)` with no hint, which `DraftPodPage`'s controller forwards to
-    // `submitPickWithDraftEffect` — both calls write the same two ids'
-    // placements: this pass appends them in POOL order, `applyDestination`
-    // appends them in REQUEST order and re-appends an id it finds already
-    // placed (`if (!placement) continue` is its only skip). Whichever runs last
-    // decides the stack order. Pinned by `appends a hint-less deck draft-effect
-    // pick in request order`, which was the single placement failure of a full
-    // `npx vitest run` with this call moved below the `applyDestination`
-    // assignment — it failed there on `second.order`, expecting 0 and getting
-    // 1, the pool-order result. Count the placement failures, not the failures:
-    // `devServerPort.test.ts` times out beside it in some runs of that move,
-    // and timed out on this tree with nothing moved too.
+    // Sort hint-less Pool arrivals before applying the request's exact copy order.
     let workspace = placeArrivingPoolCards(
-      reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool),
+      reconcileDraftWorkspace(state.workspaceState, acknowledgedView).workspace,
       // Against the PRE-reconcile workspace, so the cards this pick just added
       // still count as arriving; asked afterwards they would already hold
       // reconcile's column-0 default and be filtered out.
@@ -1469,12 +1564,13 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
         pendingPickIntent: null,
         pickInteractionLocked: false,
       },
+      cause: "accepted-selection",
     });
-    return { status: "acknowledged" };
+    return settled({ status: "acknowledged" });
   } catch {
     if (!isFresh()) return { status: "ignored", reason: "stale" };
     cleanup();
-    return { status: "rejected", reason: "adapter" };
+    return settled({ status: "rejected", reason: "adapter" });
   }
 }
 
@@ -1483,18 +1579,19 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
  *
  * A SIBLING of `performPick`, deliberately, and it must stay one — do not
  * "simplify" it back into `performPick`. `performPick` acknowledges on
- * `exactAddedIds`: every requested instance id present exactly once in the
- * pool afterwards. A shared-stack DECLINE adds ZERO cards to the pool and
- * names no ids at all, so that predicate can never be satisfied, and
- * `performPick` refuses a zero-length id list outright before it gets that
- * far. The engine publishes `shared_stack.decisions` for precisely this
+ * `acknowledgesSelection`: each requested id goes from absent to one copy in
+ * the pool, each draft-effect card it used leaves it, and nothing else moves.
+ * A shared-stack DECLINE adds ZERO cards to the pool and names no ids at all,
+ * so `performPick` refuses its zero-length id list outright, and a pool delta
+ * could not tell an applied decline from a refused one. The engine publishes
+ * `shared_stack.decisions` for precisely this
  * reason: it is a monotone counter of APPLIED decisions, so
  * `after > before` acknowledges a decline and a take alike.
  *
  * Everything else is `performPick`'s machinery unchanged — the read-only
  * refusal, the `exclusivePickToken` mutual exclusion, the `lifecycleGeneration` /
  * adapter-identity `isFresh` guard, and `installWorkspace`. The one further
- * difference: reconciliation is `reconcileWorkspaceState` ALONE, with no
+ * difference: reconciliation is `reconcileDraftWorkspace` ALONE, with no
  * `applyDestination`. A decision names no cards, so there is no instance to
  * place into a workspace zone; a take's new pool cards are picked up by
  * reconciliation as unplaced, exactly as a restored pool is.
@@ -1513,8 +1610,9 @@ async function performSharedStackDecision(
     return { status: "rejected", reason: "invalid-request" };
   }
   const state = useMultiplayerDraftStore.getState();
-  const adapter = activeWorkspaceAdapter();
-  if (!adapter || !state.view || !state.workspaceState) {
+  const native = installedNative();
+  const adapter = native === null ? activeWorkspaceAdapter() : null;
+  if ((!native && !adapter) || !state.view || !state.workspaceState) {
     return { status: "rejected", reason: "invalid-request" };
   }
   if (draftViewPresentation(state.view).isReadOnly) return { status: "rejected", reason: "invalid-request" };
@@ -1530,17 +1628,26 @@ async function performSharedStackDecision(
   useMultiplayerDraftStore.setState({ pickInteractionLocked: true });
   const isFresh = () => generation === lifecycleGeneration
     && exclusivePickToken === token
-    && activeWorkspaceAdapter() === adapter;
+    && (native ? installedDraftOwner === native : activeWorkspaceAdapter() === adapter);
   const cleanup = () => {
     if (exclusivePickToken !== token) return;
     exclusivePickToken = null;
     pendingGuestPick = null;
     useMultiplayerDraftStore.setState({ pendingPickIntent: null, pickInteractionLocked: false });
   };
+  // As `performPick`'s: the native display may have moved while the decision held the token.
+  const settled = (outcome: DraftPickOutcome): DraftPickOutcome => {
+    if (native) installSettledNativeView(native);
+    return outcome;
+  };
 
   try {
     let acknowledgedView: GuestPickReceipt;
-    if (state.role === "host" && installedHost() === adapter) {
+    if (native) {
+      acknowledgedView = await native.adapter.submitSharedStackDecision(pile, decision);
+    } else if (!adapter) {
+      acknowledgedView = null;
+    } else if (state.role === "host" && installedHost() === adapter) {
       acknowledgedView = await adapter.submitSharedStackDecision(pile, decision);
     } else if (state.role === "guest" && installedGuest() === adapter) {
       // The host answers with `draft_pick_ack`, which the guest adapter emits
@@ -1558,7 +1665,7 @@ async function performSharedStackDecision(
     if (!isFresh()) return { status: "ignored", reason: "stale" };
     if (!acknowledgedView) {
       cleanup();
-      return { status: "rejected", reason: "adapter" };
+      return settled({ status: "rejected", reason: "adapter" });
     }
     const after = acknowledgedView.shared_stack;
     const applied = after
@@ -1571,7 +1678,12 @@ async function performSharedStackDecision(
       : acknowledgedView.status !== "Drafting";
     if (!applied) {
       cleanup();
-      return { status: "rejected", reason: "unacknowledged" };
+      return settled({ status: "rejected", reason: "unacknowledged" });
+    }
+    // As `performPick`'s: an answer settled after its socket's close installs nothing.
+    if (nativeDraftAttachmentEnded(acknowledgedView)) {
+      cleanup();
+      return settled({ status: "acknowledged" });
     }
     exclusivePickToken = null;
     pendingGuestPick = null;
@@ -1582,7 +1694,7 @@ async function performSharedStackDecision(
     installWorkspace({
       view: acknowledgedView,
       base: placeArrivingPoolCards(
-        reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool),
+        reconcileDraftWorkspace(state.workspaceState, acknowledgedView).workspace,
         unplacedPoolIds(state.workspaceState, acknowledgedView.pool),
         acknowledgedView.pool,
         acknowledgedView.pool_groups,
@@ -1596,11 +1708,11 @@ async function performSharedStackDecision(
         pickInteractionLocked: false,
       },
     });
-    return { status: "acknowledged" };
+    return settled({ status: "acknowledged" });
   } catch {
     if (!isFresh()) return { status: "ignored", reason: "stale" };
     cleanup();
-    return { status: "rejected", reason: "adapter" };
+    return settled({ status: "rejected", reason: "adapter" });
   }
 }
 
@@ -1611,6 +1723,7 @@ async function performSharedStackDecision(
 function detachInstalledDraftOwner(scope: "session" | "coordinator" = "session"): InstalledDraftOwner | null {
   if (scope === "session") abandonMatchStart();
   void abandonCommanderBringUp();
+  retireNativeMatch();
   const detached = installedDraftOwner;
   installedDraftOwner = null;
   if (detached) {
@@ -1957,10 +2070,13 @@ function sameNameMultiset(left: readonly string[], right: readonly string[]): bo
 interface AcceptedSubmission {
   view: DraftPlayerView;
   mainDeck: readonly string[];
+  /** The registration's partition (`projectWorkspaceRegistration` on `registration`). */
   partition: DraftWorkspacePartition | null;
   workspace: DraftWorkspaceState | null;
   commanders: readonly string[];
   companion: string | null;
+  /** How the accepted deck registered: by exact drafted copy, or by name. */
+  registration: DeckRegistrationRoute;
 }
 
 function acceptedSubmissionPatch(input: AcceptedSubmission): Partial<MultiplayerDraftState> {
@@ -1968,7 +2084,12 @@ function acceptedSubmissionPatch(input: AcceptedSubmission): Partial<Multiplayer
     submittedDeck: [...input.mainDeck],
     submittedPartition: input.partition,
     submittedCompanion: input.companion,
-    submittedWorkspaceState: input.workspace ? cloneWorkspace(input.workspace) : null,
+    // What the submission registered, arranged as its registration reads it: a
+    // Bo3 match's sideboarding starts from it, so its zones match the deck the
+    // host registered (CR 100.4b).
+    submittedWorkspaceState: input.workspace
+      ? registeredWorkspace(cloneWorkspace(input.workspace), input.view.pool, input.registration)
+      : null,
   };
 }
 
@@ -2032,8 +2153,12 @@ function prepareAcceptedDeckOwner(
       : submittedNamesOnlyWorkspaces.get(record.submissionId);
     if (record.submissionId !== undefined) submittedNamesOnlyWorkspaces.delete(record.submissionId);
     const submitted = captured ?? base;
-    const projected = projectWorkspacePartition(submitted, view.pool);
-    if (sameNameMultiset(projected.mainDeck, record.mainDeck)) {
+    // CR 100.4b: a revision without copies registered its main deck by name,
+    // so its sideboard is the engine's names registration -- the one the host
+    // launches with -- never an addition staged in the Pool. Unresolvable
+    // while the engine is not prepared: then nothing is recorded or seeded.
+    const projected = projectWorkspaceRegistration(submitted, view.pool, "names");
+    if (projected !== null && sameNameMultiset(projected.mainDeck, record.mainDeck)) {
       workspace = submitted;
       partition = projected;
     }
@@ -2045,6 +2170,7 @@ function prepareAcceptedDeckOwner(
     mainDeck: record.mainDeck,
     commanders: record.commanders,
     companion: record.companion,
+    registration: record.copySelection === undefined ? "names" : "exact-copies",
   };
 }
 
@@ -2099,9 +2225,30 @@ async function retryDraftSettlement(launch: DraftMatchLaunch, role: DraftRole): 
 export const DRAFT_BOT_AI_SEAT: AISeatBinding = { playerId: 1, difficulty: "Medium" };
 
 /**
+ * The board a commit installs as a LOAD: whose saved return mode it carries,
+ * and the player's preference when the load began.
+ */
+interface LoadedReturnModeAdoption {
+  readonly seat: PlayerId;
+  readonly held: PriorityModeAtLoad;
+}
+
+/**
  * Returns the `GameLoopController` it just created, so a caller whose OWN
  * `throwIfAborted()` fires right after this resolves can dispose exactly that
  * controller by identity from its own catch.
+ *
+ * `load` is passed only when the committed board can resume a saved game (a
+ * draft room's restored host start, a guest's rejoin with a retained token, or
+ * a native seat's match board, which is the running game's state when the seat
+ * reattaches after a reload or a server restart): the engine gives a saved
+ * Auto-pass's base mode back when that Auto-pass ends, so the saved mode
+ * becomes the preference for this load. A native reattach's `held` is the
+ * preference as its resume began, before its first await, so it covers the
+ * whole reattach: the capability read, the socket and its answer, and this
+ * install. A fresh pregame, a Bot match and a Commander launch keep the
+ * player's own preference, and so does a native match's first board, which
+ * holds no Auto-pass.
  */
 async function installMatchRuntime(
   gameId: string,
@@ -2109,6 +2256,7 @@ async function installMatchRuntime(
   initResult: SubmitResult,
   controllerMode: "ai" | "online",
   signal: AbortSignal,
+  load?: LoadedReturnModeAdoption,
 ): Promise<GameLoopController> {
   // Fetched after this match's engine is up, so the snapshot is
   // newest-by-construction under the global seq counter: it always passes the
@@ -2122,11 +2270,15 @@ async function installMatchRuntime(
     seq: i,
   }));
 
-  useGameStore.getState().commitEngineSnapshot(snapshot, {
+  const accepted = useGameStore.getState().commitEngineSnapshot(snapshot, {
     extraState: {
       gameId,
       gameMode: "draft-match",
       adapter,
+      // A match's game is a new engine game, so it is a new session, even on
+      // an adapter an earlier match used: what was sent to the earlier game,
+      // such as the player's gameplay preferences, is owed to this one again.
+      gameSessionGeneration: nextGameSessionGeneration(),
       events: [] as GameEvent[],
       eventHistory: [] as GameEvent[],
       logHistory: initLogEntries,
@@ -2136,6 +2288,9 @@ async function installMatchRuntime(
       lobbyProgress: null,
     },
   });
+  // As on the other load paths, after the board is published. The preference
+  // sync sends nothing while that board is on Auto-pass.
+  if (accepted && load) adoptLoadedReturnMode(snapshot.state, load.seat, load.held);
 
   disposeMatchController();
   activeMatchController = createGameLoopController({
@@ -2250,6 +2405,11 @@ function disposeMatchAdapter(set: SetFn): void {
   const state = useMultiplayerDraftStore.getState();
   // Ahead of the adapter check: a start still bringing the pairing up has published no adapter.
   abandonMatchStart();
+  // A native match runs on the draft adapter, which only its owner's end disposes.
+  if (nativeMatch) {
+    retireNativeMatch();
+    set({ nativeMatchSeat: null });
+  }
   disposeMatchController();
   if (state.matchAdapter) {
     const adapter = state.matchAdapter as { dispose?: () => void };
@@ -2306,6 +2466,249 @@ function disposeCapturedMatchRuntime(adapter: unknown, controller: GameLoopContr
   }
 }
 
+/**
+ * One draft match a native seat plays, from the server's announcement to its
+ * retirement. Its game runs on the seat's own draft adapter, which this
+ * record never disposes.
+ */
+interface NativeMatchRecord {
+  readonly owner: InstalledNativeOwner;
+  readonly identity: NativeDraftMatchIdentity;
+  readonly opponentPlayer: PlayerId;
+  readonly opponentName: string;
+  readonly gameId: string;
+  /**
+   * The player's priority preference as the resume whose reattach announced
+   * this match began; null for a match announced to a live owner.
+   */
+  readonly loadBegan: PriorityModeAtLoad | null;
+  /** Aborted when the record is retired, so its install writes nothing after. */
+  readonly abort: AbortController;
+  state: "announced" | "installing" | "installed";
+  /** Whether the owner's socket is still open; `lost` once it closed, for the rest of this record. */
+  connection: NativeMatchConnection;
+  /** The install, then each later update, delivered in arrival order. */
+  delivery: Promise<void>;
+  controller: GameLoopController | null;
+}
+
+/** The installed native owner's current match, if any. */
+let nativeMatch: NativeMatchRecord | null = null;
+
+function sameNativeMatchIdentity(left: NativeDraftMatchIdentity, right: NativeDraftMatchIdentity): boolean {
+  return left.matchId === right.matchId
+    && left.yourPlayer === right.yourPlayer
+    && left.fullKey.game_code === right.fullKey.game_code
+    && left.fullKey.generation === right.fullKey.generation;
+}
+
+/** Retires the native match: its game runtime and controller go, the draft adapter stays. Writes no store state. */
+function retireNativeMatch(): void {
+  const record = nativeMatch;
+  if (!record) return;
+  nativeMatch = null;
+  record.abort.abort();
+  disposeCapturedMatchController(record.controller);
+  clearInstalledGameRuntime(record.owner.adapter);
+}
+
+/**
+ * A match the server announced: a new identity retires the previous match and
+ * waits for its own `GameStarted`. `loadBegan` is the preference as the resume
+ * that delivered the announcement began, or null for a live owner's.
+ */
+function announceNativeMatch(
+  owner: InstalledNativeOwner,
+  event: Extract<ServerDraftAdapterEvent, { type: "matchStarting" }>,
+  set: SetFn,
+  loadBegan: PriorityModeAtLoad | null,
+): void {
+  const identity: NativeDraftMatchIdentity = {
+    matchId: event.matchId,
+    fullKey: event.fullKey,
+    yourPlayer: event.yourPlayer,
+  };
+  if (nativeMatch?.owner === owner && sameNativeMatchIdentity(nativeMatch.identity, identity)) return;
+  retireNativeMatch();
+  nativeMatch = {
+    owner,
+    identity,
+    opponentPlayer: event.opponentPlayer,
+    opponentName: event.opponentName,
+    gameId: `draft-match-${event.matchId}`,
+    loadBegan,
+    abort: new AbortController(),
+    state: "announced",
+    connection: "open",
+    delivery: Promise.resolve(),
+    controller: null,
+  };
+  set({ nativeMatchSeat: null });
+}
+
+/**
+ * The installed owner's socket closed: its current match, if any, has lost
+ * the connection its game runs on, and the seat already published for that
+ * match says so. A seat published later reads it from the record.
+ */
+function loseNativeMatchConnection(owner: InstalledNativeOwner, set: SetFn): void {
+  const record = nativeMatch;
+  if (record === null || record.owner !== owner) return;
+  record.connection = "lost";
+  const seat = useMultiplayerDraftStore.getState().nativeMatchSeat;
+  if (seat !== null && seat.gameId === record.gameId) set({ nativeMatchSeat: { ...seat, connection: "lost" } });
+}
+
+/**
+ * A game update on the native adapter. It acts only when the adapter accepted
+ * the `GameStarted` of the match the record holds: the first installs that
+ * match's runtime and binds its seat; each later one is delivered after it,
+ * in arrival order, with the snapshot it cached on arrival.
+ */
+function deliverNativeMatchUpdate(
+  owner: InstalledNativeOwner,
+  event: Extract<ServerDraftAdapterEvent, { type: "gameStateUpdated" }>,
+  set: SetFn,
+): void {
+  const record = nativeMatch;
+  const accepted = owner.adapter.currentMatchIdentity;
+  if (!record || record.owner !== owner || !accepted || !sameNativeMatchIdentity(accepted, record.identity)) return;
+  if (record.state === "announced") {
+    record.state = "installing";
+    // The seat's recovery record holds this match's credential from now on,
+    // replacing an earlier match's, so a lost terminal delivery can be retrieved.
+    if (owner.capability !== null) void bindNativeDraftMatch(owner.capability, owner.adapter.currentMatchCredential);
+    record.delivery = bindNativeMatchRuntime(record, set);
+    return;
+  }
+  const snapshot = owner.adapter.getSnapshot();
+  void snapshot.catch(() => {});
+  record.delivery = record.delivery
+    .then(async () => {
+      const arrived = await snapshot;
+      if (nativeMatch !== record) return;
+      await processRemoteUpdate(arrived, event.events, event.logEntries);
+    })
+    .catch((error: unknown) => {
+      if (nativeMatch !== record) return;
+      // A rejected delivery is otherwise gone and the screen freezes on the
+      // previous state: surface it and re-sync immediately.
+      debugLog(`draft-match remote update failed: ${error instanceof Error ? error.message : String(error)}`);
+      resyncFromAdapterSafely("delivery rejected");
+    });
+}
+
+/**
+ * Installs a native match's runtime on the draft adapter and publishes its
+ * seat: the server's `your_player` and `opponent_player`. The board is
+ * installed as a load for that seat, since a reattach delivers the running
+ * game's state. The load holds the preference the record took as its resume
+ * began, so a mode picked at any point of the reattach stands; a match
+ * announced to a live owner reads the preference as this bind begins, on a
+ * first board that holds no Auto-pass.
+ */
+async function bindNativeMatchRuntime(record: NativeMatchRecord, set: SetFn): Promise<void> {
+  const { owner, identity, gameId, opponentPlayer, opponentName, loadBegan } = record;
+  // A live owner's match reads before the install's first await.
+  const load: LoadedReturnModeAdoption = { seat: identity.yourPlayer, held: loadBegan ?? priorityModeAtLoadStart() };
+  try {
+    activateOwnGameSleeve(gameId, identity.yourPlayer, captureSeatSleeve().localSleeve);
+    const controller = await installMatchRuntime(
+      gameId, owner.adapter, { events: [] }, "online", record.abort.signal, load,
+    );
+    if (nativeMatch !== record) {
+      disposeCapturedMatchController(controller);
+      clearInstalledGameRuntime(owner.adapter);
+      return;
+    }
+    record.controller = controller;
+    record.state = "installed";
+    set({
+      nativeMatchSeat: {
+        gameId,
+        matchId: identity.matchId,
+        fullKey: identity.fullKey,
+        yourPlayer: identity.yourPlayer,
+        opponentPlayer,
+        opponentName,
+        connection: record.connection,
+      },
+    });
+  } catch (error) {
+    if (nativeMatch !== record) return;
+    set({ error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * Shows the end of the native match `fullKey` on its game screen: the
+ * committed winner and, when the server delivered one, its final view. It
+ * waits for the match's install and earlier updates, then acts only while
+ * that match's game is still the installed one. This is a terminal display,
+ * as the other routes present a terminal, not an engine snapshot commit: it
+ * first drops the game's pending dispatches, legal actions and open prompts,
+ * which no longer apply. The match record and its controller stay until the
+ * next announcement retires them.
+ */
+function presentNativeMatchEnd(
+  owner: InstalledNativeOwner,
+  fullKey: FullSessionKey,
+  winner: PlayerId | null,
+  finalView: GameState | undefined,
+): void {
+  const record = nativeMatch;
+  if (!record || record.owner !== owner || !sameFullSessionKey(record.identity.fullKey, fullKey)) return;
+  record.delivery = record.delivery
+    .then(() => {
+      if (nativeMatch !== record || record.state !== "installed") return;
+      clearPromptOverlayState({ keepPresentation: true });
+      useGameStore.setState({
+        waitingFor: { type: "GameOver", data: { winner } },
+        ...(finalView === undefined ? {} : { gameState: finalView }),
+      });
+    })
+    .catch((error: unknown) => {
+      debugLog(`draft-match end failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+}
+
+/**
+ * After a settled reattach that attached no game, retrieves the outcome of
+ * the match the seat's recovery record still holds a credential for, through
+ * the Full route's terminal recovery: a retained delivery is re-read and
+ * acknowledged, otherwise the terminal bootstrap is asked with that match's
+ * key and credential. The credential is released only once the delivery is
+ * acknowledged. An empty bootstrap returns no delivery for the supplied key
+ * and token, so the credential is kept for a later reattach to try again, as
+ * on a failed request; a later match's install replaces it, and the end of the
+ * seat's record removes it. It runs in the installed owner's lifecycle and
+ * publishes nothing once that ends.
+ */
+async function retrieveNativeMatchOutcome(owner: InstalledNativeOwner): Promise<void> {
+  const hold = owner.capability;
+  if (hold === null) return;
+  const held = await loadNativeDraftMatch(hold);
+  if (held === null || !isCurrentNativeOwner(owner)) return;
+  // An attached game delivers its own terminal, and its install replaces the credential.
+  if (owner.adapter.currentMatchIdentity !== null) return;
+  await recoverFullTerminal(
+    { serverUrl: hold.endpoint, fullKey: held.fullKey, playerToken: held.fullToken, terminalOnly: false },
+    {
+      isCancelled: () => !isCurrentNativeOwner(owner),
+      emit: (event) => {
+        if (event.type !== "terminalDelivery") return;
+        const { delivery } = event;
+        presentNativeMatchEnd(owner, delivery.key, delivery.display.winner, delivery.finalView);
+      },
+      retainTerminalRoute: () => {},
+      releaseTerminalRoute: () => {
+        void releaseNativeDraftMatch(hold, held.fullKey);
+      },
+      unreadableMessage: DRAFT_RECOVERY_CONNECTION_ERROR,
+    },
+  );
+}
+
 // ── Initial state ──────────────────────────────────────────────────────
 
 const initialState: MultiplayerDraftState = {
@@ -2317,6 +2720,7 @@ const initialState: MultiplayerDraftState = {
   draftCode: null,
   seatIndex: null,
   view: null,
+  nativeReadings: null,
   seats: [],
   joined: 0,
   total: 0,
@@ -2346,6 +2750,7 @@ const initialState: MultiplayerDraftState = {
   intergameWorkspaceState: null,
   matchPairing: null,
   matchAdapter: null,
+  nativeMatchSeat: null,
   commanderLaunch: null,
   commanderSeat: null,
   commanderJoinPending: false,
@@ -2382,8 +2787,9 @@ type DraftOwnerInstall =
  * recovery's commit and a guest join alike. The caller has already advanced
  * `draftAdapterEpoch` and detached the previous owner. It begins the owner's
  * lifecycle, makes it the installed owner, delivers the adapter's events only
- * while this owner is installed, ends the owner when `routeSignal` aborts, and
- * publishes its connecting session. It contains no await.
+ * while this owner is installed, ends the owner when `routeSignal` aborts
+ * (until Start Match hands a native owner to its match), and publishes its
+ * connecting session. It contains no await.
  */
 function installDraftOwner(
   set: SetFn,
@@ -2428,11 +2834,12 @@ function installDraftOwner(
     }
     case "native": {
       const unsubscribe = install.adapter.onEvent((event) => {
-        if (generation === lifecycleGeneration && installedDraftOwner === owner) {
-          handleNativeEvent(event, set);
+        if (generation === lifecycleGeneration && installedDraftOwner === native) {
+          handleNativeEvent(event, set, native, null);
         }
       });
-      owner = { ...install, lifetime: { controller, generation, unsubscribe, route } };
+      const native: InstalledNativeOwner = { ...install, lifetime: { controller, generation, unsubscribe, route } };
+      owner = native;
       break;
     }
     default:
@@ -2449,7 +2856,7 @@ function installDraftOwner(
         phase: "connecting",
         hostPersistenceId: owner.persistenceId,
         seatIndex: 0,
-        interactionGeneration: generation,
+        interactionGeneration: nextInteractionGeneration(),
       });
       break;
     case "guest":
@@ -2457,18 +2864,22 @@ function installDraftOwner(
         role: "guest",
         transport: "p2p",
         phase: "connecting",
-        interactionGeneration: generation,
+        interactionGeneration: nextInteractionGeneration(),
       });
       break;
     case "native":
-      // Keep the participant role for the held-session predicates. Native
-      // commands select the adapter by its installed owner's role.
+      // The participant's role keeps the held-session predicates true for a
+      // native seat. Native commands select the adapter by its installed
+      // owner's role (`installedNative`), never by this one: starts, picks,
+      // shared-stack decisions, deck submission and match play reach the
+      // native adapter through each action's native arm, while workspace
+      // publication stays P2P-only.
       replaceDraftSession(set, {
         role: owner.participant,
         transport: "native",
         phase: "connecting",
         draftCode: owner.capability?.draftCode ?? null,
-        interactionGeneration: generation,
+        interactionGeneration: nextInteractionGeneration(),
       });
       break;
     default:
@@ -2476,6 +2887,19 @@ function installDraftOwner(
   }
 
   return owner;
+}
+
+/**
+ * Start Match hands a native owner to its installed match: the route that
+ * installed it no longer ends it, so leaving the pod page for the game keeps
+ * the seat. Its own leave, a later replacement or a failed restore still ends
+ * it. It writes no state and contains no await.
+ */
+function handNativeOwnerToMatch(owner: InstalledNativeOwner): void {
+  const { route } = owner.lifetime;
+  if (route === null) return;
+  route.signal.removeEventListener("abort", route.listener);
+  owner.lifetime.route = null;
 }
 
 /**
@@ -2564,11 +2988,16 @@ async function openNativeOwner(
   let written: NativeDraftCapabilityHold | null = null;
   try {
     if (start.kind === "create") {
-      await adapter.createDraft(start.settings);
+      // The owner predicate fences the adapter's pre-attachment preparation: a
+      // reset or successor during it means no socket is ever opened.
+      await adapter.createDraft(start.settings, isCurrentOwner);
     } else {
-      // A join's admitted view arrives only as its result.
-      const view = await adapter.joinDraft(start.draftCode, start.displayName, start.password);
-      if (isCurrentOwner()) installEventView(view);
+      // A join's admitted view arrives only as its result. One delivered
+      // together with its socket's close is not installed: the connection-lost
+      // screen stands, and the capability saved below lets a resume reattach.
+      // The owner predicate fences the join's preparation as it does a create's.
+      const view = await adapter.joinDraft(start.draftCode, start.displayName, start.password, isCurrentOwner);
+      if (isCurrentOwner() && !nativeDraftAttachmentEnded(view)) installEventView(view);
     }
     if (!isCurrentOwner()) {
       void disposeNativeAdapter(adapter);
@@ -3253,10 +3682,19 @@ export const useMultiplayerDraftStore = create<
     if (signal?.aborted) return { status: "superseded" };
     if (getEffectiveOffline()) return { status: "offline" };
     const active = inspectActiveNativeDraft();
-    if (active.type === "absent") return { status: "absent" };
-    if (active.type === "invalid") {
-      await clearUnusableNativeDraft(active.capture);
-      return { status: "invalid" };
+    switch (active.type) {
+      case "absent":
+        return { status: "absent" };
+      case "invalid":
+        await clearUnusableNativeDraft(active.capture);
+        return { status: "invalid" };
+      // A lapsed pointer resumes through its record as a present one does:
+      // the record stays valid while the server holds the seat.
+      case "present":
+      case "lapsed":
+        break;
+      default:
+        return assertNever(active);
     }
     const { pointer, capture } = active;
     // A live session of this capability is never rebuilt. One whose socket
@@ -3271,6 +3709,10 @@ export const useMultiplayerDraftStore = create<
     // It supersedes other attempts only once it begins to act, below.
     const provisional = registerProvisionalOwner();
     const isCurrentResume = () => isCurrentProvisional(provisional) && !signal?.aborted;
+    // The preference as this reattach begins, before its first await: a mode
+    // picked at any later point of it is newer than the board of a match its
+    // answer announces. Only this resume's handoff passes it on.
+    const loadBegan = priorityModeAtLoadStart();
     try {
       const loaded = await loadNativeDraftCapability(pointer);
       if (!isCurrentResume()) return { status: "superseded" };
@@ -3321,7 +3763,7 @@ export const useMultiplayerDraftStore = create<
           draftCode: record.draftCode,
           playerToken: record.playerToken,
           seatIndex: record.seatIndex,
-        });
+        }, () => isCurrentResume() && !abandoned);
       } catch (error) {
         // Nothing it buffered is delivered and nothing is written: whatever
         // is installed stays as it was, and so does the capability.
@@ -3353,6 +3795,7 @@ export const useMultiplayerDraftStore = create<
           playerToken: record.playerToken,
           seatIndex: record.seatIndex,
           participant: record.participant,
+          matchCredential: record.matchCredential,
         });
       } catch {
         // A later attempt that superseded this one owns what the page shows.
@@ -3411,7 +3854,9 @@ export const useMultiplayerDraftStore = create<
           },
         }, signal);
         set({ seatIndex: record.seatIndex });
-        for (const event of buffered) handleNativeEvent(event, set);
+        if (owner.role === "native") {
+          for (const event of buffered) handleNativeEvent(event, set, owner, loadBegan);
+        }
         return { kind: "published", settled: published.settled, owner, epoch };
       });
       if (transaction.status === "skipped") {
@@ -3461,28 +3906,63 @@ export const useMultiplayerDraftStore = create<
   },
 
   startDraft: async (botFillEmptySeats = true) => {
+    const native = installedNative();
+    if (native) {
+      // The server starts a pod for its creator only. `StartDraft` carries no
+      // data: a native seat becomes a bot only through the host's own request
+      // for that seat, so no bot fill is asked for here.
+      if (native.participant !== "host") return;
+      try {
+        await native.adapter.startDraft();
+      } catch (error) {
+        // The server publishes a departure before it refuses the start that
+        // departure stops, so a refused start whose readings say it waits for
+        // seats reads as the published filled count; the server's readiness,
+        // not the reason's text, decides.
+        if (isCurrentNativeOwner(native)) {
+          const unfilled = error instanceof AdapterError
+            && error.code === AdapterErrorCode.ACTION_REJECTED
+            && get().nativeReadings?.start.start === "WaitsForSeats";
+          set({ error: unfilled ? DRAFT_START_SEATS_UNFILLED : error instanceof Error ? error.message : String(error) });
+        }
+      }
+      installSettledNativeView(native);
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     if (getEffectiveOffline()) {
       set({ error: DRAFT_OFFLINE_ERROR });
       return;
     }
-    await host.startDraft(botFillEmptySeats);
+    try {
+      await host.startDraft(botFillEmptySeats);
+    } catch (error) {
+      // A refused start -- a cube the engine cannot admit (its own words, with
+      // the count and limit), a seat still reconnecting, a failed save -- is
+      // the lobby's error, never an unhandled rejection of the Start press.
+      // The host rolled the start back, so Start can be pressed again.
+      if (installedHost() === host) set({ error: error instanceof Error ? error.message : String(error) });
+    }
   },
 
-  submitPick: (cardInstanceId, destination = "deck", placementHint) => performPick({
+  submitPick: (cardInstanceId, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
     kind: "pick", instanceIds: [cardInstanceId], destination, placementHint,
   }),
 
-  submitPickStep: (cardInstanceIds, destination = "deck", placementHint) => {
+  submitPickStep: (cardInstanceIds, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => {
     const { view } = get();
     const selected = [...cardInstanceIds];
     const pack = view?.current_pack ?? [];
+    // A FIFO view publishes its own count for a selection with no effect card.
+    const required = view === null
+      ? 0
+      : view.flow === "FifoAsync" ? draftSelectionPickCount(view, null) ?? 0 : view.required_pick_count;
     if (
       !view
       || draftViewPresentation(view).isReadOnly
-      || view.required_pick_count <= 0
-      || selected.length !== view.required_pick_count
+      || required <= 0
+      || selected.length !== required
       || new Set(selected).size !== selected.length
       || selected.some((instanceId) => !pack.some((card) => card.instance_id === instanceId))
     ) {
@@ -3491,7 +3971,7 @@ export const useMultiplayerDraftStore = create<
     return performPick({ kind: "pick", instanceIds: selected, destination, placementHint });
   },
 
-  submitPickWithDraftEffect: (effectCardInstanceId, cardInstanceIds, destination = "deck", placementHint) => performPick({
+  submitPickWithDraftEffect: (effectCardInstanceId, cardInstanceIds, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
     kind: "draft-effect", effectCardInstanceId, instanceIds: cardInstanceIds, destination, placementHint,
   }),
 
@@ -3503,7 +3983,7 @@ export const useMultiplayerDraftStore = create<
     set({ selectedCard: cardInstanceId });
   },
 
-  confirmPick: (destination = "deck", placementHint) => {
+  confirmPick: (destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => {
     const { selectedCard } = get();
     if (!selectedCard) return Promise.resolve({ status: "rejected", reason: "invalid-request" });
     return performPick({ kind: "pick", instanceIds: [selectedCard], destination, placementHint });
@@ -3511,7 +3991,8 @@ export const useMultiplayerDraftStore = create<
 
   autoPickCard: (placementHints) => {
     const { view } = get();
-    if (view && draftViewPresentation(view).isReadOnly) {
+    // No client heuristic sizes a FIFO selection; its expiry belongs to core's clock.
+    if (view && (draftViewPresentation(view).isReadOnly || view.flow === "FifoAsync")) {
       return Promise.resolve({ status: "rejected", reason: "invalid-request" });
     }
     const instanceIds = chooseAutoPickCards(view);
@@ -3519,7 +4000,7 @@ export const useMultiplayerDraftStore = create<
     return performPick({
       kind: "auto-pick",
       instanceIds,
-      destination: "deck",
+      destination: DEFAULT_PHYSICAL_DRAFT_ZONE,
       placementHints,
     });
   },
@@ -3546,24 +4027,25 @@ export const useMultiplayerDraftStore = create<
     try {
       const suggestions = await adapter.suggestLands();
       if (!isFresh()) return;
-      installWorkspace({
-        view,
-        base: mergeSuggestedVirtualBasics(workspaceState, view.pool, suggestions),
-        publish: true,
-      });
+      const base = applyWorkspaceSuggestion(workspaceState, view, "AutoLands", suggestions);
+      // A suggestion that changes nothing installs and publishes nothing.
+      if (base === null || base === workspaceState) return;
+      installWorkspace({ view, base, publish: true });
     } catch (error) {
       if (!isFresh()) return;
       set({ workspaceSyncError: error instanceof Error ? error.message : String(error) });
     }
   },
 
-  setWorkspaceState: (next) => {
+  setWorkspaceState: (next, baseline) => {
     const state = get();
+    if (baseline && (state.view !== baseline.view || state.workspaceState !== baseline.workspace)) return false;
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
-      || draftViewPresentation(state.view).isReadOnly) return;
-    const reconciled = reconcileWorkspaceState(next, state.view.pool);
-    if (reconciled === state.workspaceState) return;
+      || draftViewPresentation(state.view).isReadOnly) return false;
+    const reconciled = reconcileDraftWorkspace(next, state.view).workspace;
+    if (reconciled === state.workspaceState) return false;
     installWorkspace({ view: state.view, base: reconciled, publish: true });
+    return true;
   },
 
   setWorkspacePlacement: (instanceId, placement) => {
@@ -3578,14 +4060,12 @@ export const useMultiplayerDraftStore = create<
   addBasicLand: (name) => {
     const state = get();
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
-      || draftViewPresentation(state.view).isReadOnly
-      || state.workspaceState.virtualBasics.length >= MAX_MATERIALIZED_VIRTUAL_BASICS) return;
-    const instanceId = makeInteractiveVirtualBasicInstanceId(state.workspaceState, state.view.pool);
-    installWorkspace({
-      view: state.view,
-      base: addVirtualBasic(state.workspaceState, state.view.pool, { instanceId, name }),
-      publish: true,
-    });
+      || draftViewPresentation(state.view).isReadOnly) return false;
+    // The engine's capacity, read on the repaired workspace the addition joins.
+    const base = addWorkspaceAddition(state.workspaceState, state.view, name);
+    if (base === null) return false;
+    installWorkspace({ view: state.view, base, publish: true });
+    return true;
   },
 
   removeBasicLand: (name) => {
@@ -3606,13 +4086,13 @@ export const useMultiplayerDraftStore = create<
   retryWorkspaceSync: async () => {
     const state = get();
     if (!state.view || !state.workspaceState || draftViewPresentation(state.view).isReadOnly) return;
-    await publishWorkspace(reconcileWorkspaceState(state.workspaceState, state.view.pool));
+    await publishWorkspace(reconcileDraftWorkspace(state.workspaceState, state.view).workspace);
   },
 
   setIntergameWorkspaceState: (next) => {
     const state = get();
     if (draftPodScreen(state) !== "betweenGames" || !state.view || !state.intergameWorkspaceState) return;
-    const workspace = reconcileWorkspaceState(next, state.view.pool);
+    const workspace = reconcileDraftWorkspace(next, state.view).workspace;
     if (workspace === state.intergameWorkspaceState) return;
     set({ intergameWorkspaceState: workspace });
   },
@@ -3620,34 +4100,56 @@ export const useMultiplayerDraftStore = create<
   submitDeck: async (commanders = [], companion = null) => {
     const { role, view, workspaceState } = get();
     if (!view || !workspaceState) return;
-    const workspace = reconcileWorkspaceState(workspaceState, view.pool);
-    const owner = installedDraftOwner;
-    if (owner?.role === "native") {
-      if (!view.deck_submission_open || view.commanders_required > 0) return;
-      const { mainCopySelection, ...partition } = projectWorkspaceSubmission(workspace, view.pool);
+    // The engine's repair of the saved workspace is what any submission binds.
+    const workspace = reconcileDraftWorkspace(workspaceState, view).workspace;
+
+    const native = installedNative();
+    if (native) {
+      if (!view.deck_submission_open) return;
+      const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      // CR 100.4b: the registration the saved deck records, as the engine
+      // resolves it (`null`, and so no autosave, while it is not prepared).
+      const partition = projectWorkspaceRegistration(workspace, view.pool, "exact-copies");
+      // Exact copies bind only without a commander designation; a Commander
+      // deck is submitted by name, as a names-only submission always was.
+      const copySelection = view.commanders_required > 0 ? undefined : mainCopySelection;
       const capturedCommanders = [...commanders];
-      const generation = lifecycleGeneration;
-      const nextView = await owner.adapter.submitDeck(
-        partition.mainDeck, capturedCommanders, companion ?? undefined, mainCopySelection,
-      );
-      if (installedDraftOwner !== owner || lifecycleGeneration !== generation) return;
+      let nextView: DraftPlayerView;
+      try {
+        nextView = await native.adapter.submitDeck(
+          mainDeck, capturedCommanders, companion ?? undefined, copySelection,
+        );
+      } catch (error) {
+        if (isCurrentNativeOwner(native)) set({ error: error instanceof Error ? error.message : String(error) });
+        installSettledNativeView(native);
+        throw error;
+      }
+      if (!isCurrentNativeOwner(native)) return;
       // A pod update can already have installed a newer view in the meantime.
-      if (get().view === view) installEventView(nextView);
+      if (get().view === view) installNativeDraftView(nextView);
       recordAcceptedSubmission({
         view,
-        mainDeck: partition.mainDeck,
+        mainDeck,
         partition,
         workspace,
         commanders: capturedCommanders,
         companion,
+        // The server binds the copies it is sent; a Commander seat's game
+        // registers no sideboard, so its drafted copies outside the deck stand.
+        registration: "exact-copies",
       });
       return;
     }
+    const owner = installedDraftOwner;
     const adapter = role === "host" ? installedHost() : role === "guest" ? installedGuest() : null;
     if (!adapter) return;
     if (usesExactP2PDraftDecks(view)) {
       if (!view.deck_submission_open) return;
-      const { mainDeck, sideboard, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      // CR 100.4b: the sideboard the engine registers with these exact copies.
+      const registration = projectWorkspaceRegistration(workspace, view.pool, "exact-copies");
+      if (registration === null) throw new Error("The draft engine is not ready to register this deck");
+      const { sideboard } = registration;
       const generation = lifecycleGeneration;
       const capturedCommanders = [...commanders];
       const { printings } = await submitDeckList({
@@ -3680,10 +4182,23 @@ export const useMultiplayerDraftStore = create<
   },
 
   requestPause: () => {
+    const native = installedNative();
+    if (native) {
+      // A native pod pauses only on its FIFO flow, as core's `Control`.
+      if (native.participant !== "host" || get().view?.flow !== "FifoAsync") return;
+      void runNativeHostCommand(set, native, () => native.adapter.requestPause());
+      return;
+    }
     installedHost()?.requestPause();
   },
 
   requestResume: () => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host" || get().view?.flow !== "FifoAsync") return;
+      void runNativeHostCommand(set, native, () => native.adapter.requestResume());
+      return;
+    }
     installedHost()?.requestResume();
   },
 
@@ -4395,6 +4910,23 @@ export const useMultiplayerDraftStore = create<
   }),
 
   startMatch: async (signal) => {
+    // A native seat's game is installed on its accepted `GameStarted`; before then there is none to open.
+    const native = installedNative();
+    if (native) {
+      const match = nativeMatch;
+      if (
+        match === null
+        || match.owner !== native
+        || match.state !== "installed"
+        || get().nativeMatchSeat?.gameId !== match.gameId
+      ) {
+        return null;
+      }
+      // The announced match takes the owner past the pod page, whose route
+      // ends as the game opens.
+      handNativeOwnerToMatch(native);
+      return match.gameId;
+    }
     const result = await get().startMatchAttempt(signal);
     return result.status === "started" ? result.gameId : null;
   },
@@ -4402,6 +4934,9 @@ export const useMultiplayerDraftStore = create<
   startMatchAttempt: async (signal, recovery) => {
     const { matchPairing, matchAdapter } = get();
     if (!matchPairing) return { status: "unavailable" };
+    // Read before this attempt's first await: a mode picked while the load is
+    // in flight is newer than the one the saved board carries.
+    const heldPriorityMode = priorityModeAtLoadStart();
     const gameId = draftMatchGameId(matchPairing);
     const responder = draftCloseResponders.get(gameId);
     if (responder && matchPairing.type !== "Bot"
@@ -4482,7 +5017,13 @@ export const useMultiplayerDraftStore = create<
       const artSnapshot = captureSubmissionArtPreferences();
       const { presentation, localSleeve } = captureSeatSleeve();
       if (matchPairing.type !== "HumanGuest") activateOwnGameSleeve(gameId, 0, localSleeve);
-      let runtime: { adapter: EngineAdapter; initResult: SubmitResult; mode: "ai" | "online" };
+      let runtime: {
+        adapter: EngineAdapter;
+        initResult: SubmitResult;
+        mode: "ai" | "online";
+        /** Set only when this attempt commits a resumed board, never a fresh pregame. */
+        load?: LoadedReturnModeAdoption;
+      };
       if (matchPairing.type === "HumanHost") {
         // Lower seat# hosts the match (D-09).
         const [{ hostRoom }, { P2PHostAdapter }] = await Promise.all([
@@ -4654,12 +5195,14 @@ export const useMultiplayerDraftStore = create<
           built.release();
           return { status: "unavailable" };
         }
+        // A reserved room's saved board is a LOAD; the room's fresh pregame is not.
         const resumed = draftRoom ? await matchAdapter.resumeRestoredGameState() : null;
         if (!resumed) await roomFull;
         runtime = {
           adapter: matchAdapter,
           initResult: resumed ? { events: [] } : await matchAdapter.startPregameGame(),
           mode: "online",
+          ...(resumed ? { load: { seat: 0, held: heldPriorityMode } } : {}),
         };
       } else if (matchPairing.type === "HumanGuest") {
         // Higher seat# joins as guest.
@@ -4672,6 +5215,11 @@ export const useMultiplayerDraftStore = create<
           ? `${guestOwner.capabilityId}:${gameId}:${draftRoom.binding.lifetime}` : undefined;
         const existing = tokenKey ? await loadP2PSessionStrict(tokenKey) : null;
         if (existing && existing.playerId !== 1) throw new Error("Retained game token does not match the draft seat");
+        // A retained token rejoins the saved game: the board `installMatchRuntime`
+        // commits is the `reconnect_ack` one (p2p-adapter `initializeGame()`
+        // settles on it after caching its state), so this is a load. A fresh
+        // join's `game_setup` board is not.
+        const rejoined = existing?.playerToken ? existing : null;
         assertCurrent();
         const { conn, peer, destroyPeer } = await connection.joinRoom(
           endpoint?.roomId ?? matchPairing.matchRoomCode,
@@ -4740,6 +5288,7 @@ export const useMultiplayerDraftStore = create<
           adapter: matchAdapter,
           initResult: await settleOnAbort(matchAdapter.initializeGame(), abort.signal),
           mode: "online",
+          ...(rejoined ? { load: { seat: rejoined.playerId, held: heldPriorityMode } } : {}),
         };
       } else {
         const { WasmAdapter } = await import("../adapter/wasm-adapter");
@@ -4783,7 +5332,9 @@ export const useMultiplayerDraftStore = create<
         runtime = { adapter: matchAdapter, initResult, mode: "ai" };
       }
       assertCurrent();
-      controller = await installMatchRuntime(gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal);
+      controller = await installMatchRuntime(
+        gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal, runtime.load,
+      );
       assertCurrent();
       if (handle.coordinatorDeparted) {
         // Recovery committed after the coordinator retired. The game route
@@ -4862,18 +5413,36 @@ export const useMultiplayerDraftStore = create<
   },
 
   advanceRound: () => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host") return;
+      void runNativeHostCommand(set, native, () => native.adapter.advanceRound());
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     void host.advanceRound();
   },
 
   overrideMatchResult: (matchId, winnerSeat) => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host") return;
+      void runNativeHostCommand(set, native, () => native.adapter.overrideMatchResult(matchId, winnerSeat));
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     void host.overrideMatchResult(matchId, winnerSeat);
   },
 
   replaceSeatWithBot: (seat) => {
+    const native = installedNative();
+    if (native) {
+      if (native.participant !== "host") return;
+      void runNativeHostCommand(set, native, () => native.adapter.replaceSeatWithBot(seat));
+      return;
+    }
     const host = installedHost();
     if (!host) return;
     void host.replaceSeatWithBot(seat);
@@ -4981,7 +5550,7 @@ export const useMultiplayerDraftStore = create<
     let intergameWorkspaceState: DraftWorkspaceState | null = null;
     let error = state.error;
     if (source && launch && view) {
-      const candidate = reconcileWorkspaceState(cloneWorkspace(source), view.pool);
+      const candidate = reconcileDraftWorkspace(cloneWorkspace(source), view).workspace;
       const partition = projectWorkspacePartition(candidate, view.pool);
       const registered = localLaunchDeck(launch);
       if (sameNameMultiset(
@@ -5124,7 +5693,7 @@ export const useMultiplayerDraftStore = create<
     disposeMatchAdapter(set);
 
     if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
-    replaceDraftSession(set, { interactionGeneration: lifecycleGeneration });
+    replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });
   },
 
   reset: () => {
@@ -5135,7 +5704,7 @@ export const useMultiplayerDraftStore = create<
     for (const attempt of pendingCloseResponders.keys()) attempt.abort.abort();
     beginDraftLifecycle();
     disposeMatchAdapter(set);
-    replaceDraftSession(set, { interactionGeneration: lifecycleGeneration });
+    replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });
   },
 })));
 
@@ -5201,6 +5770,61 @@ type SetFn = (
     | ((state: MultiplayerDraftState) => Partial<MultiplayerDraftState>),
 ) => void;
 
+/**
+ * The one install a native view takes, from its event or after a command
+ * settles: `installEventView`'s (placement, phase, the legacy clock,
+ * standings, round, pairings, companion), and on a FIFO view the pause it
+ * publishes. While a pick holds the token it installs nothing, as
+ * `installEventView` does. A view admitted under a seat attachment that has
+ * ended is never installed: the connection-lost screen the `disconnected`
+ * event wrote stands until a later attachment's view arrives, whatever
+ * command settles after the close.
+ */
+function installNativeDraftView(view: DraftPlayerView): void {
+  if (exclusivePickToken || nativeDraftAttachmentEnded(view)) return;
+  installEventView(view);
+  // The adapter admits a FIFO view only whole, so its record is the engine's.
+  if (view.flow === "FifoAsync") {
+    useMultiplayerDraftStore.setState({
+      paused: view.status === "Paused",
+      pauseReason: view.fifo.state.paused?.reason ?? null,
+    });
+  }
+}
+
+/**
+ * After a native command settles, accepted, refused or rejected: the view the
+ * adapter displays, when it is not the store's, installed as its event would
+ * have installed it, unless the displayed view's attachment has ended
+ * (`installNativeDraftView`). A view pushed while a pick held the token
+ * reaches the store here; a later displayed view is never replaced by an
+ * older result.
+ */
+function installSettledNativeView(owner: InstalledNativeOwner): void {
+  if (!isCurrentNativeOwner(owner)) return;
+  const displayed = owner.adapter.currentDraftView;
+  if (displayed === null || displayed === useMultiplayerDraftStore.getState().view) return;
+  installNativeDraftView(displayed);
+}
+
+/**
+ * One native host command: a refusal is recorded as its message while the
+ * owner is current, and either way the adapter's displayed view is installed,
+ * never the command's own result, so a later view is not replaced by it.
+ */
+async function runNativeHostCommand(
+  set: SetFn,
+  owner: InstalledNativeOwner,
+  send: () => Promise<DraftPlayerView>,
+): Promise<void> {
+  try {
+    await send();
+  } catch (error) {
+    if (isCurrentNativeOwner(owner)) set({ error: error instanceof Error ? error.message : String(error) });
+  }
+  installSettledNativeView(owner);
+}
+
 function installEventView(view: DraftPlayerView, acceptedDeckOwner?: AcceptedDraftDeckOwner): void {
   if (exclusivePickToken) return;
   const generation = lifecycleGeneration;
@@ -5218,7 +5842,7 @@ function installEventView(view: DraftPlayerView, acceptedDeckOwner?: AcceptedDra
   // resume arrives holding a whole pool at once. Same treatment as the decision
   // path, for the same reason — otherwise they land in column 0.
   const workspace = placeArrivingPoolCards(
-    reconcileWorkspaceState(base, view.pool),
+    reconcileDraftWorkspace(base, view).workspace,
     unplacedPoolIds(base, view.pool),
     view.pool,
     view.pool_groups,
@@ -5669,41 +6293,67 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
 }
 
 /**
- * A native owner's adapter events. Deck submission is recorded by its
- * awaiting caller, while pod updates carry the view to every participant.
+ * A native owner's adapter events. Pod updates carry the view to every
+ * participant through `installNativeDraftView`; a match's announcement, its
+ * game updates and its end drive the native match record, and a settled
+ * reattach retrieves a held match's outcome. Picks, decisions and deck
+ * submission settle in their own actions, and deck submission is recorded by
+ * its awaiting caller, so their events write nothing here. `loadBegan` is the
+ * preference as a resume began, for the events that resume buffered before its
+ * handoff, and null for a live owner's events.
  */
-function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn): void {
+function handleNativeEvent(
+  event: ServerDraftAdapterEvent,
+  set: SetFn,
+  owner: InstalledNativeOwner,
+  loadBegan: PriorityModeAtLoad | null,
+): void {
   switch (event.type) {
     case "waitingForPlayers":
       set({ phase: "lobby" });
       break;
     case "draftViewUpdated":
-      installEventView(event.view);
+      installNativeDraftView(event.view);
+      break;
+    case "matchStarting":
+      announceNativeMatch(owner, event, set, loadBegan);
+      break;
+    case "gameStateUpdated":
+      deliverNativeMatchUpdate(owner, event, set);
       break;
     case "incompatible":
       set({
         phase: "error",
         error: event.failure.message,
         guestRecoveryFailure: { kind: "incompatible", message: event.failure.message, code: event.failure.code },
+        nativeReadings: null,
       });
       break;
     case "disconnected":
-      set({ phase: "error" });
+      loseNativeMatchConnection(owner, set);
+      set({ phase: "error", nativeReadings: null });
       break;
     case "error":
       set({ error: event.message });
       break;
+    case "gameOver":
+      presentNativeMatchEnd(owner, event.fullKey, event.winner, event.finalView);
+      break;
+    case "terminalAcknowledged":
+      if (owner.capability !== null) void releaseNativeDraftMatch(owner.capability, event.fullKey);
+      break;
+    case "reconnected":
+      void retrieveNativeMatchOutcome(owner).catch((error: unknown) => {
+        debugLog(`draft-match outcome retrieval failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      break;
     case "serverHello":
-    case "matchStarting":
     case "timerSync":
     case "draftOver":
     case "draftActionRejected":
-    case "gameStateUpdated":
-    case "gameOver":
     case "opponentDisconnected":
     case "opponentReconnected":
     case "actionPendingChanged":
-    case "reconnected":
       break;
     default:
       assertNever(event);

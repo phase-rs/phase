@@ -1,14 +1,21 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, PlayerId } from "../../adapter/types.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../game/dispatch.ts";
-import { decideCardRelease } from "../../game/cardGesture/release.ts";
+import { COMMANDER_ARM_PX, decideCardRelease } from "../../game/cardGesture/release.ts";
 import { previewAutomaticManaPayment } from "../../game/manaPaymentPreview.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { isCardGestureActive } from "../../game/cardGesture/state.ts";
+import { useCardCarry } from "../../animation/cardCarry.ts";
+import { useCommanderCastStore } from "../../stores/commanderCastStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
+import { CommanderCastAffordance } from "../animation/CommanderCastAffordance.tsx";
+import { COMMAND_CAST_THEME } from "../../viewmodel/zoneAffordance.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
@@ -30,6 +37,7 @@ import { commandZoneBosses, commandZoneConspiracies, commandZoneLeaders } from "
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
+import { manaCostToShards } from "../../viewmodel/costLabel.ts";
 
 interface CommanderCardZoneProps {
   playerId: PlayerId;
@@ -38,6 +46,9 @@ interface CommanderCardZoneProps {
    *  the wordmark (the amber frame + dock position + tooltip still mark the
    *  commander) and shrink the pips so the cost reads instead. */
   splitOverview?: boolean;
+  /** The page's dock beside the seat strip: a long cost wraps on the card,
+   *  below the ribbon, instead of running out over the strip's controls. */
+  fitCard?: boolean;
 }
 
 /**
@@ -45,7 +56,7 @@ interface CommanderCardZoneProps {
  * right-side zone rail. Shows castability glow when legal to cast and
  * displays effective cost (including commander tax).
  */
-export function CommanderCardZone({ playerId, splitOverview = false }: CommanderCardZoneProps) {
+export function CommanderCardZone({ playerId, splitOverview = false, fitCard = false }: CommanderCardZoneProps) {
   const gameState = useGameStore((s) => s.gameState);
 
   const commanders = useMemo(
@@ -63,7 +74,7 @@ export function CommanderCardZone({ playerId, splitOverview = false }: Commander
   return (
     <div className="flex flex-row items-end gap-1">
       {commanders.map((cmd) => (
-        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} />
+        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} paired={commanders.length > 1} />
       ))}
     </div>
   );
@@ -72,14 +83,19 @@ export function CommanderCardZone({ playerId, splitOverview = false }: Commander
 function CommanderCard({
   commander,
   splitOverview,
+  fitCard,
+  paired,
 }: {
   commander: GameObject;
   splitOverview: boolean;
+  fitCard: boolean;
+  paired: boolean;
 }) {
   const { t } = useTranslation("game");
   const isSignatureSpell = commander.signature_spell != null;
   const displayName = useLocalizedCardName(commander.name) ?? commander.name;
   const isCompactHeight = useIsCompactHeight();
+  const cardSize = usePreferencesStore((s) => s.cardSize);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const effectiveCost = useGameStore(
     (s) => s.spellCosts[String(commander.id)],
@@ -165,6 +181,19 @@ function CommanderCard({
     }
   };
   const displayCost = effectiveCost ?? commander.mana_cost;
+  // Up to four symbols fit in one row; a longer cost in the raised dock wraps.
+  const wrapCost = fitCard && displayCost != null && manaCostToShards(displayCost).length > 4;
+  // A Small card fits only three 12px symbols a row, which leaves the name no room below them.
+  const tightCost = wrapCost && cardSize === "small";
+  // Keep long localized labels inside the raised dock's gutter. Give up
+  // padding first on narrow faces. Keep the tax amount outside the ellipsis.
+  // Partners share the gap. A single label can extend into the widget's
+  // 0.25rem padding on each side, which does not grow with chrome zoom.
+  const ribbon = fitCard
+    ? `w-max truncate px-[clamp(1px,50%_-_23px,6px)] ${paired ? "max-w-full" : "max-w-[calc(100%_+_min(8px,0.5rem)/var(--screen-scale,1))]"}`
+    : "px-1.5";
+  const taxLabel = t("zone.tax", { tax });
+  const amount = `+${tax}`;
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
@@ -203,11 +232,17 @@ function CommanderCard({
   // Only the viewer's own command zone answers a refused drag or click; an
   // opponent's commander is there to be inspected.
   const ownCommander = commander.owner === usePerspectivePlayerId();
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const carry = useCardCarry();
+  const castLook = isSignatureSpell ? "signature" : "commander";
+  const theme = COMMAND_CAST_THEME[castLook];
+  const frameRef = useRef<HTMLDivElement>(null);
+  const burstEpoch = useRef(0);
   const gesture = useCardGesture<HTMLButtonElement>({
     source: "commander",
-    draggable: canCast || (ownCommander && !interactionDisabled),
+    carry,
+    draggable: !interactionDisabled && (canCast || ownCommander),
     playable: canCast,
     disabled: interactionDisabled,
     restY: () => 0,
@@ -219,19 +254,94 @@ function CommanderCard({
       eligible: canCast,
       disabled: interactionDisabled,
     }),
-    commitPlay: () => castAction
-      ? dispatchActionWithOutcome(castAction)
-      : Promise.resolve({ status: "superseded", cause: "abandoned" } as const),
-    onLift: startManaPaymentPreview,
+    commitPlay: async () => {
+      if (!castAction) return { status: "superseded", cause: "abandoned" };
+      // This rect is local to the spark; no travel animation consumes it.
+      // As in the reference, this is an acknowledgement spark, not the
+      // engine-event flight. Payment can continue after acknowledgement.
+      const rect = carry.enabled
+        ? frameRef.current?.querySelector("[data-card-carry]")?.getBoundingClientRect()
+        : undefined;
+      const epoch = burstEpoch.current;
+      const { gameSessionGeneration, pendingUndoId, rewindCount } = useGameStore.getState();
+      const outcome = await dispatchActionWithOutcome(castAction);
+      const current = useGameStore.getState();
+      if (outcome.status === "applied" && rect && rect.width > 0 && rect.height > 0
+        && burstEpoch.current === epoch
+        && current.gameSessionGeneration === gameSessionGeneration
+        && current.pendingUndoId === pendingUndoId
+        && current.rewindCount === rewindCount
+        && usePreferencesStore.getState().animationSpeedMultiplier > 0) {
+        useCommanderCastStore.getState().show({
+          left: rect.left, top: rect.top, width: rect.width, height: rect.height, look: castLook,
+        });
+      }
+      return outcome;
+    },
+    onLift: () => {
+      burstEpoch.current += 1;
+      frameRef.current?.style.setProperty("--commander-cast-progress", "0");
+      if (canCast) startManaPaymentPreview();
+    },
+    onSample: ({ offset }) => {
+      frameRef.current?.style.setProperty(
+        "--commander-cast-progress",
+        String(Math.min(1, Math.max(0, -offset.y / COMMANDER_ARM_PX))),
+      );
+    },
     onRelease: stopManaPaymentPreview,
     onCancel: stopManaPaymentPreview,
   });
   const roseEdge = ownCommander && (
     gesture.refusing || (!(canCast || canNinjutsu) && (gesture.armed || refusalRose))
   );
+  const castArmed = canCast && gesture.armed && !gesture.refusing;
+  const castActive = isCardGestureActive(gesture.phase) && !gesture.refusing;
+
+  // Keep the actual gesture owner mounted. Its slot stays in the row,
+  // while only the face and cast guide leave the scrollport during carry.
+  const carrying = gesture.phase !== "Idle";
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    if (!carrying || !frame?.closest("[data-seat-rows-scroller]")) return;
+    const start = frame.getBoundingClientRect();
+    const zoom = frame.currentCSSZoom || 1;
+    frame.style.position = "fixed";
+    frame.style.left = "0px";
+    frame.style.top = "0px";
+    const origin = frame.getBoundingClientRect();
+    frame.style.left = `${(start.left - origin.left) / zoom}px`;
+    frame.style.top = `${(start.top - origin.top) / zoom}px`;
+    return () => {
+      frame.style.removeProperty("position");
+      frame.style.removeProperty("left");
+      frame.style.removeProperty("top");
+    };
+  }, [carrying]);
 
   return (
+    <div data-commander-slot="" style={{ width: "var(--card-w)", height: "var(--card-h)" }}>
+    <div
+      ref={frameRef}
+      // A leader in hand stays above one still on its way home.
+      className={`relative ${castActive ? "z-20" : gesture.phase !== "Idle" ? "z-10" : ""}`}
+      style={{ width: "var(--card-w)", height: "var(--card-h)" }}
+      data-commander-cast-frame={commander.id}
+      data-command-card-carried={gesture.phase !== "Idle" || undefined}
+      // A refusal without motion has already snapped home while its rose edge still shows.
+      data-command-card-home={(gesture.refusing && !carry.enabled) || undefined}
+    >
+    <CommanderCastAffordance
+      active={castActive}
+      armed={gesture.armed}
+      allowed={canCast}
+      look={castLook}
+      cost={effectiveCost}
+      tax={tax}
+      calm={!carry.enabled}
+    />
     <motion.button
+      type="button"
       ref={gesture.scope}
       {...hoverHandlers}
       onClick={(e: React.MouseEvent) => {
@@ -255,11 +365,16 @@ function CommanderCard({
         if (ownCommander && !canCast) nudge(nudgeRef.current);
         inspectObject(commander.id);
       }}
-      onDoubleClick={canCast ? () => dispatchAction(castAction) : undefined}
+      onDoubleClick={canCast && !interactionDisabled ? () => {
+        dispatchAction(castAction);
+      } : undefined}
       {...gesture.surface}
-      whileDrag={{ cursor: "grabbing", scale: 1.04 }}
+      whileDrag={{ cursor: "grabbing" }}
       data-object-id={commander.id}
-      className={`group relative ${
+      data-command-card={commander.id}
+      // Tall portrait layouts cap --card-base in index.css. Keep the raised
+      // card’s cost, badges and fallback name on that same scale inside the card.
+      className={`group relative ${fitCard ? "[@media(max-aspect-ratio:10/11)]:[--screen-scale:1]" : ""} ${
         canCast ? "cursor-grab" : canNinjutsu ? "cursor-pointer" : "cursor-default"
       }`}
       title={
@@ -281,13 +396,15 @@ function CommanderCard({
                 ? t("zone.commanderTitleTax", { name: displayName, tax })
                 : t("zone.commanderTitle", { name: displayName })
       }
-      style={{ width: "var(--card-w)", height: "var(--card-h)" }}
+      style={{ width: "100%", height: "100%" }}
     >
+      <CardCarrySurface carry={carry}>
       <AbilityChoiceRing objectId={commander.id} />
       {/* Card image */}
-      <div
+      <motion.div
         ref={nudgeRef}
-        className={`relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative h-full w-full overflow-hidden rounded-lg border shadow-md ${castArmed ? theme.armed : theme.border} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton
             while resolution is in flight, the shared name tile only once we know
@@ -311,7 +428,12 @@ function CommanderCard({
         ) : (
           /* `artCrop` centres and wraps the name; `fullCard` top-aligns and
              truncates it, which this tile is too narrow to read. */
-          <CardArtFallback name={displayName} variant="artCrop" className="h-full w-full" />
+          <CardArtFallback
+            name={displayName}
+            variant="artCrop"
+            // A wrapped cost takes the card's upper part, so the name sits at the bottom, on one line.
+            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end [&_[role=img]]:truncate ${tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
+          />
         )}
 
         {/* Translucent overlay — amber tint, lighter when actionable (castable
@@ -319,16 +441,16 @@ function CommanderCard({
         <div
           className={`absolute inset-0 transition-colors ${
             canCast || canNinjutsu
-              ? "bg-amber-600/20 group-hover:bg-amber-600/5"
+              ? theme.tint
               : "bg-gray-900/50"
           }`}
         />
-      </div>
+      </motion.div>
 
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-700 px-1.5 py-px text-[8px] font-bold text-amber-100 shadow">
+        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -343,11 +465,16 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
-          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-900 py-px font-bold text-amber-200 shadow ${
-            splitOverview ? "px-1 text-[7px]" : "px-1.5 text-[8px]"
+          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
+            splitOverview ? "px-1 text-[7px]" : `${ribbon} text-[8px]`
           }`}
         >
-          {t("zone.tax", { tax })}
+          {fitCard && taxLabel.endsWith(amount) ? (
+            <span className="flex">
+              <span className="truncate whitespace-pre">{taxLabel.slice(0, -amount.length)}</span>
+              <span className="shrink-0">{amount}</span>
+            </span>
+          ) : taxLabel}
         </div>
       )}
 
@@ -356,11 +483,14 @@ function CommanderCard({
         <ManaCostPips
           cost={displayCost}
           isReduced={false}
-          size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className="game-scaled-chrome absolute right-[4%] top-[2%]"
+          size={splitOverview || isCompactHeight || tightCost ? "2xs" : "xs"}
+          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? `top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg ${tightCost ? "[&_[data-mana-cost-backdrop]]:bottom-0" : ""}` : "top-[2%]"}`}
         />
       )}
+      </CardCarrySurface>
     </motion.button>
+    </div>
+    </div>
   );
 }
 

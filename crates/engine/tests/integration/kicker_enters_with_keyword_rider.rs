@@ -26,6 +26,7 @@
 //! and the trample grant disappears while the counters still land, so the
 //! keyword assertion fails and the counter reach-guard still passes.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{AbilityCost, AdditionalCost, AdditionalCostRepeatability, Effect};
 use engine::types::actions::GameAction;
@@ -126,7 +127,7 @@ fn cast_kavu_titan(kicked: bool) -> (GameRunner, ObjectId) {
 
 fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

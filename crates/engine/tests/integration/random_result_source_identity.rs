@@ -5,6 +5,7 @@
 
 use engine::game::effects::{self, flip_coin};
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::snapshot_object_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
@@ -128,7 +129,6 @@ fn die_seed(result: u8) -> u64 {
 fn pin(runner: &mut GameRunner, seed: u64) {
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -519,7 +519,10 @@ fn rig_damage_flip(blink: bool) {
     let mut run = Run::new(scenario);
     run.commit_at(shock, rig);
     run.spell_only(shock);
-    assert_eq!(run.runner.state().objects[&rig].damage_marked, 2);
+    assert_eq!(
+        run.runner.state().objects[&rig].damage_marked(Reader::Outside),
+        2
+    );
     assert_trigger(&run, rig, P0);
     assert!(run.events.iter().any(|event| matches!(
         event,
@@ -528,7 +531,10 @@ fn rig_damage_flip(blink: bool) {
     )));
     if blink {
         run.blink(response, rig);
-        assert_eq!(run.runner.state().objects[&rig].damage_marked, 0);
+        assert_eq!(
+            run.runner.state().objects[&rig].damage_marked(Reader::Outside),
+            0
+        );
     }
     // The damage trigger loses; a resulting dies trigger wins, so it cannot
     // deal four and accidentally kill the returned-source witness.
@@ -625,7 +631,7 @@ fn rig_dies_flip(won: bool, token: bool) {
     }
     for object in [own, opposing] {
         assert_eq!(
-            run.runner.state().objects[&object].damage_marked,
+            run.runner.state().objects[&object].damage_marked(Reader::Outside),
             damage as u32
         );
         assert_eq!(run.runner.state().objects[&object].zone, Zone::Battlefield);
@@ -835,12 +841,12 @@ fn ral_flip(won: bool, accept: bool, blink: bool, targeted: bool) {
     assert_eq!(witness_object.zone, Zone::Battlefield);
     assert!(!witness_object.transformed);
     assert_eq!(
-        witness_object.power,
+        witness_object.power(Reader::Outside),
         Some(if targeted { 3 } else { 0 }),
         "the triggering spell's own effect, and nothing else, affects its target"
     );
     assert_eq!(
-        witness_object.toughness,
+        witness_object.toughness(Reader::Outside),
         Some(if targeted { 13 } else { 10 })
     );
     assert_eq!(
@@ -1452,14 +1458,14 @@ fn parked_optional_move(tail: ParkedMoveTail, live: bool) {
     match tail {
         ParkedMoveTail::GainTwoLife => {
             assert_eq!(run.runner.state().players[0].life, 42);
-            assert_eq!(untouched.power, Some(0));
-            assert_eq!(untouched.damage_marked, 0);
+            assert_eq!(untouched.power(Reader::Outside), Some(0));
+            assert_eq!(untouched.damage_marked(Reader::Outside), 0);
         }
         ParkedMoveTail::SlotPumpAndDamage => {
             // Exactly once: the dependent return consumed the move result and
             // the declared-slot instruction kept its own authority.
-            assert_eq!(untouched.power, Some(1));
-            assert_eq!(untouched.damage_marked, 1);
+            assert_eq!(untouched.power(Reader::Outside), Some(1));
+            assert_eq!(untouched.damage_marked(Reader::Outside), 1);
             assert_eq!(run.runner.state().players[0].life, 40);
         }
     }
@@ -1792,8 +1798,14 @@ fn rogue_roll(blink: bool, result: u8) {
     } else {
         3
     };
-    assert_eq!(run.runner.state().objects[&rogue].power, Some(2 + bonus));
-    assert_eq!(run.runner.state().objects[&rogue].toughness, Some(1));
+    assert_eq!(
+        run.runner.state().objects[&rogue].power(Reader::Outside),
+        Some(2 + bonus)
+    );
+    assert_eq!(
+        run.runner.state().objects[&rogue].toughness(Reader::Outside),
+        Some(1)
+    );
     assert_eq!(
         object_has_effective_keyword_kind(run.runner.state(), rogue, KeywordKind::Deathtouch),
         !blink
@@ -2621,15 +2633,24 @@ fn characteristic_branch(blink: bool) {
         cost(0, &[ManaCostShard::Green]),
     );
     let mut run = Run::new(scenario);
-    assert_eq!(run.runner.state().objects[&source].power, Some(5));
+    assert_eq!(
+        run.runner.state().objects[&source].power(Reader::Outside),
+        Some(5)
+    );
     declare_attack(&mut run, source, land);
     if blink {
         run.blink(response, source);
-        assert_eq!(run.runner.state().objects[&source].power, Some(2));
+        assert_eq!(
+            run.runner.state().objects[&source].power(Reader::Outside),
+            Some(2)
+        );
     } else {
         run.commit_at(growth, source);
         run.spell_only(growth);
-        assert_eq!(run.runner.state().objects[&source].power, Some(8));
+        assert_eq!(
+            run.runner.state().objects[&source].power(Reader::Outside),
+            Some(8)
+        );
     }
     pin(&mut run.runner, coin_seed(&[true]));
     run.finish();

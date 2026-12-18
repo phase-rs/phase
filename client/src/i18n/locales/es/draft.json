@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Temporizador de elección",
+    "review": "Tiempo de revisión",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -187,7 +188,7 @@
     "scaleReset": "Restablecer tamaño del sobre",
     "scaleIncrease": "Aumentar tamaño del sobre",
     "pickToDeck": "Elegir {{card}} para el mazo",
-    "pickToSideboard": "Elegir {{card}} para el banquillo"
+    "pickToSideboard": "Elegir {{card}} para la reserva de cartas"
   },
   "sealedOpening": {
     "title": "Abre tu pool de sellado",
@@ -250,6 +251,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Mazo {{count}}",
     "locked": "Elección en curso.",
     "shell": { "label": "Espacio de trabajo del mazo", "show": "Mostrar espacio de trabajo del mazo", "hide": "Ocultar espacio de trabajo del mazo", "title": "Construye tu mazo" },
     "view": { "label": "Vista del espacio de trabajo", "board": "Tablero", "compact": "Compacta" },
@@ -259,18 +261,18 @@
       "deck_few": "Mazo ({{count}} cartas)",
       "deck_many": "Mazo ({{count}} cartas)",
       "deck_other": "Mazo ({{count}} cartas)",
-      "sideboard_one": "Banquillo ({{count}} carta)",
-      "sideboard_few": "Banquillo ({{count}} cartas)",
-      "sideboard_many": "Banquillo ({{count}} cartas)",
-      "sideboard_other": "Banquillo ({{count}} cartas)"
+      "sideboard_one": "Reserva de cartas ({{count}} carta)",
+      "sideboard_few": "Reserva de cartas ({{count}} cartas)",
+      "sideboard_many": "Reserva de cartas ({{count}} cartas)",
+      "sideboard_other": "Reserva de cartas ({{count}} cartas)"
     },
-    "empty": { "sideboard": "No hay cartas en el banquillo" },
+    "empty": { "sideboard": "No hay cartas en la reserva de cartas" },
     "sideboard": {
-      "expand_one": "Mostrar banquillo ({{count}} carta)",
-      "expand_few": "Mostrar banquillo ({{count}} cartas)",
-      "expand_many": "Mostrar banquillo ({{count}} cartas)",
-      "expand_other": "Mostrar banquillo ({{count}} cartas)",
-      "collapse": "Ocultar banquillo"
+      "expand_one": "Mostrar reserva de cartas ({{count}} carta)",
+      "expand_few": "Mostrar reserva de cartas ({{count}} cartas)",
+      "expand_many": "Mostrar reserva de cartas ({{count}} cartas)",
+      "expand_other": "Mostrar reserva de cartas ({{count}} cartas)",
+      "collapse": "Ocultar reserva de cartas"
     },
     "pool": {
       "label": "Pool de cartas",
@@ -286,13 +288,13 @@
         "deck_few": "Mazo ({{count}})",
         "deck_many": "Mazo ({{count}})",
         "deck_other": "Mazo ({{count}})",
-        "sideboard_one": "Banquillo ({{count}})",
-        "sideboard_few": "Banquillo ({{count}})",
-        "sideboard_many": "Banquillo ({{count}})",
-        "sideboard_other": "Banquillo ({{count}})"
+        "sideboard_one": "Reserva de cartas ({{count}})",
+        "sideboard_few": "Reserva de cartas ({{count}})",
+        "sideboard_many": "Reserva de cartas ({{count}})",
+        "sideboard_other": "Reserva de cartas ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Banquillo compacto" },
+    "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Diseño del tablero" },
     "layout": { "label": "Diseño", "columns": "Columnas", "maxPerRow": "Máximo de columnas por fila", "decreaseMaxPerRow": "Reducir máximo de columnas por fila", "increaseMaxPerRow": "Aumentar máximo de columnas por fila" },
     "sort": { "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de maná", "color": "Color", "rarity": "Rareza", "type": "Tipo" },
@@ -314,7 +316,7 @@
       "inspect": "Inspeccionar {{card}}",
       "moveToZone": "Mover {{card}} a {{zone}}"
     },
-    "zone": { "deck": "Mazo", "sideboard": "Banquillo" },
+    "zone": { "deck": "Mazo", "sideboard": "Reserva de cartas" },
     "drop": { "zone": "Soltar en esta zona", "column": "Soltar en esta columna", "row": "Soltar en esta fila" },
     "drag": { "started": "Arrastrando {{card}}.", "target": "Soltar en {{zone}}, columna {{column}}.", "success": "Se eligió {{card}}.", "moved": "Se movió {{card}}.", "cancelled": "Elección cancelada.", "rejected": "No se pudo elegir {{card}} y se restauró.", "dispatchError": "No se pudo enviar {{card}}. Inténtalo de nuevo." },
     "announcement": {
@@ -332,6 +334,20 @@
     "versus": "contra"
   },
   "limitedDeck": {
+    "clearDeck": "Vaciar mazo",
+    "undoClear": "Deshacer",
+    "basicLandsCount_one": "Tierras básicas ({{count}})",
+    "returnedToPool_one": "{{count}} carta devuelta a la reserva",
+    "removedAdditions_one": "{{count}} carta añadida eliminada",
+    "basicLandsCount_few": "Tierras básicas ({{count}})",
+    "returnedToPool_few": "{{count}} cartas devueltas a la reserva",
+    "removedAdditions_few": "{{count}} cartas añadidas eliminadas",
+    "basicLandsCount_many": "Tierras básicas ({{count}})",
+    "returnedToPool_many": "{{count}} cartas devueltas a la reserva",
+    "removedAdditions_many": "{{count}} cartas añadidas eliminadas",
+    "basicLandsCount_other": "Tierras básicas ({{count}})",
+    "returnedToPool_other": "{{count}} cartas devueltas a la reserva",
+    "removedAdditions_other": "{{count}} cartas añadidas eliminadas",
     "poolHeading": "Grupo ({{count}})",
     "searchPool": "Buscar en tu pool...",
     "allAdded": "Todas las cartas añadidas al mazo.",
@@ -381,6 +397,15 @@
     "setCompanion": "Establecer como compañero",
     "compatibilityPending": "Comprobando la compatibilidad del mazo...",
     "compatibilityUnavailable": "La compatibilidad del mazo no está disponible ahora mismo; inténtalo de nuevo antes de enviarlo.",
+    "statisticsPending": "Leyendo las estadísticas del mazo...",
+    "statisticsUnavailable": "Las estadísticas del mazo no están disponibles ahora — no se pudieron identificar algunas cartas.",
+    "addCards": "Añadir cartas",
+    "cards": "Cartas",
+    "queueReduced": "Ahora se pueden añadir menos copias, así que se redujo la selección. Revísala y vuelve a añadir.",
+    "queueRefused": "No se pudieron añadir algunas copias. El resto sigue en la selección.",
+    "cardDetailsPending": "Cargando los detalles de las cartas: por ahora las tierras básicas nevadas aparecen con las demás.",
+    "cardDataUnavailable": "No se pudieron cargar los detalles de las cartas, así que las estadísticas del mazo y Vaciar no están disponibles.",
+    "retryCardData": "Reintentar",
     "grantedFiller": "Tu reserva también incluye hasta {{maximum}} × {{name}}, utilizable solo como tu comandante."
   },
   "landing": {
@@ -416,6 +441,8 @@
     "guestPodInProgress": "Pod unido listo para reconectar",
     "podLabel": "Pod {{kind}}",
     "guestPodLabel": "Pod de draft",
+    "serverPodInProgress": "Draft en servidor en curso",
+    "serverPodLabel": "Pod en servidor",
     "seatCount_one": "{{count}} asiento",
     "seatCount_few": "{{count}} asientos",
     "seatCount_many": "{{count}} asientos",
@@ -676,6 +703,9 @@
     "incompatible": "Este draft no es compatible con tu versión de protocolo.",
     "unreadable": "Este draft guardado no se puede leer, así que no se puede reanudar.",
     "recoverySave": "No se pudieron guardar los datos de recuperación del draft",
+    "selectSetFirst": "Selecciona primero un set.",
+    "displayNameRequired": "Introduce un nombre visible.",
+    "roomCodeRequired": "Introduce un código de sala.",
     "retry": "Intentar reconectar"
   },
   "winston": {

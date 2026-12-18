@@ -3,15 +3,17 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser, owed_toxic_poison,
-    pre_replacement_damage_gate, settle_parked_player_damage_results,
-    tally_map_from_record_entries, wither_infect_post_counter_core, DamageContext,
-    DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
+    apply_damage_after_replacement, combat_object_damage_result_chooser, damage_is_not_fixed,
+    delivery_group, owed_toxic_poison, pre_replacement_damage_gate,
+    settle_parked_player_damage_results, split_damage_recipient, tally_map_from_record_entries,
+    wither_infect_post_counter_core, CombatDamageForecast, DamageContext, DamageGateOutcome,
+    DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
 };
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::lethal_damage::{self, AssignedThisStep};
+use crate::game::object_reads::Reader;
 use crate::game::replacement;
 use crate::game::sba;
 use crate::game::triggers;
@@ -41,10 +43,10 @@ fn combat_damage_amount(obj: &GameObject) -> u32 {
     }
     if obj.assigns_damage_from_toughness {
         // CR 613.11 + CR 510.1a: Rule effect uses toughness rather than power.
-        obj.toughness.unwrap_or(0).max(0) as u32
+        obj.toughness(Reader::Rule).unwrap_or(0).max(0) as u32
     } else {
         // CR 510.1a: Assign combat damage equal to power.
-        obj.power.unwrap_or(0).max(0) as u32
+        obj.power(Reader::Rule).unwrap_or(0).max(0) as u32
     }
 }
 
@@ -63,7 +65,7 @@ fn process_combat_damage_triggers(
     damage_events: &[GameEvent],
     all_events: &mut Vec<GameEvent>,
     include_phase_event: bool,
-) {
+) -> Option<WaitingFor> {
     // Step 1: Collect triggers from damage events while creatures are still alive.
     // CR 603.2: Triggers fire at the moment the event occurs — process_triggers
     // scans state.battlefield, so this must run before SBAs remove dying objects.
@@ -74,12 +76,23 @@ fn process_combat_damage_triggers(
         });
     }
     before_priority_events.extend_from_slice(damage_events);
-    let mut pending =
-        triggers::collect_combat_damage_batch_triggers(state, &before_priority_events);
+    // CR 500.5 + CR 603.3b: held turn-based-action triggers (such as pre-entry
+    // mana-drain observers from DeclareBlockers ending) join combat damage's
+    // first APNAP batch.
+    let mut pending = if triggers::should_drain_deferred_triggers_now(state) {
+        triggers::take_turn_based_action_trigger_batch(state)
+    } else {
+        Vec::new()
+    };
+    pending.extend(triggers::collect_combat_damage_batch_triggers(
+        state,
+        &before_priority_events,
+    ));
 
     // Steps 2-4: SBA/trigger loop per CR 704.3.
     // SBAs may generate events (ZoneChanged for dying creatures) that need trigger
     // processing (dies triggers). Repeat until no new SBAs and no new triggers.
+    let waiting_before_sba = state.waiting_for.clone();
     loop {
         let events_before = all_events.len();
         // CR 704.3 + CR 510.3a + CR 704.5v: SBAs run before this batch is put
@@ -95,12 +108,12 @@ fn process_combat_damage_triggers(
             // collected, once, against the observers as they were immediately
             // before it, and its occurrences claimed: its triggers join this
             // batch and the scans below skip the claimed events.
-            let departure_triggers = state.deferred_triggers.split_off(
-                state
-                    .deferred_triggers
-                    .len()
-                    .saturating_sub(departure_queued),
-            );
+            let first_departure = state
+                .deferred_triggers
+                .len()
+                .saturating_sub(departure_queued);
+            let departure_triggers =
+                triggers::withdraw_deferred(state, |index, _| index >= first_departure);
             pending.extend(departure_triggers);
             let consumed = state.consumed_before_priority_trigger_events.clone();
             let new_events = triggers::filter_already_collected_trigger_events_from(
@@ -123,25 +136,63 @@ fn process_combat_damage_triggers(
         } else {
             break;
         }
+        // CR 704.3 + CR 903.9a + CR 704.5j + CR 310.11: stop re-running SBAs
+        // once a pass opens an interactive SBA or replacement prompt (or ends
+        // the game) — remaining SBAs resume once that prompt is answered.
+        if state.waiting_for != waiting_before_sba
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
     }
 
     if matches!(
         state.waiting_for,
         crate::types::game_state::WaitingFor::GameOver { .. }
     ) {
-        return;
+        return Some(state.waiting_for.clone());
     }
     // CR 800.4a: If combat-damage SBAs eliminated a player before this
     // collect-only batch is put on the stack, drop triggers controlled by that
     // player before constructing the APNAP ordering pass.
     pending.retain(|ctx| crate::game::players::is_alive(state, ctx.pending.controller));
 
-    triggers::process_collected_triggers_with_delayed_events(
+    if state.waiting_for != waiting_before_sba
+        && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    {
+        // CR 117.5 + CR 510.3 + CR 510.3a + CR 603.3b + CR 603.7a + CR 704.3 + CR 903.9a:
+        // State-based actions must finish before triggered abilities are put on
+        // the stack. Park the collected normal and delayed combat-damage
+        // triggers behind the SBA prompt and preserve the living active
+        // priority seat so answering the SBA prompt(s) and any subsequent
+        // trigger prompts hands first ordinary priority in this step to the
+        // active player.
+        let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
+        triggers::queue_parked_trigger_contexts(state, pending, origin);
+        triggers::collect_parked_delayed_triggers_into_deferred(
+            state,
+            &before_priority_events,
+            origin,
+        );
+        triggers::stamp_priority_boundary_batch(state, origin);
+        let wf = state.waiting_for.clone();
+        triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Some(wf);
+    }
+
+    let outcome = triggers::process_collected_triggers_with_delayed_events(
         state,
         pending,
         &before_priority_events,
         all_events,
     );
+    let prompt = outcome
+        .prompt
+        .filter(|wf| !matches!(wf, WaitingFor::Priority { .. }));
+    if let Some(ref wf) = prompt {
+        triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
+    prompt
 }
 
 /// Resolve combat damage with first strike / double strike support (CR 510.1).
@@ -342,16 +393,16 @@ fn finish_combat_damage_sub_step(
             }
 
             // CR 510.4: SBAs and triggers run between first-strike and regular damage sub-steps.
-            process_combat_damage_triggers(state, damage_events, events, include_phase_event);
-
-            // CR 510.4 + CR 603.3b: if the first-strike sub-step produced a same-
-            // controller trigger-ordering prompt, surface it now — before the regular
-            // sub-step's own trigger processing clobbers/orphans it. Returning here
-            // leaves `regular_damage_done == false`; the mandatory second (regular)
+            // CR 510.4 + CR 603.3b + CR 603.3d: surface any trigger-ordering,
+            // trigger-construction, or game-over wait produced by the first-strike
+            // batch before the regular sub-step runs. Returning here leaves
+            // `regular_damage_done == false`; the mandatory second (regular)
             // combat-damage sub-step is resumed by the priority-pass completeness gate
-            // in priority.rs, which re-enters this function once the order is submitted
-            // and the resulting triggers resolve.
-            if let Some(waiting_for) = pending_combat_damage_waiting(state) {
+            // in priority.rs once the prompt and resulting triggers resolve.
+            if let Some(waiting_for) =
+                process_combat_damage_triggers(state, damage_events, events, include_phase_event)
+                    .or_else(|| pending_combat_damage_waiting(state))
+            {
                 return Some(waiting_for);
             }
 
@@ -384,8 +435,8 @@ fn finish_combat_damage_sub_step(
                 c.damage_step_index = None;
             }
 
-            process_combat_damage_triggers(state, damage_events, events, include_phase_event);
-            pending_combat_damage_waiting(state)
+            process_combat_damage_triggers(state, damage_events, events, include_phase_event)
+                .or_else(|| pending_combat_damage_waiting(state))
         }
     }
 }
@@ -811,45 +862,6 @@ fn combatant_has_regeneration_shield(object: &GameObject) -> bool {
         .any(|replacement| replacement.shield_kind == ShieldKind::Regeneration)
 }
 
-fn damage_is_not_fixed(
-    state: &GameState,
-    context: &DamageContext,
-    target: &TargetRef,
-    amount: u32,
-) -> bool {
-    if amount == 0 {
-        return false;
-    }
-
-    let DamageGateOutcome::Proposed(proposed) =
-        pre_replacement_damage_gate(state, context, target, amount, true)
-    else {
-        return true;
-    };
-
-    !replacement::find_applicable_replacements(
-        state,
-        &proposed,
-        replacement::replacement_registry(),
-    )
-    .is_empty()
-}
-
-fn lethal_destruction_is_not_fixed(state: &GameState, object_id: ObjectId) -> bool {
-    let proposed = ProposedEvent::Destroy {
-        object_id,
-        source: None,
-        cant_regenerate: false,
-        applied: Default::default(),
-    };
-    !replacement::find_applicable_replacements(
-        state,
-        &proposed,
-        replacement::replacement_registry(),
-    )
-    .is_empty()
-}
-
 #[allow(dead_code)] // Reachable only through the deferred crate-visible assessment API.
 fn survives_marked_damage(
     state: &GameState,
@@ -859,13 +871,15 @@ fn survives_marked_damage(
     // CR 704.5f + CR 704.5g: a creature with toughness 0 or less dies regardless of damage;
     // otherwise it survives unless its marked plus incoming damage is lethal (CR 120.6, whose
     // basis may be power under CR 613.11).
-    let toughness = object.toughness?;
+    let toughness = object.toughness(Reader::Outside)?;
     Some(
         toughness > 0
             && !lethal_damage::is_lethal_damage(
                 state,
                 object,
-                object.damage_marked.saturating_add(incoming_damage),
+                object
+                    .damage_marked(Reader::Outside)
+                    .saturating_add(incoming_damage),
             ),
     )
 }
@@ -955,12 +969,19 @@ pub(crate) fn assess_combat_impact(
     else {
         return CombatImpact::Indeterminate;
     };
+    let mut forecast = CombatDamageForecast::new(state);
     if attacker_context.has_deathtouch
         || blocker_context.has_deathtouch
-        || attacker_context.has_wither
-        || blocker_context.has_wither
-        || attacker_context.has_infect
-        || blocker_context.has_infect
+        || forecast.results_in_counters(
+            attacker.object_id,
+            &TargetRef::Object(blocker.object_id),
+            None,
+        ) != Some(false)
+        || forecast.results_in_counters(
+            blocker.object_id,
+            &TargetRef::Object(attacker.object_id),
+            None,
+        ) != Some(false)
         || attacker_object.assigns_damage_as_though_unblocked
         || blocker_object.assigns_damage_as_though_unblocked
         || crate::game::combat::has_banding(state, attacker.object_id)
@@ -971,8 +992,12 @@ pub(crate) fn assess_combat_impact(
         || blocker_object.has_keyword(&Keyword::TrampleOverPlaneswalkers)
         || attacker_object.has_keyword(&Keyword::Indestructible)
         || blocker_object.has_keyword(&Keyword::Indestructible)
-        || attacker_object.counters.contains_key(&CounterType::Shield)
-        || blocker_object.counters.contains_key(&CounterType::Shield)
+        || attacker_object
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Shield)
+        || blocker_object
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Shield)
         || combatant_has_regeneration_shield(attacker_object)
         || combatant_has_regeneration_shield(blocker_object)
     {
@@ -983,16 +1008,19 @@ pub(crate) fn assess_combat_impact(
         attacker_to_blocker: combat_damage_amount(attacker_object),
         blocker_to_attacker: combat_damage_amount(blocker_object),
     };
+    let replacements = forecast.prepare();
     if damage_is_not_fixed(
-        state,
+        replacements,
         &attacker_context,
         &TargetRef::Object(blocker.object_id),
         damage.attacker_to_blocker,
+        true,
     ) || damage_is_not_fixed(
-        state,
+        replacements,
         &blocker_context,
         &TargetRef::Object(attacker.object_id),
         damage.blocker_to_attacker,
+        true,
     ) {
         return CombatImpact::Indeterminate;
     }
@@ -1003,8 +1031,10 @@ pub(crate) fn assess_combat_impact(
     ) else {
         return CombatImpact::Indeterminate;
     };
-    if (!attacker_survives && lethal_destruction_is_not_fixed(state, attacker.object_id))
-        || (!blocker_survives && lethal_destruction_is_not_fixed(state, blocker.object_id))
+    if (!attacker_survives
+        && sba::lethal_destruction_replaced(replacements.board(), attacker.object_id))
+        || (!blocker_survives
+            && sba::lethal_destruction_replaced(replacements.board(), blocker.object_id))
     {
         return CombatImpact::Indeterminate;
     }
@@ -1433,7 +1463,7 @@ pub(crate) fn compute_pw_loyalty_threshold(
         let base_loyalty = state
             .objects
             .get(&pw_id)
-            .and_then(|obj| obj.loyalty)
+            .and_then(|obj| obj.loyalty(Reader::Keyword))
             .unwrap_or(0);
         // CR 702.19c: Account for pending damage from other attackers this step
         let pending_to_pw: u32 = state
@@ -1765,15 +1795,14 @@ fn assign_attacker_damage(
 /// The total is what the attacker assigns, not what the defender has life left to
 /// take. Callers compare it with a life or loyalty total, so a regular step is
 /// counted even when the first step alone would be lethal (CR 704.5a), as it is
-/// for an unblocked double striker.
+/// for an unblocked double striker. A replacement choice that leaves a later
+/// damage step unresolved makes the total unknown.
 pub fn combat_damage_to_defender(
     state: &GameState,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
-) -> i32 {
-    let mut total = 0;
-    visit_defender_damage(state, attacker_id, blockers, |_, amount| total += amount);
-    total as i32
+) -> Option<i32> {
+    CombatDamageForecast::new(state).damage_to_defender(attacker_id, blockers)
 }
 
 /// The immediate player results of an attacker's projected combat damage.
@@ -1785,40 +1814,71 @@ pub struct DefenderDamageForecast {
 }
 
 /// CR 120.3a + CR 120.3b + CR 120.3g: project life loss and immediate poison per damage step. The
-/// forecast uses assigned damage before replacements. Poisonous uses a separate
+/// forecast uses assigned damage before replacements. Returns `None` if a first-strike
+/// preview pauses for a choice that can change the regular step. Poisonous uses a separate
 /// triggered ability (CR 702.70a).
 pub fn forecast_defender_damage(
     state: &GameState,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
-) -> DefenderDamageForecast {
-    let mut result = DefenderDamageForecast::default();
-    visit_defender_damage(state, attacker_id, blockers, |step_state, amount| {
-        if amount == 0 {
-            return;
-        }
-        let Some(context) = DamageContext::from_source(step_state, attacker_id) else {
-            return;
-        };
-        result.damage += amount;
-        if context.has_infect {
-            result.poison += amount;
-        } else {
-            result.life_loss += amount;
-        }
-        result.poison += owed_toxic_poison(&context, amount, true);
-    });
-    result
+    defender: PlayerId,
+) -> Option<DefenderDamageForecast> {
+    CombatDamageForecast::new(state).defender_damage(attacker_id, blockers, defender)
+}
+
+impl CombatDamageForecast<'_> {
+    /// Like [`combat_damage_to_defender`], sharing discovery and speculative
+    /// resolution work across the decision. Exhaustion leaves the result unknown.
+    pub fn damage_to_defender(
+        &mut self,
+        attacker_id: ObjectId,
+        blockers: &[ObjectId],
+    ) -> Option<i32> {
+        let mut total = 0;
+        visit_defender_damage(self, attacker_id, blockers, |_, amount| {
+            total += amount;
+            Some(())
+        })?;
+        Some(total as i32)
+    }
+
+    /// The decision-scoped version of [`forecast_defender_damage`].
+    pub fn defender_damage(
+        &mut self,
+        attacker_id: ObjectId,
+        blockers: &[ObjectId],
+        defender: PlayerId,
+    ) -> Option<DefenderDamageForecast> {
+        let mut result = DefenderDamageForecast::default();
+        visit_defender_damage(self, attacker_id, blockers, |step, amount| {
+            if amount == 0 {
+                return Some(());
+            }
+            let Some(context) = DamageContext::from_source(step.original(), attacker_id) else {
+                return Some(());
+            };
+            result.damage += amount;
+            if step.results_in_counters(attacker_id, &TargetRef::Player(defender), None)? {
+                result.poison += amount;
+            } else {
+                result.life_loss += amount;
+            }
+            result.poison += owed_toxic_poison(&context, amount, true);
+            Some(())
+        })?;
+        Some(result)
+    }
 }
 
 fn visit_defender_damage(
-    state: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
-    mut record_step: impl FnMut(&GameState, u32),
-) {
+    mut record_step: impl FnMut(&mut CombatDamageForecast<'_>, u32) -> Option<()>,
+) -> Option<()> {
+    let state = forecast.original();
     let Some(attacker) = state.objects.get(&attacker_id) else {
-        return;
+        return Some(());
     };
     // CR 510.1a + CR 613.11: `combat_damage_amount` is the resolver's authority for
     // how much a creature assigns — power normally, toughness under a Doran-style
@@ -1827,7 +1887,7 @@ fn visit_defender_damage(
     // CR 510.1a: a creature assigning 0 or less assigns no combat damage at all.
     let power = combat_damage_amount(attacker);
     if power == 0 {
-        return;
+        return Some(());
     }
     let trample = combat_trample_kind(attacker);
     let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -1839,11 +1899,11 @@ fn visit_defender_damage(
     // `resolve_combat_damage` does (`double_strike_deals_damage_twice`: an unblocked
     // 3/3 double striker deals 6). Plain first strike assigns in one step only.
     if blockers.is_empty() {
-        record_step(state, power);
+        record_step(forecast, power)?;
         if has_double_strike {
-            record_step(state, power);
+            record_step(forecast, power)?;
         }
-        return;
+        return Some(());
     }
 
     // CR 702.7b: which blockers assign their damage in the first-strike step.
@@ -1904,12 +1964,12 @@ fn visit_defender_damage(
                     }],
                 };
                 record_step(
-                    state,
+                    forecast,
                     excess_assignments
                         .iter()
                         .map(|assignment| assignment.amount)
                         .sum(),
-                );
+                )?;
                 assignments.extend(
                     excess_assignments
                         .into_iter()
@@ -1931,7 +1991,7 @@ fn visit_defender_damage(
                 },
             )
         }));
-        preview = preview_first_step(state, attacker, blockers, &assignments);
+        preview = preview_first_step(forecast, attacker, blockers, &assignments).ok()?;
         if preview.is_none() {
             // The creatures this step can damage: the blockers when the attacker strikes
             // first, and the attacker itself.
@@ -1982,17 +2042,17 @@ fn visit_defender_damage(
     let regular_state = preview.as_ref().map_or(state, |(preview, _)| preview);
     if !has_departed(attacker_id) {
         let Some(attacker) = regular_state.objects.get(&attacker_id) else {
-            return;
+            return Some(());
         };
         // CR 510.4: a first-step participant must still have double strike to assign again.
         if attacker_strikes_first && !attacker.has_keyword(&Keyword::DoubleStrike) {
-            return;
+            return Some(());
         }
         // CR 510.1a + CR 613.11: the regular step assigns from the attacker as the first
         // step left it (an umbra armor Aura it lost no longer pumps it); 0 assigns nothing.
         let power = combat_damage_amount(attacker);
         if power == 0 {
-            return;
+            return Some(());
         }
         let has_trample = combat_trample_kind(attacker).is_some();
         let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -2014,7 +2074,8 @@ fn visit_defender_damage(
                         lethal_damage::lethal_damage_still_owed(
                             regular_state,
                             obj,
-                            obj.damage_marked.saturating_add(first_step),
+                            obj.damage_marked(Reader::Outside)
+                                .saturating_add(first_step),
                             has_deathtouch,
                             &departed,
                         )
@@ -2022,11 +2083,15 @@ fn visit_defender_damage(
                     (bid, owed)
                 }),
         );
-        record_step(
-            regular_state,
-            assign_step_to_defender(&slots, power, has_trample).to_player,
-        );
+        let amount = assign_step_to_defender(&slots, power, has_trample).to_player;
+        if preview.is_some() {
+            // The simulated step can remove a static source. Its result must read that board.
+            record_step(&mut CombatDamageForecast::new(regular_state), amount)?;
+        } else {
+            record_step(forecast, amount)?;
+        }
     }
+    Some(())
 }
 
 /// CR 510.2 + CR 120.3b + CR 120.3g + CR 702.70a: the board after each unblocked attacker deals one step of combat damage to its player and the selected triggers that damage fires resolve, on a copy; None when either stops for a choice.
@@ -2092,29 +2157,38 @@ struct PredictedHit {
 /// copy when damage or destruction can change, or when a double striker's lifelink can change
 /// the board it reads for its next assignment (CR 702.15b).
 /// Return the resulting state and the attacker's starting combat participation.
-/// If no preview is needed or play pauses for a choice, estimate from the assigned amounts.
+/// If no preview is needed, estimate from the assigned amounts. A choice leaves the forecast unknown.
 fn preview_first_step(
-    state: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
     attacker: &GameObject,
     blockers: &[ObjectId],
     assignments: &[(ObjectId, DamageAssignment)],
-) -> Option<(GameState, CombatParticipation)> {
-    let needs_preview = assignments.iter().any(|(source, assignment)| {
+) -> Result<Option<(GameState, CombatParticipation)>, ()> {
+    let state = forecast.original();
+    let mut needs_preview = false;
+    for (source, assignment) in assignments {
         if assignment.amount == 0 {
-            return false;
+            continue;
         }
+        // Charge each discovery before consulting shields or destruction replacements.
+        // The first change found also pays for the single simulation below.
+        forecast.reserve_projection().ok_or(())?;
+        replacement::count_replacement_work(|work| work.first_step_discoveries += 1);
         let target = match assignment.target {
             DamageTarget::Object(id) => TargetRef::Object(id),
             DamageTarget::Player(id) => TargetRef::Player(id),
         };
-        let damage_can_change = DamageContext::from_source(state, *source).is_some_and(|context| {
-            damage_is_not_fixed(state, &context, &target, assignment.amount)
+        let damage_can_change = if let Some(context) = DamageContext::from_source(state, *source) {
+            damage_is_not_fixed(forecast.prepare(), &context, &target, assignment.amount, true)
+                || forecast.results_in_counters(*source, &target, None).ok_or(())?
                 // CR 702.15b: a double striker's own lifelink gain, from damage to a blocker
                 // or the attack target, can change what it assigns in the regular step.
                 || (*source == attacker.id
                     && context.has_lifelink
                     && attacker.has_keyword(&Keyword::DoubleStrike))
-        });
+        } else {
+            false
+        };
         // CR 704.5g + CR 704.5h: only a creature is destroyed by lethal damage; an attacked
         // planeswalker loses loyalty instead (CR 120.3c).
         let destruction_can_change = matches!(assignment.target, DamageTarget::Object(id)
@@ -2123,19 +2197,23 @@ fn preview_first_step(
                     .card_types
                     .core_types
                     .contains(&crate::types::card_type::CoreType::Creature)
-            }) && lethal_destruction_is_not_fixed(state, id));
-        damage_can_change || destruction_can_change
-    });
-    if !needs_preview {
-        return None;
+            }) && sba::lethal_destruction_replaced(forecast.prepare().board(), id));
+        if damage_can_change || destruction_can_change {
+            needs_preview = true;
+            break;
+        }
     }
+    if !needs_preview {
+        return Ok(None);
+    }
+    replacement::count_replacement_work(|work| work.first_step_previews += 1);
     let mut preview = state.clone();
     seed_forecast_combat(&mut preview, attacker, blockers);
     let before = CombatParticipation::capture(&preview, attacker.id);
     if let CombatDamageBatch::Paused { .. } =
         apply_combat_damage(&mut preview, assignments, CombatDamageSubStep::FirstStrike)
     {
-        return None;
+        return Err(());
     }
 
     // CR 704.3 + CR 704.5f + CR 704.5g + CR 704.5h: check for zero toughness and
@@ -2149,12 +2227,12 @@ fn preview_first_step(
             WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
         )
     {
-        return None;
+        return Err(());
     }
     // CR 613.1: settle continuous effects on the board the step left (an Aura destroyed by
     // umbra armor stops pumping its creature) before the regular step reads it.
     crate::game::layers::flush_layers(&mut preview);
-    Some((preview, before))
+    Ok(Some((preview, before)))
 }
 
 /// The player a forecast attacker damages: its declared defending player, else the blockers'
@@ -2265,7 +2343,8 @@ fn first_step_departures(state: &GameState, hits: &[PredictedHit]) -> Vec<Object
                     lethal_damage::is_destroyed_by_lethal_damage(
                         state,
                         obj,
-                        obj.damage_marked.saturating_add(hit.amount),
+                        obj.damage_marked(Reader::Outside)
+                            .saturating_add(hit.amount),
                         obj.dealt_deathtouch_damage || hit.deathtouch,
                         &departed,
                     )
@@ -2360,7 +2439,8 @@ pub fn lethal_damage_needed(
         .get(&object_id)
         .map(|obj| {
             // CR 120.6: lethal damage counts the damage already marked.
-            lethal_damage::lethal_damage_threshold(state, obj).saturating_sub(obj.damage_marked)
+            lethal_damage::lethal_damage_threshold(state, obj)
+                .saturating_sub(obj.damage_marked(Reader::Rule))
         })
         .unwrap_or(1)
 }
@@ -3276,6 +3356,7 @@ pub(crate) fn apply_combat_damage(
             // apply the post-replacement survivor and run combat-only bookkeeping
             // — snapshotted, because a CR 616.1 pause can park the batch.
             entries.push(PendingCombatDamageEntry {
+                occurrence: None,
                 context: DamageContextSnapshot::from(&ctx),
                 source_is_commander,
                 target: assignment.target.clone(),
@@ -3297,7 +3378,7 @@ pub(crate) fn apply_combat_damage(
         batch_events: events,
         damage_to_players: Vec::new(),
         prevention_tally: Vec::new(),
-        unpreventable_counter_riders: Vec::new(),
+        unpreventable_damage_riders: Vec::new(),
         sub_step,
         replacement: None,
         phase_c_remnant: None,
@@ -3349,15 +3430,17 @@ fn run_combat_damage_replacements(
             // opened with is parked too, so every later portion meets that one
             // reading (CR 608.2f). The tally is sorted so a parked state
             // serializes identically however the map iterated.
-            record.prevention_tally = sorted_prevention_entries(pass.tally);
-            record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
+            record.prevention_tally =
+                combat_prevention_entries(pass.tally, record.prevention_tally);
+            record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
+                redirect: pass.redirect,
                 entries: pass.entries,
                 resolved: pass.resolved,
                 one_shot_applications: pass.one_shot_applications,
                 settled_guards: pass.settled_guards,
             });
-            state.waiting_for = (*waiting_for).clone();
+            state.set_waiting_for((*waiting_for).clone());
             let events = record.batch_events.clone();
             state.pending_combat_lifelink = Some(Box::new(record));
             CombatDamageBatch::Paused {
@@ -3382,10 +3465,12 @@ fn resume_combat_damage_replacements(
     };
     let resume = replacement::CombatDamageReplacementResume { choice };
     let pass = replacement::CombatDamageReplacementPass {
+        redirect: parked.redirect,
         entries: parked.entries,
         resolved: parked.resolved,
-        tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
-        unpreventable_counter_riders: std::mem::take(&mut record.unpreventable_counter_riders),
+        // Keep the opening entries so an inline-paid prefix survives another pause.
+        tally: tally_map_from_record_entries(&record.prevention_tally),
+        unpreventable_damage_riders: std::mem::take(&mut record.unpreventable_damage_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
     };
@@ -3413,6 +3498,47 @@ pub(crate) fn parked_combat_damage_awaits_replacement_choice(state: &GameState) 
         })
 }
 
+/// CR 510.2 + CR 120.4b + CR 603.2c: replacement histories stay separate
+/// until every leg settles. A source then hits a converged recipient once,
+/// before result choices, commander damage and lifelink (CR 702.15b).
+fn merge_combat_damage(state: &GameState, legs: &mut [PendingCombatLeg]) {
+    let mut groups = std::collections::HashMap::<_, Vec<usize>>::new();
+    for index in 0..legs.len() {
+        let (earlier, rest) = legs.split_at_mut(index);
+        let leg = &mut rest[0];
+        let Some(ProposedEvent::Damage {
+            target,
+            amount,
+            source_name,
+            ..
+        }) = &leg.survivor
+        else {
+            continue;
+        };
+        let Some(key) = split_damage_recipient(state, target)
+            .and_then(|recipient| delivery_group(&leg.ctx, target, recipient))
+        else {
+            continue;
+        };
+        let slots = groups.entry(key).or_default();
+        let prior = slots.iter().copied().find(|&slot| {
+            let prior = &earlier[slot];
+            prior.ctx == leg.ctx
+                && prior.source_is_commander == leg.source_is_commander
+                && prior.lifelink_controller == leg.lifelink_controller
+                && matches!(&prior.survivor, Some(ProposedEvent::Damage { source_name: name, .. }) if name == source_name)
+        });
+        if let Some(slot) = prior {
+            if let Some(ProposedEvent::Damage { amount: total, .. }) = &mut earlier[slot].survivor {
+                *total = total.saturating_add(*amount);
+                leg.survivor = None;
+            }
+        } else {
+            slots.push(index);
+        }
+    }
+}
+
 /// CR 120.3 + CR 510.2: Phase C of a simultaneous combat-damage batch — apply
 /// each surviving post-replacement event and run the combat bookkeeping, then
 /// hand the tail (lifelink gains, per-player aggregate, Phase D riders) to
@@ -3432,8 +3558,9 @@ fn apply_combat_damage_survivors(
     // their inner integers, exactly as `blocker_ids` is sorted above. Sorted
     // here (rather than after Phase C) so a leg pause parks the same order the
     // drain would have seen; Phase C never touches the tally.
-    let prevention_tally = sorted_prevention_entries(pass.tally);
-    record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
+    let prevention_tally =
+        combat_prevention_entries(pass.tally, std::mem::take(&mut record.prevention_tally));
+    record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
 
     // --- Phase C: Apply survivors + combat bookkeeping (CR 120.3 + CR 510.2) ---
     // Owned legs so a leg pause parks the unapplied tail in the remnant and the
@@ -3458,6 +3585,7 @@ fn apply_combat_damage_survivors(
             survivor,
         })
         .collect();
+    merge_combat_damage(state, &mut legs);
     // CR 616.1 + CR 101.4: decisions of different affected players are made
     // in APNAP order. Sorted once here; the remnant keeps the ordered tail, so
     // a resume continues in the same order.
@@ -3607,96 +3735,140 @@ fn drain_combat_lifelink(
     // the last gain, so no rider continuation can ever run while a CR 616.1
     // prompt is open, and after nothing else can stamp `last_effect_count`.
     // CR 104.1: a gain that ended the game ends the batch; no rider runs after it.
-    if state.game_end.is_none() {
-        let prevention_tally = std::mem::take(&mut record.prevention_tally);
-        // CR 101.4 + CR 616.1: rank whole shields by who can be asked,
-        // preserving registry and recipient order for ties.
-        let rank = apnap_ranker(state);
-        let mut groups: Vec<_> = prevention_tally.chunk_by(|a, b| a.key == b.key).collect();
-        groups.sort_by_cached_key(|group| {
-            if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
-                return usize::MAX;
-            }
-            let rid = group[0].key.as_replacement_id();
-            let Some(def) = aggregate_prevention_definition(state, rid) else {
-                return usize::MAX;
-            };
-            let Some(rider) = state.replacement_rider(def) else {
-                return usize::MAX;
-            };
-            // A rider whose chooser the scan cannot name keeps its own
-            // controller's rank, as before the scan existed.
-            match crate::game::resolution_prompt::prevention_rider_choice_rank(
-                state,
-                rider,
-                group.iter().map(|entry| entry.amount).sum(),
-                def.damage_source_filter
-                    .as_ref()
-                    .and_then(shield_specific_source),
-                &rank,
-            ) {
-                usize::MAX => rank(rider.controller),
-                chooser_rank => chooser_rank,
-            }
-        });
-        let prevention_tally: Vec<_> = groups.into_iter().flatten().cloned().collect();
-        // CR 608.2c + CR 608.2d: a rider that asks its player a choice (Channel
-        // Harm's "you may have Channel Harm deal that much damage") stops Phase D:
-        // the later shields wait beneath the prompt as the unpublished remainder,
-        // and the answer's resume fires them (`resume_combat_damage_replacements`,
-        // whose `replacement` is `None` here, re-enters this drain with nothing
-        // else owed).
-        if let BatchRiderDrainOutcome::Paused { published_entries } = fire_batch_prevention_riders(
+    let tally = std::mem::take(&mut record.prevention_tally);
+    record.prevention_tally = order_prevention_riders(state, tally);
+    // CR 101.4 + CR 615.5 + CR 615.12: compare the next held prevention
+    // action with the same ordered shield groups as noncombat damage.
+    let mut riders = std::mem::take(&mut record.unpreventable_damage_riders);
+    let rank = apnap_ranker(state);
+    riders.sort_by_key(|rider| rank(rider.authority));
+    let mut riders = riders.into_iter().peekable();
+    while state.game_end.is_none() {
+        let paused = if let Some(outcome) = drain_prevention_prefix(
             state,
-            &prevention_tally,
+            &mut record.prevention_tally,
+            riders.peek().map(|rider| rider.authority),
             DamageBatchOrigin::BatchInstruction,
             &mut record.batch_events,
         ) {
-            if state.game_end.is_none() {
-                record.prevention_tally = prevention_tally
-                    .into_iter()
-                    .skip(published_entries)
-                    .collect();
-                let waiting_for = state.waiting_for.clone();
-                let events = record.batch_events.clone();
-                state.pending_combat_lifelink = Some(Box::new(record));
-                return CombatDamageBatch::Paused {
-                    events,
-                    waiting_for: Box::new(waiting_for),
-                };
-            }
-        }
-    }
-    // CR 615.12: the selected actions follow the batch results. Their amount
-    // and recipient were fixed while Phase B settled each damage proposal.
-    let mut riders = std::mem::take(&mut record.unpreventable_counter_riders);
-    let rank = apnap_ranker(state);
-    riders.sort_by_key(|rider| rank(rider.authority));
-    let mut riders = riders.into_iter();
-    while state.game_end.is_none() {
-        let Some(rider) = riders.next() else {
+            matches!(outcome, BatchRiderDrainOutcome::Paused { .. })
+        } else if let Some(rider) = riders.next() {
+            matches!(
+                replacement::drain_held_unpreventable_damage_rider(
+                    state,
+                    rider,
+                    &mut record.batch_events
+                ),
+                replacement::DamageRiderDrain::Paused { .. }
+            )
+        } else {
             break;
         };
-        if let replacement::DamageRiderDrain::Paused { .. } =
-            replacement::drain_held_unpreventable_damage_rider(
-                state,
-                rider,
-                &mut record.batch_events,
-            )
-        {
-            if state.game_end.is_none() {
-                record.unpreventable_counter_riders = riders.collect();
-                let events = record.batch_events.clone();
-                state.pending_combat_lifelink = Some(Box::new(record));
-                return CombatDamageBatch::Paused {
-                    events,
-                    waiting_for: Box::new(state.waiting_for.clone()),
-                };
-            }
+        // CR 608.2c + CR 608.2d: retain both unpublished tails for the answer.
+        if paused && state.game_end.is_none() {
+            record.unpreventable_damage_riders = riders.collect();
+            let events = record.batch_events.clone();
+            state.pending_combat_lifelink = Some(Box::new(record));
+            return CombatDamageBatch::Paused {
+                events,
+                waiting_for: Box::new(state.waiting_for.clone()),
+            };
         }
     }
 
     CombatDamageBatch::Complete(record.batch_events)
+}
+
+/// CR 101.4 + CR 616.1: rank whole shields by who can be asked, preserving
+/// registry and recipient order for ties. Both damage paths park the
+/// unpublished suffix of this order if a rider pauses.
+pub(crate) fn order_prevention_riders(
+    state: &GameState,
+    prevention_tally: Vec<PreventedDamageEntry>,
+) -> Vec<PreventedDamageEntry> {
+    if prevention_tally.len() < 2 {
+        return prevention_tally;
+    }
+    let rank = apnap_ranker(state);
+    let mut groups: Vec<_> = prevention_tally.chunk_by(|a, b| a.key == b.key).collect();
+    // A prevention with no choice keeps its publication slot,
+    // including across nested batches.
+    reorder_ranked_slots(&mut groups, |group| {
+        prevention_group_rank(state, group, &rank)
+    });
+    groups.into_iter().flatten().cloned().collect()
+}
+
+fn prevention_group_rank(
+    state: &GameState,
+    group: &[PreventedDamageEntry],
+    rank: &impl Fn(PlayerId) -> usize,
+) -> Option<usize> {
+    if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
+        return None;
+    }
+    let rid = group[0].key.as_replacement_id();
+    let application = batch_prevention(state, rid, group)?;
+    let rider = application.rider?;
+    // CR 101.4 + CR 700.1: only competing choices change order. An
+    // automatic follow-up may start a new damage event and must not
+    // jump ahead of counter removal just because its controller is active.
+    let chooser = crate::game::resolution_prompt::prevention_rider_choice_rank(
+        state,
+        rider,
+        application.rider_amount(group),
+        application.event_source(),
+        rank,
+    );
+    (chooser != usize::MAX).then_some(chooser)
+}
+
+/// CR 101.4 + CR 616.1: an earlier chooser on an aggregate shield
+/// precedes the next per-event rider. Keep ties and unranked tails in
+/// their existing order and never split a shield across the pause.
+fn prevention_entries_before(
+    state: &GameState,
+    ordered: &[PreventedDamageEntry],
+    player: PlayerId,
+) -> usize {
+    let rank = apnap_ranker(state);
+    let cutoff = rank(player);
+    let mut end = 0;
+    let mut prefix = 0;
+    for group in ordered.chunk_by(|a, b| a.key == b.key) {
+        end += group.len();
+        if let Some(chooser) = prevention_group_rank(state, group, &rank) {
+            if chooser >= cutoff {
+                break;
+            }
+            prefix = end;
+        }
+    }
+    prefix
+}
+
+/// CR 101.4 + CR 615.5 + CR 608.2c: dispatch whole prevention groups up
+/// to the next held action. Only published entries leave the queue.
+pub(crate) fn drain_prevention_prefix(
+    state: &mut GameState,
+    entries: &mut Vec<PreventedDamageEntry>,
+    before: Option<PlayerId>,
+    origin: DamageBatchOrigin,
+    events: &mut Vec<GameEvent>,
+) -> Option<BatchRiderDrainOutcome> {
+    let prefix = before.map_or(entries.len(), |seat| {
+        prevention_entries_before(state, entries, seat)
+    });
+    if prefix == 0 {
+        return None;
+    }
+    let outcome = fire_batch_prevention_riders(state, &entries[..prefix], origin, events);
+    let published = match outcome {
+        BatchRiderDrainOutcome::Completed => prefix,
+        BatchRiderDrainOutcome::Paused { published_entries } => published_entries,
+    };
+    entries.drain(..published);
+    Some(outcome)
 }
 
 /// CR 615.13: convert a `HashMap`-backed prevention tally into the deterministically
@@ -3712,15 +3884,41 @@ fn drain_combat_lifelink(
 pub(crate) fn sorted_prevention_entries(
     prevention_tally: CombatPreventionTally,
 ) -> Vec<PreventedDamageEntry> {
-    let mut entries: Vec<PreventedDamageEntry> = prevention_tally
-        .into_iter()
-        .map(|((key, recipient), prevented)| PreventedDamageEntry {
-            key,
-            recipient,
-            amount: prevented.amount,
-            damage_source: prevented.damage_source,
-        })
-        .collect();
+    combat_prevention_entries(prevention_tally, Vec::new())
+}
+
+/// CR 615.5 + CR 615.13: the live tally counts all prevented damage for
+/// lookahead. A legacy Next debit without a handle already paid inline.
+/// If this pass bound a rider, park that prefix separately from the amount
+/// still owed, keeping both rows together for a single public event.
+fn combat_prevention_entries(
+    mut prevention_tally: CombatPreventionTally,
+    mut entries: Vec<PreventedDamageEntry>,
+) -> Vec<PreventedDamageEntry> {
+    entries.retain(|entry| {
+        if entry.runtime_execute.is_some() {
+            return false;
+        }
+        let Some(total) = prevention_tally.get_mut(&(entry.key, entry.recipient.clone())) else {
+            return false;
+        };
+        if total.runtime_execute.is_none() {
+            return false;
+        }
+        total.amount -= entry.amount;
+        true
+    });
+    entries.extend(
+        prevention_tally
+            .into_iter()
+            .map(|((key, recipient), prevented)| PreventedDamageEntry {
+                key,
+                recipient,
+                amount: prevented.amount,
+                damage_source: prevented.damage_source,
+                runtime_execute: prevented.runtime_execute,
+            }),
+    );
     entries.sort_by_key(|entry| {
         let rank = match entry.key {
             AppliedReplacementKey::Object { source, index } => (0u8, source.0, index, 0u8),
@@ -3774,9 +3972,72 @@ fn aggregate_prevention_definition(
     }
 }
 
+/// CR 615.5 + CR 615.13: a prevention application still publishes its
+/// aggregate even when it has no outstanding rider.
+struct BatchPrevention<'a> {
+    rider: Option<&'a crate::types::ability::ResolvedAbility>,
+    registered: Option<&'a crate::types::ability::ReplacementDefinition>,
+}
+
+impl BatchPrevention<'_> {
+    /// CR 615.5: a captured continuation owns only the rows carrying it.
+    /// Ordinary registered riders still own the entire application.
+    fn rider_amount(&self, group: &[PreventedDamageEntry]) -> i32 {
+        group
+            .iter()
+            .filter(|entry| self.registered.is_some() || entry.runtime_execute.is_some())
+            .map(|entry| entry.amount)
+            .sum()
+    }
+
+    /// CR 609.7: only a chosen source can supply PostReplacementSourceController.
+    fn event_source(&self) -> Option<ObjectId> {
+        self.registered?
+            .damage_source_filter
+            .as_ref()
+            .and_then(shield_specific_source)
+    }
+}
+
+/// CR 400.7 + CR 608.2c: rank and dispatch the same bound continuation.
+/// A shared finite shield can be exhausted and its slot reused before
+/// publication. Its competing sources provide no single chosen dealer.
+fn batch_prevention<'a>(
+    state: &'a GameState,
+    rid: ReplacementId,
+    group: &[PreventedDamageEntry],
+) -> Option<BatchPrevention<'a>> {
+    if let Some(id) = group.iter().find_map(|entry| entry.runtime_execute) {
+        return Some(BatchPrevention {
+            rider: state.replacement_continuation(id),
+            registered: None,
+        });
+    }
+
+    let def = aggregate_prevention_definition(state, rid)?;
+    // CR 615.5: per-source reflections, AllBut and Next without a held
+    // continuation already dispatch per event, including in old saves.
+    // Their publication owns neither another choice nor another execution.
+    let rider = if matches!(
+        def.shield_kind,
+        ShieldKind::Prevention {
+            amount: crate::types::ability::PreventionAmount::Next(_)
+                | crate::types::ability::PreventionAmount::AllBut(_)
+        }
+    ) || replacement::shield_rider_reflects_per_event(state, rid)
+    {
+        None
+    } else {
+        state.replacement_rider(def)
+    };
+    Some(BatchPrevention {
+        rider,
+        registered: Some(def),
+    })
+}
+
 /// CR 615.5 + CR 615.13: After a simultaneous damage batch (combat or
-/// noncombat), fire each `Prevention::All` shield's `runtime_execute` rider
-/// exactly once against the aggregate prevented amount.
+/// noncombat), fire each outstanding rider once against the aggregate.
 ///
 /// Each `DamagePrevented` event for the batch is emitted here (the per-source
 /// applier suppressed them so the rider sees one un-fragmented amount), ONE per
@@ -3822,11 +4083,6 @@ pub(crate) fn fire_batch_prevention_riders(
         // Every group counts exactly once — resolved means events pushed (or
         // standing-behavior skipped), whether or not a rider dispatched.
         published_entries += group.len();
-        let total_prevented: i32 = group.iter().map(|entry| entry.amount).sum();
-        if total_prevented <= 0 {
-            continue;
-        }
-
         // CR 702.16e + CR 615.13 (Matt F4): protection prevention aggregates
         // under its own key — no registry shield, no rider, never a
         // `ReplacementId`. Publish the aggregate application and resolve the
@@ -3837,42 +4093,22 @@ pub(crate) fn fire_batch_prevention_riders(
         }
         let rid = group[0].key.as_replacement_id();
 
+        // CR 122.1c + CR 615.12: a shield counter is removed even if the
+        // application prevented zero damage. Only positive amounts are published.
         if replacement::is_shield_counter_damage_replacement(rid) {
             replacement::consume_shield_counter(state, rid.source, events);
             push_prevented_events(group, rid.source, origin, events);
             continue;
         }
 
-        let Some(repl_def) = aggregate_prevention_definition(state, rid) else {
+        let total_prevented: i32 = group.iter().map(|entry| entry.amount).sum();
+        if total_prevented <= 0 {
+            continue;
+        }
+
+        let Some(application) = batch_prevention(state, rid, group) else {
             continue;
         };
-
-        // CR 615.13: shields whose riders already drained inline per event
-        // during the batch feed the PUBLIC aggregate event only — re-firing
-        // here would run the rider a second time with the batch total. That
-        // is the per-source reflectors (CR 615.5 binds each reflection to its
-        // own damage source, which the aggregate cannot carry) and the
-        // depletion/`AllBut` shields (whose applier arms keep the per-event
-        // stash + inline drain in `replace_combat_damage_batch`).
-        let rider_drained_inline = replacement::shield_rider_reflects_per_event(state, rid)
-            || matches!(
-                repl_def.shield_kind,
-                crate::types::ability::ShieldKind::Prevention {
-                    amount: crate::types::ability::PreventionAmount::Next(_)
-                        | crate::types::ability::PreventionAmount::AllBut(_)
-                }
-            );
-        // CR 609.7: A rider referencing the prevented damage's source
-        // ("that source's controller" — Deflecting Palm) resolves
-        // `PostReplacementSourceController` against the drain's event source. The
-        // per-event `execute` path receives it from the Prevented-arm stash; the
-        // aggregate path derives it here from the shield's resolved single-object
-        // source filter (the chosen damage source).
-        let event_source = repl_def
-            .damage_source_filter
-            .as_ref()
-            .and_then(shield_specific_source);
-        let runtime = state.replacement_rider(repl_def).cloned();
 
         // CR 615.13 (Matt R15): one per (shield, recipient) — one-shots
         // publish here like every other shield (the applier suppresses its
@@ -3880,21 +4116,13 @@ pub(crate) fn fire_batch_prevention_riders(
         // several simultaneous portions is one trigger, not one per portion.
         push_prevented_events(group, rid.source, origin, events);
 
-        // CR 615.5: Resolve the prevention's additional effect ("for each 1
-        // damage prevented this way, create a token"). Stamp the aggregate
-        // prevented amount so `EventContextAmount` resolves against the batch
-        // total, then run the rider continuation exactly once — ONCE PER SHIELD,
-        // not once per recipient, because CR 615.13 makes the application the
-        // unit and CR 615.5's "that much damage was prevented" refers to the
-        // whole application. Skipped for inline-drained riders (above): theirs
-        // already fired per event during the batch.
-        if rider_drained_inline {
-            continue;
-        }
-        let Some(runtime) = runtime else {
+        let Some(runtime) = application.rider.cloned() else {
             continue;
         };
-        state.last_effect_count = Some(total_prevented);
+        // CR 615.5: rank and execute against the same unpaid amount.
+        let event_source = application.event_source();
+        let rider_amount = application.rider_amount(group);
+        state.last_effect_count = Some(rider_amount);
         // Policy is `Replace`: this path has always overwritten a resident
         // continuation rather than deferring to it. The rider inherits no applied
         // set (it is the batch's own aggregate follow-up) — the fresh drain says
@@ -3912,7 +4140,9 @@ pub(crate) fn fire_batch_prevention_riders(
             .active_post_replacement_drains_mut()
             .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
         {
-            drain.event_amount = u32::try_from(total_prevented).ok();
+            drain.event_amount = u32::try_from(rider_amount).ok();
+            // CR 615.5: only the unpaid portion belongs to this rider.
+            drain.damage_offered = drain.event_amount;
             if let Some(source) = event_source {
                 drain.event_source = Some(source);
             }
@@ -3946,22 +4176,30 @@ fn push_prevented_events(
     origin: DamageBatchOrigin,
     events: &mut Vec<GameEvent>,
 ) {
-    for entry in group {
+    for recipient in group.chunk_by(|a, b| a.recipient == b.recipient) {
+        let entry = &recipient[0];
+        let amount: i32 = recipient.iter().map(|row| row.amount).sum();
         // CR 120.8 + CR 615.13: a prevention that prevented nothing for this
-        // recipient is not a prevention event. The group total is already known
-        // positive, so this guard only ever suppresses a zero recipient sharing a
-        // batch with a nonzero one.
-        if entry.amount <= 0 {
+        // recipient is not a prevention event. A shield-counter application
+        // can owe its removal even when its entire group prevented zero.
+        if amount <= 0 {
             continue;
         }
         let source_id = match entry.damage_source {
+            Some(source)
+                if recipient
+                    .iter()
+                    .any(|row| row.damage_source != Some(source)) =>
+            {
+                shield_host
+            }
             Some(source) if !matches!(origin, DamageBatchOrigin::BatchInstruction) => source,
             _ => shield_host,
         };
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),
-            amount: entry.amount as u32,
+            amount: amount as u32,
         });
     }
 }
@@ -4194,7 +4432,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: remnant.then(|| PendingCombatPhaseCRemnant {
                 remaining: Vec::new(),
                 lifelink_by_source: Vec::new(),
@@ -4820,8 +5058,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -5080,7 +5318,7 @@ mod tests {
             .objects
             .get_mut(&shield_blocker)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         setup_combat(
             &mut shield_state,
@@ -5286,9 +5524,9 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         // Attacker dealt 2 to blocker
-        assert_eq!(state.objects[&blocker].damage_marked, 2);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 2);
         // Blocker dealt 0 to attacker
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
         // No player damage
         assert_eq!(state.players[1].life, 20);
     }
@@ -5360,7 +5598,8 @@ mod tests {
                     "{row}: reach guard: the unblocked attacker's damage was dealt"
                 );
                 assert_eq!(
-                    state.objects[&blocked].damage_marked, 1,
+                    state.objects[&blocked].damage_marked(Reader::Outside),
+                    1,
                     "{row}: the normal blocker still deals its damage"
                 );
                 assert!(
@@ -5445,8 +5684,8 @@ mod tests {
         let attacker = create_creature(&mut state, PlayerId(0), "Kithkin", 2, 2);
         {
             let obj = state.objects.get_mut(&attacker).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let ts = state.next_timestamp();
         state
@@ -5459,6 +5698,7 @@ mod tests {
                 duration: Duration::UntilEndOfTurn,
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![
                     ContinuousModification::AddPower { value: 1 },
                     ContinuousModification::AddToughness { value: 1 },
@@ -5474,7 +5714,7 @@ mod tests {
 
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&attacker].toughness,
+            state.objects[&attacker].toughness(Reader::Outside),
             Some(3),
             "buff must apply: 2/2 + 1/+1 = 3/3"
         );
@@ -5486,7 +5726,8 @@ mod tests {
         let mut events = Vec::new();
         resolve_combat_damage(&mut state, &mut events);
         assert_eq!(
-            state.objects[&attacker].damage_marked, 2,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            2,
             "blocker deals 2 to attacker"
         );
 
@@ -5638,7 +5879,7 @@ mod tests {
             .objects
             .get_mut(&shielded)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let atk1 = create_creature(&mut state, PlayerId(0), "Attacker A", 3, 3);
         let atk2 = create_creature(&mut state, PlayerId(0), "Attacker B", 3, 3);
@@ -5666,11 +5907,14 @@ mod tests {
         };
 
         assert_eq!(
-            state.objects[&shielded].damage_marked, 0,
+            state.objects[&shielded].damage_marked(Reader::Outside),
+            0,
             "all simultaneous combat damage must be prevented"
         );
         assert_eq!(
-            state.objects[&shielded].counters.get(&CounterType::Shield),
+            state.objects[&shielded]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None,
             "exactly one shield counter consumed for the whole batch"
         );
@@ -5765,7 +6009,7 @@ mod tests {
         // SBAs ran between steps -- blocker should have been destroyed
         // Blocker can't deal damage back in regular step (dead)
         // Attacker should have 0 damage
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
         // Blocker should be in graveyard (SBAs ran between steps)
         assert!(!state.battlefield.contains(&blocker));
 
@@ -5774,7 +6018,7 @@ mod tests {
         let second = resolve_combat_damage(&mut state, &mut events);
         assert!(second.is_none(), "the regular step completes: {second:?}");
         assert!(state.combat.as_ref().unwrap().regular_damage_done);
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 510.4 + CR 702.7b: Youthful Knight (2/1, first strike) blocked by Goblin
@@ -5802,13 +6046,14 @@ mod tests {
             !state.battlefield.contains(&piker),
             "reach guard: the Piker died"
         );
-        assert_eq!(state.objects[&knight].damage_marked, 0);
+        assert_eq!(state.objects[&knight].damage_marked(Reader::Outside), 0);
 
         let second = resolve_combat_damage(&mut state, &mut events);
 
         assert!(second.is_none());
         assert_eq!(
-            state.objects[&knight].damage_marked, 0,
+            state.objects[&knight].damage_marked(Reader::Outside),
+            0,
             "the dead Piker deals no regular-step damage"
         );
         assert_eq!(
@@ -6041,7 +6286,7 @@ mod tests {
             state.objects[&attacker].zone,
             crate::types::zones::Zone::Battlefield
         );
-        assert_eq!(state.objects[&attacker].damage_marked, 4);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 4);
         assert_eq!(state.players[1].life, 17);
     }
 
@@ -6490,13 +6735,13 @@ mod tests {
             crate::types::zones::Zone::Battlefield,
             "the unassigned blocker remains on the battlefield"
         );
-        assert_eq!(state.objects[&blocker2].damage_marked, 0);
+        assert_eq!(state.objects[&blocker2].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&attacker].zone,
             crate::types::zones::Zone::Battlefield,
             "Fatty survives with one less than lethal damage"
         );
-        assert_eq!(state.objects[&attacker].damage_marked, 4);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 4);
         // No damage to player
         assert_eq!(state.players[1].life, 20);
     }
@@ -6625,10 +6870,10 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         // Wither: 3 -1/-1 counters instead of damage_marked
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&blocker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6673,10 +6918,10 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         // Infect: -1/-1 counters on creature
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&blocker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6765,7 +7010,7 @@ mod tests {
         let mut events = Vec::new();
         resolve_combat_damage(&mut state, &mut events);
 
-        assert_eq!(state.objects[&blocker].damage_marked, 3);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 3);
         assert_eq!(state.players[1].poison_counters, 0);
     }
 
@@ -7012,7 +7257,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&mutant]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -7020,7 +7265,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&human]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -7198,7 +7443,7 @@ mod tests {
             state.battlefield.contains(&attacker_a),
             "Attacker A should survive: toughness 5 (3+2) > 3 damage"
         );
-        assert_eq!(state.objects[&attacker_a].damage_marked, 3);
+        assert_eq!(state.objects[&attacker_a].damage_marked(Reader::Outside), 3);
 
         // Blocker died — took 3 damage on 3 toughness (attacker dealt 3 at assignment time).
         assert!(
@@ -7226,8 +7471,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         id
     }
@@ -7261,7 +7506,7 @@ mod tests {
         // PW should have lost 2 loyalty (4 → 2), player life unchanged
         let pw_obj = state.objects.get(&pw).unwrap();
         assert_eq!(
-            pw_obj.loyalty,
+            pw_obj.loyalty(Reader::Outside),
             Some(2),
             "PW should have 2 loyalty after 2 damage"
         );
@@ -7337,7 +7582,10 @@ mod tests {
                     );
                     let mut events = Vec::new();
                     assert!(resolve_combat_damage(&mut state, &mut events).is_none());
-                    assert_eq!(state.objects[&pw].loyalty, Some(if ended { 10 } else { 8 }));
+                    assert_eq!(
+                        state.objects[&pw].loyalty(Reader::Outside),
+                        Some(if ended { 10 } else { 8 })
+                    );
                     assert_eq!(
                         (state.players[0].life, state.players[1].life),
                         (20, if ended && over_pw { 18 } else { 20 })
@@ -7417,7 +7665,7 @@ mod tests {
         // Blocker has 2 toughness: 2 damage lethal, 3 excess to PW (not player)
         let pw_obj = state.objects.get(&pw).unwrap();
         assert_eq!(
-            pw_obj.loyalty,
+            pw_obj.loyalty(Reader::Outside),
             Some(3),
             "PW should have 3 loyalty (6 - 3 trample excess)"
         );
@@ -7512,7 +7760,7 @@ mod tests {
 
         // 7 power: 2 lethal to blocker, 3 to PW (loyalty), 2 to PW controller
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should have 0 loyalty (3 - 3)"
         );
@@ -7567,7 +7815,7 @@ mod tests {
 
         // CR 702.19f: All 5 excess (7 - 2 lethal) goes to PW, not player
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should lose all loyalty to excess"
         );
@@ -7725,7 +7973,7 @@ mod tests {
 
         // CR 702.19d + CR 702.19c: 3 to PW (loyalty), 2 to controller
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should have 0 loyalty"
         );
@@ -7786,7 +8034,7 @@ mod tests {
 
         // 6 power: 1 deathtouch lethal to blocker, 3 to PW (loyalty), 2 to controller
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should have 0 loyalty"
         );
@@ -8018,7 +8266,8 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         assert_eq!(
-            state.objects[&blocker].damage_marked, 3,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            3,
             "X's 3 to-creature damage applies normally"
         );
         assert_eq!(
@@ -8488,7 +8737,7 @@ mod tests {
             Zone::Battlefield,
             "attacker with regen shield must survive lethal combat damage"
         );
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
     }
 
     // ── `combat_damage_to_defender` (CR 510.1 / 702.4b / 702.7b / 702.19b/d) ──
@@ -8505,7 +8754,7 @@ mod tests {
         let mut state = setup();
         let a = create_creature(&mut state, PlayerId(0), "A", 7, 7);
         // CR 510.1b
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 7);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(7));
     }
 
     #[test]
@@ -8514,7 +8763,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 11, 11);
         let b = create_creature(&mut state, PlayerId(1), "B", 1, 1);
         // CR 510.1c: even a 1/1 chump stops all 11.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     #[test]
@@ -8525,7 +8774,7 @@ mod tests {
         let b1 = create_creature(&mut state, PlayerId(1), "B1", 1, 4);
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
         // CR 702.19b: 4 + 4 lethal, 3 excess.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(3));
     }
 
     #[test]
@@ -8537,7 +8786,7 @@ mod tests {
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
         // CR 702.19b: "need not assign lethal damage to all those blocking creatures
         // but in that case can't assign any damage to the player".
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(0));
     }
 
     #[test]
@@ -8547,10 +8796,10 @@ mod tests {
         kw(&mut state, a, vec![Keyword::Trample]);
         let b1 = create_creature(&mut state, PlayerId(1), "B1", 1, 4);
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
-        state.objects.get_mut(&b1).unwrap().damage_marked = 3;
-        state.objects.get_mut(&b2).unwrap().damage_marked = 3;
+        state.objects.get_mut(&b1).unwrap().set_damage_marked(3);
+        state.objects.get_mut(&b2).unwrap().set_damage_marked(3);
         // CR 702.19b: "take into account damage already marked" — 1 + 1, not 4 + 4.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 9);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(9));
     }
 
     #[test]
@@ -8561,7 +8810,7 @@ mod tests {
         let b1 = create_creature(&mut state, PlayerId(1), "B1", 1, 6);
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 6);
         // CR 702.2c: 1 each is lethal, so 9 tramples through despite 12 toughness.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 9);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(9));
     }
 
     #[test]
@@ -8573,7 +8822,7 @@ mod tests {
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
         // CR 702.4b: first step assigns 4 + 4 lethal and tramples 3, emptying the
         // block; CR 702.19d: the regular step then assigns all 11 to the player.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 14);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(14));
     }
 
     #[test]
@@ -8584,7 +8833,7 @@ mod tests {
         let b = create_creature(&mut state, PlayerId(1), "B", 1, 1);
         // CR 510.1c: the second strike has no blockers and no trample, so no damage
         // is assigned at all — the distinction CR 702.19d turns on.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     #[test]
@@ -8596,7 +8845,7 @@ mod tests {
         kw(&mut state, b, vec![Keyword::FirstStrike]);
         // CR 702.7b: the blocker's 3 kills the 11/2 in the first step, so the
         // attacker never assigns its own damage at all.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     #[test]
@@ -8607,7 +8856,7 @@ mod tests {
         let b = create_creature(&mut state, PlayerId(1), "B", 1, 4);
         // CR 702.7b: a lone first-strike step — 4 lethal, 7 through. It does NOT
         // strike again (that would need double strike).
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 7);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(7));
     }
 
     /// CR 702.4b: an unblocked double striker assigns in both damage steps. Pinned
@@ -8619,7 +8868,7 @@ mod tests {
         let mut state = setup();
         let a = create_creature(&mut state, PlayerId(0), "A", 3, 3);
         kw(&mut state, a, vec![Keyword::DoubleStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 6);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(6));
     }
 
     /// Plain first strike is one step, not two — the distinction double strike turns
@@ -8629,7 +8878,7 @@ mod tests {
         let mut state = setup();
         let a = create_creature(&mut state, PlayerId(0), "A", 3, 3);
         kw(&mut state, a, vec![Keyword::FirstStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(3));
     }
 
     /// CR 702.19b: damage assigned to a surviving blocker stays marked on it, so the
@@ -8643,7 +8892,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 5, 5);
         kw(&mut state, a, vec![Keyword::DoubleStrike, Keyword::Trample]);
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 6);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 4);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(4));
     }
 
     // ── First-striking blockers destroy the attacker only through damage they assign ──
@@ -8668,14 +8917,14 @@ mod tests {
                 Keyword::Indestructible,
             ],
         );
-        state.objects.get_mut(&a).unwrap().damage_marked = 3;
+        state.objects.get_mut(&a).unwrap().set_damage_marked(3);
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 2);
         kw(
             &mut state,
             b,
             vec![Keyword::FirstStrike, Keyword::Deathtouch],
         );
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 4);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(4));
     }
 
     /// CR 702.12b: deathtouch damage does not destroy an indestructible attacker, so it strikes
@@ -8699,7 +8948,7 @@ mod tests {
             b,
             vec![Keyword::FirstStrike, Keyword::Deathtouch],
         );
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 5);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(5));
     }
 
     /// CR 704.5g: a first-striking blocker whose damage is lethal still kills the attacker
@@ -8711,7 +8960,7 @@ mod tests {
         kw(&mut state, a, vec![Keyword::DoubleStrike, Keyword::Trample]);
         let b = create_creature(&mut state, PlayerId(1), "B", 2, 3);
         kw(&mut state, b, vec![Keyword::FirstStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     /// CR 702.2b + CR 510.1a: deathtouch destroys only through damage its holder assigns. The
@@ -8730,7 +8979,7 @@ mod tests {
         );
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 1);
         kw(&mut state, b2, vec![Keyword::FirstStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 8);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(8));
     }
 
     /// CR 702.2b + CR 704.5h: the control for the case above — deathtouch on the blocker that
@@ -8748,7 +8997,7 @@ mod tests {
             b2,
             vec![Keyword::FirstStrike, Keyword::Deathtouch],
         );
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(3));
     }
 
     #[test]
@@ -8757,7 +9006,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 0, 3);
         kw(&mut state, a, vec![Keyword::Trample]);
         // CR 510.1a
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(0));
     }
 
     // ── Modified damage basis (CR 613.11) ──
@@ -8780,7 +9029,7 @@ mod tests {
             .unwrap()
             .assigns_damage_from_toughness = true;
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 2);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(3));
     }
 
     /// CR 510.1a: "assigns no combat damage" zeroes an unblocked attacker that would
@@ -8791,7 +9040,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 7, 7);
         kw(&mut state, a, vec![Keyword::Trample]);
         state.objects.get_mut(&a).unwrap().assigns_no_combat_damage = true;
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(0));
     }
 
     /// CR 613.11 + CR 702.7b: a first-striking blocker assigning from toughness kills
@@ -8809,7 +9058,7 @@ mod tests {
             .get_mut(&b)
             .unwrap()
             .assigns_damage_from_toughness = true;
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     /// CR 510.1a + CR 702.7b: the mirror case — a first-striking blocker that assigns
@@ -8824,7 +9073,7 @@ mod tests {
         let b = create_creature(&mut state, PlayerId(1), "B", 5, 1);
         kw(&mut state, b, vec![Keyword::FirstStrike]);
         state.objects.get_mut(&b).unwrap().assigns_no_combat_damage = true;
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 10);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(10));
     }
 
     /// Verbatim Oracle text (Scryfall).
@@ -9156,7 +9405,8 @@ mod tests {
              CR 704.5g never removed it"
         );
         assert_eq!(
-            state.objects[&blocker].damage_marked, 0,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            0,
             "reach-guard: the creature leg was prevented, not merely survived"
         );
         assert_eq!(
@@ -9699,7 +9949,8 @@ mod tests {
         assert_eq!(state.players[0].life, 22, "the lifelinker gained 2");
         assert_eq!(state.players[1].life, 18, "the lifelinker dealt 2");
         assert_eq!(
-            state.objects[&attacker].damage_marked, 2,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            2,
             "the blocker's return damage (remaining) still lands"
         );
         assert!(state.pending_combat_lifelink.is_none());
@@ -9782,11 +10033,13 @@ mod tests {
         // the only damage the attacker takes (the fixture blocker assigns
         // none, so there is no return leg).
         assert_eq!(
-            state.objects[&attacker].damage_marked, 2,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            2,
             "reflection 2, delivered exactly once"
         );
         assert_eq!(
-            state.objects[&blocker].damage_marked, 0,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            0,
             "E was prevented: the blocker takes nothing"
         );
         let dealt_to_attacker: Vec<(u32, bool)> = events
@@ -9887,6 +10140,117 @@ mod tests {
             );
     }
 
+    /// CR 615.5 + CR 615.7 + CR 615.13: a legacy save paid the first
+    /// point inline. Each later debit parks before the aggregate drain.
+    #[test]
+    fn legacy_inline_prefix_survives_repeated_combat_prevention_resumes() {
+        let mut state = setup();
+        let host = create_creature(&mut state, P0, "Palace Guard", 1, 4);
+        install_gain_rider_shield(&mut state, host, 2, "Gain Ward");
+        let handle = state.objects[&host].replacement_definitions[0]
+            .runtime_execute
+            .unwrap();
+        let entry = |amount, runtime_execute| PreventedDamageEntry {
+            key: AppliedReplacementKey::Object {
+                source: host,
+                index: 0,
+            },
+            recipient: TargetRef::Object(host),
+            amount,
+            damage_source: None,
+            runtime_execute,
+        };
+        let mut parked = vec![entry(1, None)];
+        for owed in 1..=2 {
+            let mut resumed = parked.clone();
+            resumed.push(entry(1, Some(handle)));
+            let entries =
+                combat_prevention_entries(tally_map_from_record_entries(&resumed), parked);
+            parked = serde_json::from_slice(&serde_json::to_vec(&entries).unwrap()).unwrap();
+            assert_eq!(parked, vec![entry(1, None), entry(owed, Some(handle))]);
+        }
+        let mut events = Vec::new();
+        assert!(matches!(
+            fire_batch_prevention_riders(
+                &mut state,
+                &parked,
+                DamageBatchOrigin::BatchInstruction,
+                &mut events
+            ),
+            BatchRiderDrainOutcome::Completed
+        ));
+        assert_eq!(state.players[0].life, 22);
+        assert_eq!(
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::DamagePrevented { target, amount, .. } =>
+                        Some((target.clone(), *amount)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec![(TargetRef::Object(host), 3)]
+        );
+    }
+
+    /// CR 615.5 + CR 615.13: a parked obligation keeps its controller and
+    /// aggregate through a forced tail even if the old registry slot is reused.
+    #[test]
+    fn held_prevention_rider_survives_a_missing_or_reused_slot() {
+        for reused in [false, true] {
+            let mut state = setup();
+            install_inkshield(&mut state, P0);
+            let held = state.pending_damage_replacements[0]
+                .runtime_execute
+                .unwrap();
+            state.withdraw_shields(|shield| shield.runtime_execute == Some(held));
+            assert!(state.pending_damage_replacements.is_empty());
+            if reused {
+                install_inkshield(&mut state, P1);
+                let replacement = state.pending_damage_replacements[0]
+                    .runtime_execute
+                    .unwrap();
+                assert_ne!(held, replacement);
+            }
+            let entry = |amount, runtime_execute| PreventedDamageEntry {
+                key: AppliedReplacementKey::Floating { index: 0 },
+                recipient: TargetRef::Player(P0),
+                amount,
+                damage_source: None,
+                runtime_execute,
+            };
+            let tally = tally_map_from_record_entries(&[entry(1, Some(held)), entry(2, None)]);
+            let group = sorted_prevention_entries(tally);
+            assert_eq!(group, vec![entry(3, Some(held))]);
+            let mut events = Vec::new();
+            assert!(matches!(
+                fire_batch_prevention_riders(
+                    &mut state,
+                    &group,
+                    DamageBatchOrigin::BatchInstruction,
+                    &mut events
+                ),
+                BatchRiderDrainOutcome::Completed
+            ));
+            assert_eq!(count_inklings(&state), 3);
+            assert!(state
+                .objects
+                .values()
+                .filter(|object| object.zone == Zone::Battlefield && object.name == "Inkling")
+                .all(|object| object.controller == P0));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter_map(|event| match event {
+                        GameEvent::DamagePrevented { amount, .. } => Some(*amount),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                vec![3]
+            );
+        }
+    }
+
     /// B5 companion to T4: E resolves through the DAMAGE arm (Execute + a
     /// stashed gain rider), so the Execute EPILOGUE drains the rider and its
     /// life-gain replacement overlap parks N. A Damage-arm inline drain would
@@ -9970,11 +10334,13 @@ mod tests {
         );
         assert_eq!(state.players[1].life, 20 + gains[0]);
         assert_eq!(
-            state.objects[&blocker].damage_marked, 2,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            2,
             "E's stashed survivor applies exactly once"
         );
         assert_eq!(
-            state.objects[&attacker].damage_marked, 5,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            5,
             "the blocker's return damage (remaining) still lands"
         );
     }
@@ -10011,7 +10377,7 @@ mod tests {
         answer_replacement_choice(&mut state, &mut events, 0);
 
         // 5 − 2 − 2 = 1 dealt; the gain is simultaneous, exactly once.
-        assert_eq!(state.objects[&blocker].damage_marked, 1);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 1);
         assert_eq!(
             state.players[0].life, 21,
             "the lifelinker gains its 1 dealt"
@@ -10181,7 +10547,7 @@ mod tests {
             vec![5],
             "the tally records only this batch's prevented, got {events:?}"
         );
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert!(state.pending_combat_lifelink.is_none());
 
         // Paired guard: a lone Next(5) inline ends in the same consumed state.
@@ -10510,7 +10876,7 @@ mod tests {
             "accept settles, got {:?}",
             state.waiting_for
         );
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert!(
             events
                 .iter()
@@ -10532,7 +10898,8 @@ mod tests {
             state.waiting_for
         );
         assert_eq!(
-            state.objects[&blocker].damage_marked, 3,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            3,
             "decline deals full damage"
         );
         assert!(
@@ -10748,7 +11115,8 @@ mod tests {
         assert!(state.pending_replacement.is_none());
         assert!(state.combat.as_ref().unwrap().regular_damage_done);
         assert_eq!(
-            state.objects[&blocker].damage_marked, 0,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            0,
             "10 - 5 - 5: the survivor applies exactly once"
         );
         let mut prevented: Vec<u32> = events
@@ -10765,7 +11133,8 @@ mod tests {
             "two shields' aggregates publish once each (a 0 prevention is not an event), got {events:?}"
         );
         assert_eq!(
-            state.objects[&attacker].damage_marked, 1,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            1,
             "the blocker's return damage (remaining) still lands"
         );
     }
@@ -10863,12 +11232,12 @@ mod tests {
                 && prevented.contains(&(TargetRef::Object(warded), 3)),
             "both preventions publish once with correct per-recipient amounts, got {prevented:?}"
         );
-        assert_eq!(state.objects[&guarded].damage_marked, 0);
-        assert_eq!(state.objects[&warded].damage_marked, 0);
+        assert_eq!(state.objects[&guarded].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&warded].damage_marked(Reader::Outside), 0);
         assert_eq!(
             (
-                state.objects[&red_attacker].damage_marked,
-                state.objects[&rg_attacker].damage_marked
+                state.objects[&red_attacker].damage_marked(Reader::Outside),
+                state.objects[&rg_attacker].damage_marked(Reader::Outside)
             ),
             (2, 2),
             "both returns (decided prefix) still land"

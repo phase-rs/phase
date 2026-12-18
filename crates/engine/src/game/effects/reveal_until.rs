@@ -272,7 +272,7 @@ fn resolve_reveal(
             source_id: ability.source_id,
             subject: hit_snapshot.map(Box::new),
         });
-        state.waiting_for = WaitingFor::RevealUntilKeptChoice {
+        state.set_waiting_for(WaitingFor::RevealUntilKeptChoice {
             player: revealing_player,
             hit_card: *hit,
             source_id: ability.source_id,
@@ -283,7 +283,7 @@ fn resolve_reveal(
             revealed_misses,
             rest_destination,
             rest_order,
-        };
+        });
         return Ok(());
     }
 
@@ -312,14 +312,14 @@ fn resolve_reveal(
             && rest_order == DigRestOrder::PlayerChoice
             && all_revealed.len() >= 2
         {
-            state.waiting_for = WaitingFor::RevealUntilBottomOrder {
+            state.set_waiting_for(WaitingFor::RevealUntilBottomOrder {
                 player: revealing_player,
                 source_id: ability.source_id,
                 cards: all_revealed,
                 clear_markers,
                 emit_reveal_until_resolved: Some(ability.source_id),
                 reveal_until_hit_snapshot: hit_snapshot.map(Box::new),
-            };
+            });
             return Ok(());
         }
         match move_rest_then(
@@ -513,14 +513,14 @@ fn resolve_reveal(
         && rest_order == DigRestOrder::PlayerChoice
         && revealed_misses.len() >= 2
     {
-        state.waiting_for = WaitingFor::RevealUntilBottomOrder {
+        state.set_waiting_for(WaitingFor::RevealUntilBottomOrder {
             player: revealing_player,
             source_id: ability.source_id,
             cards: revealed_misses,
             clear_markers,
             emit_reveal_until_resolved: Some(ability.source_id),
             reveal_until_hit_snapshot: hit_snapshot.map(Box::new),
-        };
+        });
         return Ok(());
     }
     match move_rest_then(
@@ -681,7 +681,8 @@ fn resolve_choose_any_number(
     // `up_to` lets the controller keep zero. The reveal markers on every card are
     // cleared automatically when each card changes zone during the choice's
     // resolution (CR 400.7, `zones::move_*` clears `revealed_cards`).
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
+        mode: crate::types::game_state::DigChoiceMode::Select,
         player: ability.controller,
         library_owner: revealing_player,
         cards: revealed,
@@ -703,7 +704,7 @@ fn resolve_choose_any_number(
         second_keep: None,
         prior_kept: vec![],
         constraint: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::RevealUntil,
@@ -856,6 +857,7 @@ fn library_bottom_requests_in_random_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ReplacementDefinition, TargetFilter,
@@ -1355,7 +1357,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&walker).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
-            obj.loyalty = Some(4);
+            obj.set_loyalty(Some(4));
             obj.base_loyalty = Some(4);
         }
 
@@ -1377,7 +1379,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(4),
@@ -1837,7 +1839,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&walker).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
-            obj.loyalty = Some(5);
+            obj.set_loyalty(Some(5));
             obj.base_loyalty = Some(5);
         }
 
@@ -1881,7 +1883,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5),
@@ -2247,7 +2249,7 @@ mod tests {
         assert!(state.battlefield.contains(&jammer));
         assert_eq!(
             state.objects[&jammer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied(),
             Some(kept)

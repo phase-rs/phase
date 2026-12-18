@@ -469,11 +469,12 @@ fn has_choice_partition_destinations(lower: &str) -> bool {
 }
 
 /// Parse count from "choose one/two/three/N of them/those" text using nom combinator.
-/// Handles all chooser prefix forms: "choose ", "you choose ", "an opponent chooses ",
-/// "target opponent chooses ".
+/// Handles the untargeted chooser prefix forms: "choose ", "you choose ",
+/// "an opponent chooses ". The targeted form is a subject the clause parser
+/// announces (`lower_targeted_pool_chooser`).
 fn parse_choose_count_from_text(lower: &str) -> u32 {
     // Strip chooser prefix using nom combinators (input already lowercase).
-    let rest = alt((tag("an opponent chooses "), tag("target opponent chooses ")))
+    let rest = tag("an opponent chooses ")
         .parse(lower)
         .map(|(rest, _)| rest)
         .unwrap_or_else(|_: nom::Err<OracleError<'_>>| {
@@ -493,7 +494,9 @@ fn parse_choose_count_from_text(lower: &str) -> u32 {
         .unwrap_or(1)
 }
 
-fn parse_choice_partition_destinations(lower: &str) -> Option<(Zone, Zone)> {
+fn parse_choice_partition_destinations(
+    lower: &str,
+) -> Option<(Zone, Zone, crate::types::zones::EtbTapState)> {
     parse_put_choice_partition_destinations(lower)
         .or_else(|| parse_shuffle_choice_partition_destinations(lower))
 }
@@ -542,18 +545,47 @@ fn parse_put_chosen_cards_at_library_position(lower: &str) -> Option<LibraryPosi
     .ok()
 }
 
-fn parse_put_choice_partition_destinations(lower: &str) -> Option<(Zone, Zone)> {
+fn parse_put_choice_partition_destinations(
+    lower: &str,
+) -> Option<(Zone, Zone, crate::types::zones::EtbTapState)> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("put ").parse(lower).ok()?;
     let (rest, _) = parse_chosen_cards_reference(rest).ok()?;
     let (rest, chosen_destination) = parse_choice_partition_destination(rest).ok()?;
     let (rest, _) = tag::<_, _, OracleError<'_>>(" and ").parse(rest).ok()?;
     let (rest, _) = opt(tag::<_, _, OracleError<'_>>("put ")).parse(rest).ok()?;
     let (rest, _) = parse_rest_cards_reference(rest).ok()?;
-    let (_, rest_destination) = parse_choice_partition_destination(rest).ok()?;
-    Some((chosen_destination, rest_destination))
+    let (_, (rest_destination, rest_enter_tapped)) = parse_partition_rest_destination(rest).ok()?;
+    Some((chosen_destination, rest_destination, rest_enter_tapped))
 }
 
-fn parse_shuffle_choice_partition_destinations(lower: &str) -> Option<(Zone, Zone)> {
+/// CR 608.2c: the rest pile goes to any partition destination, or onto the
+/// battlefield (tapped when printed so).
+fn parse_partition_rest_destination(
+    input: &str,
+) -> Result<(&str, (Zone, crate::types::zones::EtbTapState)), nom::Err<OracleError<'_>>> {
+    alt((
+        map(parse_choice_partition_destination, |zone| {
+            (zone, crate::types::zones::EtbTapState::Unspecified)
+        }),
+        map(
+            preceded(
+                tag::<_, _, OracleError<'_>>(" onto the battlefield"),
+                opt(tag(" tapped")),
+            ),
+            |tapped| {
+                (
+                    Zone::Battlefield,
+                    crate::types::zones::EtbTapState::from_legacy_bool(tapped.is_some()),
+                )
+            },
+        ),
+    ))
+    .parse(input)
+}
+
+fn parse_shuffle_choice_partition_destinations(
+    lower: &str,
+) -> Option<(Zone, Zone, crate::types::zones::EtbTapState)> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("shuffle ").parse(lower).ok()?;
     let (rest, _) = parse_chosen_cards_reference(rest).ok()?;
     let (rest, _) = alt((
@@ -566,7 +598,11 @@ fn parse_shuffle_choice_partition_destinations(lower: &str) -> Option<(Zone, Zon
     let (rest, _) = tag::<_, _, OracleError<'_>>(" and put ").parse(rest).ok()?;
     let (rest, _) = parse_rest_cards_reference(rest).ok()?;
     let (_, rest_destination) = parse_choice_partition_destination(rest).ok()?;
-    Some((Zone::Library, rest_destination))
+    Some((
+        Zone::Library,
+        rest_destination,
+        crate::types::zones::EtbTapState::Unspecified,
+    ))
 }
 
 fn parse_chosen_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
@@ -575,6 +611,8 @@ fn parse_chosen_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<Orac
         alt((
             tag::<_, _, OracleError<'_>>("the chosen cards"),
             tag("the chosen card"),
+            tag("that card"),
+            tag("the card"),
         )),
     )
     .parse(input)
@@ -1487,7 +1525,9 @@ pub(super) fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&
 fn is_chosen_type_property(prop: &FilterProp) -> bool {
     matches!(
         prop,
-        FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
+        FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source
+        } | FilterProp::IsChosenCardType
     )
 }
 
@@ -1635,6 +1675,30 @@ fn target_filter_uses_chosen_card_predicate(filter: &TargetFilter) -> bool {
             filters.iter().any(target_filter_uses_chosen_card_predicate)
         }
         _ => false,
+    }
+}
+
+/// CR 608.2c: the zone-choice node a choice continuation ("put the chosen cards
+/// … and the rest …") attaches to — the previous definition itself, or the
+/// pool choice beneath the `TargetOnly` root a targeted chooser announces
+/// ("Target opponent chooses one", `lower_targeted_pool_chooser`).
+fn zone_choice_node_mut(def: &mut AbilityDefinition) -> Option<&mut AbilityDefinition> {
+    if matches!(&*def.effect, Effect::ChooseFromZone { .. }) {
+        return Some(def);
+    }
+    match (&*def.effect, def.sub_ability.as_deref_mut()) {
+        (Effect::TargetOnly { .. }, Some(choice))
+            if matches!(
+                &*choice.effect,
+                Effect::ChooseFromZone {
+                    chooser: crate::types::ability::ZoneChoiceChooser::DeclaredPlayer { .. },
+                    ..
+                }
+            ) =>
+        {
+            Some(choice)
+        }
+        _ => None,
     }
 }
 
@@ -3426,10 +3490,12 @@ fn starts_prefix_clause(current_lower: &str) -> bool {
         // deferred body attached so it reaches `strip_temporal_prefix`.
         tag("at this turn's next end of combat"),
         tag("for as long as "),
-        // CR 508.6: "During any turn [you attacked with X], [effect]" — temporal
-        // attack-history gate (Neyali, Neriv, Boros Strike-Captain). Keep the
-        // whole clause together so the leading-conditional splitter (which gates
-        // the body on the parsed condition) sees the comma, not the chunker.
+        // CR 508.6 + CR 601.3: "During any turn [you attacked with X], [effect]"
+        // — a play window (Neyali, Neriv, Boros Strike-Captain). Keep the whole
+        // clause together for `try_parse_turn_window_play_grant`. A trailing
+        // mana-spend rider is still cut off by `split_comma_clause_boundary` /
+        // `starts_bare_and_clause_lower`, so the chunk loop folds it onto the
+        // grant.
         tag("during any turn "),
         tag("during a turn "),
     ))
@@ -6240,12 +6306,14 @@ pub(super) fn apply_clause_continuation(
             card_filter,
             choice_optional,
             binding: _,
+            choice_count,
         } => {
             let Some(previous) = defs.last_mut() else {
                 return;
             };
             let reveal_scope = previous.player_scope.clone();
             let Effect::RevealHand {
+                choice_count: existing_choice_count,
                 target,
                 card_filter: existing,
                 choice_optional: existing_choice_optional,
@@ -6265,6 +6333,7 @@ pub(super) fn apply_clause_continuation(
                     let mut choice = AbilityDefinition::new(
                         kind,
                         Effect::RevealHand {
+                            choice_count,
                             target: target.clone(),
                             card_filter,
                             count: None,
@@ -6283,6 +6352,7 @@ pub(super) fn apply_clause_continuation(
                 _ => {
                     *existing = card_filter;
                     *existing_choice_optional = choice_optional;
+                    *existing_choice_count = choice_count;
                     None
                 }
             };
@@ -7548,8 +7618,8 @@ pub(super) fn apply_clause_continuation(
             // For ChooseFromZone, the sub_ability is ChangeZone(Library→Hand) and we
             // attach the bottom-placement as *its* sub_ability (unchosen targets flow there).
             // For a bare ChangeZone(Library→Hand), attach directly.
-            let target_def = if matches!(&*previous.effect, Effect::ChooseFromZone { .. }) {
-                previous.sub_ability.as_deref_mut()
+            let target_def = if zone_choice_node_mut(previous).is_some() {
+                zone_choice_node_mut(previous).and_then(|choice| choice.sub_ability.as_deref_mut())
             } else {
                 Some(previous)
             };
@@ -7570,68 +7640,67 @@ pub(super) fn apply_clause_continuation(
         ContinuationAst::ChoicePartitionDestinations {
             chosen_destination,
             rest_destination,
+            rest_enter_tapped,
         } => {
-            let Some(previous) = defs.last_mut() else {
+            let Some(previous) = defs.last_mut().and_then(zone_choice_node_mut) else {
                 return;
             };
-            if matches!(&*previous.effect, Effect::ChooseFromZone { .. }) {
-                let existing_tail = previous.sub_ability.take();
-                let mut chosen_def = AbilityDefinition::new(
+            let existing_tail = previous.sub_ability.take();
+            let mut chosen_def = AbilityDefinition::new(
+                kind,
+                Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
+                    origin: None,
+                    destination: chosen_destination,
+                    target: TargetFilter::Any,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    up_to: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                },
+            );
+            let mut rest_def = AbilityDefinition::new(
+                kind,
+                Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
+                    origin: None,
+                    destination: rest_destination,
+                    target: TargetFilter::Any,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: rest_enter_tapped,
+                    enters_attacking: false,
+                    up_to: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                },
+            );
+            if (chosen_destination == Zone::Library || rest_destination == Zone::Library)
+                && existing_tail.is_none()
+            {
+                rest_def.sub_ability = Some(Box::new(AbilityDefinition::new(
                     kind,
-                    Effect::ChangeZone {
-                        actor: crate::types::ability::LibraryInstructionActor::Controller,
-                        library_shuffle: Default::default(),
-                        origin: None,
-                        destination: chosen_destination,
-                        target: TargetFilter::Any,
-                        owner_library: false,
-                        enter_transformed: false,
-                        enters_under: None,
-                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                        enters_attacking: false,
-                        up_to: false,
-                        enter_with_counters: vec![],
-                        conditional_enter_with_counters: vec![],
-                        face_down_profile: None,
-                        enters_modified_if: None,
+                    Effect::Shuffle {
+                        target: TargetFilter::Controller,
                     },
-                );
-                let mut rest_def = AbilityDefinition::new(
-                    kind,
-                    Effect::ChangeZone {
-                        actor: crate::types::ability::LibraryInstructionActor::Controller,
-                        library_shuffle: Default::default(),
-                        origin: None,
-                        destination: rest_destination,
-                        target: TargetFilter::Any,
-                        owner_library: false,
-                        enter_transformed: false,
-                        enters_under: None,
-                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                        enters_attacking: false,
-                        up_to: false,
-                        enter_with_counters: vec![],
-                        conditional_enter_with_counters: vec![],
-                        face_down_profile: None,
-                        enters_modified_if: None,
-                    },
-                );
-                if (chosen_destination == Zone::Library || rest_destination == Zone::Library)
-                    && existing_tail.is_none()
-                {
-                    rest_def.sub_ability = Some(Box::new(AbilityDefinition::new(
-                        kind,
-                        Effect::Shuffle {
-                            target: TargetFilter::Controller,
-                        },
-                    )));
-                }
-                if let Some(tail) = existing_tail {
-                    append_definition_to_sub_chain(&mut rest_def, *tail);
-                }
-                chosen_def.sub_ability = Some(Box::new(rest_def));
-                previous.sub_ability = Some(Box::new(chosen_def));
+                )));
             }
+            if let Some(tail) = existing_tail {
+                append_definition_to_sub_chain(&mut rest_def, *tail);
+            }
+            chosen_def.sub_ability = Some(Box::new(rest_def));
+            previous.sub_ability = Some(Box::new(chosen_def));
         }
         ContinuationAst::PutChosenCardsAtLibraryPosition { position } => {
             let Some(previous) = defs.last_mut() else {
@@ -8988,8 +9057,16 @@ pub(super) fn parse_intrinsic_continuation_ast(
             // "search their library for a basic land card, put it onto the
             // battlefield, then shuffle"). Use full_lower so we scan across the
             // whole sentence rather than only the chunk containing "search".
+            // CR 608.2c: the put-step is read from the search clause on, so an earlier
+            // sentence's destination is never taken for it.
+            let from_search = nom_primitives::scan_at_word_boundaries(&full_lower, |i: &str| {
+                peek(tag(lower.as_str()))
+                    .parse(i)
+                    .map(|(from, _)| (from, from))
+            })
+            .unwrap_or(full_lower.as_str());
             // CR 701.23a: No stated destination means the found card is not moved.
-            let destination = super::search::parse_stated_search_destination(&full_lower)?;
+            let destination = super::search::parse_stated_search_destination(from_search)?;
             Some(ContinuationAst::SearchDestination {
                 destination,
                 enter_tapped,
@@ -10811,7 +10888,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 || nom_primitives::scan_contains(&lower, "one of them")
                 || nom_primitives::scan_contains(&lower, "one of those") =>
         {
-            let card_filter = if nom_primitives::scan_at_word_boundaries(&lower, |input| {
+            // CR 608.2c + CR 608.2d: "… card from it for each <quantity>" (Last
+            // Rites) chooses that many cards; the filter is read without the count.
+            let (lower, choice_count) = super::split_reveal_choice_for_each(&lower, ctx);
+            let card_filter = if nom_primitives::scan_at_word_boundaries(lower, |input| {
                 alt((
                     tag::<_, _, OracleError<'_>>("one of them"),
                     tag("one of those"),
@@ -10827,18 +10907,19 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 tag("may choose "),
                 tag("choose "),
             ))
-            .parse(lower.as_str())
+            .parse(lower)
             .is_ok()
             {
-                Some(super::parse_choose_filter(&lower, ctx))
+                Some(super::parse_choose_filter(lower, ctx))
             } else {
-                Some(super::parse_choose_filter_from_sentence(&lower, ctx))
+                Some(super::parse_choose_filter_from_sentence(lower, ctx))
             };
-            let choice_optional = reveal_choice_is_optional(&lower);
+            let choice_optional = reveal_choice_is_optional(lower);
             Some(ContinuationAst::RevealHandFilter {
                 card_filter,
                 choice_optional,
                 binding: RevealChoiceBinding::FromIt,
+                choice_count,
             })
         }
         // CR 608.2c + CR 701.20a: "<verb> a <type> card [they] revealed this way"
@@ -10851,6 +10932,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 card_filter: Some(card_filter),
                 choice_optional: reveal_choice_is_optional(&lower),
                 binding: RevealChoiceBinding::RevealedThisWay,
+                choice_count: None,
             })
         }
         Effect::Mana { .. } => {
@@ -11484,19 +11566,23 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             Some(ContinuationAst::PutChoiceRemainderOnBottom)
         }
         Effect::ChooseFromZone { .. } => parse_choice_partition_destinations(&lower)
-            .map(|(chosen_destination, rest_destination)| {
+            .map(|(chosen_destination, rest_destination, rest_enter_tapped)| {
                 ContinuationAst::ChoicePartitionDestinations {
                     chosen_destination,
                     rest_destination,
+                    rest_enter_tapped,
                 }
             })
             .or_else(|| {
                 parse_put_chosen_cards_at_library_position(&lower)
                     .map(|position| ContinuationAst::PutChosenCardsAtLibraryPosition { position })
             }),
-        // CR 608.2d: "Choose/You choose/An opponent chooses/Target opponent chooses one/two/N
-        // of them/those" after ChangeZone, ExileTop, RevealTop, RevealHand, or a search
-        // whose found cards wait in the library → ChooseFromZone building block
+        // CR 608.2d: "Choose/You choose/An opponent chooses one/two/N of them/those"
+        // after ChangeZone, ExileTop, RevealTop, RevealHand, or a search whose found
+        // cards wait in the library → ChooseFromZone building block. The targeted
+        // form ("Target opponent chooses …", CR 115.1a / CR 115.1c / CR 115.1d +
+        // CR 601.2c) announces its chooser as a target, so it is lowered as a subject clause
+        // (`lower_targeted_pool_chooser`), never collapsed into `Chooser::Opponent`.
         Effect::ChangeZone { .. }
         | Effect::ExileTop { .. }
         | Effect::RevealTop { .. }
@@ -11508,18 +11594,14 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                     tag::<_, _, OracleError<'_>>("choose "),
                     tag("you choose "),
                     tag("an opponent chooses "),
-                    tag("target opponent chooses "),
                 ))
                 .parse(lower.as_str())
                 .is_ok() =>
         {
             let count = parse_choose_count_from_text(&lower);
-            let chooser = if alt((
-                tag::<_, _, OracleError<'_>>("an opponent chooses "),
-                tag("target opponent chooses "),
-            ))
-            .parse(lower.as_str())
-            .is_ok()
+            let chooser = if tag::<_, _, OracleError<'_>>("an opponent chooses ")
+                .parse(lower.as_str())
+                .is_ok()
             {
                 Chooser::Opponent
             } else {
@@ -15693,6 +15775,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         def.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -18955,6 +19038,7 @@ mod tests {
             Some(ContinuationAst::ChoicePartitionDestinations {
                 chosen_destination: Zone::Graveyard,
                 rest_destination: Zone::Hand,
+                rest_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             })
         );
     }
@@ -18985,6 +19069,7 @@ mod tests {
             Some(ContinuationAst::ChoicePartitionDestinations {
                 chosen_destination: Zone::Library,
                 rest_destination: Zone::Hand,
+                rest_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             })
         );
     }
@@ -21622,7 +21707,7 @@ mod loyalty_symbol_clause_start_tests {
                     counter_type: Some(CounterType::Loyalty),
                     count: QuantityExpr::Fixed { value: 2 },
                     target: TargetFilter::SelfRef,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 }
             ),
             "{def:#?}"

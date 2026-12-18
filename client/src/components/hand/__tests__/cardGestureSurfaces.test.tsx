@@ -21,8 +21,15 @@ const dragDouble = vi.hoisted(() => {
       onDrag?: Handler;
       onDragEnd?: Handler;
     }>(),
-    mobile: false,
+    motionProps: new Map<Element, {
+      layout: unknown;
+      transition: unknown;
+      whileDrag: unknown;
+      onHoverStart?: () => void;
+      onHoverEnd?: () => void;
+    }>(),
     reducedMotion: false,
+    mobile: false,
     animate: vi.fn(async () => undefined),
     scope: { current: null as Element | null },
   };
@@ -37,7 +44,7 @@ vi.mock("framer-motion", async (importOriginal) => {
     "dragConstraints", "dragElastic", "dragMomentum", "dragPropagation",
     "dragSnapToOrigin", "dragControls", "dragListener", "onDragStart", "onDrag", "onDragEnd",
     "onDirectionLock", "onDragTransitionEnd", "viewport", "transformTemplate",
-    "custom", "inherit", "variants",
+    "custom", "inherit", "variants", "onAnimationComplete", "onHoverStart", "onHoverEnd",
   ]);
 
   /** Resolve MotionValues and drop transform shortcuts a plain element cannot render. */
@@ -55,6 +62,7 @@ vi.mock("framer-motion", async (importOriginal) => {
   const make = (tag: string) => forwardRef<HTMLElement, Record<string, unknown>>(
     function MotionDouble(props, ref) {
       const { children, onDragStart, onDrag, onDragEnd, ...rest } = props;
+      const { onHoverStart, onHoverEnd } = rest as { onHoverStart?: () => void; onHoverEnd?: () => void };
       const localRef = useRef<HTMLElement | null>(null);
       const style = resolveStyle(rest.style);
       const domProps: Record<string, unknown> = {};
@@ -64,6 +72,13 @@ vi.mock("framer-motion", async (importOriginal) => {
       }
       // Refresh every render: the hook's callbacks can change identity, and the
       // test must call the handler the component is using right now.
+      useEffect(() => {
+        const element = localRef.current;
+        if (element === null || typeof onDragEnd !== "function") return;
+        const { layout, transition, whileDrag } = rest;
+        dragDouble.motionProps.set(element, { layout, transition, whileDrag, onHoverStart, onHoverEnd });
+        return () => { dragDouble.motionProps.delete(element); };
+      });
       useEffect(() => {
         const element = localRef.current;
         if (element === null || typeof onDragEnd !== "function") return;
@@ -122,7 +137,9 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
 }));
 
 import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
+import { CARD_CARRY_REFAN_DURATION_S } from "../../../animation/cardCarry.ts";
 import { UNPLAYABLE_ROSE_EDGE, UNPLAYABLE_ROSE_MS } from "../../../animation/unplayableCard.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
 import { useGameStore, nextGameSessionGeneration } from "../../../stores/gameStore.ts";
@@ -132,6 +149,7 @@ import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFac
 import { buildCommanderGameObject, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { ZONE_THEME } from "../../../viewmodel/zoneAffordance.ts";
+import { CommanderCastBurstLayer } from "../../animation/CommanderCastAffordance.tsx";
 import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { GameLogPanel } from "../../log/GameLogPanel.tsx";
@@ -233,17 +251,17 @@ async function expectRefusalRose(card: Element) {
     drive(card, { x: 0, y: -120 });
     await waitFor(() => expect(dragDouble.animate).toHaveBeenCalledOnce());
     expect(adapter.submitAction).toHaveBeenCalledOnce();
-    // The edge lives on the card's own element tree (not a sibling) and takes no timeline of its
-    // own: a shadow transition would fade it in late and out after the card is already home.
-    const roseNodes = [...card.querySelectorAll("[class]")].filter((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE));
-    expect(roseNodes).toHaveLength(1);
-    expect(roseNodes[0].className).not.toMatch(/\btransition/);
+    // The rose is painted on the card itself while it glides, not on a sibling.
+    const rose = card.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`);
+    expect(rose).toBeInTheDocument();
+    expect(rose?.style.boxShadow).toContain("0 0 14px 3px");
   } finally {
     endGlide();
     await settle();
   }
   // Back in the hand: no rose edge remains on the returned card, its fan neighbours or the fan.
   expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
+  expect(document.body.querySelectorAll('[style*="232, 160, 168"]')).toHaveLength(0);
 }
 
 function seed(overrides: {
@@ -292,11 +310,13 @@ beforeEach(() => {
   dragDouble.scope.current = null;
   dragDouble.mobile = false;
   dragDouble.reducedMotion = false;
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   useUiStore.setState({
     isDragging: false,
     mobileHandGesture: null,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardCarrySettleOwners: new Set(),
     cardReturnPreviewOwners: new Set(),
   });
 });
@@ -304,6 +324,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   dragDouble.handlers.clear();
+  dragDouble.motionProps.clear();
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   vi.useRealTimers();
 });
 
@@ -373,6 +395,26 @@ describe("hand card surface", () => {
     });
     return { hand, card: elements[0], state, cards };
   }
+
+  it.each(["zero speed", "reduced motion"])("snaps the hand fan and keeps drag scale neutral at %s", (mode) => {
+    dragDouble.reducedMotion = mode === "reduced motion";
+    if (mode === "zero speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const card = setup();
+    expect(dragDouble.motionProps.get(card)).toMatchObject({
+      layout: false,
+      transition: { duration: 0 },
+      whileDrag: { scale: 1 },
+    });
+  });
+
+  it("scales the hand fan's movement and stagger by the animation speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    const { hand } = setupFan();
+    const third = hand.querySelectorAll("[data-hand-card]")[2];
+    expect(dragDouble.motionProps.get(third)).toMatchObject({
+      transition: { delay: 2 * 0.06, duration: 2 * CARD_CARRY_REFAN_DURATION_S, layout: { duration: 2 * 0.15 } },
+    });
+  });
 
   it("reorders from the release point even with no final drag sample", async () => {
     const { card, cards } = setupFan();
@@ -489,6 +531,8 @@ describe("hand card surface", () => {
 
       drive(card, { x: 0, y: -120 });
       expect(hasRose()).toBe(true);
+      // Motion off: the edge is held then cut, as before; nothing fades.
+      expect(card.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)?.style.boxShadow).toBe("");
       await settle();
       expect(shake).not.toHaveBeenCalled();
       expect(dragDouble.animate).toHaveBeenCalledExactlyOnceWith(
@@ -854,7 +898,9 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+      // The preview also waits for the carried face's Motion springs to come to rest.
+      await waitFor(() =>
+        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
     } finally {
       finishGlide();
       await settle();
@@ -898,7 +944,9 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+      // The preview also waits for the carried face's Motion springs to come to rest.
+      await waitFor(() =>
+        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
     } finally {
       finishGlide();
       await settle();
@@ -1047,6 +1095,13 @@ describe("hand card surface", () => {
 });
 
 describe("wing card surface", () => {
+  it("scales its movement by the animation speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    expect(dragDouble.motionProps.get(setup())).toMatchObject({
+      transition: { duration: 2 * 0.25, layout: { duration: 2 * 0.15 } },
+    });
+  });
+
   function setup({
     disabled = false,
     wing = gameObjectFactory.instant().withId(WING_CARD).inGraveyard().named("Think Twice").build(),
@@ -1138,7 +1193,7 @@ describe("companion surface", () => {
     used: false,
   };
 
-  function setup({ canActivate = true, overlay = false } = {}): Element {
+  function setup({ canActivate = true, overlay = false, slimBar = false, zIndex = 1 } = {}): Element {
     seed();
     useGameStore.setState({ legalActions: [{ type: "CompanionToHand" }] });
     if (overlay) useUiStore.setState({ boardChoiceLayerActive: true });
@@ -1152,11 +1207,81 @@ describe("companion surface", () => {
         restingY={0}
         hoverY={0}
         marginLeft={0}
-        zIndex={1}
+        zIndex={zIndex}
+        slimBar={slimBar}
+        expanded={false}
       />,
     );
     return container.firstElementChild!;
   }
+
+  it("keeps the trailing companion under the slim bar at rest and on refusal, but above it while held", () => {
+    vi.useFakeTimers();
+    const card = setup({ slimBar: true, zIndex: 40, canActivate: false }) as HTMLElement;
+    const rest = Number(card.style.zIndex);
+    expect(rest).toBeLessThan(GAME_Z.slimBar);
+
+    const handlers = handlersFor(card);
+    const offset = pan({ x: 0, y: -120 });
+    act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => handlers.onDrag(pointer("pointermove"), offset));
+    expect(Number(card.style.zIndex)).toBeGreaterThan(GAME_Z.slimBar);
+    act(() => handlers.onDragEnd(pointer("pointerup"), offset));
+    expect(card.querySelector(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).not.toBeNull();
+    expect(Number(card.style.zIndex)).toBeGreaterThan(rest);
+    expect(Number(card.style.zIndex)).toBeLessThan(GAME_Z.slimBar);
+  });
+
+  it("forgets a hover that ends while the slim bar holds the companion down", () => {
+    const view = (slimBar: boolean) => (
+      <CompanionFanCard
+        companion={companion}
+        canActivate
+        theme={ZONE_THEME.companion}
+        rotation={0}
+        arcOffset={0}
+        restingY={0}
+        hoverY={0}
+        marginLeft={0}
+        zIndex={1}
+        slimBar={slimBar}
+        expanded={false}
+      />
+    );
+    seed();
+    const { container, rerender } = render(view(false));
+    const card = container.firstElementChild as HTMLElement;
+    const hover = (name: "onHoverStart" | "onHoverEnd") => act(() => {
+      dragDouble.motionProps.get(card)?.[name]?.();
+    });
+    const rest = card.style.zIndex;
+
+    hover("onHoverStart");
+    expect(Number(card.style.zIndex)).toBe(GAME_Z.handActive);
+    rerender(view(true));
+    expect(card.style.zIndex).toBe(rest);
+    hover("onHoverEnd");
+    rerender(view(false));
+    expect(card.style.zIndex).toBe(rest);
+  });
+
+  it("scales the companion fan's movement by the animation speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    expect(dragDouble.motionProps.get(setup())).toMatchObject({
+      transition: { duration: 2 * 0.25, layout: { duration: 2 * 0.15 } },
+    });
+  });
+
+  it.each(["zero speed", "reduced motion"])("snaps the companion fan and keeps drag scale neutral at %s", (mode) => {
+    dragDouble.reducedMotion = mode === "reduced motion";
+    if (mode === "zero speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const card = setup();
+    expect(dragDouble.motionProps.get(card)).toMatchObject({
+      layout: false,
+      transition: { duration: 0 },
+      whileDrag: { scale: 1 },
+    });
+  });
 
   it("does not activate on the cancelled click, but does on a fresh tap", async () => {
     const card = setup();
@@ -1238,8 +1363,13 @@ describe("companion surface", () => {
 });
 
 describe("commander surface", () => {
-  function setup({ overlay = false } = {}): Element {
-    const commander = buildCommanderGameObject({ id: COMMANDER_ID, owner: 0, controller: 0, name: "Jenara, Asura of War" });
+  function setup({ overlay = false, burstLayer = false } = {}): Element {
+    const commander = buildCommanderGameObject({
+      id: COMMANDER_ID,
+      owner: 0,
+      controller: 0,
+      name: "Jenara, Asura of War",
+    });
     const state = gameStateFactory
       .withPlayers(0, 1)
       .withObjects(commander)
@@ -1252,9 +1382,28 @@ describe("commander surface", () => {
       legalActionsByObject: { [String(COMMANDER_ID)]: [castSpell(COMMANDER_ID)] },
     });
     if (overlay) useUiStore.setState({ boardChoiceLayerActive: true });
-    const { container } = render(<CommanderCardZone playerId={0} />);
+    const { container } = render(
+      <>
+        <CommanderCardZone playerId={0} />
+        {burstLayer && <CommanderCastBurstLayer />}
+      </>,
+    );
     return container.querySelector(`[data-object-id="${COMMANDER_ID}"]`)!;
   }
+
+  function positionCarriedFace(card: Element) {
+    const carried = card.querySelector("[data-card-carry]")!;
+    vi.spyOn(carried, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 120, 168));
+  }
+
+  it.each(["zero speed", "reduced motion"])("keeps commander drag scale neutral at %s", (mode) => {
+    dragDouble.reducedMotion = mode === "reduced motion";
+    if (mode === "zero speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const card = setup();
+    const whileDrag = dragDouble.motionProps.get(card)?.whileDrag;
+    expect(whileDrag).toMatchObject({ cursor: "grabbing" });
+    expect(whileDrag).not.toHaveProperty("scale");
+  });
 
   it("does not cast on the click sequence belonging to a cancelled press", async () => {
     const card = setup();
@@ -1295,6 +1444,59 @@ describe("commander surface", () => {
     expect(adapter.submitAction).toHaveBeenCalledWith(castSpell(COMMANDER_ID), 0);
   });
 
+  it("keeps the acknowledged cast burst after the commander leaves its zone", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const card = setup({ burstLayer: true });
+    positionCarriedFace(card);
+    drive(card, { x: 0, y: -80 });
+    const burst = await screen.findByTestId("commander-cast-burst");
+    const state = useGameStore.getState().gameState!;
+    act(() => useGameStore.setState({ gameState: { ...state, command_zone: [] } }));
+    expect(card).not.toBeInTheDocument();
+    expect(burst).toBeInTheDocument();
+  });
+
+  it("shows the reference acknowledgement spark when payment is still open", async () => {
+    const card = setup({ burstLayer: true });
+    positionCarriedFace(card);
+    const before = useGameStore.getState().gameState!;
+    const waiting_for = gameStateFactory.payCost().build().waiting_for;
+    adapter.getState.mockResolvedValue({ ...before, waiting_for });
+    // The announcement applies but does not produce a SpellCast event.
+    drive(card, { x: 0, y: -80 });
+    expect(await screen.findByTestId("commander-cast-burst")).toBeInTheDocument();
+    expect(useGameStore.getState().waitingFor?.type).toBe("PayCost");
+  });
+
+  it("clears a visible spark when a takeback is approved", async () => {
+    const card = setup({ burstLayer: true });
+    positionCarriedFace(card);
+    drive(card, { x: 0, y: -80 });
+    const burst = await screen.findByTestId("commander-cast-burst");
+    act(() => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 })));
+    expect(burst).not.toBeInTheDocument();
+  });
+
+  it("does not flash an accepted spark whose outcome arrives after a takeback", async () => {
+    const card = setup({ burstLayer: true });
+    positionCarriedFace(card);
+    const rewindBefore = useGameStore.getState().rewindCount;
+    // Dispatch decides 'applied' at the snapshot commit; the store notifies
+    // subscribers before the gesture's awaited continuation resumes.
+    const unsubscribe = useGameStore.subscribe((next, previous) => {
+      if (next.lastCommittedSeq === previous.lastCommittedSeq) return;
+      useGameStore.setState({ rewindCount: rewindBefore + 1 });
+    });
+    try {
+      drive(card, { x: 0, y: -80 });
+      await waitFor(() => expect(useGameStore.getState().rewindCount).toBe(rewindBefore + 1));
+      await settle();
+      expect(screen.queryByTestId("commander-cast-burst")).not.toBeInTheDocument();
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("shows a refused play's rose edge while the commander is still offered", async () => {
     await expectRefusalRose(setup());
   });
@@ -1311,8 +1513,11 @@ describe("commander surface", () => {
     const handlers = handlersFor(card);
     act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
     act(() => handlers.onDrag(pointer("pointermove"), pan({ x: 0, y: -120 })));
+    const frame = card.closest("[data-commander-cast-frame]");
+    expect(frame?.querySelector("[data-commander-cast-affordance]")).toHaveAttribute("data-armed", "true");
     // The pointer returns below the band before release: armed toggles back.
     act(() => handlers.onDrag(pointer("pointermove"), pan({ x: 0, y: -20 })));
+    expect(frame?.querySelector("[data-commander-cast-affordance]")).not.toHaveAttribute("data-armed");
     act(() => handlers.onDragEnd(pointer("pointerup"), pan({ x: 0, y: -20 })));
     await settle();
     expect(adapter.submitAction).not.toHaveBeenCalled();

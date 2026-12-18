@@ -5,6 +5,7 @@
 
 use super::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -313,7 +314,7 @@ fn springheart_realdb_same_landfall_order_changes_champion_counters() {
             assert!(copies.next().is_none(), "expected exactly one {name} token");
             assert_eq!((copy.owner, copy.controller), (P0, P0));
             assert_eq!(
-                copy.counters
+                copy.counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -1889,8 +1890,8 @@ fn mirror_mockery_checked_front_departure(
     assert_eq!(
         (
             previous.lki.name.as_str(),
-            previous.lki.power,
-            previous.lki.toughness
+            previous.lki.power.read(Reader::Outside),
+            previous.lki.toughness.read(Reader::Outside)
         ),
         (donor_name, Some(power), Some(toughness))
     );
@@ -1941,23 +1942,18 @@ fn mirror_mockery_checked_front_departure(
             state.library_of(P0).iter().copied().collect::<Vec<_>>(),
             [filler, donor_id]
         );
-        assert!(
-            journal_move.is_none(),
-            "indexed Condemn uses the turn record alone"
-        );
-    } else {
-        let command = journal_move.expect("Unsummon records the exact outward move");
-        assert_eq!(command.turn_zone_change_index, record_index);
-        assert_eq!(command.resulting_incarnation, arrival.incarnation);
-        assert_eq!(
-            command.zone_change_record.trigger_source_context(),
-            Some(previous)
-        );
-        assert_eq!(
-            command.zone_change_record.departure_copy,
-            record.departure_copy
-        );
     }
+    let command = journal_move.expect("the zone authority records the exact outward move");
+    assert_eq!(command.turn_zone_change_index, record_index);
+    assert_eq!(command.resulting_incarnation, arrival.incarnation);
+    assert_eq!(
+        command.zone_change_record.trigger_source_context(),
+        Some(previous)
+    );
+    assert_eq!(
+        command.zone_change_record.departure_copy,
+        record.departure_copy
+    );
 
     if parked {
         pass_into_trigger(&mut runner, mirror);
@@ -2149,26 +2145,19 @@ fn verify_copy_observation(
             }
             _ => None,
         });
-    if destination == Zone::Graveyard {
-        let command = command.expect("Murder records the resolved outward move");
-        assert_eq!(
-            command.zone_change_record.departure_copy,
-            record.departure_copy
-        );
-        let encoded = serde_json::to_value(command).unwrap();
-        assert_eq!(
-            encoded["zone_change_record"]["departure_copy"],
-            wire["departure_copy"]
-        );
-        let restored: engine::types::resolved_commands::ResolvedZoneChangeCommand =
-            serde_json::from_value(encoded).expect("round-trip the actual journal command");
-        assert_eq!(&restored, command.as_ref());
-    } else {
-        assert!(
-            command.is_none(),
-            "indexed library move bypasses the generic command"
-        );
-    }
+    let command = command.expect("the zone authority records the resolved outward move");
+    assert_eq!(
+        command.zone_change_record.departure_copy,
+        record.departure_copy
+    );
+    let encoded = serde_json::to_value(command).unwrap();
+    assert_eq!(
+        encoded["zone_change_record"]["departure_copy"],
+        wire["departure_copy"]
+    );
+    let restored: engine::types::resolved_commands::ResolvedZoneChangeCommand =
+        serde_json::from_value(encoded).expect("round-trip the actual journal command");
+    assert_eq!(&restored, command.as_ref());
 
     let projected_events = filter_events_for_viewer(events, runner.state(), P1);
     let Some(GameEvent::ZoneChanged { record, .. }) =
@@ -2320,7 +2309,6 @@ fn set_departure_observation(
         .iter_mut()
         .find(|row| row["trigger_source_context"]["identity"]["reference"] == reference)
         .expect("the exact battlefield departure");
-    let indexed_library_move = record["to_zone"] == "Library";
     let observation = record
         .as_object_mut()
         .unwrap()
@@ -2335,13 +2323,6 @@ fn set_departure_observation(
     let command = commands
         .iter_mut()
         .find(|entry| entry["command"]["ZoneChange"]["object"] == reference);
-    if indexed_library_move {
-        assert!(
-            command.is_none(),
-            "indexed Condemn has no exact ZoneChange command"
-        );
-        return;
-    }
     let command = command.expect("the exact generic outward move command");
     let record = &mut command["command"]["ZoneChange"]["zone_change_record"];
     assert_eq!(
@@ -2420,7 +2401,6 @@ fn project_v0140(
     set_departure_observation(wire, donor, None);
     // There may be another departure in the same move (the unattached Aura).
     // v21 also serializes consumed ZoneChanged events in TriggerCollection.
-    // The indexed library move has that event carrier, even without a ZoneChange command.
     for row in wire["zone_changes_this_turn"].as_array_mut().unwrap() {
         row.as_object_mut().unwrap().remove("departure_copy");
     }
@@ -2430,6 +2410,12 @@ fn project_v0140(
     {
         if let Some(row) = entry.pointer_mut("/command/ZoneChange/zone_change_record") {
             row.as_object_mut().unwrap().remove("departure_copy");
+        }
+        for side in ["expected_old", "resulting"] {
+            let path = format!("/command/ZoneRecord/edit/Rewrite/zone_change/{side}");
+            if let Some(row) = entry.pointer_mut(&path) {
+                row.as_object_mut().unwrap().remove("departure_copy");
+            }
         }
         if let Some(occurrences) = entry
             .pointer_mut("/command/TriggerCollection/collection/ConsumeBeforePriority/occurrences")
@@ -2615,7 +2601,11 @@ fn mirror_mockery_copies_simultaneous_donor_before_any_departure() {
         answer_mirror_copy(&mut runner, mirror, true);
         let token = only_battlefield_token(&runner);
         assert_eq!(
-            (token.name.as_str(), token.power, token.toughness),
+            (
+                token.name.as_str(),
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             ("Serra Angel", Some(4), Some(4))
         );
         assert!(token.keywords.contains(&engine::types::Keyword::Flying));

@@ -402,7 +402,7 @@ const DrawerCard = memo(function DrawerCard({
   // hand overlaps cards, so the modal is the only place to inspect the ones
   // hidden behind others — and that inspection must work for mouse and touch.
   const { handlers, firedRef } = useCardHover(objectId, "playerHand");
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const cardRef = useRef<HTMLButtonElement>(null);
 
   const handleClick = useCallback(
@@ -441,9 +441,10 @@ const DrawerCard = memo(function DrawerCard({
       : "ring-1 ring-white/10";
 
   return (
-    <button
+    <motion.button
       ref={cardRef}
       className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
+      style={{ boxShadow: !isPlayable ? roseShadow : "" }}
       data-object-id={objectId}
       onClick={handleClick}
       {...handlers}
@@ -470,6 +471,6 @@ const DrawerCard = memo(function DrawerCard({
       {stormCopyCount !== undefined && (
         <StormCopyBadge count={stormCopyCount} variant="drawer" />
       )}
-    </button>
+    </motion.button>
   );
 });

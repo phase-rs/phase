@@ -5,7 +5,8 @@ import {
   isAuthorityRemote,
   useGameStore,
 } from "../stores/gameStore";
-import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
+import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effectivePriorityPassingMode";
+import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
@@ -83,11 +84,11 @@ export function useKeyboardShortcuts({
   }, []);
 
   useEffect(() => {
-    // `e.code`s of Space/Enter presses the ability chooser swallowed while it
-    // was open. The player may still be holding the key when the chooser
-    // closes (the press confirmed the choice), so the key's auto-repeats must
-    // not fall through to the game shortcuts. Cleared only by that key's
-    // keyup or by window blur.
+    // `e.code`s of presses an open dialog took: Space/Enter by the ability
+    // chooser, Escape by the scheme viewer. The player may still be holding the
+    // key when the dialog closes, so the key's auto-repeats must not fall
+    // through to the game shortcuts. Cleared only by that key's keyup or by
+    // window blur.
     const suppressedKeys = new Set<string>();
     let mounted = true;
     let tapping = false;
@@ -231,8 +232,9 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           // The selected priority mode is the single source: F flips between
           // Full Control and Standard (the engine is told through the sync).
-          usePreferencesStore.getState().setPriorityPassingMode(
-            holdsFullControl(usePreferencesStore.getState()) ? "Standard" : "FullControl",
+          // From a live Auto-pass it goes to Full Control.
+          selectPriorityMode(
+            holdsFullControl(effectivePriorityPassingMode()) ? "Standard" : "FullControl",
           );
           break;
 
@@ -278,7 +280,7 @@ export function useKeyboardShortcuts({
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (waitingFor?.type === "ManaPayment") {
+          } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
             dispatch({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {
             dispatch({ type: "CancelCast" });
@@ -351,6 +353,15 @@ export function useKeyboardShortcuts({
     // Capture held activation keys before native button activation.
     const captureHeldKeyHandler = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
+      // The scheme viewer is read-only and its shell closes on Escape. While it
+      // is visible it owns Escape, so closing it never also cancels a pending
+      // cast or target pick behind it (the target picker is click-through, so
+      // the viewer can be opened mid-cast). Decided in the capture phase: its
+      // shell's window listener may run first and close it. A peeked viewer
+      // owns nothing.
+      if (e.key === "Escape" && ui.schemesDialogOpen && !ui.schemesDialogPeeked) {
+        suppressedKeys.add(e.code || e.key);
+      }
       // A chooser peeked off-screen is not in front of the player: it owns no
       // keys, so controls and dialogs on the visible page keep theirs.
       const choosing = ui.pendingAbilityChoice != null && !ui.abilityChoicePeeked;

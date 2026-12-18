@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Pick-Timer",
+    "review": "Überprüfungszeit",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -187,7 +188,7 @@
     "scaleReset": "Boostergröße zurücksetzen",
     "scaleIncrease": "Booster vergrößern",
     "pickToDeck": "{{card}} ins Deck wählen",
-    "pickToSideboard": "{{card}} ins Sideboard wählen"
+    "pickToSideboard": "{{card}} in den Kartenpool wählen"
   },
   "sealedOpening": {
     "title": "Öffne deinen Sealed-Pool",
@@ -250,6 +251,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Deck {{count}}",
     "locked": "Pick läuft.",
     "shell": { "label": "Deck-Arbeitsbereich", "show": "Deck-Arbeitsbereich anzeigen", "hide": "Deck-Arbeitsbereich ausblenden", "title": "Deck bauen" },
     "view": { "label": "Arbeitsbereichsansicht", "board": "Board", "compact": "Kompakt" },
@@ -259,18 +261,18 @@
       "deck_few": "Deck ({{count}} Karten)",
       "deck_many": "Deck ({{count}} Karten)",
       "deck_other": "Deck ({{count}} Karten)",
-      "sideboard_one": "Sideboard ({{count}} Karte)",
-      "sideboard_few": "Sideboard ({{count}} Karten)",
-      "sideboard_many": "Sideboard ({{count}} Karten)",
-      "sideboard_other": "Sideboard ({{count}} Karten)"
+      "sideboard_one": "Kartenpool ({{count}} Karte)",
+      "sideboard_few": "Kartenpool ({{count}} Karten)",
+      "sideboard_many": "Kartenpool ({{count}} Karten)",
+      "sideboard_other": "Kartenpool ({{count}} Karten)"
     },
-    "empty": { "sideboard": "Keine Karten im Sideboard" },
+    "empty": { "sideboard": "Keine Karten im Kartenpool" },
     "sideboard": {
-      "expand_one": "Sideboard anzeigen ({{count}} Karte)",
-      "expand_few": "Sideboard anzeigen ({{count}} Karten)",
-      "expand_many": "Sideboard anzeigen ({{count}} Karten)",
-      "expand_other": "Sideboard anzeigen ({{count}} Karten)",
-      "collapse": "Sideboard ausblenden"
+      "expand_one": "Kartenpool anzeigen ({{count}} Karte)",
+      "expand_few": "Kartenpool anzeigen ({{count}} Karten)",
+      "expand_many": "Kartenpool anzeigen ({{count}} Karten)",
+      "expand_other": "Kartenpool anzeigen ({{count}} Karten)",
+      "collapse": "Kartenpool ausblenden"
     },
     "pool": {
       "label": "Kartenpool",
@@ -286,13 +288,13 @@
         "deck_few": "Deck ({{count}})",
         "deck_many": "Deck ({{count}})",
         "deck_other": "Deck ({{count}})",
-        "sideboard_one": "Sideboard ({{count}})",
-        "sideboard_few": "Sideboard ({{count}})",
-        "sideboard_many": "Sideboard ({{count}})",
-        "sideboard_other": "Sideboard ({{count}})"
+        "sideboard_one": "Kartenpool ({{count}})",
+        "sideboard_few": "Kartenpool ({{count}})",
+        "sideboard_many": "Kartenpool ({{count}})",
+        "sideboard_other": "Kartenpool ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Kompaktes Sideboard" },
+    "compact": { "sideboardRegion": "Kompakter Kartenpool" },
     "toolbar": { "label": "Board-Layout" },
     "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen" },
     "sort": { "label": "Gruppieren nach", "group": "Gruppieren", "cmc": "Manawert", "color": "Farbe", "rarity": "Seltenheit", "type": "Typ" },
@@ -314,7 +316,7 @@
       "inspect": "{{card}} ansehen",
       "moveToZone": "{{card}} nach {{zone}} verschieben"
     },
-    "zone": { "deck": "Deck", "sideboard": "Sideboard" },
+    "zone": { "deck": "Deck", "sideboard": "Kartenpool" },
     "drop": { "zone": "In diese Zone ablegen", "column": "In diese Spalte ablegen", "row": "In diese Reihe ablegen" },
     "drag": { "started": "{{card}} wird gezogen.", "target": "In {{zone}}, Spalte {{column}} ablegen.", "success": "{{card}} gewählt.", "moved": "{{card}} verschoben.", "cancelled": "Pick abgebrochen.", "rejected": "{{card}} konnte nicht gewählt werden und wurde wiederhergestellt.", "dispatchError": "{{card}} konnte nicht gesendet werden. Versuche es erneut." },
     "announcement": {
@@ -332,6 +334,20 @@
     "versus": "gegen"
   },
   "limitedDeck": {
+    "clearDeck": "Deck leeren",
+    "undoClear": "Rückgängig",
+    "basicLandsCount_one": "Standardländer ({{count}})",
+    "returnedToPool_one": "{{count}} Karte zurück in den Kartenpool gelegt",
+    "removedAdditions_one": "{{count}} hinzugefügte Karte entfernt",
+    "basicLandsCount_few": "Standardländer ({{count}})",
+    "returnedToPool_few": "{{count}} Karten zurück in den Kartenpool gelegt",
+    "removedAdditions_few": "{{count}} hinzugefügte Karten entfernt",
+    "basicLandsCount_many": "Standardländer ({{count}})",
+    "returnedToPool_many": "{{count}} Karten zurück in den Kartenpool gelegt",
+    "removedAdditions_many": "{{count}} hinzugefügte Karten entfernt",
+    "basicLandsCount_other": "Standardländer ({{count}})",
+    "returnedToPool_other": "{{count}} Karten zurück in den Kartenpool gelegt",
+    "removedAdditions_other": "{{count}} hinzugefügte Karten entfernt",
     "poolHeading": "Pool ({{count}})",
     "searchPool": "Pool durchsuchen...",
     "allAdded": "Alle Karten zum Deck hinzugefügt.",
@@ -381,6 +397,15 @@
     "setCompanion": "Als Gefährten festlegen",
     "compatibilityPending": "Deckkompatibilität wird geprüft...",
     "compatibilityUnavailable": "Die Deckkompatibilität ist derzeit nicht verfügbar — versuche es vor dem Einreichen erneut.",
+    "statisticsPending": "Deckstatistik wird gelesen …",
+    "statisticsUnavailable": "Die Deckstatistik ist gerade nicht verfügbar — einige Karten konnten nicht erkannt werden.",
+    "addCards": "Karten hinzufügen",
+    "cards": "Karten",
+    "queueReduced": "Es können jetzt weniger Exemplare hinzugefügt werden, daher wurde die Auswahl gekürzt. Prüfe sie und füge erneut hinzu.",
+    "queueRefused": "Einige Exemplare konnten nicht hinzugefügt werden. Die übrigen bleiben ausgewählt.",
+    "cardDetailsPending": "Kartendetails werden geladen — Schnee-Standardländer stehen vorerst bei den anderen.",
+    "cardDataUnavailable": "Kartendetails konnten nicht geladen werden, daher sind Deckstatistik und Leeren nicht verfügbar.",
+    "retryCardData": "Erneut versuchen",
     "grantedFiller": "Dein Pool enthält außerdem bis zu {{maximum}} × {{name}}, nur als Kommandeur verwendbar."
   },
   "landing": {
@@ -416,6 +441,8 @@
     "guestPodInProgress": "Beigetretener Pod bereit zum Wiederverbinden",
     "podLabel": "{{kind}}-Pod",
     "guestPodLabel": "Draft-Pod",
+    "serverPodInProgress": "Server-Draft läuft",
+    "serverPodLabel": "Server-Pod",
     "seatCount_one": "{{count}} Platz",
     "seatCount_few": "{{count}} Plätze",
     "seatCount_many": "{{count}} Plätze",
@@ -676,6 +703,9 @@
     "incompatible": "Dieser Draft ist mit deiner Protokollversion nicht kompatibel.",
     "unreadable": "Dieser gespeicherte Draft kann nicht gelesen und daher nicht fortgesetzt werden.",
     "recoverySave": "Die Wiederherstellungsdaten des Drafts konnten nicht gespeichert werden",
+    "selectSetFirst": "Wähle zuerst ein Set aus.",
+    "displayNameRequired": "Gib einen Anzeigenamen ein.",
+    "roomCodeRequired": "Gib einen Raumcode ein.",
     "retry": "Erneut verbinden"
   },
   "winston": {

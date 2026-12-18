@@ -168,6 +168,8 @@
     "eyebrow": "轮抽",
     "guestPodInProgress": "已加入的轮抽桌可以重新连接",
     "guestPodLabel": "轮抽桌",
+    "serverPodInProgress": "服务器轮抽进行中",
+    "serverPodLabel": "服务器轮抽桌",
     "podDraft": {
       "description": "开设或加入最多 8 人的轮抽桌，一起实时轮抽，然后进行瑞士轮或淘汰制比赛。",
       "title": "牌桌轮抽"
@@ -200,6 +202,20 @@
     }
   },
   "limitedDeck": {
+    "clearDeck": "清空套牌",
+    "undoClear": "撤销",
+    "basicLandsCount_one": "基本地（{{count}}）",
+    "returnedToPool_one": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_one": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_few": "基本地（{{count}}）",
+    "returnedToPool_few": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_few": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_many": "基本地（{{count}}）",
+    "returnedToPool_many": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_many": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_other": "基本地（{{count}}）",
+    "returnedToPool_other": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_other": "已移除 {{count}} 张额外加入的牌",
     "addCard": "添加 {{name}}",
     "addLands": "添加地牌",
     "addableCards": "可添加的牌",
@@ -215,6 +231,15 @@
     "setCompanion": "设为行侣",
     "compatibilityPending": "正在检查套牌兼容性…",
     "compatibilityUnavailable": "套牌兼容性当前不可用 — 请在提交前重试。",
+    "statisticsPending": "正在读取套牌统计…",
+    "statisticsUnavailable": "套牌统计暂时不可用 — 部分卡牌无法识别。",
+    "addCards": "添加卡牌",
+    "cards": "卡牌",
+    "queueReduced": "现在可添加的张数减少了，因此已缩减选择。请检查后再次添加。",
+    "queueRefused": "有些卡牌未能添加，其余仍保持选中。",
+    "cardDetailsPending": "正在加载卡牌信息——暂时将覆雪基本地与其他卡牌一起列出。",
+    "cardDataUnavailable": "无法加载卡牌信息，因此套牌统计和清空不可用。",
+    "retryCardData": "重试",
     "count": "数量",
     "countInCost": "费用中的数量",
     "deckStats": "套牌统计",
@@ -297,7 +322,7 @@
     "draftEffects": "轮抽效应：",
     "label": "轮抽补充包",
     "pickToDeck": "将 {{card}} 选入套牌",
-    "pickToSideboard": "将 {{card}} 选入备牌",
+    "pickToSideboard": "将 {{card}} 选入牌池",
     "picking": "选牌中…",
     "queuedPacks_few": "队列中有 {{count}} 个补充包",
     "queuedPacks_many": "队列中有 {{count}} 个补充包",
@@ -326,6 +351,7 @@
   },
   "pickTimer": {
     "label": "选牌计时",
+    "review": "回顾计时",
     "seconds": "{{count}} 秒"
   },
   "podComplete": {
@@ -345,6 +371,9 @@
     "incompatible": "此轮抽与你的协议版本不兼容。",
     "kicked": "你已被移出轮抽桌",
     "recoverySave": "无法保存轮抽的恢复信息",
+    "selectSetFirst": "请先选择一个系列。",
+    "displayNameRequired": "请输入显示名称。",
+    "roomCodeRequired": "请输入房间代码。",
     "retry": "尝试重新连接",
     "unreadable": "无法读取此已保存的轮抽，因此无法继续。"
   },
@@ -705,6 +734,7 @@
     "yourTurn": "轮到你 — 牌堆 {{index}}"
   },
   "workspace": {
+    "deckBar": "套牌（{{count}}）",
     "announcement": {
       "columnRemoved": "已移除列 {{column}} 并重建牌板。",
       "moved": "已将 {{card}} 移到 {{zone}}，列 {{column}}，位置 {{position}}。"
@@ -720,17 +750,17 @@
       "removeHeader": "移除列 {{column}}"
     },
     "compact": {
-      "sideboardRegion": "紧凑备牌区"
+      "sideboardRegion": "紧凑牌池区"
     },
     "count": {
       "deck_few": "套牌（{{count}} 张牌）",
       "deck_many": "套牌（{{count}} 张牌）",
       "deck_one": "套牌（{{count}} 张牌）",
       "deck_other": "套牌（{{count}} 张牌）",
-      "sideboard_few": "备牌（{{count}} 张牌）",
-      "sideboard_many": "备牌（{{count}} 张牌）",
-      "sideboard_one": "备牌（{{count}} 张牌）",
-      "sideboard_other": "备牌（{{count}} 张牌）"
+      "sideboard_few": "牌池（{{count}} 张牌）",
+      "sideboard_many": "牌池（{{count}} 张牌）",
+      "sideboard_one": "牌池（{{count}} 张牌）",
+      "sideboard_other": "牌池（{{count}} 张牌）"
     },
     "drag": {
       "cancelled": "已取消选牌。",
@@ -747,7 +777,7 @@
       "zone": "拖放到此区域"
     },
     "empty": {
-      "sideboard": "备牌中没有牌"
+      "sideboard": "牌池中没有牌"
     },
     "headers": {
       "accessible_few": "列 {{column}}：{{labels}}，{{count}} 张牌",
@@ -779,10 +809,10 @@
         "deck_many": "套牌（{{count}}）",
         "deck_one": "套牌（{{count}}）",
         "deck_other": "套牌（{{count}}）",
-        "sideboard_few": "备牌（{{count}}）",
-        "sideboard_many": "备牌（{{count}}）",
-        "sideboard_one": "备牌（{{count}}）",
-        "sideboard_other": "备牌（{{count}}）"
+        "sideboard_few": "牌池（{{count}}）",
+        "sideboard_many": "牌池（{{count}}）",
+        "sideboard_one": "牌池（{{count}}）",
+        "sideboard_other": "牌池（{{count}}）"
       },
       "filterLabel": "牌池区域筛选",
       "label": "牌池",
@@ -811,11 +841,11 @@
       "title": "构筑你的套牌"
     },
     "sideboard": {
-      "collapse": "隐藏备牌",
-      "expand_few": "显示备牌（{{count}} 张牌）",
-      "expand_many": "显示备牌（{{count}} 张牌）",
-      "expand_one": "显示备牌（{{count}} 张牌）",
-      "expand_other": "显示备牌（{{count}} 张牌）"
+      "collapse": "隐藏牌池",
+      "expand_few": "显示牌池（{{count}} 张牌）",
+      "expand_many": "显示牌池（{{count}} 张牌）",
+      "expand_one": "显示牌池（{{count}} 张牌）",
+      "expand_other": "显示牌池（{{count}} 张牌）"
     },
     "sort": {
       "cmc": "法术力值",
@@ -835,7 +865,7 @@
     },
     "zone": {
       "deck": "套牌",
-      "sideboard": "备牌"
+      "sideboard": "牌池"
     }
   }
 }

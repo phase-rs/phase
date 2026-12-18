@@ -1,9 +1,8 @@
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::counter::CounterType;
 use crate::game::game_object::LinkedAbilitySource;
+use crate::game::object_reads::{SnapshotCounters, SnapshotPt};
 use crate::types::ability::AttachmentReferent;
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
@@ -391,17 +390,16 @@ pub struct EventObjectSnapshot {
     pub colors: Vec<ManaColor>,
     pub keywords: Vec<Keyword>,
     /// CR 208.1: Power/toughness as of capture.
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: layer-7b base P/T, so `PtComparison { scope: Base }` and
     /// `PowerExceedsBase` are answerable from the snapshot.
-    pub base_power: Option<i32>,
-    pub base_toughness: Option<i32>,
+    pub base_power: SnapshotPt,
+    pub base_toughness: SnapshotPt,
     /// CR 202.3: effective mana value as of capture.
     pub mana_value: u32,
     /// CR 122.1: counters on the subject as of capture.
-    #[serde(with = "crate::types::counter::counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    pub counters: SnapshotCounters,
 
     pub is_token: bool,
     pub is_commander: bool,
@@ -921,7 +919,7 @@ impl EventObjectSnapshot {
             | FilterProp::DifferentNameFrom { .. }
             | FilterProp::NameMatchesAnyPermanent { .. }
             | FilterProp::SharesQuality { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::IsChosenCardType => Supported,
 
             // ---- composites ----
@@ -995,7 +993,7 @@ impl EventObjectSnapshot {
             | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::DistinctFrom { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -1165,12 +1163,12 @@ impl<'de> serde::de::Visitor<'de> for ReportedLifeVisitor {
 
 /// A life total reported alongside the change that produced it, for display.
 ///
-/// Its `PartialEq` is deliberately always true, which is what makes it safe to carry
+/// Outside `RenderingStrict` its `PartialEq` is always true, which is what makes it safe to carry
 /// inside a [`GameEvent`]. The event can be retained as resolution context, and a life
 /// total moves every iteration of a drain loop. A derived `PartialEq` would therefore make
 /// two otherwise-equivalent cycle points differ by this display reading alone. Being
-/// equality-transparent, the reading cannot perturb any comparison of game state, present
-/// or future, while the change itself (`amount`) stays fully compared.
+/// equality-transparent there, the reading cannot perturb `GameState` equality, while the change
+/// itself (`amount`) stays fully compared.
 ///
 /// `None` means nothing was reported: an event from a peer or a recording older than this
 /// field, where a consumer falls back to the accompanying state snapshot. A bare integer,
@@ -1191,9 +1189,11 @@ impl LifeTotalReading {
     }
 }
 
+/// Under `RenderingStrict` it compares the reading its `Debug` renders.
 impl PartialEq for LifeTotalReading {
-    fn eq(&self, _other: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        let LifeTotalReading(total) = self;
+        !crate::types::mana::rendering_strict() || total == &other.0
     }
 }
 
@@ -1228,9 +1228,11 @@ impl DamageResultSource {
     }
 }
 
+/// Under `RenderingStrict` it compares the source its `Debug` renders.
 impl PartialEq for DamageResultSource {
-    fn eq(&self, _other: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        let DamageResultSource(source) = self;
+        !crate::types::mana::rendering_strict() || source == &other.0
     }
 }
 

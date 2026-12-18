@@ -261,7 +261,7 @@ pub struct PreparedContributionSnapshot {
 impl PreparedContributionSnapshot {
     /// Total captured power across all payers (pre-mutation values).
     pub fn total_contribution(&self) -> i32 {
-        self.contributions.iter().map(|(_, p)| *p).sum()
+        crate::game::arithmetic::sum_saturating_i32(self.contributions.iter().map(|(_, p)| *p))
     }
 
     /// CR 702.122a: whether the captured total meets the required power. Reads only
@@ -312,7 +312,12 @@ mod tests {
 
         // Mutate live power AFTER the snapshot. A snapshot that (incorrectly)
         // re-read live state would now report 8; the stored value must stay 3.
-        runner.state_mut().objects.get_mut(&payer).unwrap().power = Some(8);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&payer)
+            .unwrap()
+            .set_power(Some(8));
         assert_eq!(
             snapshot.total_contribution(),
             3,

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatTopology;
@@ -641,7 +642,7 @@ fn projected_power(state: &GameState, player: PlayerId) -> i32 {
         .filter(|obj| {
             obj.controller == player && obj.card_types.core_types.contains(&CoreType::Creature)
         })
-        .map(|obj| obj.power.unwrap_or(0))
+        .map(|obj| obj.power(Reader::Outside).unwrap_or(0))
         .sum()
 }
 
@@ -696,8 +697,8 @@ pub fn board_stats(state: &GameState, player: PlayerId) -> BoardStats {
             if obj.controller == player {
                 if obj.card_types.core_types.contains(&CoreType::Creature) {
                     creatures += 1;
-                    total_power += obj.power.unwrap_or(0);
-                    total_toughness += obj.toughness.unwrap_or(0);
+                    total_power += obj.power(Reader::Outside).unwrap_or(0);
+                    total_toughness += obj.toughness(Reader::Outside).unwrap_or(0);
                 } else if !obj.card_types.core_types.contains(&CoreType::Land) {
                     // Non-creature, non-land permanents (enchantments, artifacts, planeswalkers)
                     non_creatures += 1;
@@ -1142,8 +1143,8 @@ pub fn evaluate_creature_intrinsic(state: &GameState, obj_id: ObjectId) -> f64 {
         return 0.0;
     };
     creature_combat_value(
-        obj.power.unwrap_or(0),
-        obj.toughness.unwrap_or(0),
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
         |kw| obj.has_keyword(kw),
         &KeywordBonuses::default(),
     )
@@ -1161,8 +1162,8 @@ pub fn evaluate_creature_with_bonuses(
     };
 
     let mut value = creature_combat_value(
-        obj.power.unwrap_or(0),
-        obj.toughness.unwrap_or(0),
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
         |kw| obj.has_keyword(kw),
         bonuses,
     );
@@ -1254,8 +1255,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.keywords = keywords;
         id
     }
@@ -2554,7 +2555,11 @@ mod tests {
         let current_threat = threat_level(&state, PlayerId(0), PlayerId(1));
 
         let mut projected_state = state.clone();
-        projected_state.objects.get_mut(&creature).unwrap().power = Some(9);
+        projected_state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_power(Some(9));
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
             state: projected_state.clone(),

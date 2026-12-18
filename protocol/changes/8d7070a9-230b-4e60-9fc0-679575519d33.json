@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "WaitingFor::DeclareBlockers gains block_draft_rooms (CR 509.1a + CR 101.1): per able blocker, the rooms left after each retained direct block, so a client drafts blocks from the prompt itself. A peer without the field would publish no rooms and leave a mandatory block unstageable; full-game and P2P peers move in lockstep. ViewerInteraction gains interaction_ids (the viewer's open decision ids, published outside the bounded opportunity list so a declaration draft keeps its identity when a large projection drops the opportunities; a declaration prompt's ids now also survive a hand reorder, CR 402.3, and arming Pass turn while it is open)."
+}

@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ablagereihenfolge",
+    "top": "Position 1 liegt danach oben auf der Bibliothek.",
+    "bottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter der Bibliothek ihres Besitzers.",
+    "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
+  },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
     "declined": "Verzichtet",
@@ -48,7 +54,20 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Eine Wiederholung:",
+    "periodTitleSuggested": "Eine Wiederholung, für die vorgeschlagenen Ziele:",
+    "periodTitleSuggestedDefender": "Eine Wiederholung, für die vorgeschlagenen Verteidiger:",
+    "periodNoChange": "Keine Nettoänderung.",
+    "periodDamageMarked": "{{name}}: {{amount}} Schaden markiert",
+    "periodCounters_one": "{{name}}: {{count}} {{counter}}-Marke",
+    "periodCounters_few": "{{name}}: {{count}} {{counter}}-Marken",
+    "periodCounters_many": "{{name}}: {{count}} {{counter}}-Marken",
+    "periodCounters_other": "{{name}}: {{count}} {{counter}}-Marken",
+    "periodRemade": "{{name}} wird verbraucht und neu erschaffen",
+    "periodSources": "Bestehend aus:",
+    "manaColor": "Manafarbe:",
     "allocationTitle": "Verteile die Wiederholungen auf die Ziele:",
+    "allocationTitleDefender": "Verteile die Angriffserklärungen des Shortcuts auf die Verteidiger:",
     "allocationAria": "Wiederholungen für {{subject}}",
     "allocationDecreaseAria": "Wiederholungen für {{subject}} verringern",
     "allocationIncreaseAria": "Wiederholungen für {{subject}} erhöhen",
@@ -239,6 +258,8 @@
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
     "pass": "Zug abgeben",
     "stopPassing": "Abgeben stoppen",
+    "passHint": "Priorität abgeben",
+    "spaceKey": "Leertaste",
     "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
     "autoPassing": "Automatisch bis zum Endschritt abgeben...",
     "resolvingStack": "Stapel wird aufgelöst..."
@@ -617,10 +638,6 @@
     "pendingCheaper": "Nächster Zauber kostet {{amount}} weniger",
     "companion": "Gefährte",
     "unboundedTooltip": "Unbegrenzt: {{resource}} (∞)",
-    "unboundedConditionalTooltip": "Unbegrenzt: {{resource}} (∞) — Auflösung steht aus; dies kann unbegrenzt bleiben",
-    "unboundedConditionalYouTooltip": "Unbegrenzt: {{resource}} (∞) — Auflösung steht aus; dies kann unbegrenzt bleiben, und andernfalls nennst du die Anzahl",
-    "unboundedMixedTooltip": "Unbegrenzt: {{resource}} (∞) — ein Teil dieser Gruppe hat eine ausstehende Auflösung; ein Teil bleibt unbegrenzt",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} aus einer erkannten Schleife, mit höchstens {{bound}} Wiederholungen",
     "unboundedManaPoolMarker": "Unbegrenztes Mana (∞)",
@@ -686,6 +703,11 @@
     "signatureSpell": "Signaturzauber",
     "signatureSpellTitle": "Signaturzauber: {{name}}",
     "signatureSpellTitleTax": "Signaturzauber: {{name}} (Steuer: +{{tax}})",
+    "releaseToCast": "Zum Wirken loslassen",
+    "cannotCastNow": "Gerade nicht wirkbar",
+    "dragUpToCast": "Nach oben ziehen zum Wirken",
+    "withCommanderTax": "mit Kommandantensteuer",
+    "withCommandTax": "mit Kommandosteuer",
     "castSignatureSpell": "{{name}} wirken — Doppelklick oder ziehen zum Spielen",
     "castSignatureSpellTax": "{{name}} wirken (Steuer: +{{tax}}) — Doppelklick oder ziehen zum Spielen",
     "tax": "Steuer: +{{tax}}",
@@ -753,15 +775,6 @@
     "resourceMana": "Mana",
     "resourceCounters": "Marken",
     "resourceSpeed": "Tempo",
-    "loopCollapseTitleTokens": "Wähle, wie viele Spielsteine erzeugt werden",
-    "loopCollapseTitleCounters": "Wähle, wie oft Marken hinzugefügt werden",
-    "loopCollapseTitleLife": "Wähle, wie oft Leben dazugewonnen wird",
-    "loopCollapseTitleMixed": "Wähle, wie oft die Schleife wiederholt wird",
-    "loopCollapseAmountTokens_one": "{{count}} Spielstein erzeugen",
-    "loopCollapseAmountTokens_other": "{{count}} Spielsteine erzeugen",
-    "loopCollapseAmountCounters": "Marken hinzufügen {{value}}×",
-    "loopCollapseAmountLife": "Leben dazugewinnen {{value}}×",
-    "loopCollapseAmountMixed": "Schleife wiederholen {{value}}×",
     "manualMana": "Manuell",
     "manualManaTooltip": "Manuelles Mana — nur für dieses Spiel. Tippe deine eigenen Länder und dein Mana an, um zu bezahlen.",
     "spendHint": "Klicke auf dein Mana, um es für diese Kosten einzusetzen",
@@ -863,6 +876,7 @@
     "assignRemainingTo_other": "Die verbleibenden {{count}} Schaden {{target}} zuteilen"
   },
   "cardTextReference": {
+    "disclosure": "Offizielle Übersetzung",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1318,7 +1332,9 @@
         "commander": "deinen Kommandeur",
         "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
         "noAbilities": "Zaubersprüche ohne Fähigkeiten",
-        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten",
+        "noncreature": "Nicht-Kreatur-Zaubersprüche",
+        "kicked": "gekickte Zaubersprüche"
       },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",
@@ -1419,6 +1435,9 @@
       "connectionFailed": "Verbindung fehlgeschlagen. Versuche es erneut oder ändere den Server in den Einstellungen.",
       "eliminatedSpectating": "Du bist ausgeschieden. Du schaust jetzt zu.",
       "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden",
+      "hostCheckpointMismatch": "Das gehostete Spiel und sein Speicherstand stimmen nicht überein. Öffne das Spiel erneut.",
+      "turnHistoryUnavailable": "Der gespeicherte Zugverlauf konnte nicht gelesen werden. Öffne das Spiel erneut.",
+      "concedeDiscardFailed": "Das aufgegebene Spiel konnte nicht gelöscht werden. Versuche erneut, das Spiel zu verlassen.",
       "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
@@ -1567,7 +1586,7 @@
     "dig": {
       "titleReorder": "Karten neu anordnen",
       "title": "Karten wählen",
-      "subtitleReorder": "Wähle alle {{count}} Karten in der Reihenfolge von oben nach unten",
+      "subtitleReorder": "Ordne die Karten von oben nach unten an",
       "subtitleExact_one": "Wähle {{count}} Karte, um sie {{destination}} zu legen",
       "subtitleExact_other": "Wähle {{count}} Karten, um sie {{destination}} zu legen",
       "subtitleUpTo_one": "Wähle bis zu {{count}} Karte, um sie {{destination}} zu legen",
@@ -1909,6 +1928,8 @@
       "titleConnive_one": "Tricksen — Wirf eine Karte ab",
       "titleConnive_other": "Tricksen — Wirf {{count}} Karten ab",
       "titleUpTo": "Wirf bis zu {{count}} Karten ab",
+      "titleMin_one": "Wirf mindestens {{count}} Karte ab",
+      "titleMin_other": "Wirf mindestens {{count}} Karten ab",
       "titleExact_one": "Wirf eine Karte ab",
       "titleExact_other": "Wirf {{count}} Karten ab",
       "titleWard": "Schutz — Wirf eine Karte ab",
@@ -1921,6 +1942,8 @@
       },
       "subtitleUpTo_one": "Wähle bis zu {{count}} Karte zum Abwerfen",
       "subtitleUpTo_other": "Wähle bis zu {{count}} Karten zum Abwerfen",
+      "subtitleMin_one": "Wähle mindestens {{count}} Karte zum Abwerfen",
+      "subtitleMin_other": "Wähle mindestens {{count}} Karten zum Abwerfen",
       "subtitleUnless": "Wähle {{count}} Karten oder 1 passende Karte zum Abwerfen",
       "subtitleExact_one": "Wähle {{count}} Karte zum Abwerfen",
       "subtitleExact_other": "Wähle {{count}} Karten zum Abwerfen",
@@ -2411,6 +2434,18 @@
     "pay": "Bezahlen",
     "creatureFallback": "Kreatur {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Wähle, welcher Effekt als Nächstes angewendet wird.",
+    "redirect": "{{total}} Schaden umleiten",
+    "destination": "Auf {{target}} umleiten",
+    "remaining": "Wähle, welchen Schaden du umleiten möchtest. Verbleibend: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Treffer #{{occurrence}} auf {{recipient}}",
+    "amount": "{{incoming}} Schaden von {{source}} · Max. {{max}}",
+    "unknownSource": "einer unbekannten Quelle",
+    "origin": "Ursprünglicher Empfänger · {{target}}",
+    "via": "Umgeleitet durch {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Die verbleibenden {{count}} Punkte {{target}} zuweisen",
@@ -2515,6 +2550,7 @@
     "searchPlaceholder": "Nach Name suchen...",
     "noCardsFound": "Keine Karten gefunden",
     "buttonSubtitle": "Wähle eine Option",
+    "delegatedSubtitle": "Wähle für {{player}}.",
     "numberSubtitle": "Gib eine ganze Zahl größer oder gleich {{min}} ein",
     "filterPlaceholder": "Optionen filtern...",
     "noOptionsMatch": "Keine Option passt"
@@ -2549,6 +2585,54 @@
   },
   "choiceModal": {
     "holdForFullCard": "Gedrückt halten, um die ganze Karte zu sehen"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
+      "lookAtTop_few": "Die obersten {{count}} Karten ansehen",
+      "lookAtTop_many": "Die obersten {{count}} Karten ansehen",
+      "lookAtTop_other": "Die obersten {{count}} Karten ansehen",
+      "lookAtTopPlayer_one": "Die oberste {{count}} Karte der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_few": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_many": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
+      "lookAtTopPlayer_other": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen"
+    },
+    "shuffleQuestion": "Deine Bibliothek mischen?",
+    "shufflePlayerQuestion": "Die Bibliothek von {{player}} mischen?",
+    "keepOrder": "Reihenfolge beibehalten",
+    "shuffle": "Bibliothek mischen",
+    "shufflePlayer": "Bibliothek von {{player}} mischen",
+    "alwaysShuffle": "Immer mischen",
+    "alwaysShufflePlayer": "Bibliothek von {{player}} immer mischen",
+    "neverShuffle": "Nie mischen",
+    "dontDraw": "Nicht ziehen",
+    "neverDraw": "Nie ziehen",
+    "alwaysAccept": "Immer annehmen",
+    "alwaysDecline": "Immer ablehnen",
+    "draw_one": "Eine Karte ziehen",
+    "drawQuestion_one": "Eine Karte ziehen?",
+    "draw_few": "{{count}} Karten ziehen",
+    "drawQuestion_few": "{{count}} Karten ziehen?",
+    "draw_many": "{{count}} Karten ziehen",
+    "drawQuestion_many": "{{count}} Karten ziehen?",
+    "draw_other": "{{count}} Karten ziehen",
+    "drawQuestion_other": "{{count}} Karten ziehen?",
+    "drawPlayer_one": "{{player}} eine Karte ziehen lassen",
+    "drawPlayerQuestion_one": "{{player}} eine Karte ziehen lassen?",
+    "drawPlayer_few": "{{player}} {{count}} Karten ziehen lassen",
+    "drawPlayerQuestion_few": "{{player}} {{count}} Karten ziehen lassen?",
+    "drawPlayer_many": "{{player}} {{count}} Karten ziehen lassen",
+    "drawPlayerQuestion_many": "{{player}} {{count}} Karten ziehen lassen?",
+    "drawPlayer_other": "{{player}} {{count}} Karten ziehen lassen",
+    "drawPlayerQuestion_other": "{{player}} {{count}} Karten ziehen lassen?",
+    "alwaysDraw_one": "Immer ziehen",
+    "alwaysDraw_few": "Immer {{count}} Karten ziehen",
+    "alwaysDraw_many": "Immer {{count}} Karten ziehen",
+    "alwaysDraw_other": "Immer {{count}} Karten ziehen",
+    "alwaysDrawPlayer_one": "{{player}} immer eine Karte ziehen lassen",
+    "alwaysDrawPlayer_few": "{{player}} immer {{count}} Karten ziehen lassen",
+    "alwaysDrawPlayer_many": "{{player}} immer {{count}} Karten ziehen lassen",
+    "alwaysDrawPlayer_other": "{{player}} immer {{count}} Karten ziehen lassen"
   },
   "optionalEffect": {
     "sourceFallback": "Effekt",
@@ -2676,9 +2760,7 @@
     "appliedEarlier": "Früher angewendet",
     "appliedLater": "Später angewendet",
     "composesNote": "Jeder Effekt wird angewendet — die Reihenfolge ändert ihre Kombination.",
-    "moveUpNamed": "{{name}} nach vorne verschieben",
-    "moveDownNamed": "{{name}} nach hinten verschieben",
-    "dragHandleNamed": "{{name}} zum Umsortieren ziehen",
+    "dragHandleAtPosition": "{{card}} an Position {{position}} zum Umsortieren ziehen",
     "positionAnnounce": "Position {{position}} von {{total}}"
   },
   "retargetChoice": {
@@ -2739,8 +2821,6 @@
     "confirmOrder": "Reihenfolge bestätigen",
     "resolvesLast": "Löst sich zuletzt auf (unten im Stapel)",
     "resolvesFirst": "Löst sich zuerst auf (oben im Stapel)",
-    "moveUp": "Nach oben verschieben",
-    "moveDown": "Nach unten verschieben",
     "triggerFallback": "Trigger {{number}}"
   },
   "costReductionOrder": {
@@ -2758,8 +2838,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Reihenfolge bestätigen",
     "cancel": "Abbrechen",
-    "moveUp": "Nach oben verschieben",
-    "moveDown": "Nach unten verschieben",
     "reductionFallback": "Reduzierung {{number}}",
     "floor": "Kann die Kosten nicht unter {{count}} Mana senken"
   },
@@ -2835,9 +2913,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Marken entfernen",
+    "remaining": "Verbleibend: {{remaining}}",
+    "decline": "Ablehnen",
+    "removeLabel": "Entfernen"
   },
   "coinFlip": {
     "keep": {
@@ -2916,7 +2995,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.",
@@ -2937,6 +3024,7 @@
     "close": "KI-Entscheidungsfenster schließen"
   },
   "status": {
+    "chooseAttackers": "Angreifer wählen",
     "yourPriority": "Du hast Priorität",
     "yourPriorityReason": "Du hast Priorität — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3186,7 +3274,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Sag „{{phrase}}“",
+      "sayTimes": "Sag „{{phrase}}“ {{count}} Mal",
+      "progress": "{{said}} von {{required}} gesagt",
+      "quickly": "Nicht pausieren und nicht stocken – jeder Klick muss innerhalb einer Sekunde kommen!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {
@@ -3208,8 +3299,8 @@
     "description": {
       "FullControl": "Hält jedes Mal an, wenn du Priorität erhältst.",
       "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
-      "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
-      "AutoPass": "Passt in jedem Zeitfenster mit Priorität, auch bei Sprüchen und Fähigkeiten deiner Gegner. Hält nur bei Entscheidungen an, die das Spiel von dir verlangt, oder bis du den Modus ausschaltest."
+      "SkipLowUseWindows": "Überspringt leere Versorgungs-, Zieh- und Endsegmente, auch wenn du handeln könntest. Deine Stopps gelten weiterhin.",
+      "AutoPass": "Passt, bis dein nächster Zug beginnt; danach gilt wieder dein vorheriger Modus."
     }
   },
   "playerBar": {

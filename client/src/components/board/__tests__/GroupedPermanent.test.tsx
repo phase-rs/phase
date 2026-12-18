@@ -27,11 +27,16 @@ import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { getGroupRenderMode } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
 }));
 
+// The rooms ride in the prompt (`block_draft_rooms`) and are bound by `seedBlockRooms` or ActionButton's own hook; nothing here loads a real engine.
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => ({ query: () => new Promise(() => {}) }),
+}));
 vi.mock("../../card/CardImage.tsx", () => ({
   CardImage: ({ cardName }: { cardName: string }) => (
     <div aria-label={cardName} style={{ height: "var(--card-h)", width: "var(--card-w)" }} />
@@ -632,6 +637,10 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   }
 
+  // The engine's block-draft rooms for the default prompt: Grizzly Bears (100)
+  // may block one attacker, Runeclaw Bear (101) two, indexed by held direct edges.
+  const DEFAULT_ROOMS = { 100: [1], 101: [2, 1] };
+
   function pileGroup(): GroupedPermanentType {
     return {
       name: "Scute Swarm",
@@ -655,12 +664,17 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
         must_be_blocked_targets: { 100: [15], 101: [15] },
         // 100 is an ordinary one-blocker creature; 101 may block two.
         block_capacities: { 100: 1, 101: 2 },
+        block_draft_rooms: DEFAULT_ROOMS,
         ...overrides,
       },
     };
   }
 
-  function renderBoard(waitingFor: WaitingFor, attackers: AttackerInfo[] = DEFAULT_ATTACKERS) {
+  function renderBoard(
+    waitingFor: WaitingFor,
+    attackers: AttackerInfo[] = DEFAULT_ATTACKERS,
+    rooms: Record<string, number[]> | null = DEFAULT_ROOMS,
+  ) {
     const objects = buildObjectMap(
       ...PILE_IDS.map(attackerObject),
       blockerObject(100, "Grizzly Bears"),
@@ -685,6 +699,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       },
     });
     useGameStore.setState({ gameState, waitingFor, legalActions: [] });
+    if (rooms) seedBlockRooms(rooms);
 
     return render(
       <BoardInteractionContext.Provider
@@ -725,6 +740,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       selectedAttackers: [],
       pendingBlocker: null,
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
     });
     vi.mocked(dispatchAction).mockClear();
@@ -738,6 +754,38 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     renderBoard(blockersPrompt());
 
     expect(screen.queryByRole("button", { name: "Choose Scute Swarm token" })).not.toBeInTheDocument();
+  });
+
+  it("stages no implicit edge from a click on the collapsed pile face while no offer is live, and opens the same picker once it is", () => {
+    // Seven matching attackers stay collapsed (five or more). The prompt carries its own rooms, so the
+    // offer binds with the first render; a seat that has no live offer (an undo pending, another
+    // seat's turn) must never turn a face click into a block on the representative.
+    const { container } = renderBoard(blockersPrompt(), DEFAULT_ATTACKERS, null);
+    expect(useUiStore.getState().blockOffer?.rooms).toEqual(DEFAULT_ROOMS);
+    act(() => useUiStore.setState({ blockOffer: null }));
+
+    clickPermanent(container, 100);
+    clickPermanent(container, PILE_IDS[0]);
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByRole("button", { name: "Choose Scute Swarm token" })).not.toBeInTheDocument();
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    // The ready board: the blocker picks, the face opens the picker, and nothing is staged until a choice is made.
+    seedBlockRooms(DEFAULT_ROOMS);
+    clickPermanent(container, 100);
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
+    clickPermanent(container, PILE_IDS[0]);
+
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    const mustBeBlockedGroup = groupWhere((label) => label.includes("Must be blocked"));
+    fireEvent.click(within(mustBeBlockedGroup).getByRole("button", { name: "+1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenLastCalledWith({
+      type: "DeclareBlockers",
+      data: { assignments: [[100, 15]] },
+    });
   });
 
   it("assigns the must-be-blocked stack member, not the lowest legal id", () => {
@@ -1008,6 +1056,8 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
   it("clamps 'All' to an ordinary blocker's published capacity", () => {
     const { container } = renderBoard(
       blockersPrompt({ block_capacities: { 100: 1, 101: 1 } }),
+      DEFAULT_ATTACKERS,
+      { 100: [1], 101: [1] },
     );
     clickPermanent(container, 101);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));

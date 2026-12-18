@@ -143,6 +143,7 @@ pub type RevisionedActionResult = (u64, ActionResult);
 pub struct HandledAction {
     pub result: ActionResult,
     pub takeback: Option<TakebackResolution>,
+    pub action: GameAction,
 }
 
 /// The atomic decision fields derived from one authoritative state.
@@ -671,9 +672,48 @@ pub struct GameSession {
     /// Runtime state for the online sustained-clicking contests (Eye to Eye,
     /// Mouth to Mouth). Never persisted; see `crate::contest`.
     pub contest: crate::contest::ContestRuntime,
+    /// Active expiry claim identity for spoken payments, if one is running.
+    pub active_say_expiry_claim: Option<ActiveSayPhraseExpiryClaim>,
+    /// Monotonic claim allocator for spoken-payment expiry owners.
+    pub next_say_expiry_claim_id: u64,
+}
+
+/// Active expiry claim identity for a live spoken-payment background expiry task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSayPhraseExpiryClaim {
+    pub payment_id: u64,
+    pub claim_id: u64,
 }
 
 impl GameSession {
+    /// Try to claim the background expiry task for a spoken payment. Returns `Some(claim_id)`
+    /// if this caller claimed it (no task was running for this payment), or `None`
+    /// if a task for this payment ID is already live.
+    pub fn claim_say_phrase_expiry(&mut self, payment_id: u64) -> Option<u64> {
+        if self.active_say_expiry_claim.as_ref().map(|c| c.payment_id) == Some(payment_id) {
+            None
+        } else {
+            self.next_say_expiry_claim_id += 1;
+            let claim_id = self.next_say_expiry_claim_id;
+            self.active_say_expiry_claim = Some(ActiveSayPhraseExpiryClaim {
+                payment_id,
+                claim_id,
+            });
+            Some(claim_id)
+        }
+    }
+
+    /// Releases the active background expiry task claim if it matches `(payment_id, claim_id)`.
+    pub fn release_say_phrase_expiry(&mut self, payment_id: u64, claim_id: u64) {
+        if self.active_say_expiry_claim
+            == Some(ActiveSayPhraseExpiryClaim {
+                payment_id,
+                claim_id,
+            })
+        {
+            self.active_say_expiry_claim = None;
+        }
+    }
     pub fn ai_driver_fault(&self) -> Option<&AiDriverFault> {
         self.ai_driver_fault.as_ref()
     }
@@ -1621,11 +1661,9 @@ impl GameSession {
     /// - `all_card_names` from the card database
     /// - card characteristics from the card database
     /// - `log_player_names` from the persisted display names
-    /// - `rng` re-seeded with fresh randomness
     ///
-    /// The fresh seed also resets `rng_word_pos` — a `#[serde(default)]` field, not a skipped
-    /// one. It is the saved high-water of the stream the old seed generated, and has no
-    /// meaning against the new one.
+    /// It re-seeds `rng` with fresh randomness, which drops the saved high-water: that indexes
+    /// the stream the old seed generated and has no meaning against the new one.
     pub fn from_persisted(
         ps: PersistedSession,
         db: &Arc<CardDatabase>,
@@ -1670,9 +1708,6 @@ impl GameSession {
                 let fresh_seed: u64 = rand::rng().random();
                 state.rng_seed = fresh_seed;
                 state.rng = engine::types::game_state::GameRng::seed_from_u64(fresh_seed);
-                // A fresh stream starts at word 0, so the saved high-water — which indexes into the
-                // OLD keystream and is meaningless against this one — has to go with the old seed.
-                state.rng_word_pos = 0;
                 Ok(())
             })
             .map_err(|error| error.to_string())?;
@@ -1814,6 +1849,8 @@ impl GameSession {
             takeback,
             deck_pools_cache: None,
             contest: Default::default(),
+            active_say_expiry_claim: None,
+            next_say_expiry_claim_id: 0,
         })
     }
 
@@ -1971,11 +2008,46 @@ impl GameSession {
         action: GameAction,
         card_db: Option<&CardDatabase>,
     ) -> Result<HandledAction, SessionActionError> {
+        self.handle_action_with_card_db_outcome_at(player_token, action, card_db, now_ms())
+    }
+
+    /// [`Self::handle_action_with_card_db_outcome`] with the host's ingress
+    /// instant supplied by the transport.
+    ///
+    /// Un-card (no CR entry): a spoken-payment observation is judged by the
+    /// instant the HOST received it, not by the time its queued handler finally
+    /// runs. The WebSocket ingress captures that instant before the application
+    /// queue, and passes it here so an earlier action's publication, broadcast
+    /// and AI work cannot make a timely saying look late.
+    pub fn handle_action_with_card_db_outcome_at(
+        &mut self,
+        player_token: &str,
+        action: GameAction,
+        card_db: Option<&CardDatabase>,
+        host_received_at_ms: u64,
+    ) -> Result<HandledAction, SessionActionError> {
         self.reject_if_ai_driver_faulted()?;
 
         let player = self
             .player_for_token(player_token)
             .ok_or_else(|| "Invalid player token".to_string())?;
+
+        // Un-card (no CR entry): the instant of a spoken-payment observation is
+        // evidence the engine judges, so the server never trusts the one a
+        // client claims — it stamps the observation at its own receipt, in the
+        // epoch-millisecond domain every host uses (`GameAction::stamped_by_host`).
+        // In SingleUser hosting mode (e.g. desktop sidecar acting as a local engine
+        // for a P2P host), the browser host already stamped the trusted WebRTC
+        // ingress time before forwarding over the loopback socket. Preserve that
+        // non-zero stamp rather than overwriting it with the later loopback receipt.
+        let action = if self.hosting == HostingMode::SingleUser {
+            match action {
+                GameAction::SayPhrase { at_ms, .. } if at_ms != 0 => action,
+                _ => action.stamped_by_host(host_received_at_ms),
+            }
+        } else {
+            action.stamped_by_host(host_received_at_ms)
+        };
 
         // GH #1507: while a takeback request is awaiting approval, the
         // authoritative state must not move out from under it — a new
@@ -2049,6 +2121,7 @@ impl GameSession {
                     by_object,
                 ),
                 takeback: None,
+                action,
             });
         }
         let debug_card_source = match &action {
@@ -2162,6 +2235,7 @@ impl GameSession {
                 by_object,
             ),
             takeback,
+            action,
         })
     }
 
@@ -2197,16 +2271,37 @@ impl GameSession {
         submission: InteractionSubmission,
     ) -> Result<ActionResult, String> {
         self.handle_interaction_with_rejection(player_token, submission)
+            .map(|handled| handled.result)
             .map_err(SessionActionError::into_legacy_reason)
     }
 
-    /// Rich interaction form for the authenticated Full transport.
+    /// Rich interaction form for the authenticated Full transport, stamped at
+    /// the moment this call runs. A transport that captured an earlier ingress
+    /// instant uses [`Self::handle_interaction_with_rejection_at`].
     #[allow(clippy::type_complexity)]
     pub fn handle_interaction_with_rejection(
         &mut self,
         player_token: &str,
         submission: InteractionSubmission,
-    ) -> Result<ActionResult, SessionActionError> {
+    ) -> Result<HandledAction, SessionActionError> {
+        self.handle_interaction_with_rejection_at(player_token, submission, now_ms())
+    }
+
+    /// [`Self::handle_interaction_with_rejection`] with the host's ingress
+    /// instant supplied by the transport.
+    ///
+    /// Un-card (no CR entry): a spoken saying chosen through the generic
+    /// interaction projection carries no instant of its own, so — exactly as
+    /// [`Self::handle_action_with_card_db_outcome_at`] does for a direct
+    /// `SayPhrase` — the server stamps it with the instant the socket read the
+    /// submission, never one a client claims.
+    #[allow(clippy::type_complexity)]
+    pub fn handle_interaction_with_rejection_at(
+        &mut self,
+        player_token: &str,
+        submission: InteractionSubmission,
+        host_received_at_ms: u64,
+    ) -> Result<HandledAction, SessionActionError> {
         self.reject_if_ai_driver_faulted()?;
 
         let player = self
@@ -2229,8 +2324,13 @@ impl GameSession {
         // Set player names for log resolution.
         self.state.log_player_names = self.display_names.clone();
 
-        let applied = submit_interaction_with_rejection(&mut self.state, player, submission)
-            .map_err(SessionActionError::Rejected)?;
+        let applied = submit_interaction_with_rejection(
+            &mut self.state,
+            player,
+            submission,
+            host_received_at_ms,
+        )
+        .map_err(SessionActionError::Rejected)?;
 
         info!(
             game = %self.game_code,
@@ -2260,15 +2360,19 @@ impl GameSession {
         self.game_log
             .write_game_log_entries(&self.game_code, &applied.result.log_entries);
 
-        Ok((
-            post_state,
-            applied.result.events,
-            new_legal_actions,
-            applied.result.log_entries,
-            auto_pass,
-            spell_costs,
-            by_object,
-        ))
+        Ok(HandledAction {
+            result: (
+                post_state,
+                applied.result.events,
+                new_legal_actions,
+                applied.result.log_entries,
+                auto_pass,
+                spell_costs,
+                by_object,
+            ),
+            takeback: None,
+            action: applied.action,
+        })
     }
 
     /// Applies the payload-free match-concede intent after binding its
@@ -2321,6 +2425,7 @@ impl GameSession {
                     by_object,
                 ),
                 takeback,
+                action: GameAction::Concede { player_id: player },
             },
         ))
     }
@@ -2816,6 +2921,8 @@ impl SessionManager {
             takeback,
             deck_pools_cache: None,
             contest: Default::default(),
+            active_say_expiry_claim: None,
+            next_say_expiry_claim_id: 0,
         };
         // Seat 0 is installed the way every other seat is, through the
         // per-seat setter, rather than seeded into the struct literal.
@@ -3023,7 +3130,10 @@ impl SessionManager {
 
     /// Restore a pre-built session (e.g., from disk persistence).
     /// Registers all player tokens in the token-to-game index.
-    pub fn restore_session(&mut self, mut session: GameSession) {
+    ///
+    /// # Errors
+    /// Refuses an exhausted journal before registering the session or any tokens.
+    pub fn restore_session(&mut self, mut session: GameSession) -> Result<(), String> {
         // Deployment shape is a property of THIS process, never of the
         // persisted blob. Re-stamped here, never deserialized. This is the
         // sole entry for a restored session into a manager (`sessions.insert`
@@ -3037,7 +3147,7 @@ impl SessionManager {
         // `hosting` just stamped.
         session.revoke_unentitled_debug_capability();
         // A contest's clock epoch did not survive the restart.
-        session.cancel_contest_after_restore();
+        session.cancel_contest_after_restore()?;
         let game_code = session.game_code.clone();
         for token in &session.player_tokens {
             if !token.is_empty() {
@@ -3046,6 +3156,7 @@ impl SessionManager {
         }
         self.sessions
             .insert(game_code, Arc::new(Mutex::new(session)));
+        Ok(())
     }
 }
 
@@ -3073,6 +3184,8 @@ pub fn generate_player_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::object_reads::Reader;
+    use engine::types::game_state::CounterRemovalResponse;
     use std::collections::{BTreeMap, BTreeSet};
 
     use engine::ai_support::legal_actions_for_viewer;
@@ -3090,6 +3203,7 @@ mod tests {
     };
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType};
+    use engine::types::counter::CounterType;
     use engine::types::format::ChallengeDeck;
     use engine::types::game_state::{
         AutoPassMode, CastPaymentMode, PersistedGameState, StackEntry, StackEntryKind,
@@ -4576,6 +4690,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::Standard,
+                    boundary: None,
                 },
             )
             .expect("Standard preference route");
@@ -4589,6 +4704,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::SkipLowUseWindows,
+                    boundary: None,
                 },
             )
             .expect("low-use-window preference route");
@@ -4609,6 +4725,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::Standard,
+                    boundary: None,
                 },
             )
             .expect("return to sparse Standard");
@@ -4619,6 +4736,61 @@ mod tests {
         assert_eq!(session.state.stack, stack_before);
         assert_eq!(session.state.priority_passes, pass_before);
         assert_eq!(session.takeback.history().len(), history_before);
+    }
+
+    /// A seat's standing Auto-pass ends when its turn begins, and the state each
+    /// seat is sent shows only that seat's own mode and return memory.
+    #[test]
+    fn auto_pass_expiry_reaches_each_seats_filtered_state_privately() {
+        use engine::types::game_state::PriorityPassingMode::{
+            AutoPass, FullControl, SkipLowUseWindows,
+        };
+
+        let (mgr, code, host, guest) = setup_two_player_game();
+        let mut session = mgr.try_session(&code).unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        session.state = scenario.build().state().clone();
+        session.state.active_player = P1;
+        session.state.priority_player = P1;
+        session.state.waiting_for = WaitingFor::Priority { player: P1 };
+        bind_fresh_interaction_session(&mut session.state, &code);
+        for (token, seat, mode) in [
+            (&host, P0, FullControl),
+            (&host, P0, AutoPass),
+            (&guest, P1, SkipLowUseWindows),
+            (&guest, P1, AutoPass),
+        ] {
+            let pick = GameAction::pick_priority_passing_mode(&session.state, seat, mode);
+            session.handle_action(token, pick).unwrap();
+        }
+
+        // The guest passes its end step; the host's standing pass closes it.
+        session
+            .handle_action(&guest, GameAction::PassPriority)
+            .unwrap();
+        assert_eq!(session.state.active_player, P0, "reach guard: turn changed");
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+
+        let host_view = filter_state_for_player(&session.state, P0);
+        assert_eq!(
+            host_view.priority_passing_modes,
+            HashMap::from([(P0, FullControl)])
+        );
+        assert!(host_view.priority_passing_returns.is_empty());
+        let guest_view = filter_state_for_player(&session.state, P1);
+        assert_eq!(
+            guest_view.priority_passing_modes,
+            HashMap::from([(P1, AutoPass)])
+        );
+        assert_eq!(guest_view.priority_passing_returns.len(), 1);
+        assert_eq!(
+            guest_view.priority_passing_returns.get(&P1),
+            Some(&SkipLowUseWindows)
+        );
     }
 
     /// `ReorderHand` succeeds even when the sender is not the priority holder.
@@ -4755,13 +4927,13 @@ mod tests {
         session.state.priority_player = P1;
         session.state.waiting_for = WaitingFor::Priority { player: P1 };
         bind_fresh_interaction_session(&mut session.state, &code);
-        for (token, mode) in [
-            (&host, PriorityPassingMode::FullControl),
-            (&guest, PriorityPassingMode::AutoPass),
+        for (token, seat, mode) in [
+            (&host, P0, PriorityPassingMode::FullControl),
+            (&guest, P1, PriorityPassingMode::SkipLowUseWindows),
+            (&guest, P1, PriorityPassingMode::AutoPass),
         ] {
-            session
-                .handle_action(token, GameAction::SetPriorityPassingMode { mode })
-                .unwrap();
+            let pick = GameAction::pick_priority_passing_mode(&session.state, seat, mode);
+            session.handle_action(token, pick).unwrap();
         }
         let view = |state: &GameState, seat| {
             derive_viewer_interaction(state, &filter_state_for_player(state, seat), seat)
@@ -4839,14 +5011,22 @@ mod tests {
             session.state.priority_passing_mode(P0),
             PriorityPassingMode::FullControl
         );
+        // A live AutoPass ends with its game; the mode held before it carries.
         assert_eq!(
             session.state.priority_passing_mode(P1),
-            PriorityPassingMode::AutoPass
+            PriorityPassingMode::SkipLowUseWindows
         );
         assert!(session.state.priority_passing_interrupted.is_empty());
         assert!(
             session.state.auto_pass.is_empty() && session.state.stack_resolution_session.is_none()
         );
+        // Chosen again by the seat that does not start, so it lasts into turn 1.
+        let pick = GameAction::pick_priority_passing_mode(
+            &session.state,
+            P1,
+            PriorityPassingMode::AutoPass,
+        );
+        session.handle_action(&guest, pick).unwrap();
         for token in [&host, &guest] {
             session
                 .handle_action(
@@ -5312,6 +5492,239 @@ mod tests {
         .is_err());
     }
 
+    fn toy_boat_at_upkeep_runner() -> GameRunner {
+        const TOY_BOAT_ORACLE: &str = "Cumulative upkeep\u{2014}Say \"Toy Boat\" quickly. (At the beginning of your upkeep, put an age counter on this creature, then sacrifice it unless you say \"Toy Boat\" once for each age counter on it\u{2014}without pausing between or fumbling it.)";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::Untap);
+        let toy_boat = scenario
+            .add_creature_from_oracle(P0, "Toy Boat", 3, 3, TOY_BOAT_ORACLE)
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        scenario.with_counter(toy_boat, CounterType::Age, 1);
+        let filler = ["Filler"; 4];
+        scenario.with_library_top(P0, &filler);
+        scenario.with_library_top(P1, &filler);
+        let mut runner = scenario.build();
+        runner.state_mut().un_actions.set_enabled(P0, true);
+        runner.advance_to_upkeep();
+        runner.resolve_top();
+        runner
+    }
+
+    #[test]
+    fn say_phrase_action_is_stamped_with_server_clock_rather_than_client_instant() {
+        let (mgr, code, token0, _token1) = setup_two_player_game();
+        let runner = toy_boat_at_upkeep_runner();
+        let mut session = mgr.try_session(&code).unwrap();
+        session.state = runner.state().clone();
+        drop(session);
+
+        let forged_at_ms = 999_999_999;
+        let before = now_ms();
+        let outcome = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_action_with_card_db_outcome(
+                &token0,
+                GameAction::SayPhrase {
+                    at_ms: forged_at_ms,
+                    seq: 1,
+                    payment: 1,
+                    report: Default::default(),
+                },
+                None,
+            );
+        let after = now_ms();
+        assert!(
+            outcome.is_ok(),
+            "say phrase action should be handled: {outcome:?}"
+        );
+
+        let session = mgr.try_session(&code).unwrap();
+        let payment = session.state.say_payment.as_ref().expect("payment exists");
+        let last_said_ms = payment.last_said_ms.expect("last_said_ms is recorded");
+        assert_ne!(
+            last_said_ms, forged_at_ms,
+            "session must overwrite forged client timestamp with server receipt time"
+        );
+        assert!(
+            last_said_ms >= before && last_said_ms <= after,
+            "server receipt time {last_said_ms} should be within [{before}, {after}]"
+        );
+    }
+
+    /// The transport-supplied ingress instant is the observation's time, not
+    /// the instant its queued handler finally reaches the engine.
+    #[test]
+    fn say_phrase_uses_supplied_ingress_instant() {
+        let (mgr, code, token0, _token1) = setup_two_player_game();
+        let runner = toy_boat_at_upkeep_runner();
+        let mut session = mgr.try_session(&code).unwrap();
+        session.state = runner.state().clone();
+        drop(session);
+
+        let ingress = now_ms().saturating_sub(60_000);
+        let outcome = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_action_with_card_db_outcome_at(
+                &token0,
+                GameAction::SayPhrase {
+                    at_ms: 999_999_999,
+                    seq: 1,
+                    payment: 1,
+                    report: Default::default(),
+                },
+                None,
+                ingress,
+            );
+        assert!(
+            outcome.is_ok(),
+            "say phrase action should be handled: {outcome:?}"
+        );
+
+        let session = mgr.try_session(&code).unwrap();
+        let payment = session.state.say_payment.as_ref().expect("payment exists");
+        assert_eq!(
+            payment.last_said_ms,
+            Some(ingress),
+            "the saying must be judged at the transport's receipt instant"
+        );
+        assert_eq!(payment.clock_ms, ingress);
+    }
+
+    #[test]
+    fn approved_takeback_rekeys_say_phrase_payment() {
+        let (mgr, code, token0, _token1) = setup_two_player_game();
+        let runner = toy_boat_at_upkeep_runner();
+        let mut session = mgr.try_session(&code).unwrap();
+        session.state = runner.state().clone();
+        assert_eq!(session.state.say_payment.as_ref().unwrap().id, 1);
+        session.push_takeback_snapshot(P0);
+        drop(session);
+
+        let outcome = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_action_with_card_db_outcome(
+                &token0,
+                GameAction::SayPhrase {
+                    at_ms: now_ms(),
+                    seq: 1,
+                    payment: 1,
+                    report: Default::default(),
+                },
+                None,
+            );
+        assert!(outcome.is_ok(), "say phrase action 1: {outcome:?}");
+        assert_eq!(
+            mgr.try_session(&code)
+                .unwrap()
+                .state
+                .say_payment
+                .as_ref()
+                .unwrap()
+                .said,
+            1
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        assert_eq!(
+            session.request_takeback(P0, RewindTarget::LastAction),
+            Ok(TakebackOutcome::Pending)
+        );
+        assert_eq!(
+            session.respond_takeback(P1, true),
+            Ok(TakebackOutcome::Resolved(TakebackResolution::Approved))
+        );
+
+        let current_payment_id = session.state.say_payment.as_ref().unwrap().id;
+        assert_eq!(current_payment_id, 2);
+        assert_eq!(session.state.say_payment.as_ref().unwrap().said, 0);
+        drop(session);
+
+        // Frame with payment: 1 (stale) is ignored
+        let _ = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_action_with_card_db_outcome(
+                &token0,
+                GameAction::SayPhrase {
+                    at_ms: now_ms(),
+                    seq: 2,
+                    payment: 1,
+                    report: Default::default(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            mgr.try_session(&code)
+                .unwrap()
+                .state
+                .say_payment
+                .as_ref()
+                .unwrap()
+                .said,
+            0,
+            "stale payment id 1 must not advance said count"
+        );
+
+        // Frame with payment: 0 (not accepted as an alias) is ignored
+        let _ = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_action_with_card_db_outcome(
+                &token0,
+                GameAction::SayPhrase {
+                    at_ms: now_ms(),
+                    seq: 3,
+                    payment: 0,
+                    report: Default::default(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            mgr.try_session(&code)
+                .unwrap()
+                .state
+                .say_payment
+                .as_ref()
+                .unwrap()
+                .said,
+            0,
+            "payment id 0 must not be accepted as an alias"
+        );
+
+        // Frame with payment: 2 (current) is accepted
+        let _ = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_action_with_card_db_outcome(
+                &token0,
+                GameAction::SayPhrase {
+                    at_ms: now_ms(),
+                    seq: 4,
+                    payment: 2,
+                    report: Default::default(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            mgr.try_session(&code)
+                .unwrap()
+                .state
+                .say_payment
+                .as_ref()
+                .unwrap()
+                .said,
+            1,
+            "valid payment id 2 must advance said count"
+        );
+    }
+
     /// An approved rollback must rotate the interaction namespace as well as
     /// the precast epoch. Replaying the same action after rollback must mint a
     /// fresh successor id, so a response captured from the abandoned branch is
@@ -5462,6 +5875,163 @@ mod tests {
         restored
             .handle_interaction(first_token, fresh_submission)
             .expect("the fresh post-restart capability must remain usable");
+    }
+
+    mod booster {
+        include!("../../engine/tests/fixtures/player_damage/booster.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-booster.json");
+    }
+
+    #[test]
+    fn booster_player_damage_history_after_owner_concedes() {
+        let db = booster::database();
+        let mut mgr = SessionManager::new();
+        let (code, _) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".into(),
+                None,
+                3,
+                MatchConfig::default(),
+                None,
+            )
+            .unwrap();
+        for _ in 1..3 {
+            join_game(&mut mgr, &code, make_deck(), None).unwrap();
+        }
+        let mut current = mgr.try_session(&code).unwrap().to_persisted();
+        let restore = |bytes: &[u8]| {
+            let decoded = serde_json::from_slice(bytes).unwrap();
+            GameSession::from_persisted(decoded, &db, &ComboTable::default())
+        };
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy["state"] = serde_json::from_str(booster::LEGACY).unwrap();
+        let error = restore(&serde_json::to_vec(&legacy).unwrap())
+            .err()
+            .expect("missing booster history");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+
+        current.state = PersistedGameState::capture(booster::after_cleanup(&db));
+        let restored = restore(&serde_json::to_vec(&current).unwrap()).unwrap();
+        booster::assert_payoff(restored.state);
+    }
+
+    mod momir {
+        include!("../../engine/tests/fixtures/player_damage/momir.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-momir.json");
+    }
+
+    #[test]
+    fn momir_player_damage_history_after_token_departs() {
+        let db = momir::database();
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut current = mgr.try_session(&code).unwrap().to_persisted();
+        let restore = |bytes: &[u8]| {
+            let decoded = serde_json::from_slice(bytes).unwrap();
+            GameSession::from_persisted(decoded, &db, &ComboTable::default())
+        };
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy["state"] = serde_json::from_str(momir::LEGACY).unwrap();
+        let error = restore(&serde_json::to_vec(&legacy).unwrap())
+            .err()
+            .expect("missing Momir history");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+
+        let state = momir::after_cleanup(db.clone());
+        let seed = state.rng_seed;
+        let rng = state.rng.clone();
+        current.state = PersistedGameState::capture(state);
+        let mut restored = restore(&serde_json::to_vec(&current).unwrap()).unwrap();
+        // Server restore deliberately reseeds. Continue the scenario's seeded
+        // stream so both adapters exercise the same two public rolls.
+        restored.state.rng_seed = seed;
+        restored.state.rng = rng;
+        momir::assert_payoff(restored.state);
+    }
+
+    mod damage_restore {
+        include!("../../engine/tests/fixtures/player_damage/restore.rs");
+    }
+
+    #[test]
+    fn restore_player_damage_history_after_printed_refresh() {
+        let db = damage_restore::database();
+        damage_restore::assert_legacy_refresh(&db);
+        let (mgr, code, _, _) = setup_two_player_game();
+        let original = mgr.try_session(&code).unwrap().to_persisted();
+        let restore = |bytes: &[u8]| {
+            let decoded = serde_json::from_slice(bytes).unwrap();
+            GameSession::from_persisted(decoded, &db, &ComboTable::default())
+        };
+        let mut legacy = serde_json::to_value(&original).unwrap();
+        legacy["state"] = serde_json::from_str(damage_restore::LEGACY).unwrap();
+        let error = restore(&serde_json::to_vec(&legacy).unwrap())
+            .err()
+            .expect("incomplete history");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert_eq!(
+            mgr.try_session(&code).unwrap().state_revision,
+            original.state_revision
+        );
+
+        for hit in [true, false] {
+            let mut current = original.clone();
+            current.state = PersistedGameState::capture(damage_restore::after_cleanup(&db, hit));
+            let restored = restore(&serde_json::to_vec(&current).unwrap()).unwrap();
+            damage_restore::assert_payoff(restored.state, hit);
+        }
+
+        let mut no_reader = serde_json::to_value(&original).unwrap();
+        no_reader["state"]["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
+        assert!(restore(&serde_json::to_vec(&no_reader).unwrap())
+            .unwrap()
+            .state
+            .player_damage_history
+            .is_empty());
+    }
+
+    #[test]
+    fn player_damage_history_survives_trusted_server_restore() {
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shock", true, "Shock deals 2 damage to any target.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), 18);
+        let state = runner.state();
+        assert_eq!(state.player_damage_history.len(), 1);
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut persisted = mgr.try_session(&code).unwrap().to_persisted();
+        persisted.state = PersistedGameState::capture(state.clone());
+        let decoded = serde_json::from_slice(&serde_json::to_vec(&persisted).unwrap()).unwrap();
+        let db = Arc::new(CardDatabase::from_json_str("{}").unwrap());
+        let restored = GameSession::from_persisted(decoded, &db, &ComboTable::default()).unwrap();
+        assert_eq!(
+            restored.state.player_damage_history,
+            state.player_damage_history
+        );
     }
 
     /// Existing server snapshots wrote a raw `GameState` at `state`. That
@@ -7780,7 +8350,9 @@ mod tests {
         );
 
         let mut sidecar = SessionManager::single_user(Duration::from_secs(60));
-        sidecar.restore_session(restored);
+        sidecar
+            .restore_session(restored)
+            .expect("restore sidecar session");
         let mut session = sidecar.try_session(&code).unwrap();
         assert_eq!(session.hosting, HostingMode::SingleUser);
 
@@ -7994,7 +8566,9 @@ mod tests {
         );
 
         let mut shared = SessionManager::new();
-        shared.restore_session(restored);
+        shared
+            .restore_session(restored)
+            .expect("restore shared session");
         let session = shared.try_session(&code).unwrap();
         assert_eq!(session.hosting, HostingMode::Shared);
         assert!(
@@ -8028,7 +8602,9 @@ mod tests {
 
         let restored = round_trip_through_disk(&origin, &db);
         let mut shared = SessionManager::new();
-        shared.restore_session(restored);
+        shared
+            .restore_session(restored)
+            .expect("restore shared session");
         let session = shared.try_session(&code).unwrap();
         assert!(session.state.debug_mode);
         assert_eq!(
@@ -8050,7 +8626,9 @@ mod tests {
         let restored = round_trip_through_disk(&origin_mgr.try_session(&code).unwrap(), &db);
 
         let mut sidecar = SessionManager::single_user(Duration::from_secs(60));
-        sidecar.restore_session(restored);
+        sidecar
+            .restore_session(restored)
+            .expect("restore sidecar session");
         let session = sidecar.try_session(&code).unwrap();
         assert!(session.state.debug_mode);
         assert_eq!(session.state.debug_permitted, BTreeSet::from([PlayerId(0)]));
@@ -8062,17 +8640,11 @@ mod tests {
     const SAVED_WORD_POS: u128 = 291;
 
     /// `from_persisted` re-seeds `rng` from fresh entropy — deliberately, so restored games do
-    /// not all share one deterministic sequence — and must drop `rng_word_pos` in the same step.
-    /// A fresh stream starts at word 0, so a surviving high-water leaves `advance_rng_high_water`
-    /// guarding a position the live cursor is BEHIND, and the next `capture_rng_word_pos`
-    /// `.expect`-panics `HighWaterRegression`. `resolve_and_apply_library_shuffle` performs that
-    /// capture before every shuffle, so this bit every restored server game that had shuffled.
+    /// not all share one deterministic sequence — and the reseed drops the saved high-water.
     ///
     /// Non-vacuity: the premise assertions measure that the blob really carried a NON-ZERO
     /// position AND that the engine chokepoint really resumed it, so the `== 0` below can only be
     /// this function discarding it — not serde dropping a field that was never there.
-    /// Discrimination: deleting `state.rng_word_pos = 0` reds the high-water assertion with
-    /// `291 != 0` and panics the shuffle underneath it.
     #[test]
     fn restore_reseeds_the_rng_and_drops_the_saved_stream_position() {
         let db = Arc::new(engine::database::CardDatabase::default());
@@ -8083,7 +8655,7 @@ mod tests {
         // Guard, not an assumption: if setup ever consumes past the planted position the
         // capture below would panic in the fixture rather than in the code under test.
         assert!(
-            session.state.rng_word_pos < SAVED_WORD_POS,
+            session.state.rng.high_water() < SAVED_WORD_POS,
             "fixture premise: setup must leave the high-water below the planted position",
         );
         // Plant it the way a shuffle does — advance the live cursor, then promote it through
@@ -8092,7 +8664,8 @@ mod tests {
         session.state.capture_rng_word_pos();
         let saved_seed = session.state.rng_seed;
         assert_eq!(
-            session.state.rng_word_pos, SAVED_WORD_POS,
+            session.state.rng.high_water(),
+            SAVED_WORD_POS,
             "fixture premise: a NON-ZERO saved high-water, or this row measures nothing",
         );
 
@@ -8107,12 +8680,13 @@ mod tests {
             .into_game_state()
             .expect("test snapshot satisfies the checked restore contract");
         assert_eq!(
-            chokepoint_only.rng_word_pos, SAVED_WORD_POS,
+            chokepoint_only.rng.high_water(),
+            SAVED_WORD_POS,
             "premise: the persisted blob carries the position across disk",
         );
         assert_eq!(
             chokepoint_only.rng.get_word_pos(),
-            chokepoint_only.rng_word_pos,
+            chokepoint_only.rng.high_water(),
             "premise: `into_game_state` resumes it, so a zero below is this session's own \
              policy and not a lost field",
         );
@@ -8125,12 +8699,13 @@ mod tests {
             "the fresh-seed policy must survive this fix",
         );
         assert_eq!(
-            restored.state.rng_word_pos, 0,
+            restored.state.rng.high_water(),
+            0,
             "a freshly seeded stream must not inherit the old stream's high-water",
         );
         assert_eq!(
             restored.state.rng.get_word_pos(),
-            restored.state.rng_word_pos,
+            restored.state.rng.high_water(),
             "live cursor and persisted high-water must agree after restore",
         );
 
@@ -8146,29 +8721,6 @@ mod tests {
         .expect("a restored session must be able to shuffle");
     }
 
-    /// Paired reach-guard. It does NOT red when the fix is reverted, and is not meant to: its job
-    /// is to prove the panic is REACHABLE through the production shuffle seam on a restored
-    /// session, so the row above's "the shuffle succeeds" is evidence rather than a statement
-    /// about a call that could never have failed.
-    #[test]
-    #[should_panic(expected = "HighWaterRegression")]
-    fn a_restored_session_that_kept_the_saved_stream_position_panics_on_its_next_shuffle() {
-        let db = Arc::new(engine::database::CardDatabase::default());
-        let mut mgr = SessionManager::new();
-        let code = single_ai_opponent_game(&mut mgr);
-        let mut restored = round_trip_through_disk(&mgr.try_session(&code).unwrap(), &db);
-
-        // Re-create the pre-fix pairing on a RESTORED state: a fresh word-0 stream under a
-        // surviving high-water. Exactly what `from_persisted` used to hand back.
-        restored.state.rng_word_pos = SAVED_WORD_POS;
-        engine::game::library::resolve_and_apply_library_shuffle(
-            &mut restored.state,
-            PlayerId(0),
-            &mut Vec::new(),
-        )
-        .expect("unreachable: the capture panics first");
-    }
-
     // CR 107.1c: "remove any number of counters" — a human's intermediate submit
     // ("remove 2 of 3") is not one of the coarse AI candidates (remove-none /
     // remove-all), but the engine validates the full legal space directly.
@@ -8178,7 +8730,7 @@ mod tests {
             Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
         };
         use engine::types::counter::CounterType;
-        use engine::types::game_state::{CounterRemoveChoice, GameState, WaitingFor};
+        use engine::types::game_state::{CounterCostChoice, GameState, WaitingFor};
         use engine::types::identifiers::CardId;
         use engine::types::zones::Zone;
 
@@ -8197,14 +8749,14 @@ mod tests {
             .objects
             .get_mut(&bearer)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         let pending = ResolvedAbility::new(
             Effect::RemoveCounter {
                 counter_type: None,
                 count: QuantityExpr::up_to(QuantityExpr::Fixed { value: -1 }),
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             },
             vec![TargetRef::Object(bearer)],
             bearer,
@@ -8213,10 +8765,13 @@ mod tests {
         state.priority_player = PlayerId(0);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id: bearer,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 3)],
+            available: vec![engine::types::game_state::CounterRemovalBudget {
+                object_id: bearer,
+                counters: vec![(CounterType::Plus1Plus1, 3)],
+            }],
             max_total: None,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(pending),
         };
         mgr.try_session(&code).unwrap().state = state;
@@ -8225,10 +8780,11 @@ mod tests {
         // candidate set ({[], remove-all}) but is legal under the engine's
         // structural validation.
         let intermediate_removal = GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: bearer,
                 counter_type: CounterType::Plus1Plus1,
                 count: 2,
-            }],
+            }]),
         };
         let session = mgr.try_session(&code).unwrap();
         let (candidates, _, _) = engine_legal_actions_full(&session.state);
@@ -8247,7 +8803,7 @@ mod tests {
             "intermediate removal must be accepted, not rejected as illegal: {result:?}"
         );
         let removed_to = mgr.try_session(&code).unwrap().state.objects[&bearer]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -8519,6 +9075,8 @@ mod tests {
             takeback: TakebackLedger::new(1),
             deck_pools_cache: None,
             contest: Default::default(),
+            active_say_expiry_claim: None,
+            next_say_expiry_claim_id: 0,
         };
 
         let game_started_before = session.game_started;
@@ -8911,6 +9469,7 @@ mod tests {
         let (a, b, c): (ObjectId, ObjectId, ObjectId) = (top_three[0], top_three[1], top_three[2]);
         // Reorder mode: keep all three, library-destined — order matters.
         session.state.waiting_for = WaitingFor::DigChoice {
+            mode: engine::types::game_state::DigChoiceMode::Select,
             player: dig_player,
             library_owner: dig_player,
             cards: top_three.clone(),
@@ -10714,6 +11273,37 @@ mod tests {
             WaitingFor::ResolveAllReady { .. }
         ));
         let revision_before = restored.state_revision;
+        let original = restored.state.resolved_rules_journal.clone();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        let mut journal = serde_json::to_value(&original).unwrap();
+        journal["next_command_ordinal"] = limit.into();
+        restored.state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+        restored.state.refuse_exhausted_rules_journal().unwrap();
+        let error = restored
+            .resume_restored_stack_automation()
+            .expect_err("repair would spend the restore reserve");
+        assert!(
+            error
+                .to_string()
+                .contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert_eq!(restored.state_revision, revision_before);
+        assert_eq!(
+            restored
+                .state
+                .resolved_rules_journal
+                .next_command_ordinal()
+                .0,
+            limit
+        );
+        assert!(matches!(
+            restored.state.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        assert_eq!(restored.state.stack.len(), 1);
+
+        restored.state.resolved_rules_journal = original;
         let resumed = restored
             .resume_restored_stack_automation()
             .expect("the fixture's restore resume is representable");
@@ -11855,7 +12445,9 @@ mod tests {
                 assert_eq!(session.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
                 round_trip_through_disk(&session, &db)
             };
-            manager.restore_session(pending);
+            manager
+                .restore_session(pending)
+                .expect("restore pending session");
             let mut pending = manager.try_session(&code).unwrap();
             assert_eq!(pending.hosting(), hosting);
             assert_eq!(pending.decks[0].as_ref().unwrap().sleeve, human_sleeve);

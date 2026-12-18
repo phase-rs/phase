@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 
 import { useLongPress } from "./useLongPress.ts";
-import { useIsMobile } from "./useIsMobile.ts";
 import { hoverOwner, useUiStore, type PreviewSource } from "../stores/uiStore.ts";
 
 /**
@@ -18,7 +17,6 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  const isMobile = useIsMobile();
 
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback((pointerType: string) => {
@@ -43,7 +41,7 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   // device should hover rather than be silently locked out again.
   const onPointerEnter = useCallback((e: React.PointerEvent) => {
     if (e.pointerType === "touch") return;
-    if (objectId != null) inspectObject(objectId, undefined, "hover", "cursor", previewSource);
+    if (objectId != null) inspectObject(objectId, undefined, "hover", "cursor", previewSource ?? "pointerHover");
   }, [inspectObject, objectId, previewSource]);
 
   // `useLongPress` owns an `onPointerLeave` of its own, so this must compose
@@ -68,9 +66,7 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   // The long-press spread comes FIRST so the composed handlers above
   // deterministically win the `onPointerLeave` key collision.
   return {
-    handlers: isMobile
-      ? { ...longPressHandlers, "data-card-hover": true }
-      : { ...longPressHandlers, onPointerEnter, onPointerLeave, "data-card-hover": true },
+    handlers: { ...longPressHandlers, onPointerEnter, onPointerLeave, "data-card-hover": true },
     firedRef,
   };
 }

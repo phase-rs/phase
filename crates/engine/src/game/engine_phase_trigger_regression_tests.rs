@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use super::tests::apply_oracle_to_object;
@@ -217,8 +218,8 @@ fn combat_phase_stops_pause_damage_and_end_combat_windows() {
     {
         let obj = state.objects.get_mut(&attacker).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
     state.combat = Some(crate::game::combat::CombatState {
         attackers: vec![crate::game::combat::AttackerInfo::attacking_player(
@@ -237,6 +238,7 @@ fn combat_phase_stops_pause_damage_and_end_combat_windows() {
         blocker_constraints: Default::default(),
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
+        block_draft_rooms: Default::default(),
     };
     state.phase_stops.insert(
         PlayerId(0),
@@ -384,8 +386,8 @@ fn upkeep_trigger_fires() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         obj.trigger_definitions.push(
             TriggerDefinition::new(TriggerMode::Phase)
                 .phase(Phase::Upkeep)
@@ -436,8 +438,8 @@ fn begin_combat_trigger_fires_with_attackers() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.trigger_definitions.push(
             TriggerDefinition::new(TriggerMode::Phase)
                 .phase(Phase::BeginCombat)
@@ -492,8 +494,8 @@ fn begin_combat_propagates_generic_phase_trigger_ordering_prompt() {
             .core_types
             .push(CoreType::Creature);
         let source = state.objects.get_mut(&source_id).unwrap();
-        source.power = Some(1);
-        source.toughness = Some(1);
+        source.set_power(Some(1));
+        source.set_toughness(Some(1));
         source.trigger_definitions.push(
             TriggerDefinition::new(TriggerMode::Phase)
                 .phase(Phase::BeginCombat)
@@ -548,8 +550,8 @@ fn begin_combat_trigger_fires_without_attackers() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(0);
-        obj.toughness = Some(1);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(1));
         obj.trigger_definitions.push(
             TriggerDefinition::new(TriggerMode::Phase)
                 .phase(Phase::BeginCombat)
@@ -607,8 +609,8 @@ fn your_turn_constraint_blocks_on_opponents_turn() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         obj.trigger_definitions.push(
             TriggerDefinition::new(TriggerMode::Phase)
                 .phase(Phase::Upkeep)
@@ -664,8 +666,8 @@ fn put_boundless_go_shintai(state: &mut GameState) -> ObjectId {
     obj.card_types.core_types.push(CoreType::Creature);
     obj.card_types.core_types.push(CoreType::Enchantment);
     obj.card_types.subtypes.push("Shrine".to_string());
-    obj.power = Some(5);
-    obj.toughness = Some(5);
+    obj.set_power(Some(5));
+    obj.set_toughness(Some(5));
     for t in parsed.triggers {
         obj.trigger_definitions.push(t);
     }
@@ -701,8 +703,8 @@ fn put_kitt_kanto(state: &mut GameState) -> ObjectId {
     obj.card_types.subtypes.push("Cat".to_string());
     obj.card_types.subtypes.push("Bard".to_string());
     obj.card_types.subtypes.push("Druid".to_string());
-    obj.power = Some(3);
-    obj.toughness = Some(3);
+    obj.set_power(Some(3));
+    obj.set_toughness(Some(3));
     for trigger in parsed.triggers {
         if trigger.phase == Some(Phase::BeginCombat) {
             obj.trigger_definitions.push(trigger);
@@ -717,7 +719,7 @@ fn shintai_p1p1_counters(state: &GameState, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .and_then(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied()
         })
@@ -749,8 +751,8 @@ fn put_hidden_cruelty_go_shintai(state: &mut GameState) -> ObjectId {
     obj.card_types.core_types.push(CoreType::Enchantment);
     obj.card_types.subtypes.push("Shrine".to_string());
     obj.card_types.subtypes.push("Spirit".to_string());
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     for trigger in parsed.triggers {
         obj.trigger_definitions.push(trigger);
     }
@@ -775,8 +777,8 @@ fn put_pt_creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
     obj.base_card_types = obj.card_types.clone();
     id
 }
@@ -1026,10 +1028,16 @@ fn issue_3262_kitt_kanto_taps_two_then_targets_active_player_creature() {
     );
     assert!(state.objects[&first_cost_creature].tapped);
     assert!(state.objects[&second_cost_creature].tapped);
-    assert_eq!(state.objects[&active_player_creature].power, Some(3));
-    assert_eq!(state.objects[&active_player_creature].toughness, Some(3));
     assert_eq!(
-        state.objects[&controller_creature].power,
+        state.objects[&active_player_creature].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        state.objects[&active_player_creature].toughness(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        state.objects[&controller_creature].power(Reader::Outside),
         Some(1),
         "\"that player controls\" must not retarget the controller's creature"
     );
@@ -1327,8 +1335,8 @@ fn setup_esper_sentinel_unless_payment(pay_mana: bool) -> GameState {
     {
         let obj = state.objects.get_mut(&esper).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         let mut trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .execute(AbilityDefinition::new(
                 AbilityKind::Database,
@@ -1491,10 +1499,10 @@ When this creature enters or dies, create a 1/1 red Goblin creature token.";
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Goblin".to_string());
         obj.card_types.subtypes.push("Warrior".to_string());
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.keywords = face.keywords.clone();
         obj.base_keywords = obj.keywords.clone();
         for trigger in face.triggers.clone() {
@@ -1624,10 +1632,10 @@ Echo—Discard a card. (At the beginning of your upkeep, if this came under your
         let obj = state.objects.get_mut(&headliner).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Devil".to_string());
-        obj.power = Some(3);
-        obj.toughness = Some(1);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(1));
         obj.keywords = face.keywords.clone();
         obj.base_keywords = obj.keywords.clone();
         for trigger in face.triggers.clone() {
@@ -1708,10 +1716,10 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
     {
         let obj = state.objects.get_mut(&ajani).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.color = vec![ManaColor::White];
         obj.base_color = vec![ManaColor::White];
         obj.entered_battlefield_turn = Some(4);
@@ -1739,10 +1747,10 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
     {
         let obj = state.objects.get_mut(&linden).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
         obj.color = vec![ManaColor::White];
         obj.base_color = vec![ManaColor::White];
         obj.entered_battlefield_turn = Some(4);
@@ -1810,8 +1818,8 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
         1,
         "Ajani's Pridemate should trigger from Linden's life gain"
     );
-    assert_eq!(state.objects[&ajani].power, Some(2));
-    assert_eq!(state.objects[&ajani].toughness, Some(2));
+    assert_eq!(state.objects[&ajani].power(Reader::Outside), Some(2));
+    assert_eq!(state.objects[&ajani].toughness(Reader::Outside), Some(2));
 
     apply_as_current(&mut state, GameAction::PassPriority).unwrap();
     let pridemate_resolve = apply_as_current(&mut state, GameAction::PassPriority).unwrap();
@@ -1823,8 +1831,8 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
         }
     ));
     assert!(state.stack.is_empty());
-    assert_eq!(state.objects[&ajani].power, Some(3));
-    assert_eq!(state.objects[&ajani].toughness, Some(3));
+    assert_eq!(state.objects[&ajani].power(Reader::Outside), Some(3));
+    assert_eq!(state.objects[&ajani].toughness(Reader::Outside), Some(3));
 
     // CR 117.1c: Active player gets priority in every step — so from
     // DeclareAttackers we pass through: declare attackers (AP, NAP) →
@@ -1852,8 +1860,8 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
         state.players[0].life, 21,
         "No duplicate Linden life gain should occur"
     );
-    assert_eq!(state.objects[&ajani].power, Some(3));
-    assert_eq!(state.objects[&ajani].toughness, Some(3));
+    assert_eq!(state.objects[&ajani].power(Reader::Outside), Some(3));
+    assert_eq!(state.objects[&ajani].toughness(Reader::Outside), Some(3));
 }
 
 /// Regression test: lifelink combat damage with a GainLife replacement effect
@@ -1885,10 +1893,10 @@ fn lifelink_replacement_does_not_double_fire_life_gain_triggers() {
     {
         let obj = state.objects.get_mut(&bat).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.keywords.push(crate::types::keywords::Keyword::Lifelink);
         obj.base_keywords = obj.keywords.clone();
         obj.entered_battlefield_turn = Some(3);
@@ -1905,10 +1913,10 @@ fn lifelink_replacement_does_not_double_fire_life_gain_triggers() {
     {
         let obj = state.objects.get_mut(&channeler).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(1);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(1));
         obj.entered_battlefield_turn = Some(3);
         obj.trigger_definitions.push(
             TriggerDefinition::new(TriggerMode::LifeGained)
@@ -2016,7 +2024,7 @@ fn lifelink_replacement_does_not_double_fire_life_gain_triggers() {
     // The bug was that the LifeChanged event was processed for triggers twice,
     // once in process_combat_damage_triggers and again in run_post_action_pipeline.
     let counters = state.objects[&channeler]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -2032,6 +2040,9 @@ fn card_name_choice_validates_against_all_card_names() {
     let mut state = GameState::new_two_player(42);
     state.all_card_names = vec!["Lightning Bolt".to_string(), "Counterspell".to_string()].into();
     state.waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: PlayerId(0),
@@ -2052,6 +2063,9 @@ fn card_name_choice_validates_against_all_card_names() {
 
     // Reset state for invalid test
     state.waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: PlayerId(0),
@@ -2076,6 +2090,9 @@ fn card_name_choice_is_case_insensitive() {
     let mut state = GameState::new_two_player(42);
     state.all_card_names = vec!["Lightning Bolt".to_string()].into();
     state.waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: PlayerId(0),
@@ -2128,6 +2145,7 @@ fn optional_effect_choice_accept_preserves_nested_effect_zone_choice_continuatio
     ability.sub_ability = Some(Box::new(draw));
 
     state.push_optional_effect_frame(crate::types::OptionalEffectFrame {
+        completed_look: Default::default(),
         parked_poll: None,
         ability: Box::new(ability),
         trigger_event: None,
@@ -2187,6 +2205,7 @@ fn opponent_may_choice_accept_preserves_nested_effect_zone_choice_continuation()
     ability.sub_ability = Some(Box::new(draw_that_many(source_id, PlayerId(1))));
 
     state.push_optional_effect_frame(crate::types::OptionalEffectFrame {
+        completed_look: Default::default(),
         parked_poll: None,
         ability: Box::new(ability),
         trigger_event: None,
@@ -3023,6 +3042,7 @@ fn effect_zone_choice_handler_resolves_sacrifice_and_continuation() {
         Zone::Battlefield,
     );
     state.waiting_for = WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: PlayerId(0),
         cards: vec![obj_id],
@@ -3105,6 +3125,7 @@ fn effect_zone_choice_handler_resolves_untap_selection() {
     }
 
     state.waiting_for = WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: PlayerId(0),
         cards: vec![chosen_land, unchosen_land],
@@ -3162,6 +3183,7 @@ fn effect_zone_choice_up_to_respects_min_count() {
         Zone::Battlefield,
     );
     state.waiting_for = WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: PlayerId(0),
         cards: vec![obj_id],
@@ -3623,6 +3645,9 @@ fn choose_option_with_exact_source_stores_chosen_attribute() {
 
     // Set up an exact-object prompt (simulating a persist=true Choose).
     state.waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: PlayerId(0),
@@ -3738,6 +3763,9 @@ fn restricted_color_choice_rejects_excluded_color() {
 
     let mut state = GameState::new_two_player(42);
     state.waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: PlayerId(0),
@@ -3777,10 +3805,10 @@ fn copy_target_choice_resolves_become_copy() {
     );
     {
         let target = state.objects.get_mut(&target_id).unwrap();
-        target.base_power = Some(2);
-        target.base_toughness = Some(2);
-        target.power = Some(2);
-        target.toughness = Some(2);
+        target.set_copiable_base_power(Some(2));
+        target.set_copiable_base_toughness(Some(2));
+        target.set_power(Some(2));
+        target.set_toughness(Some(2));
     }
 
     let clone_id = zones::create_object(
@@ -3792,10 +3820,10 @@ fn copy_target_choice_resolves_become_copy() {
     );
     {
         let clone = state.objects.get_mut(&clone_id).unwrap();
-        clone.base_power = Some(0);
-        clone.base_toughness = Some(0);
-        clone.power = Some(0);
-        clone.toughness = Some(0);
+        clone.set_copiable_base_power(Some(0));
+        clone.set_copiable_base_toughness(Some(0));
+        clone.set_power(Some(0));
+        clone.set_toughness(Some(0));
         clone.replacement_definitions.push(
             crate::types::ability::ReplacementDefinition::new(
                 crate::types::replacements::ReplacementEvent::Moved,
@@ -3843,8 +3871,8 @@ fn copy_target_choice_resolves_become_copy() {
     // Verify the clone now has the target's characteristics
     let clone = state.objects.get(&clone_id).unwrap();
     assert_eq!(clone.name, "Grizzly Bears");
-    assert_eq!(clone.power, Some(2));
-    assert_eq!(clone.toughness, Some(2));
+    assert_eq!(clone.power(Reader::Outside), Some(2));
+    assert_eq!(clone.toughness(Reader::Outside), Some(2));
     assert!(clone.card_types.subtypes.iter().any(|i| i == "Bird"));
     assert!(clone
         .keywords
@@ -3864,11 +3892,11 @@ fn copy_target_choice_applies_copied_enter_with_counters_replacement_before_sba(
     );
     {
         let obj = state.objects.get_mut(&ghave).unwrap();
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(0);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
-        obj.counters
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 5);
         let enter_with_counters = crate::types::ability::ReplacementDefinition::new(
             crate::types::replacements::ReplacementEvent::Moved,
@@ -3895,10 +3923,10 @@ fn copy_target_choice_applies_copied_enter_with_counters_replacement_before_sba(
     );
     {
         let obj = state.objects.get_mut(&assassin).unwrap();
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.replacement_definitions.push(
             crate::types::ability::ReplacementDefinition::new(
                 crate::types::replacements::ReplacementEvent::Moved,
@@ -3939,14 +3967,14 @@ fn copy_target_choice_applies_copied_enter_with_counters_replacement_before_sba(
     assert_eq!(copied.name, "Ghave, Guru of Spores");
     assert_eq!(
         copied
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(5),
         "CR 614.12: copied self ETB counters must apply before SBAs"
     );
-    assert_eq!(copied.power, Some(5));
-    assert_eq!(copied.toughness, Some(5));
+    assert_eq!(copied.power(Reader::Outside), Some(5));
+    assert_eq!(copied.toughness(Reader::Outside), Some(5));
 }
 
 #[test]
@@ -4226,10 +4254,10 @@ fn copy_target_choice_fires_granted_etb_trigger_against_deferred_entry_event() {
     );
     {
         let obj = state.objects.get_mut(&bear).unwrap();
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     // Granted trigger: "When this creature enters, controller draws a card."
@@ -4255,10 +4283,10 @@ fn copy_target_choice_fires_granted_etb_trigger_against_deferred_entry_event() {
     );
     {
         let obj = state.objects.get_mut(&assassin).unwrap();
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.replacement_definitions.push(
             crate::types::ability::ReplacementDefinition::new(
                 crate::types::replacements::ReplacementEvent::Moved,
@@ -4385,10 +4413,10 @@ fn copy_target_choice_surfaces_interactive_trigger_prompt_for_deferred_entry() {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.trigger_definitions.push(
                 TriggerDefinition::new(TriggerMode::ChangesZone)
                     .execute(AbilityDefinition::new(
@@ -4422,10 +4450,10 @@ fn copy_target_choice_surfaces_interactive_trigger_prompt_for_deferred_entry() {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         // CR 707.2: `BecomeCopy` copies the *intrinsic copiable values*
         // (`base_*` fields), not the layer-derived ones. The bear's
         // creature type must live on `base_card_types` / `base_name` so the
@@ -4448,10 +4476,10 @@ fn copy_target_choice_surfaces_interactive_trigger_prompt_for_deferred_entry() {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.replacement_definitions.push(
             crate::types::ability::ReplacementDefinition::new(
                 crate::types::replacements::ReplacementEvent::Moved,
@@ -4615,8 +4643,8 @@ fn superior_spider_man_full_copy_flow_copies_graveyard_card_and_exiles_it() {
     {
         let obj = state.objects.get_mut(&elesh).unwrap();
         obj.base_name = "Elesh Norn".to_string();
-        obj.base_power = Some(7);
-        obj.base_toughness = Some(7);
+        obj.set_copiable_base_power(Some(7));
+        obj.set_copiable_base_toughness(Some(7));
         obj.base_card_types = crate::types::card_type::CardType {
             supertypes: vec![Supertype::Legendary],
             core_types: vec![CoreType::Creature],
@@ -4643,8 +4671,8 @@ fn superior_spider_man_full_copy_flow_copies_graveyard_card_and_exiles_it() {
     {
         let obj = state.objects.get_mut(&spidey).unwrap();
         obj.base_name = "Superior Spider-Man".to_string();
-        obj.base_power = Some(4);
-        obj.base_toughness = Some(4);
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(4));
         obj.base_card_types = crate::types::card_type::CardType {
             supertypes: vec![Supertype::Legendary],
             core_types: vec![CoreType::Creature],
@@ -4765,8 +4793,8 @@ fn superior_spider_man_full_copy_flow_copies_graveyard_card_and_exiles_it() {
     );
 
     // (c) P/T overridden to 4/4.
-    assert_eq!(copied.power, Some(4));
-    assert_eq!(copied.toughness, Some(4));
+    assert_eq!(copied.power(Reader::Outside), Some(4));
+    assert_eq!(copied.toughness(Reader::Outside), Some(4));
 
     // (d) Types include Elesh Norn's (Phyrexian, Praetor) AND additive
     //     Spider/Human/Hero.
@@ -5013,8 +5041,8 @@ fn declare_blockers_grants_ap_priority_when_no_legal_blockers() {
     {
         let obj = state.objects.get_mut(&attacker).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
     }
     // Defender has no creatures — no legal blocks.
@@ -5123,7 +5151,7 @@ fn setup_top_library_exile_upkeep_state(
         obj.trigger_definitions
             .push(cumulative_upkeep_exile_top_trigger());
         if preloaded_age_counters > 0 {
-            obj.counters.insert(
+            obj.counters_mut(Reader::Outside).insert(
                 crate::types::counter::CounterType::Age,
                 preloaded_age_counters,
             );
@@ -5386,7 +5414,7 @@ fn mystic_remora_upkeep_pay_path_keeps_permanent_and_adds_age_counter() {
     // before the per-counter unless-cost is computed.
     assert_eq!(
         state.objects[&remora_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(1),
@@ -5474,7 +5502,7 @@ fn mystic_remora_three_upkeeps_costs_one_two_three() {
         let expected_counters = (turn_idx + 1) as u32;
         assert_eq!(
             state.objects[&remora_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Age)
                 .copied(),
             Some(expected_counters),
@@ -5514,7 +5542,7 @@ fn mystic_remora_three_upkeeps_costs_one_two_three() {
     // the permanent carries three age counters.
     assert_eq!(
         state.objects[&remora_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(3),
@@ -5610,7 +5638,7 @@ fn polar_kraken_upkeep_sacrifice_cost_path() {
     // sits on the Kraken before the per-counter unless-cost is computed.
     assert_eq!(
         state.objects[&kraken_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(1),
@@ -5750,7 +5778,7 @@ fn setup_inner_sanctum_second_upkeep_state() -> (GameState, ObjectId) {
         // CR 702.24a: pre-load one age counter so the next upkeep tick
         // produces counter=2, yielding the per-counter expansion
         // PayLife{2 × 2} = PayLife{4}.
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Age, 1);
     }
 
@@ -5774,7 +5802,7 @@ fn inner_sanctum_upkeep_two_age_counters_pays_four_life() {
     // ticked from 1 → 2 before the per-counter unless-cost is computed.
     assert_eq!(
         state.objects[&sanctum_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(2),
@@ -5875,7 +5903,7 @@ fn cumulative_upkeep_source_gone_before_resolution_is_noop() {
     assert_eq!(state.objects[&remora_id].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&remora_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied()
             .unwrap_or(0),
@@ -5915,7 +5943,7 @@ fn cumulative_upkeep_source_gone_before_resolution_is_noop() {
     // No age counter — outer AddCounter never ran.
     assert_eq!(
         state.objects[&remora_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied()
             .unwrap_or(0),
@@ -6062,7 +6090,7 @@ fn cumulative_upkeep_multi_instance_each_ticks_own_counter() {
     // so the counter is 1 before the unless-pay computes.
     assert_eq!(
         state.objects[&perm_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(1),
@@ -6093,7 +6121,7 @@ fn cumulative_upkeep_multi_instance_each_ticks_own_counter() {
 
     assert_eq!(
         state.objects[&perm_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(2),
@@ -6185,7 +6213,7 @@ fn cumulative_upkeep_multi_instance_each_ticks_own_counter() {
     // base across the two prompts.
     assert_eq!(
         state.objects[&perm_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(2),
@@ -6315,7 +6343,7 @@ fn setup_jotun_owl_keeper_second_upkeep_state() -> (GameState, ObjectId) {
         // CR 702.24a: pre-load one age counter so the next upkeep tick
         // produces counter=2, yielding the per-counter expansion
         // `OneOf{[W,U]}` × 2 → `Composite { [OneOf{[W,U]}, OneOf{[W,U]}] }`.
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Age, 1);
     }
 
@@ -6350,7 +6378,7 @@ fn jotun_owl_keeper_one_of_x_n_pays_combined_mana() {
     // ticked from 1 → 2 before the per-counter unless-cost is computed.
     assert_eq!(
         state.objects[&owl_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Age)
             .copied(),
         Some(2),
@@ -6524,8 +6552,8 @@ fn put_sentinel(state: &mut GameState) -> ObjectId {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Giant".to_string());
         obj.card_types.subtypes.push("Soldier".to_string());
-        obj.power = Some(4);
-        obj.toughness = Some(6);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(6));
         obj.base_card_types = obj.card_types.clone();
     }
     apply_oracle_to_object(
@@ -6640,8 +6668,8 @@ fn put_champions(state: &mut GameState) -> ObjectId {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Human".to_string());
         obj.card_types.subtypes.push("Soldier".to_string());
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.base_card_types = obj.card_types.clone();
     }
     apply_oracle_to_object(

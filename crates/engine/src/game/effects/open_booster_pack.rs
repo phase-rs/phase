@@ -14,12 +14,20 @@
 use crate::game::boosters;
 use crate::game::filter::matches_target_filter_against_face;
 use crate::game::quantity::resolve_quantity_with_targets;
-use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
+use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::card::CardFace;
 use crate::types::events::GameEvent;
 use crate::types::game_state::RandomDraw;
 use crate::types::game_state::{
     GameState, OutsideGameChoiceEntry, OutsideGameChoiceSource, WaitingFor,
 };
+
+/// CR 400.11b + CR 407.3: the same admission rule applies to a future pack
+/// on the shelf and to an opened pack's actual choices.
+pub(crate) fn can_take(state: &GameState, card: &CardFace, filter: &TargetFilter) -> bool {
+    matches_target_filter_against_face(card, filter)
+        && crate::game::ante::admits_face_from_outside_game(state, card)
+}
 
 pub fn resolve(
     state: &mut GameState,
@@ -90,10 +98,7 @@ pub fn resolve(
     let choices: Vec<OutsideGameChoiceEntry> = cards
         .into_iter()
         .enumerate()
-        .filter(|(_, card)| {
-            matches_target_filter_against_face(card, &filter)
-                && crate::game::ante::admits_face_from_outside_game(state, card)
-        })
+        .filter(|(_, card)| can_take(state, card, &filter))
         .map(|(pack_slot, card)| OutsideGameChoiceEntry {
             name: card.name.clone(),
             source: OutsideGameChoiceSource::BoosterPack {
@@ -117,7 +122,7 @@ pub fn resolve(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::OutsideGameChoice {
+    state.set_waiting_for(WaitingFor::OutsideGameChoice {
         player,
         source_id: ability.source_id,
         count: count.min(choices.len()),
@@ -129,7 +134,7 @@ pub fn resolve(
         reveal: false,
         up_to,
         destination,
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::OpenBoosterPack,
         source_id: ability.source_id,

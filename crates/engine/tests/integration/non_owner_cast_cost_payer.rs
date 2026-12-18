@@ -4,6 +4,7 @@
 //! row (P0 casts P1's card from exile); both must pay with P0's objects.
 
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance};
@@ -117,6 +118,7 @@ fn board(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     let target = match spec.aim {
         Aim::Creature => TargetRef::Object(victim),
@@ -425,7 +427,7 @@ fn remove_counter_x_cost_reads_the_caster() {
         b.assert_cast_on_stack();
         let counters = |id: ObjectId| {
             b.runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

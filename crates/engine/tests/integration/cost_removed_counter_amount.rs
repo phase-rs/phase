@@ -21,6 +21,7 @@
 //! CR 107.1c: an "any number" cost lets the player choose any number, including
 //! zero.
 
+use engine::game::object_reads::Reader;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -130,25 +131,25 @@ fn add_victim(scenario: &mut GameScenario, name: &str, power: i32, toughness: i3
 
 fn counters_on(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("a creature has power")
 }
 
 fn toughness(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .toughness
+        .toughness(Reader::Outside)
         .expect("a creature has toughness")
 }
 
@@ -2085,7 +2086,7 @@ fn t3_child_execute(battery: ObjectId) -> AbilityDefinition {
             counter_type: None,
             count: QuantityExpr::Fixed { value: -1 },
             target: TargetFilter::SpecificObject { id: battery },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     )
     .sub_ability(AbilityDefinition::new(
@@ -2109,7 +2110,7 @@ fn t10_child_execute(battery: ObjectId) -> AbilityDefinition {
             counter_type: None,
             count: QuantityExpr::Fixed { value: -1 },
             target: TargetFilter::SpecificObject { id: battery },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     )
     .sub_ability(AbilityDefinition::new(
@@ -2368,7 +2369,7 @@ fn mill_child_at_its_prompt() -> (GameRunner, ObjectId, ObjectId, i32) {
                     counter_type: Some(counter("charge")),
                     count: QuantityExpr::Fixed { value: 1 },
                     target: TargetFilter::SpecificObject { id: battery },
-                    scope: engine::types::ability::EffectScope::Single,
+                    scope: engine::types::ability::CounterRemovalScope::Single,
                 },
             )),
         ),
@@ -2663,7 +2664,7 @@ fn a_same_subject_child_removal_is_still_the_roots_child() {
             counter_type: Some(counter("elixir")),
             count: QuantityExpr::Fixed { value: 3 },
             target: TargetFilter::SpecificObject { id: bottle },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     install_replacement_on_steward(
@@ -2734,7 +2735,7 @@ fn loyalty_cost_receipt_ignores_identical_same_subject_replacement_child() {
             counter_type: Some(CounterType::Loyalty),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SpecificObject { id: jace },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     install_replacement_on_steward(
@@ -3008,7 +3009,7 @@ fn targeted_loyalty_cost_receipt_survives_generic_pause_and_restore() {
             counter_type: Some(CounterType::Loyalty),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SpecificObject { id: jace },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     install_replacement_on_steward(
@@ -3757,7 +3758,7 @@ fn a_queued_child_rider_leaves_the_outer_unless_post_effect_paused() {
                 counter_type: None,
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::SpecificObject { id: battery },
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             },
         )
         .sub_ability(AbilityDefinition::new(AbilityKind::Spell, Effect::Clash).sub_ability(lose(1)))
@@ -4483,6 +4484,7 @@ fn a_discard_trigger_from_a_discard_child_goes_on_the_stack_once_above_the_activ
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
             )),
         ),

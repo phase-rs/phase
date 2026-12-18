@@ -331,7 +331,7 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     const observeMutations = (element: Element) => {
       if (mutated.has(element)) return;
       mutated.add(element);
-      mutationObserver?.observe(element, { attributes: true, attributeFilter: ["style", "class"], childList: true });
+      mutationObserver?.observe(element, { attributes: true, attributeFilter: ["style", "class", "data-widget-dragging"], childList: true });
     };
     // GamePage unmounts a yielded hint and mounts a new one when it returns, and
     // a row can remount, so each measure first lets go of every target that has
@@ -362,6 +362,9 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
       if (!rail) return null;
       observePath(rail);
+      // The saved placement still says docked until release. Keep the hint
+      // attached to the moving controls throughout a deliberate drag.
+      if (rail.closest("[data-widget-dragging]")) return false;
       const railRect = rail.getBoundingClientRect();
       // offsetWidth/offsetHeight are untransformed; the rect carries the wrapper's scale.
       const scale: RailScale = {

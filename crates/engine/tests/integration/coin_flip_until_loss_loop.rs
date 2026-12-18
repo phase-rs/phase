@@ -34,6 +34,7 @@
 
 use engine::game::coverage::card_face_has_unimplemented_parts;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::parse_oracle_text;
@@ -88,7 +89,6 @@ fn pin(runner: &mut GameRunner, outcomes: &[bool]) {
     let seed = seed_for(outcomes);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -115,7 +115,7 @@ fn hand_size(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -462,7 +462,10 @@ fn okaun_doubles_once_per_won_flip() {
     evaluate_layers(runner.state_mut());
     let object = &runner.state().objects[&okaun];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(12), Some(12)),
         "3/3 -> 6/6 -> 12/12"
     );
@@ -842,7 +845,10 @@ fn krarks_thumb_okaun_doubles_separately_after_the_run() {
         events.extend(keep_mixed_coin(&mut runner, want));
         let object = &runner.state().objects[&okaun];
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(3), Some(3)),
             "CR 603.3: doubling waits until the run completes"
         );
@@ -862,7 +868,10 @@ fn krarks_thumb_okaun_doubles_separately_after_the_run() {
         evaluate_layers(runner.state_mut());
         let object = &runner.state().objects[&okaun];
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(expected), Some(expected))
         );
     }

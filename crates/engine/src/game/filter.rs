@@ -3,6 +3,7 @@
 //! Replaces the Forge-style string filter parsing with typed enum matching.
 //! All filter logic works against the TargetFilter enum hierarchy from types/ability.rs.
 
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -25,11 +26,11 @@ use crate::types::ability::{
     quantity_expr_grammar_any, quantity_ref_grammar_any, rewrite_filter_prop, rewrite_filter_props,
     rewrite_player_filter_props, rewrite_quantity_expr_filter_props, AbilityCondition,
     AttachmentKind, AttachmentReferent, AttackerBlockStatus, BlockPairDirection, CardTypeSetSource,
-    CastManaSpentMetric, ChoiceValue, ChosenAttribute, CombatRelation, CombatRelationSubject,
-    ContinuousModification, ControllerRef, CountScope, CrewRelation, FilterGrammarNode, FilterProp,
-    Parity, ParitySource, PlayerFilter, PtStat, PtValueScope, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ResolvedAbility, SharedQuality, SharedQualityRelation, TargetFilter,
-    TargetRef, TypeFilter, TypedFilter,
+    CastManaSpentMetric, ChoiceValue, ChosenAttribute, ChosenColorBy, ChosenCreatureTypeBy,
+    CombatRelation, CombatRelationSubject, ContinuousModification, ControllerRef, CountScope,
+    CrewRelation, FilterGrammarNode, FilterProp, Parity, ParitySource, PlayerFilter, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
+    SharedQualityRelation, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, Supertype};
@@ -68,8 +69,13 @@ use crate::types::zones::{CastProvenance, Zone};
 /// - [`Self::NAME_TEXT`] — CR 613.1c (layer 3) + CR 612.8 (an effect that sets
 ///   an object's name is a text-changing effect).
 /// - [`Self::CARD_TYPES`] — CR 613.1d (layer 4), which is card type, subtype
-///   AND supertype; all three fold into one kind because CR 613.1d is one
-///   sublayer.
+///   AND supertype. It is the union of three part kinds, one per part of the
+///   type line (CR 205.1): [`Self::CORE_TYPES`] (CR 205.2), [`Self::SUBTYPES`]
+///   (CR 205.3) and [`Self::SUPERTYPES`] (CR 205.4). CR 613.1d is one
+///   layer, so a caller that only needs layer precision tests the union; a
+///   caller deciding whether one type change can change what another effect
+///   applies to (CR 613.8a) intersects the parts, since a type change that
+///   writes only subtypes can't change a selection that reads only card types.
 /// - [`Self::COLOR`] — CR 613.1e (layer 5).
 /// - [`Self::ABILITIES`] — CR 613.1f (layer 6).
 /// - [`Self::POWER_TOUGHNESS`] — CR 613.1g (layer 7), sublayers CR 613.4a-d.
@@ -85,7 +91,7 @@ use crate::types::zones::{CastProvenance, Zone};
 /// not duplicates: "the number of tapped permanents" USES the object population
 /// but reads NO layer-writable kind, and this relation correctly ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CharacteristicKinds(u8);
+pub(crate) struct CharacteristicKinds(u16);
 
 impl CharacteristicKinds {
     /// Reads (or writes) nothing that a continuous effect can rewrite.
@@ -94,8 +100,17 @@ impl CharacteristicKinds {
     pub(crate) const CONTROLLER: Self = Self(1 << 0);
     /// CR 613.1c + CR 612.8: layer 3, text-changing effects (names).
     pub(crate) const NAME_TEXT: Self = Self(1 << 1);
-    /// CR 613.1d: layer 4, card type / subtype / supertype.
-    pub(crate) const CARD_TYPES: Self = Self(1 << 2);
+    /// CR 613.1d + CR 205.2: layer 4, the card types (`CoreType`).
+    pub(crate) const CORE_TYPES: Self = Self(1 << 2);
+    /// CR 613.1d + CR 205.3: layer 4, the subtypes.
+    pub(crate) const SUBTYPES: Self = Self(1 << 7);
+    /// CR 613.1d + CR 205.4: layer 4, the supertypes.
+    pub(crate) const SUPERTYPES: Self = Self(1 << 8);
+    /// CR 613.1d: layer 4, the whole type line — card type, subtype and
+    /// supertype.
+    pub(crate) const CARD_TYPES: Self = Self::CORE_TYPES
+        .union(Self::SUBTYPES)
+        .union(Self::SUPERTYPES);
     /// CR 613.1e: layer 5, color-changing effects.
     pub(crate) const COLOR: Self = Self(1 << 3);
     /// CR 613.1f: layer 6, ability-adding and ability-removing effects.
@@ -107,7 +122,7 @@ impl CharacteristicKinds {
     /// Every kind — the conservative answer for any form whose reads or writes
     /// cannot be determined structurally. Over-approximating here can only
     /// over-escalate (a full re-evaluation is slower, never wrong).
-    pub(crate) const ALL: Self = Self(0b0111_1111);
+    pub(crate) const ALL: Self = Self(0b1_1111_1111);
 
     pub(crate) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -355,8 +370,8 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -548,17 +563,72 @@ pub(crate) fn target_filter_characteristic_reads(filter: &TargetFilter) -> Chara
     target_filter_characteristic_reads_at(filter, CHARACTERISTIC_READ_DEPTH)
 }
 
+/// CR 301.5f + CR 303.4: how a filter's source binds "equipped creature" and
+/// "enchanted creature" (`FilterProp::EquippedBy` / `FilterProp::EnchantedBy`),
+/// which decides what the object matcher inspects for those properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachmentReferentBinding {
+    /// The source is unknown or attached to nothing. The matcher then tests
+    /// the source's own Aura / Equipment subtype, and a source that is neither
+    /// searches the candidate's attachments for one (CR 205.3): subtype reads.
+    Unbound,
+    /// The source is attached to something, so "equipped creature" (CR 301.5f)
+    /// / "enchanted creature" (CR 303.4m) is the object it is attached to. The
+    /// matcher compares that object's identity, and no layer writes an
+    /// attachment, so the property reads no characteristic.
+    SourceAttached,
+}
+
+/// CR 613.1 + CR 301.5f + CR 303.4: [`target_filter_characteristic_reads`] for
+/// a filter evaluated from `source_id` in the current state. It differs only in
+/// how `EquippedBy` / `EnchantedBy` are read: for a source attached to an
+/// object they compare identity (`AttachmentReferentBinding::SourceAttached`).
+/// Use it where the question is asked of one effect in the current state (the
+/// layer-4 creature-type-grant dependency gate); a state-blind consumer keeps
+/// [`target_filter_characteristic_reads`].
+pub(crate) fn source_relative_filter_characteristic_reads(
+    state: &GameState,
+    filter: &TargetFilter,
+    source_id: ObjectId,
+) -> CharacteristicKinds {
+    let binding = if state
+        .objects
+        .get(&source_id)
+        .is_some_and(|source| source.attached_to.is_some())
+    {
+        AttachmentReferentBinding::SourceAttached
+    } else {
+        AttachmentReferentBinding::Unbound
+    };
+    target_filter_characteristic_reads_bound(filter, CHARACTERISTIC_READ_DEPTH, binding)
+}
+
 /// CR 202.3 + CR 707.9b: whether a single filter property reads the mana-cost characteristic and
 /// nothing else (`Cmc` with a fixed threshold, `ManaValueParity`, `ManaCostIn`, ...). It reuses the
 /// exhaustive per-property classification, so a new property variant is decided at that one seam.
 pub(crate) fn filter_prop_reads_only_mana_cost(prop: &FilterProp) -> bool {
-    filter_prop_characteristic_reads_at(prop, CHARACTERISTIC_READ_DEPTH)
-        == CharacteristicKinds::MANA_COST
+    filter_prop_characteristic_reads_at(
+        prop,
+        CHARACTERISTIC_READ_DEPTH,
+        AttachmentReferentBinding::Unbound,
+    ) == CharacteristicKinds::MANA_COST
 }
 
 pub(crate) fn target_filter_characteristic_reads_at(
     filter: &TargetFilter,
     depth: u32,
+) -> CharacteristicKinds {
+    target_filter_characteristic_reads_bound(filter, depth, AttachmentReferentBinding::Unbound)
+}
+
+/// The shared walk. `binding` follows the filter's own structure (`Not`, `Or`,
+/// `And`, a typed filter's properties, `AnyOf`, `Not` props); a payload filter
+/// or quantity nested inside a property is read `Unbound`, since nothing here
+/// proves it is evaluated from the same source.
+fn target_filter_characteristic_reads_bound(
+    filter: &TargetFilter,
+    depth: u32,
+    binding: AttachmentReferentBinding,
 ) -> CharacteristicKinds {
     let Some(depth) = depth.checked_sub(1) else {
         return CharacteristicKinds::ALL;
@@ -569,10 +639,12 @@ pub(crate) fn target_filter_characteristic_reads_at(
         // `TargetFilter`), so it is undeterminable here — the same verdict the
         // object-axis mirror `FilterProp::ControllerMatches` already carries.
         TargetFilter::PlayerMatching { .. } => CharacteristicKinds::ALL,
-        TargetFilter::Not { filter: inner } => target_filter_characteristic_reads_at(inner, depth),
+        TargetFilter::Not { filter: inner } => {
+            target_filter_characteristic_reads_bound(inner, depth, binding)
+        }
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().fold(CharacteristicKinds::EMPTY, |acc, f| {
-                acc.union(target_filter_characteristic_reads_at(f, depth))
+                acc.union(target_filter_characteristic_reads_bound(f, depth, binding))
             })
         }
         TargetFilter::Typed(TypedFilter {
@@ -594,7 +666,7 @@ pub(crate) fn target_filter_characteristic_reads_at(
                 if kinds.is_all() {
                     break;
                 }
-                kinds = kinds.union(filter_prop_characteristic_reads_at(prop, depth));
+                kinds = kinds.union(filter_prop_characteristic_reads_at(prop, depth, binding));
             }
             kinds
         }
@@ -679,14 +751,16 @@ pub(crate) fn target_filter_characteristic_reads_at(
     }
 }
 
-/// CR 613.1d + CR 613.1f: a type constraint reads the layer-4 typeline; a
-/// SUBTYPE constraint additionally reads layer-6 abilities, because Changeling
-/// (CR 702.73a) makes an object every creature type and the live check reads the
-/// keyword set (`subtype_matches_with_changeling`).
+/// CR 613.1d + CR 613.1f: a type constraint reads the part of the layer-4
+/// typeline it names; a SUBTYPE constraint additionally reads layer-6
+/// abilities, because Changeling (CR 702.73a) makes an object every creature
+/// type and the live check reads the keyword set
+/// (`subtype_matches_with_changeling`).
 fn type_filter_characteristic_reads(tf: &TypeFilter) -> CharacteristicKinds {
     match tf {
+        // CR 205.3.
         TypeFilter::Subtype(_) => {
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
         }
         TypeFilter::Non(inner) => type_filter_characteristic_reads(inner),
         TypeFilter::AnyOf(inners) => inners.iter().fold(CharacteristicKinds::EMPTY, |acc, t| {
@@ -702,9 +776,11 @@ fn type_filter_characteristic_reads(tf: &TypeFilter) -> CharacteristicKinds {
         | TypeFilter::Battle
         | TypeFilter::Kindred
         | TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Scheme
-        | TypeFilter::Any => CharacteristicKinds::CARD_TYPES,
+        | TypeFilter::Scheme => CharacteristicKinds::CORE_TYPES,
+        // Matches every object whatever its type line (`type_filter_matches`),
+        // so it reads none of it. `Card` excludes tokens only for a spell
+        // record, and token identity isn't layer-writable.
+        TypeFilter::Card | TypeFilter::Any => CharacteristicKinds::EMPTY,
     }
 }
 
@@ -727,12 +803,12 @@ pub(crate) fn shared_quality_characteristic_reads(quality: &SharedQuality) -> Ch
         // CR 205.3m + CR 702.73a: creature types see through Changeling, which
         // is a layer-6 ability.
         SharedQuality::CreatureType => {
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
         }
-        // CR 205.2 / CR 205.3.
-        SharedQuality::CardType | SharedQuality::LandType | SharedQuality::PermanentType => {
-            CharacteristicKinds::CARD_TYPES
-        }
+        // CR 205.2.
+        SharedQuality::CardType | SharedQuality::PermanentType => CharacteristicKinds::CORE_TYPES,
+        // CR 205.3i: land types are subtypes.
+        SharedQuality::LandType => CharacteristicKinds::SUBTYPES,
     }
 }
 
@@ -745,7 +821,11 @@ pub(crate) fn shared_quality_characteristic_reads(quality: &SharedQuality) -> Ch
 /// payload's kinds ON TOP of its own intrinsic reads; a prop that carries a
 /// `ControllerRef` unions [`CharacteristicKinds::CONTROLLER`], because layer 2
 /// can move objects across the scope the prop is asking about.
-fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> CharacteristicKinds {
+fn filter_prop_characteristic_reads_at(
+    prop: &FilterProp,
+    depth: u32,
+    binding: AttachmentReferentBinding,
+) -> CharacteristicKinds {
     let Some(depth) = depth.checked_sub(1) else {
         return CharacteristicKinds::ALL;
     };
@@ -767,29 +847,43 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         // CR 302.6 + CR 702.10: haste is a keyword read; the creature check is a
         // typeline read; and the `summoning_sick` continuity fallback is re-armed
         // by every layer-2 control change (CR 613.1b).
-        FilterProp::HasHasteOrControlledSinceTurnBegan => CharacteristicKinds::CARD_TYPES
+        FilterProp::HasHasteOrControlledSinceTurnBegan => CharacteristicKinds::CORE_TYPES
             .union(CharacteristicKinds::ABILITIES)
             .union(CharacteristicKinds::CONTROLLER),
 
         // ---- CR 613.1d (layer 4): typeline reads. ----
-        FilterProp::HasSupertype { .. }
-        | FilterProp::NotSupertype { .. }
-        | FilterProp::Historic
-        | FilterProp::NotHistoric
-        | FilterProp::IsChosenCardType
-        // CR 205.2a: distinct core card-type count.
-        | FilterProp::CardTypeCount { .. }
-        // CR 303.4 + CR 301.5: both read the attachment's subtype (Aura /
-        // Equipment) to decide the relationship.
-        | FilterProp::EnchantedBy
-        | FilterProp::EquippedBy => CharacteristicKinds::CARD_TYPES,
+        // CR 205.4: supertype tests.
+        FilterProp::HasSupertype { .. } | FilterProp::NotSupertype { .. } => {
+            CharacteristicKinds::SUPERTYPES
+        }
+        // CR 205.2a: the chosen card type, and the distinct card-type count.
+        FilterProp::IsChosenCardType | FilterProp::CardTypeCount { .. } => {
+            CharacteristicKinds::CORE_TYPES
+        }
+        // CR 700.6: historic is "the legendary supertype, the artifact card
+        // type, or the Saga subtype" — every part of the type line.
+        FilterProp::Historic | FilterProp::NotHistoric => CharacteristicKinds::CARD_TYPES,
+        // CR 301.5f + CR 303.4: "equipped creature" / "enchanted creature" from
+        // an attached source is the object it is attached to, an identity test.
+        // Otherwise the matcher reads an Aura / Equipment subtype (CR 205.3):
+        // the source's own, and the candidate's attachments' when the source
+        // is neither (`attachment_kind_matches`).
+        FilterProp::EnchantedBy | FilterProp::EquippedBy => match binding {
+            AttachmentReferentBinding::SourceAttached => CharacteristicKinds::EMPTY,
+            AttachmentReferentBinding::Unbound => CharacteristicKinds::SUBTYPES,
+        },
         // CR 205.3m + CR 702.73a: creature-type reads see through Changeling, so
         // they read layer 6 as well as layer 4.
-        FilterProp::IsChosenCreatureType | FilterProp::SharesCreatureTypeWithCommander => {
+        FilterProp::IsChosenCreatureType { .. } => {
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
+        }
+        // CR 205.3m + CR 205.2a: also requires the object to be a creature, a
+        // card-type read (`matches_filter_prop`).
+        FilterProp::SharesCreatureTypeWithCommander => {
             CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
         }
-        // CR 205.3m + CR 701.23a: whole-zone creature-type tally, scoped to a
-        // player (CR 613.1b).
+        // CR 205.3m: whole-zone creature-type tally over the
+        // creatures in the zone, scoped to a player (CR 613.1b).
         FilterProp::MostPrevalentCreatureTypeIn { .. } => CharacteristicKinds::CARD_TYPES
             .union(CharacteristicKinds::ABILITIES)
             .union(CharacteristicKinds::CONTROLLER),
@@ -809,8 +903,15 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         // ---- CR 613.1e (layer 5): color reads. ----
         FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::Source,
+        }
         | FilterProp::ColorCount { .. } => CharacteristicKinds::COLOR,
+        // CR 110.2 + CR 608.2c: the answer read is the candidate's current
+        // controller's, so the controller is read as well as the color.
+        FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::ObjectController,
+        } => CharacteristicKinds::COLOR.union(CharacteristicKinds::CONTROLLER),
         // CR 205.2 + CR 608.2c: the transient card predicate is matched on both
         // the card types and the color of the candidate.
         FilterProp::MatchesLastChosenCardPredicate => {
@@ -862,11 +963,11 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
             if acc.is_all() {
                 acc
             } else {
-                acc.union(filter_prop_characteristic_reads_at(p, depth))
+                acc.union(filter_prop_characteristic_reads_at(p, depth, binding))
             }
         }),
         // CR 608.2c: negation does not change WHICH state the inner prop reads.
-        FilterProp::Not { prop } => filter_prop_characteristic_reads_at(prop, depth),
+        FilterProp::Not { prop } => filter_prop_characteristic_reads_at(prop, depth, binding),
         // CR 115.9b/c: the stack entry's targets are matched by the inner filter.
         FilterProp::TargetsOnly { filter } | FilterProp::Targets { filter } => {
             target_filter_characteristic_reads_at(filter, depth)
@@ -1217,8 +1318,8 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -1659,6 +1760,28 @@ pub struct FilterContext<'a> {
     /// `ExiledBySource` arm probes the link store directly. A view answers only a read made
     /// for the source it was read for ([`LinkedExilePile::serves`]).
     pub linked_pile: Option<&'a LinkedExilePile<'a>>,
+    /// CR 608.2h: the `state.last_created_token_ids` membership read once for the
+    /// population scan this context evaluates (see [`scan_last_created`]). `None`
+    /// outside a scan, where `TargetFilter::LastCreated` and
+    /// `FilterProp::DistinctFrom { reference: LastCreated }` probe
+    /// `state.last_created_token_ids` directly without allocating.
+    pub last_created_set: Option<&'a LastCreatedSet>,
+}
+
+/// CR 608.2h: O(1) membership view of `state.last_created_token_ids` built once
+/// per mass-population scan (mirroring [`LinkedExilePile`] / [`scan_linked_pile`])
+/// so `FilterProp::DistinctFrom { reference: LastCreated }` stays O(N + X) rather
+/// than O(N * X) over X created tokens (e.g. Martial Coup).
+pub struct LastCreatedSet(HashSet<ObjectId>);
+
+impl LastCreatedSet {
+    pub(crate) fn read(state: &GameState) -> Self {
+        Self(state.last_created_token_ids.iter().copied().collect())
+    }
+
+    pub(crate) fn contains(&self, object_id: ObjectId) -> bool {
+        self.0.contains(&object_id)
+    }
 }
 
 impl<'a> FilterContext<'a> {
@@ -1682,6 +1805,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: source.threshold_binding,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1761,6 +1885,25 @@ impl<'a> FilterContext<'a> {
         }
     }
 
+    /// CR 608.2h: this context scoped to the created-token membership view
+    /// [`scan_last_created`] read once for one population scan; without a view
+    /// (`None`) the context is unchanged, so a view it already carries survives.
+    pub(crate) fn scoped_to_last_created<'b>(
+        &self,
+        last_created: &'b Option<LastCreatedSet>,
+    ) -> FilterContext<'b>
+    where
+        'a: 'b,
+    {
+        match last_created {
+            Some(set) => FilterContext {
+                last_created_set: Some(set),
+                ..*self
+            },
+            None => *self,
+        }
+    }
+
     /// CR 603.4 + CR 603.6a: Rebind the triggering-object referent for the
     /// duration of one intervening-`if` evaluation. Takes `&self` and returns a
     /// fresh value (the struct is `Copy`), so the caller's borrowed context is
@@ -1834,6 +1977,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1860,6 +2004,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1882,6 +2027,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1904,6 +2050,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1929,6 +2076,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1956,6 +2104,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -1978,6 +2127,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2002,6 +2152,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 
@@ -2029,6 +2180,7 @@ impl<'a> FilterContext<'a> {
             pre_entry_battlefield: None,
             threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
+            last_created_set: None,
         }
     }
 }
@@ -2079,6 +2231,27 @@ pub(crate) fn with_scan_linked_pile<R>(
 ) -> R {
     let pile = scan_linked_pile(state, filter, ctx);
     scan(&ctx.scoped_to(&pile))
+}
+
+/// Whether `filter` names `TargetFilter::LastCreated` anywhere in its tree
+/// (including inside `FilterProp::DistinctFrom { reference: LastCreated }`),
+/// using the shared [`filter_operands_contain`] walk.
+fn names_last_created(filter: &TargetFilter) -> bool {
+    filter_operands_contain(filter, &|leaf| matches!(leaf, TargetFilter::LastCreated))
+}
+
+/// CR 608.2h: The created-token membership view one population scan of `filter`
+/// under `ctx` needs, or `None` when `filter` names no `LastCreated` or `ctx`
+/// already carries a view. Mirrors [`scan_linked_pile`] so mass-population scans
+/// (Martial Coup, White Sun's Twilight, Command the Stage, Abyssal Harvester)
+/// read `state.last_created_token_ids` once per sweep rather than per candidate.
+pub(crate) fn scan_last_created(
+    state: &GameState,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> Option<LastCreatedSet> {
+    (ctx.last_created_set.is_none() && names_last_created(filter))
+        .then(|| LastCreatedSet::read(state))
 }
 
 /// The [`FilterContext`] a [`ReplacementDefinition`]'s `valid_card` is read in.
@@ -3308,9 +3481,9 @@ fn filter_prop_contains_input(
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -3708,6 +3881,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
@@ -3732,6 +3906,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -3746,7 +3921,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3982,27 +4157,40 @@ pub(crate) fn reanchor_filter_to_holder(filter: &mut TargetFilter, holder: Playe
     complete
 }
 
+/// A player reference in a filter that names a declared player target of the
+/// enclosing ability chain: either a named declared group (`DeclaredPlayer`),
+/// or the unnamed first declared player target (`TargetPlayer` / `TargetOpponent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredPlayerRef {
+    Group(crate::types::ability::ChosenGroupId),
+    TargetPlayer,
+}
+
 /// Rewrites declared-player references to the concrete player a resolver names. The one
-/// traversal of the reference sites, shared by detection and binding.
+/// traversal of the reference sites, shared by detection and binding across both
+/// named declared groups and `TargetPlayer` / `TargetOpponent` controller scopes.
 struct DeclaredGroupBinder<'a> {
-    resolve: std::cell::RefCell<
-        &'a mut dyn FnMut(crate::types::ability::ChosenGroupId) -> Option<PlayerId>,
-    >,
+    resolve: std::cell::RefCell<&'a mut dyn FnMut(DeclaredPlayerRef) -> Option<PlayerId>>,
 }
 
 impl DeclaredGroupBinder<'_> {
     fn controller(&self, controller: &mut ControllerRef) {
-        if let ControllerRef::DeclaredPlayer { group } = *controller {
-            if let Some(id) = (self.resolve.borrow_mut())(group) {
-                *controller = ControllerRef::SpecificPlayer { id };
+        let player_ref = match *controller {
+            ControllerRef::DeclaredPlayer { group } => DeclaredPlayerRef::Group(group),
+            ControllerRef::TargetPlayer | ControllerRef::TargetOpponent => {
+                DeclaredPlayerRef::TargetPlayer
             }
+            _ => return,
+        };
+        if let Some(id) = (self.resolve.borrow_mut())(player_ref) {
+            *controller = ControllerRef::SpecificPlayer { id };
         }
     }
 
     fn node(&self, node: &mut TargetFilter) {
         match node {
             TargetFilter::DeclaredPlayer { group } => {
-                if let Some(id) = (self.resolve.borrow_mut())(*group) {
+                if let Some(id) = (self.resolve.borrow_mut())(DeclaredPlayerRef::Group(*group)) {
                     *node = TargetFilter::SpecificPlayer { id };
                 }
             }
@@ -4105,8 +4293,8 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -4161,11 +4349,12 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
 
 type DeclaredGroupResolver<'r> =
     &'r mut dyn FnMut(crate::types::ability::ChosenGroupId) -> Option<PlayerId>;
+type DeclaredPlayerResolver<'r> = &'r mut dyn FnMut(DeclaredPlayerRef) -> Option<PlayerId>;
 
 /// Runs `walk` over a clone and commits it only when the bounded population walk completed.
-fn rebind_declared_groups_with<T: Clone>(
+fn rebind_declared_player_refs_with<T: Clone>(
     value: &mut T,
-    resolve: DeclaredGroupResolver<'_>,
+    resolve: DeclaredPlayerResolver<'_>,
     walk: impl FnOnce(&mut T, &DeclaredGroupBinder<'_>, &mut bool),
 ) -> bool {
     let binder = DeclaredGroupBinder {
@@ -4178,6 +4367,19 @@ fn rebind_declared_groups_with<T: Clone>(
         *value = rewritten;
     }
     complete
+}
+
+/// [`rebind_declared_player_refs_with`] restricted to named declared groups.
+fn rebind_declared_groups_with<T: Clone>(
+    value: &mut T,
+    resolve: DeclaredGroupResolver<'_>,
+    walk: impl FnOnce(&mut T, &DeclaredGroupBinder<'_>, &mut bool),
+) -> bool {
+    let mut group_only = |player_ref: DeclaredPlayerRef| match player_ref {
+        DeclaredPlayerRef::Group(group) => resolve(group),
+        DeclaredPlayerRef::TargetPlayer => None,
+    };
+    rebind_declared_player_refs_with(value, &mut group_only, walk)
 }
 
 /// CR 608.2c + CR 115.1a: rewrite every declared-player reference in `filter` whose group
@@ -4242,8 +4444,12 @@ pub(crate) fn rebind_declared_groups_in_controller(
     controller: &mut ControllerRef,
     resolve: DeclaredGroupResolver<'_>,
 ) {
+    let mut group_only = |player_ref: DeclaredPlayerRef| match player_ref {
+        DeclaredPlayerRef::Group(group) => resolve(group),
+        DeclaredPlayerRef::TargetPlayer => None,
+    };
     DeclaredGroupBinder {
-        resolve: std::cell::RefCell::new(resolve),
+        resolve: std::cell::RefCell::new(&mut group_only),
     }
     .controller(controller);
 }
@@ -4401,6 +4607,53 @@ pub(crate) fn bind_declared_groups(
         players
             .iter()
             .find_map(|(g, player)| (*g == group).then_some(*player))
+    })
+}
+
+/// CR 115.7d + CR 608.2c: rewrite every declared-player reference (`DeclaredPlayer { group }`,
+/// `TargetPlayer`, `TargetOpponent`) in `filter` whose key `resolve` names to the concrete
+/// player. Shares the exact `rewrite_filter_props` + `declared_group_controller` traversal
+/// with [`rebind_declared_groups`].
+fn rebind_declared_player_refs(
+    filter: &mut TargetFilter,
+    resolve: DeclaredPlayerResolver<'_>,
+) -> bool {
+    rebind_declared_player_refs_with(filter, resolve, |filter, binder, complete| {
+        rewrite_filter_props::<ResolvedAbility>(
+            filter,
+            &mut |node, _, _| binder.node(node),
+            &mut |prop| binder.prop(prop),
+            &mut |_| {},
+            complete,
+            false,
+            None,
+        )
+    })
+}
+
+/// The distinct declared-player references (`DeclaredPlayer { group }`, `TargetPlayer`,
+/// `TargetOpponent`) that `filter` names, in first-seen order. Uses the same traversal
+/// authority as [`bind_declared_player_refs`], so detection and binding cannot disagree.
+pub(crate) fn declared_player_refs(filter: &TargetFilter) -> Vec<DeclaredPlayerRef> {
+    let mut refs = Vec::new();
+    rebind_declared_player_refs(&mut filter.clone(), &mut |player_ref| {
+        if !refs.contains(&player_ref) {
+            refs.push(player_ref);
+        }
+        None
+    });
+    refs
+}
+
+/// [`rebind_declared_player_refs`] against an explicit ref→player table.
+pub(crate) fn bind_declared_player_refs(
+    filter: &mut TargetFilter,
+    players: &[(DeclaredPlayerRef, PlayerId)],
+) -> bool {
+    rebind_declared_player_refs(filter, &mut |player_ref| {
+        players
+            .iter()
+            .find_map(|(r, player)| (*r == player_ref).then_some(*player))
     })
 }
 
@@ -4703,9 +4956,9 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -5005,6 +5258,7 @@ pub(crate) fn matches_target_filter_on_entry_observation(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -5286,7 +5540,7 @@ fn stack_entry_controller_matches(
             .and_then(|ability| ability.chosen_players.get(*index as usize).copied())
             .is_some_and(|pid| pid == entry_controller),
         Some(ControllerRef::TriggeringPlayer) => {
-            crate::game::quantity::triggering_event_player(state)
+            crate::game::quantity::triggering_event_player_in(state, ctx.stack_trigger_context)
                 .is_some_and(|pid| pid == entry_controller)
         }
         // CR 303.4b: The player the source Aura is attached to.
@@ -5333,6 +5587,7 @@ pub fn matches_target_filter_including_phased_out(
         ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Live,
     )
@@ -5783,6 +6038,7 @@ pub fn matches_target_filter_in_owner_zone(
             ControllerLookup::OwnerZone,
             ctx.ability_targets,
             ctx.linked_pile,
+            ctx.last_created_set,
             ctx.threshold_binding,
             HeldObject::Live,
         );
@@ -5808,6 +6064,7 @@ pub fn matches_target_filter_in_owner_zone(
         ControllerLookup::OwnerZone,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Live,
     )
@@ -6946,6 +7203,7 @@ fn apply_entrant_own_statics(
                     chosen_subtype.as_deref(),
                     chosen_color,
                     &state.all_creature_types,
+                    false, // entry projection: not a CDA
                 );
             }
         }
@@ -6982,6 +7240,7 @@ pub(crate) fn matches_target_filter_on_object(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -7030,6 +7289,7 @@ fn entry_filter_matches_staged(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         held,
     )
@@ -7162,6 +7422,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ControllerLookup::LiveOrLki,
                     ctx.ability_targets,
                     ctx.linked_pile,
+                    ctx.last_created_set,
                     ctx.threshold_binding,
                     HeldObject::Detached,
                 );
@@ -7237,6 +7498,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ControllerLookup::LiveOrLki,
                     ctx.ability_targets,
                     ctx.linked_pile,
+                    ctx.last_created_set,
                     ctx.threshold_binding,
                     HeldObject::Detached,
                 )
@@ -7267,6 +7529,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                 ControllerLookup::LiveOrLki,
                 ctx.ability_targets,
                 ctx.linked_pile,
+                ctx.last_created_set,
                 ctx.threshold_binding,
                 HeldObject::Detached,
             )
@@ -7425,9 +7688,9 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -7502,6 +7765,38 @@ pub fn matches_target_filter_on_zone_change_record(
     )
 }
 
+/// CR 701.9a + CR 701.9c: Count settled discards matching `filter`.
+///
+/// An unconstrained card filter (`Any` or bare `TypedFilter::card()`) checks no
+/// characteristics, so every settled discard counts — including a card
+/// redirected to a hidden zone without being revealed (e.g. Library of Leng).
+/// Any characteristic-bearing filter skips hidden discards (`public_departure:
+/// None`) because CR 701.9c leaves their characteristics undefined.
+/// A player-scope seat leg passes `Some(seat)` so it reads only that seat's
+/// settled discard; an aggregate reader passes `None` and sees every seat's.
+pub(crate) fn count_settled_discards_for_player(
+    state: &GameState,
+    results: &[crate::types::game_state::SettledDiscard],
+    player: Option<crate::types::player::PlayerId>,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> usize {
+    let matching_player = |result: &&crate::types::game_state::SettledDiscard| {
+        player.is_none_or(|seat| result.player == seat)
+    };
+    if matches!(filter, TargetFilter::Any)
+        || *filter == TargetFilter::Typed(crate::types::ability::TypedFilter::card())
+    {
+        return results.iter().filter(matching_player).count();
+    }
+    results
+        .iter()
+        .filter(matching_player)
+        .filter_map(|result| result.public_departure.as_deref())
+        .filter(|record| matches_target_filter_on_zone_change_record(state, record, filter, ctx))
+        .count()
+}
+
 /// Like [`matches_target_filter_on_zone_change_record`], but the player axis reads the record as
 /// a resident of `licensed`, the zone the caller's own text names (CR 603.10a for a graveyard,
 /// CR 400.1 as the format modifies it for a library).
@@ -7532,15 +7827,15 @@ pub fn matches_target_filter_on_counter_added_record(
         Zone::Battlefield,
     );
     obj.controller = record.controller;
-    obj.power = record.power;
-    obj.toughness = record.toughness;
+    obj.set_power(record.power.read(Reader::Bookkeeping));
+    obj.set_toughness(record.toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.core_types.clone();
     obj.card_types.subtypes = record.subtypes.clone();
     obj.card_types.supertypes = record.supertypes.clone();
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.mana_value);
     obj.keywords = record.keywords.clone();
     obj.color = record.colors.clone();
-    obj.counters = record.counters.clone();
+    *obj.counters_mut(Reader::Bookkeeping) = record.counters.read(Reader::Bookkeeping).clone();
 
     filter_inner_for_object(
         state,
@@ -7560,6 +7855,7 @@ pub fn matches_target_filter_on_counter_added_record(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -7581,17 +7877,17 @@ pub fn matches_target_filter_on_attack_declaration_record(
         Zone::Battlefield,
     );
     obj.controller = record.lki.controller;
-    obj.power = record.lki.power;
-    obj.toughness = record.lki.toughness;
-    obj.base_power = record.lki.base_power;
-    obj.base_toughness = record.lki.base_toughness;
+    obj.set_power(record.lki.power.read(Reader::Bookkeeping));
+    obj.set_toughness(record.lki.toughness.read(Reader::Bookkeeping));
+    obj.set_copiable_base_power(record.lki.base_power.read(Reader::Bookkeeping));
+    obj.set_copiable_base_toughness(record.lki.base_toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.lki.card_types.clone();
     obj.card_types.subtypes = record.lki.subtypes.clone();
     obj.card_types.supertypes = record.lki.supertypes.clone();
     obj.mana_cost = ManaCost::generic(record.lki.mana_value);
     obj.keywords = record.lki.keywords.clone();
     obj.color = record.lki.colors.clone();
-    obj.counters = record.lki.counters.clone();
+    *obj.counters_mut(Reader::Bookkeeping) = record.lki.counters.read(Reader::Bookkeeping).clone();
     obj.is_token = record.is_token;
     obj.is_commander = record.is_commander;
 
@@ -7613,6 +7909,7 @@ pub fn matches_target_filter_on_attack_declaration_record(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -7672,8 +7969,8 @@ pub fn matches_target_filter_on_damage_record_source(
         record.source_zone,
     );
     obj.controller = record.source_controller_snapshot;
-    obj.power = record.source_power;
-    obj.toughness = record.source_toughness;
+    obj.set_power(record.source_power.read(Reader::Bookkeeping));
+    obj.set_toughness(record.source_toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.source_core_types.clone();
     obj.card_types.subtypes = record.source_subtypes.clone();
     obj.card_types.supertypes = record.source_supertypes.clone();
@@ -7699,6 +7996,7 @@ pub fn matches_target_filter_on_damage_record_source(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -8007,12 +8305,12 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         trigger_source_context: None,
         departure_copy: None,
         pile_hand_controller: None,
-        power: lki.power,
-        toughness: lki.toughness,
+        power: (lki.power.read(Reader::Bookkeeping)).into(),
+        toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
         // CR 208.4b + CR 613.4b: Carry base P/T into the synthesized record so
         // the base-scope `PtComparison` arm reads the LKI base value.
-        base_power: lki.base_power,
-        base_toughness: lki.base_toughness,
+        base_power: (lki.base_power.read(Reader::Bookkeeping)).into(),
+        base_toughness: (lki.base_toughness.read(Reader::Bookkeeping)).into(),
         colors: lki.colors.clone(),
         mana_value: lki.mana_value,
         controller: lki.controller,
@@ -8156,17 +8454,17 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
     );
     object.controller = snapshot.controller;
     object.incarnation = snapshot.identity.incarnation;
-    object.power = snapshot.power;
-    object.toughness = snapshot.toughness;
-    object.base_power = snapshot.base_power;
-    object.base_toughness = snapshot.base_toughness;
+    object.set_power(snapshot.power.read(Reader::Bookkeeping));
+    object.set_toughness(snapshot.toughness.read(Reader::Bookkeeping));
+    object.set_copiable_base_power(snapshot.base_power.read(Reader::Bookkeeping));
+    object.set_copiable_base_toughness(snapshot.base_toughness.read(Reader::Bookkeeping));
     object.card_types.core_types = snapshot.core_types.clone();
     object.card_types.subtypes = snapshot.subtypes.clone();
     object.card_types.supertypes = snapshot.supertypes.clone();
     object.mana_cost = ManaCost::generic(snapshot.mana_value);
     object.keywords = snapshot.keywords.clone();
     object.color = snapshot.colors.clone();
-    object.counters = snapshot.counters.clone();
+    *object.counters_mut(Reader::Bookkeeping) = snapshot.counters.read(Reader::Bookkeeping).clone();
     object.is_token = snapshot.is_token;
     object.is_commander = snapshot.is_commander;
     object.tapped = snapshot.tapped;
@@ -8211,6 +8509,7 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
         ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Detached,
     )
@@ -8399,6 +8698,7 @@ fn filter_inner_with_lookup(
         controller_lookup,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.last_created_set,
         ctx.threshold_binding,
         HeldObject::Live,
     )
@@ -8423,6 +8723,7 @@ fn filter_inner_for_object(
     controller_lookup: ControllerLookup,
     ability_targets: Option<ParkedTargets<'_>>,
     linked_pile: Option<&LinkedExilePile<'_>>,
+    last_created_set: Option<&LastCreatedSet>,
     threshold_binding: ThresholdBinding,
     held: HeldObject,
 ) -> bool {
@@ -8562,7 +8863,7 @@ fn filter_inner_for_object(
                             // combat-damage trigger. Mirrors the TriggeringPlayer
                             // arm below; inert outside a trigger.
                             DeclaredPlayerTarget::Undeclared => {
-                                crate::game::quantity::triggering_event_player(state)
+                                crate::game::quantity::triggering_event_player_in(state, stack_trigger_context)
                             }
                         };
                         match target_player {
@@ -8661,7 +8962,7 @@ fn filter_inner_for_object(
                     // CR 603.2 + CR 109.4: "an opponent who controls F" — match
                     // the object's controller against the triggering player.
                     ControllerRef::TriggeringPlayer => {
-                        match crate::game::quantity::triggering_event_player(state) {
+                        match crate::game::quantity::triggering_event_player_in(state, stack_trigger_context) {
                             Some(pid) if pid == obj_ctrl => {}
                             _ => return false,
                         }
@@ -8726,6 +9027,7 @@ fn filter_inner_for_object(
             source_ctx.ability_targets = ability_targets;
             source_ctx.stack_trigger_context = stack_trigger_context;
             source_ctx.threshold_binding = threshold_binding;
+            source_ctx.last_created_set = last_created_set;
             properties.iter().all(|p| match p {
                 FilterProp::Owned { controller } => {
                     zone_axis_admits(state, licensed, obj.owner, |owner| {
@@ -8735,7 +9037,19 @@ fn filter_inner_for_object(
                 _ => matches_filter_prop(p, state, obj, object_id, held, &source_ctx),
             })
         }
-        TargetFilter::Not { filter: inner } => !filter_inner_for_object(
+        TargetFilter::Not { filter: inner } => {
+            // An unanswered seat has no comparison value. A negated
+            // comparison must not admit its objects on that basis.
+            let missing_answer = crate::types::ability::filter_contains_filter_prop(inner, &|prop| {
+                match prop {
+                    FilterProp::IsChosenColor { chosen_by: ChosenColorBy::ObjectController } =>
+                        player_chosen_color(state, obj.controller).is_none(),
+                    FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::AnyPlayer } =>
+                        player_chosen_creature_types(state).next().is_none(),
+                    _ => false,
+                }
+            });
+            !missing_answer && !filter_inner_for_object(
             state,
             obj,
             object_id,
@@ -8753,9 +9067,11 @@ fn filter_inner_for_object(
             controller_lookup,
             ability_targets,
             linked_pile,
+            last_created_set,
             threshold_binding,
             held,
-        ),
+        )
+        }
         TargetFilter::Or { filters } => filters.iter().any(|f| {
             filter_inner_for_object(
                 state,
@@ -8775,6 +9091,7 @@ fn filter_inner_for_object(
                 controller_lookup,
                 ability_targets,
                 linked_pile,
+                last_created_set,
                 threshold_binding,
                 held,
             )
@@ -8798,6 +9115,7 @@ fn filter_inner_for_object(
                 controller_lookup,
                 ability_targets,
                 linked_pile,
+                last_created_set,
                 threshold_binding,
                 held,
             )
@@ -8824,6 +9142,7 @@ fn filter_inner_for_object(
                     pre_entry_battlefield: None,
                     threshold_binding,
                     linked_pile: None,
+            last_created_set: None,
                 },
             )
         }
@@ -8851,7 +9170,10 @@ fn filter_inner_for_object(
             })
             .and_then(|t| t.as_object())
             .is_some_and(|attached| attached == object_id),
-        TargetFilter::LastCreated => state.last_created_token_ids.contains(&object_id),
+        TargetFilter::LastCreated => last_created_set.map_or_else(
+            || state.last_created_token_ids.contains(&object_id),
+            |set| set.contains(object_id),
+        ),
         TargetFilter::LastRevealed => state.last_revealed_ids.contains(&object_id),
         TargetFilter::LastZoneChanged => state.last_zone_changed_ids.contains(&object_id),
         // CR 608.2k: "the sacrificed/exiled/discarded <noun>" — the specific
@@ -9056,6 +9378,7 @@ fn filter_inner_for_object(
                     controller_lookup,
                     ability_targets,
                     linked_pile,
+                    last_created_set,
                     threshold_binding,
                     held,
                 )
@@ -9261,6 +9584,7 @@ fn filter_inner_for_object(
                 pre_entry_battlefield: None,
                 threshold_binding,
                 linked_pile: None,
+            last_created_set: None,
             };
             state
                 .last_chosen_damage_source
@@ -9355,10 +9679,10 @@ fn build_battlefield_entry_token_object(
     );
     obj.controller = owner;
     obj.is_token = true;
-    obj.power = ch.power;
-    obj.toughness = ch.toughness;
-    obj.base_power = ch.power;
-    obj.base_toughness = ch.toughness;
+    obj.set_power(ch.power);
+    obj.set_toughness(ch.toughness);
+    obj.set_copiable_base_power(ch.power);
+    obj.set_copiable_base_toughness(ch.toughness);
     obj.card_types.core_types = ch.core_types.clone();
     obj.card_types.subtypes = ch.subtypes.clone();
     obj.card_types.supertypes = ch.supertypes.clone();
@@ -9459,6 +9783,7 @@ fn zone_change_filter_inner(
             // against `ParentTarget`) reads the same target. Every other
             // context leaves it `None`.
             source_ctx.ability_targets = ctx.ability_targets;
+            source_ctx.last_created_set = ctx.last_created_set;
 
             // CR 400.1 + CR 109.4: a zone without controllers answers the controller axis
             // for every seat reading the same container, like the live-object door.
@@ -9514,7 +9839,7 @@ fn zone_change_filter_inner(
                             // Tyrant's "all artifacts that player controls" on a
                             // combat-damage trigger. Inert outside a trigger.
                             DeclaredPlayerTarget::Undeclared => {
-                                crate::game::quantity::triggering_event_player(state)
+                                crate::game::quantity::triggering_event_player_in(state, ctx.stack_trigger_context)
                             }
                         };
                         match target_player {
@@ -9788,7 +10113,7 @@ pub(crate) fn subtype_matches_with_changeling(
     subtype: &str,
     subtypes: &[String],
     keywords: &[Keyword],
-    all_creature_types: &[String],
+    all_creature_types: &[impl AsRef<str>],
 ) -> bool {
     if subtypes.iter().any(|s| s.eq_ignore_ascii_case(subtype)) {
         return true;
@@ -9798,7 +10123,7 @@ pub(crate) fn subtype_matches_with_changeling(
     if keywords.iter().any(|k| matches!(k, Keyword::Changeling))
         && all_creature_types
             .iter()
-            .any(|t| t.eq_ignore_ascii_case(subtype))
+            .any(|t| t.as_ref().eq_ignore_ascii_case(subtype))
     {
         return true;
     }
@@ -9872,7 +10197,7 @@ pub(crate) fn feasible_behold_creature_types(
     // Enumerate against the BASE creature filter — the same filter with the
     // per-type `IsChosenCreatureType` discriminator removed. With that leg
     // present and no type chosen yet, `eligible_behold_choices` returns empty.
-    let base = behold_filter.without_prop(&crate::types::ability::FilterProp::IsChosenCreatureType);
+    let base = behold_filter.without_prop(&crate::types::ability::FilterProp::CHOSEN_CREATURE_TYPE);
     let candidates = super::casting_costs::eligible_behold_choices(state, player, source, &base);
     state
         .all_creature_types
@@ -10663,9 +10988,9 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -10823,7 +11148,11 @@ fn spell_object_matches_property(
         // CR 208.1: compare the proposed spell's projected toughness with its power.
         FilterProp::ToughnessGTPower => context
             .and_then(|context| context.projected_spell)
-            .and_then(|object| object.toughness.zip(object.power))
+            .and_then(|object| {
+                object
+                    .toughness(Reader::Ability)
+                    .zip(object.power(Reader::Ability))
+            })
             .is_some_and(|(toughness, power)| toughness > power),
         // CR 208.4b + CR 613.4b: base power is the value after characteristic-defining
         // abilities and P/T-setting effects; current power includes every later change.
@@ -10831,7 +11160,7 @@ fn spell_object_matches_property(
             .and_then(|context| context.projected_spell)
             .and_then(|object| {
                 object
-                    .power
+                    .power(Reader::Ability)
                     .zip(object_pt_pair(object, PtValueScope::Base).0)
             })
             .is_some_and(|(power, base)| power > base),
@@ -10871,7 +11200,9 @@ fn spell_object_matches_property(
                 .and_then(|source| chosen_parity(&source.chosen_attributes));
             mana_value_matches_parity_source(record.mana_value, parity, choice, source_choice)
         }
-        FilterProp::IsChosenCreatureType => context.is_some_and(|context| {
+        FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source,
+        } => context.is_some_and(|context| {
             context
                 .state
                 .objects
@@ -10890,7 +11221,9 @@ fn spell_object_matches_property(
         // CR 608.2d: "the chosen color" for this filter form wants the
         // CURRENT answer, not the CR 607.2d linked one — mirrors
         // `GameObject::current_chosen_color`.
-        FilterProp::IsChosenColor => context.is_some_and(|context| {
+        FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::Source,
+        } => context.is_some_and(|context| {
             context
                 .state
                 .objects
@@ -10898,6 +11231,12 @@ fn spell_object_matches_property(
                 .and_then(|source| source.current_chosen_color())
                 .is_some_and(|color| record.colors.contains(&color))
         }),
+        FilterProp::IsChosenCreatureType {
+            chosen_by: ChosenCreatureTypeBy::AnyPlayer,
+        }
+        | FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::ObjectController,
+        } => false,
         FilterProp::IsChosenCardType => context.is_some_and(|context| {
             // CR 205.2a: `chosen_card_type()` resolves both the `CardType`
             // attribute and a restricted card-type `Label` ("Choose creature or
@@ -10959,18 +11298,8 @@ fn spell_object_matches_property(
         }
         // CR 702.33d: Kicker-paid during live cost-modifier evaluation.
         FilterProp::WasKicked => context.is_some_and(|ctx| {
-            let Some(spell_id) = ctx.spell_object_id else {
-                return false;
-            };
-            if let Some(pending) = ctx.state.pending_cast.as_ref() {
-                if pending.object_id == spell_id {
-                    return !pending.ability.context.kickers_paid.is_empty();
-                }
-            }
-            ctx.state
-                .objects
-                .get(&spell_id)
-                .is_some_and(|obj| !obj.kickers_paid.is_empty())
+            ctx.spell_object_id
+                .is_some_and(|spell_id| crate::game::casting::spell_was_kicked(ctx.state, spell_id))
         }),
         // CR 109.5 + CR 400.3: The spell's owner identifies whose hand it
         // came from, relative to the controller of the static ability's source.
@@ -11228,9 +11557,9 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         | FilterProp::OtherThanTriggerObject
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -11345,6 +11674,9 @@ pub(crate) struct SourceContext<'a> {
     /// selected-target reference (`SharesQuality`) consult this when
     /// `ability` is `None`; every other context leaves it `None`.
     pub(crate) ability_targets: Option<ParkedTargets<'a>>,
+    /// CR 608.2h: mirror of `FilterContext::last_created_set` for O(1)
+    /// `DistinctFrom { reference: LastCreated }` membership checks during a scan.
+    pub(crate) last_created_set: Option<&'a LastCreatedSet>,
 }
 
 impl<'a> SourceContext<'a> {
@@ -11357,10 +11689,10 @@ impl<'a> SourceContext<'a> {
             lki: LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 0,
                 controller: controller.unwrap_or(PlayerId(0)),
                 owner: PlayerId(0),
@@ -11370,7 +11702,7 @@ impl<'a> SourceContext<'a> {
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -11392,6 +11724,7 @@ impl<'a> SourceContext<'a> {
             recipient_id: None,
             granting_object: None,
             ability_targets: None,
+            last_created_set: None,
             threshold_binding: ThresholdBinding::Ability,
         }
     }
@@ -11467,6 +11800,10 @@ fn source_controller_ref_player(
         }
         ControllerRef::SourceChosenPlayer => source_chosen_player(source),
         ControllerRef::EnchantedPlayer => source_enchanted_player(source),
+        // CR 603.2: a bound stack entry's own triggering player.
+        ControllerRef::TriggeringPlayer => {
+            crate::game::quantity::triggering_event_player_in(state, source.stack_trigger_context)
+        }
         _ => controller_ref_player(
             state,
             source.id,
@@ -11610,10 +11947,10 @@ fn source_context_from_filter<'a>(
             .unwrap_or_else(|| LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 0,
                 controller: source_controller.unwrap_or(PlayerId(0)),
                 owner: PlayerId(0),
@@ -11623,7 +11960,7 @@ fn source_context_from_filter<'a>(
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -11669,6 +12006,7 @@ fn source_context_from_filter<'a>(
         triggering_object,
         granting_object,
         ability_targets: None,
+        last_created_set: None,
     }
 }
 
@@ -11682,7 +12020,7 @@ fn source_chosen_player(source: &SourceContext<'_>) -> Option<PlayerId> {
         })
 }
 
-/// CR 201.2 + CR 400.7: Resolve the printed name of the first
+/// CR 201.2 + CR 400.7: Resolve the effective names of the first
 /// `TargetRef::Object` in the resolving ability's targets, falling back to the
 /// LKI cache when the targeted object has already left its zone (e.g. exiled
 /// by the immediately preceding sub-effect).
@@ -11700,70 +12038,18 @@ fn source_chosen_player(source: &SourceContext<'_>) -> Option<PlayerId> {
 /// incarnation is no longer current, its exit last-known information answers. An
 /// unpinned target or one with no exit record falls through to the live read.
 ///
-/// Returns `None` when no ability is in scope, when the ability has no object
-/// targets, or when the referenced object has no record in either `state.objects`
-/// or `state.lki_cache`.
-fn parent_target_name(state: &GameState, ability: Option<&ResolvedAbility>) -> Option<String> {
-    read_parent_target_name(
-        state,
-        ability?,
-        |object| object.name.clone(),
-        |snapshot| snapshot.name.clone(),
-    )
-}
-
-/// CR 201.2a + CR 608.2h + CR 709.4a: a captured multi-name object keeps each
-/// name from its last-known name identity. Room subtypes are mutable, so they
-/// cannot be used to decide whether a captured joined name has two names.
+/// A missing target returns `None`. A nameless target has an empty name set.
 pub(crate) fn parent_target_names(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<Vec<String>> {
-    fn names(room_names: Option<(&str, &str)>, name: &str) -> Vec<String> {
-        match room_names {
-            Some((left, right)) if !card_names_match(left, right) => [left, right]
-                .into_iter()
-                .filter_map(name_value)
-                .map(str::to_owned)
-                .collect(),
-            Some((left, _)) => vec![left.to_owned()],
-            None => name_value(name).map(str::to_owned).into_iter().collect(),
-        }
-    }
-    read_parent_target_name(
-        state,
-        ability,
-        |object| {
-            let door_names = super::room::effective_battlefield_door_names(object);
-            names(
-                door_names
-                    .as_ref()
-                    .map(|[left, right]| (left.as_str(), right.as_str())),
-                &object.name,
-            )
-        },
-        |snapshot| {
-            names(
-                snapshot.name.split_once(super::room::DOOR_NAME_SEPARATOR),
-                &snapshot.name,
-            )
-        },
-    )
-}
-
-fn read_parent_target_name<T>(
-    state: &GameState,
-    ability: &ResolvedAbility,
-    live_name: impl FnOnce(&GameObject) -> T,
-    captured_name: impl FnOnce(&LKISnapshot) -> T,
-) -> Option<T> {
     let id = first_object_target(ability)?;
     if let Some(snapshot) = ability
         .effect_context_object
         .as_ref()
         .filter(|snapshot| snapshot.object_id == id && snapshot.is_current(state))
     {
-        return Some(captured_name(&snapshot.lki));
+        return Some(captured_names(&snapshot.lki.name));
     }
     if let Some(lki) = ability
         .targets
@@ -11773,12 +12059,72 @@ fn read_parent_target_name<T>(
         .filter(|pin| !pin.is_current(state))
         .and_then(|pin| exit_lki_for_incarnation(state, id, pin.incarnation))
     {
-        return Some(captured_name(lki));
+        return Some(captured_names(&lki.name));
     }
     if let Some(obj) = state.objects.get(&id) {
-        return Some(live_name(obj));
+        return Some(live_object_names(obj).into_owned());
     }
-    state.lki_cache.get(&id).map(captured_name)
+    state
+        .lki_cache
+        .get(&id)
+        .map(|lki| captured_names(&lki.name))
+}
+
+/// CR 709.5 + CR 707.2: use the unlocked names of the effective halves, or
+/// the layer-derived name when only one name (or none) remains.
+fn live_object_names(object: &GameObject) -> Cow<'_, [String]> {
+    if let Some(doors) = super::room::effective_battlefield_door_names(object) {
+        return Cow::Owned(distinct_door_names(doors));
+    }
+    // CR 613.1d + CR 709.5c: a later type change can remove the Room
+    // subtype while leaving the unlocked names intact.
+    if object.zone == Zone::Battlefield
+        && object.room_unlocks.is_some()
+        && !object.face_down
+        && !super::room::is_room(object)
+    {
+        return Cow::Owned(captured_names(&object.name));
+    }
+    // Borrow the common single-name case during battlefield scans.
+    Cow::Borrowed(match name_value(&object.name) {
+        Some(_) => std::slice::from_ref(&object.name),
+        None => &[],
+    })
+}
+
+/// CR 608.2h + CR 709.4a: the joined name preserves both names even
+/// when the object's subtypes no longer identify it as a Room.
+fn captured_names(name: &str) -> Vec<String> {
+    match name.split_once(super::room::DOOR_NAME_SEPARATOR) {
+        Some((left, right)) => distinct_door_names([left.to_owned(), right.to_owned()]),
+        None => name_value(name).map(str::to_owned).into_iter().collect(),
+    }
+}
+
+fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
+    if card_names_match(&left, &right) {
+        return vec![left];
+    }
+    [left, right]
+        .into_iter()
+        .filter(|name| name_value(name).is_some())
+        .collect()
+}
+
+/// CR 201.2a: one common name suffices, regardless of which object has
+/// additional names. A nameless object cannot match even itself.
+fn shares_parent_target_name(
+    state: &GameState,
+    ability: Option<&ResolvedAbility>,
+    candidate: &[String],
+) -> bool {
+    ability
+        .and_then(|ability| parent_target_names(state, ability))
+        .is_some_and(|target| {
+            candidate
+                .iter()
+                .any(|name| target.iter().any(|other| names_shared(name, other)))
+        })
 }
 
 fn first_object_target(ability: &ResolvedAbility) -> Option<ObjectId> {
@@ -12284,6 +12630,7 @@ fn aura_can_enchant_referenced_target(
                 pre_entry_battlefield: None,
                 threshold_binding: source.threshold_binding,
                 linked_pile: None,
+                last_created_set: None,
             };
             filter_inner(state, *target_id, enchant_filter, &ctx)
         }
@@ -12340,7 +12687,12 @@ fn pt_value_from_pair(stat: PtStat, power: Option<i32>, toughness: Option<i32>) 
     match stat {
         PtStat::Power => power.unwrap_or(0),
         PtStat::Toughness => toughness.unwrap_or(0),
-        PtStat::TotalPowerToughness => power.unwrap_or(0) + toughness.unwrap_or(0),
+        // CR 107.1 + CR 208.1: a total past the engine's i32 range saturates
+        // instead of wrapping below a "N or less" threshold.
+        PtStat::TotalPowerToughness => crate::game::arithmetic::sum_saturating_i32([
+            power.unwrap_or(0),
+            toughness.unwrap_or(0),
+        ]),
     }
 }
 
@@ -12351,20 +12703,28 @@ fn object_pt_value(obj: &GameObject, stat: PtStat, scope: PtValueScope) -> i32 {
 
 fn object_pt_pair(obj: &GameObject, scope: PtValueScope) -> (Option<i32>, Option<i32>) {
     match scope {
-        PtValueScope::Current => (obj.power, obj.toughness),
+        PtValueScope::Current => (obj.power(Reader::Ability), obj.toughness(Reader::Ability)),
         // CR 208.4b + CR 613.4a-b: base P/T includes characteristic-defining
         // and setting effects, but excludes layer-7c modifications and counters.
         PtValueScope::Base => (
-            obj.layer_base_power.or(obj.base_power),
-            obj.layer_base_toughness.or(obj.base_toughness),
+            obj.effective_base_power(Reader::Ability),
+            obj.effective_base_toughness(Reader::Ability),
         ),
     }
 }
 
 fn zone_change_pt_value(record: &ZoneChangeRecord, stat: PtStat, scope: PtValueScope) -> i32 {
     match scope {
-        PtValueScope::Current => pt_value_from_pair(stat, record.power, record.toughness),
-        PtValueScope::Base => pt_value_from_pair(stat, record.base_power, record.base_toughness),
+        PtValueScope::Current => pt_value_from_pair(
+            stat,
+            record.power.read(Reader::Ability),
+            record.toughness.read(Reader::Ability),
+        ),
+        PtValueScope::Base => pt_value_from_pair(
+            stat,
+            record.base_power.read(Reader::Ability),
+            record.base_toughness.read(Reader::Ability),
+        ),
     }
 }
 
@@ -12544,7 +12904,8 @@ pub(crate) fn owned_axis_admits(
             .is_some_and(|pid| pid == owner),
         // CR 603.2 + CR 109.4: Ownership relative to the triggering player.
         ControllerRef::TriggeringPlayer => {
-            crate::game::quantity::triggering_event_player(state).is_some_and(|pid| pid == owner)
+            crate::game::quantity::triggering_event_player_in(state, source.stack_trigger_context)
+                .is_some_and(|pid| pid == owner)
         }
         // CR 303.4b: Resolve enchanted player via source's attached_to.
         ControllerRef::EnchantedPlayer => {
@@ -12556,6 +12917,46 @@ pub(crate) fn owned_axis_admits(
         // no ability/event context needed, unlike the fail-closed siblings above.
         ControllerRef::SpecificPlayer { id } => *id == owner,
     }
+}
+
+fn player_chosen_color(
+    state: &GameState,
+    seat: PlayerId,
+) -> Option<&crate::types::mana::ManaColor> {
+    state
+        .players
+        .iter()
+        .find(|p| p.id == seat)?
+        .chosen_attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            ChosenAttribute::Color(color) => Some(color),
+            ChosenAttribute::CreatureType(_)
+            | ChosenAttribute::BasicLandType(_)
+            | ChosenAttribute::CardType(_)
+            | ChosenAttribute::OddOrEven(_)
+            | ChosenAttribute::CardName(_)
+            | ChosenAttribute::Number(_)
+            | ChosenAttribute::RevealedNumber(_)
+            | ChosenAttribute::Player(_)
+            | ChosenAttribute::TwoColors(_)
+            | ChosenAttribute::TributeOutcome(_)
+            | ChosenAttribute::Keyword(_)
+            | ChosenAttribute::Label(_)
+            | ChosenAttribute::Card(_)
+            | ChosenAttribute::Counter(_)
+            | ChosenAttribute::Direction(_)
+            | ChosenAttribute::CopiableSnapshot(_)
+            | ChosenAttribute::NotedManaSpent(_) => None,
+        })
+}
+
+fn player_chosen_creature_types(state: &GameState) -> impl Iterator<Item = &str> {
+    state
+        .players
+        .iter()
+        .flat_map(|player| &player.chosen_attributes)
+        .filter_map(ChosenAttribute::creature_type)
 }
 
 fn matches_filter_prop(
@@ -12584,13 +12985,16 @@ fn matches_filter_prop(
         // player predicate. Delegates to the single-authority player-scope matcher
         // (obj.controller as the candidate; source controller/id for opponent-relative
         // inner filters like OpponentDealtDamage).
-        FilterProp::ControllerMatches { player } => crate::game::effects::matches_player_scope(
-            state,
-            obj.controller,
-            player,
-            source.controller.unwrap_or(obj.controller),
-            source.id,
-        ),
+        FilterProp::ControllerMatches { player } => {
+            crate::game::effects::matches_player_scope_in_trigger_context(
+                state,
+                obj.controller,
+                player,
+                source.controller.unwrap_or(obj.controller),
+                source.id,
+                source.stack_trigger_context,
+            )
+        }
         // CR 305.1 + CR 601.2a: "played by" entry replacements (Uphill Battle).
         FilterProp::WasPlayed => obj.played_from_zone.is_some() || obj.cast_from_zone.is_some(),
         // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
@@ -12750,7 +13154,7 @@ fn matches_filter_prop(
                 CounterMatch::Any => None,
                 CounterMatch::OfType(ct) => Some(ct),
             };
-            let actual = counter_count_from_map(&obj.counters, selector);
+            let actual = counter_count_from_map(obj.counters(Reader::Ability), selector);
             comparator.evaluate(
                 actual,
                 resolve_filter_threshold(state, count, source, Some(object_id)),
@@ -12808,14 +13212,7 @@ fn matches_filter_prop(
         // `AbilityActivated` event the trigger matches (`bind_activation_cost_x`,
         // bound before evaluation); an unbound read names no activation.
         FilterProp::HasXInActivationCost => false,
-        FilterProp::WasKicked => {
-            if let Some(pending) = state.pending_cast.as_ref() {
-                if pending.object_id == object_id {
-                    return !pending.ability.context.kickers_paid.is_empty();
-                }
-            }
-            !obj.kickers_paid.is_empty()
-        }
+        FilterProp::WasKicked => crate::game::casting::spell_was_kicked(state, object_id),
         // CR 605.1: both mana-ability categories — an activated one (CR 605.1a,
         // via the single activated classifier) or a triggered one (CR 605.1b,
         // via the static definition classifier over the live trigger list).
@@ -12856,19 +13253,10 @@ fn matches_filter_prop(
         // SameName: matches objects with the same name as the tracked card from context.
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
-        // CR 201.2 + CR 201.2a: Match objects whose name equals the resolving
-        // ability's first object target (the target captured by the chained
-        // sub-ability). The reference is the move-time name when an earlier
-        // instruction of this ability moved that object. CR 201.2a: a face-down
-        // parent target has no name (CR 708.2a), so it shares its name with
-        // nothing — not with another face-down permanent, and not with itself —
-        // which is what stops the "target creature and all other creatures with
-        // the same name" class (Bile Blight) and the destroy/exile-first class
-        // (Maelstrom Pulse, Deputy of Detention) from sweeping every nameless
-        // permanent. Names are compared through `names_shared`, the single
-        // CR 201.2a name-equality rule.
-        FilterProp::SameNameAsParentTarget => parent_target_name(state, source.ability)
-            .is_some_and(|name| names_shared(&obj.name, &name)),
+        // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
+        FilterProp::SameNameAsParentTarget => {
+            shares_parent_target_name(state, source.ability, &live_object_names(obj))
+        }
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -13166,7 +13554,10 @@ fn matches_filter_prop(
         // CR 608.2c: Logical negation — the object matches iff the inner prop does NOT.
         FilterProp::Not { prop } => !matches_filter_prop(prop, state, obj, object_id, held, source),
         // CR 509.1b: Object's power is strictly greater than the source object's power.
-        FilterProp::PowerGTSource => obj.power.unwrap_or(0) > source.lki.power.unwrap_or(0),
+        FilterProp::PowerGTSource => {
+            obj.power(Reader::Ability).unwrap_or(0)
+                > source.lki.power.read(Reader::Ability).unwrap_or(0)
+        }
         // CR 709.4b: A split card off the stack counts its combined colors.
         FilterProp::ColorCount { comparator, count } => {
             comparator.evaluate(obj.effective_colors().len() as i32, i32::from(*count))
@@ -13183,7 +13574,26 @@ fn matches_filter_prop(
         // CR 205.4a: Object does NOT have this supertype.
         FilterProp::NotSupertype { value } => !obj.card_types.supertypes.contains(value),
         // CR 205.3e + CR 205.3m + CR 702.73a: Match the candidate's live subtype.
-        FilterProp::IsChosenCreatureType => source
+        FilterProp::IsChosenCreatureType {
+            chosen_by: ChosenCreatureTypeBy::AnyPlayer,
+        } => player_chosen_creature_types(state).any(|chosen| {
+            if state.all_creature_types.is_empty() {
+                // A validated answer supplies the creature-type namespace even
+                // before a vocabulary has been loaded to populate the layer-4 CDA.
+                super::layers::can_have_creature_subtypes(&obj.card_types)
+                    && subtype_matches_with_changeling(
+                        chosen,
+                        &obj.card_types.subtypes,
+                        &obj.keywords,
+                        &[chosen],
+                    )
+            } else {
+                object_matches_subtype(obj, chosen, &state.all_creature_types)
+            }
+        }),
+        FilterProp::IsChosenCreatureType {
+            chosen_by: ChosenCreatureTypeBy::Source,
+        } => source
             .chosen_creature_type
             .as_ref()
             .is_some_and(|chosen| object_matches_subtype(obj, chosen, &state.all_creature_types)),
@@ -13207,7 +13617,13 @@ fn matches_filter_prop(
         // because `source` here is a `SourceContext`, which carries its own
         // `chosen_attributes: Vec<ChosenAttribute>` rather than a `GameObject`,
         // so the newest-match scan is inlined instead.
-        FilterProp::IsChosenColor => source
+        FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::ObjectController,
+        } => player_chosen_color(state, obj.controller)
+            .is_some_and(|chosen| obj.effective_colors().contains(chosen)),
+        FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::Source,
+        } => source
             .chosen_attributes
             .iter()
             .rev()
@@ -13250,7 +13666,7 @@ fn matches_filter_prop(
         // it (CR 122), is equipped (CR 301.5), or is enchanted by an Aura
         // controlled by its controller (CR 303.4).
         FilterProp::Modified => {
-            let has_counter = obj.counters.values().any(|&n| n > 0);
+            let has_counter = obj.counters(Reader::Ability).values().any(|&n| n > 0);
             let has_qualifying_attachment = phased_in_attachments(state, obj).any(|att| {
                 let kind = if attachment_kind_matches(att, &AttachmentKind::Equipment) {
                     AttachmentKind::Equipment
@@ -13275,15 +13691,16 @@ fn matches_filter_prop(
         }
         // CR 510.1c: Match creatures whose toughness exceeds their power.
         FilterProp::ToughnessGTPower => {
-            let power = obj.power.unwrap_or(0);
-            let toughness = obj.toughness.unwrap_or(0);
+            let power = obj.power(Reader::Ability).unwrap_or(0);
+            let toughness = obj.toughness(Reader::Ability).unwrap_or(0);
             toughness > power
         }
         // CR 208.1 + CR 613.4b: Match creatures whose current (post-layer) power
         // exceeds their base power (layer-7b baseline incl. CDA, before
         // counters/pumps in 7c–7e).
         FilterProp::PowerExceedsBase => {
-            obj.power.unwrap_or(0) > obj.layer_base_power.or(obj.base_power).unwrap_or(0)
+            obj.power(Reader::Ability).unwrap_or(0)
+                > obj.effective_base_power(Reader::Ability).unwrap_or(0)
         }
         // CR 201.2c: the object has a different name than a group of objects only
         // if it has at least one name and has no name in common with any of
@@ -13351,6 +13768,13 @@ fn matches_filter_prop(
                 })
             } else if let TargetFilter::GrantingObject { bound } = **reference {
                 is_stamped_granter(obj, bound.or(source.granting_object))
+            } else if matches!(**reference, TargetFilter::LastCreated) {
+                // CR 608.2h: consult the per-scan O(1) set when bound, or probe
+                // `state.last_created_token_ids` directly without allocating.
+                source.last_created_set.map_or_else(
+                    || state.last_created_token_ids.contains(&object_id),
+                    |set| set.contains(object_id),
+                )
             } else {
                 crate::game::targeting::resolve_event_context_targets(state, reference, source.id)
                     .into_iter()
@@ -13624,13 +14048,7 @@ pub(crate) fn entry_targets_satisfy(
     let slots = stack_entry_counted_targets(state, entry);
     let check = |t: &TargetRef| match t {
         TargetRef::Object(id) => matches_stack_entry_object_target(state, *id, filter, ctx),
-        TargetRef::Player(pid) => player_matches_target_filter_in_state(
-            state,
-            filter,
-            *pid,
-            ctx.source_controller,
-            Some(ctx.source_id),
-        ),
+        TargetRef::Player(pid) => player_matches_target_filter_in_context(state, filter, *pid, ctx),
     };
     if require_all {
         // CR 115.9c + CR 115.9b: exactly one different object or player was chosen,
@@ -13847,13 +14265,13 @@ fn zone_change_record_matches_property(
             )
         }
         // CR 208.1 / CR 107.2: `toughness > power` comparison on the snapshot.
-        FilterProp::ToughnessGTPower => record.toughness.unwrap_or(0) > record.power.unwrap_or(0),
+        FilterProp::ToughnessGTPower => record.toughness.read(Reader::Ability).unwrap_or(0) > record.power.read(Reader::Ability).unwrap_or(0),
         // CR 208.1 + CR 613.4b: `power > base power` on the zone-change snapshot —
         // both characteristics are captured at event time, so a look-back
         // ("a creature ... with power greater than its base power deals combat
         // damage") evaluates faithfully against the record.
         FilterProp::PowerExceedsBase => {
-            record.power.unwrap_or(0) > record.base_power.unwrap_or(0)
+            record.power.read(Reader::Ability).unwrap_or(0) > record.base_power.read(Reader::Ability).unwrap_or(0)
         }
         // CR 111.1: Token identity as of the zone change. Token-ness is a
         // stable property of the object, captured in the snapshot so that
@@ -13914,7 +14332,7 @@ fn zone_change_record_matches_property(
         }
         // CR 205.3e + CR 205.3m + CR 702.73a: Source's chosen creature type
         // applied to the snapshot subtypes, including changeling snapshots.
-        FilterProp::IsChosenCreatureType => source.chosen_creature_type.as_ref().is_some_and(|chosen| {
+        FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source } => source.chosen_creature_type.as_ref().is_some_and(|chosen| {
             subtype_matches_with_changeling(
                 chosen,
                 &record.subtypes,
@@ -13922,6 +14340,11 @@ fn zone_change_record_matches_property(
                 &state.all_creature_types,
             )
         }),
+        FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::AnyPlayer } => {
+            player_chosen_creature_types(state).any(|chosen| subtype_matches_with_changeling(
+                chosen, &record.subtypes, &record.keywords, &[chosen],
+            ))
+        }
         FilterProp::MostPrevalentCreatureTypeIn { .. } => false,
         FilterProp::MatchesLastChosenCardPredicate => matches_last_chosen_card_predicate(
             &state.last_named_choice,
@@ -13929,15 +14352,16 @@ fn zone_change_record_matches_property(
             &record.colors,
         ),
         // CR 509.1b: Power comparison against the live source.
-        FilterProp::PowerGTSource => record.power.unwrap_or(0) > source.lki.power.unwrap_or(0),
+        FilterProp::PowerGTSource => record.power.read(Reader::Ability).unwrap_or(0) > source.lki.power.read(Reader::Ability).unwrap_or(0),
         // CR 201.2: Same-name match against the tracked source object.
         FilterProp::SameName => source.lki.name.eq_ignore_ascii_case(&record.name),
         // CR 201.2 + CR 201.2a: Same-name match against the resolving ability's
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
-        FilterProp::SameNameAsParentTarget => parent_target_name(state, source.ability)
-            .is_some_and(|name| names_shared(&record.name, &name)),
+        FilterProp::SameNameAsParentTarget => {
+            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+        }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same
         // reference the live door reads — `parent_target_shared_quality_values`,
@@ -14115,7 +14539,7 @@ fn zone_change_record_matches_property(
                 CounterMatch::Any => None,
                 CounterMatch::OfType(ct) => Some(ct),
             };
-            let actual = counter_count_from_map(&lki.counters, selector);
+            let actual = counter_count_from_map(lki.counters.read(Reader::Ability), selector);
             comparator.evaluate(actual, resolve_filter_threshold(state, count, source, None))
         }),
         // CR 120.6 + CR 120.9 + CR 608.2h: "was dealt damage this turn" is a
@@ -14240,7 +14664,7 @@ fn zone_change_record_matches_property(
             // The context authority also rejects records from zones other than the battlefield.
             let has_counter = match battlefield_departure_source_context_from_record(record) {
                 BattlefieldDepartureSourceContext::Present(context) => {
-                    context.lki.counters.values().any(|&count| count > 0)
+                    context.lki.counters.read(Reader::Ability).values().any(|&count| count > 0)
                 }
                 BattlefieldDepartureSourceContext::Absent => false,
                 BattlefieldDepartureSourceContext::Malformed => return false,
@@ -14327,7 +14751,7 @@ fn zone_change_record_matches_property(
         // (evaluated once when attackers are declared), not a resolution
         // recheck. A departed source therefore fails closed here.
         FilterProp::IsSaddled
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::HasSingleTarget
         // ZoneChangeRecord carries no modal field — conservative gap (CR 700.2
@@ -14502,7 +14926,7 @@ fn attachment_controller_matches(
             .is_some_and(|pid| pid == attachment_controller),
         // CR 603.2 + CR 109.4: Attachment controller relative to the triggering player.
         Some(ControllerRef::TriggeringPlayer) => {
-            crate::game::quantity::triggering_event_player(state)
+            crate::game::quantity::triggering_event_player_in(state, source.stack_trigger_context)
                 .is_some_and(|pid| pid == attachment_controller)
         }
         // CR 303.4b: Resolve enchanted player via source's attached_to.
@@ -14606,12 +15030,16 @@ fn shared_quality_values(
         SharedQuality::Toughness => source
             .toughness
             .map_or_else(HashSet::new, |value| HashSet::from([value.to_string()])),
-        SharedQuality::TotalPowerToughness => source
-            .power
-            .zip(source.toughness)
-            .map_or_else(HashSet::new, |(power, toughness)| {
-                HashSet::from([(power + toughness).to_string()])
-            }),
+        SharedQuality::TotalPowerToughness => {
+            source
+                .power
+                .zip(source.toughness)
+                .map_or_else(HashSet::new, |(power, toughness)| {
+                    // CR 107.1: the exact total, so two different totals past the
+                    // i32 range are never the same quality.
+                    HashSet::from([(i64::from(power) + i64::from(toughness)).to_string()])
+                })
+        }
         SharedQuality::CreatureType => {
             if source
                 .keywords
@@ -14692,8 +15120,8 @@ fn object_shared_quality_values(
     shared_quality_values(
         SharedQualitySource {
             name: &obj.name,
-            power: obj.power,
-            toughness: obj.toughness,
+            power: obj.power(Reader::Ability),
+            toughness: obj.toughness(Reader::Ability),
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
             // announced X) on the stack.
             mana_value: obj.effective_mana_value(),
@@ -14717,8 +15145,8 @@ pub(crate) fn lki_shared_quality_values(
     shared_quality_values(
         SharedQualitySource {
             name: &lki.name,
-            power: lki.power,
-            toughness: lki.toughness,
+            power: lki.power.read(Reader::Ability),
+            toughness: lki.toughness.read(Reader::Ability),
             mana_value: lki.mana_value,
             core_types: &lki.card_types,
             subtypes: &lki.subtypes,
@@ -14765,8 +15193,8 @@ fn record_shared_quality_values(
     shared_quality_values(
         SharedQualitySource {
             name: &record.name,
-            power: record.power,
-            toughness: record.toughness,
+            power: record.power.read(Reader::Ability),
+            toughness: record.toughness.read(Reader::Ability),
             mana_value: record.mana_value,
             core_types: &record.core_types,
             subtypes: &record.subtypes,
@@ -14886,10 +15314,10 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
         .unwrap_or_else(|| LKISnapshot {
             name: String::new(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: context.source_controller,
             owner: PlayerId(0),
@@ -14899,7 +15327,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             keywords: Vec::new(),
             colors: Vec::new(),
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -14938,6 +15366,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
         recipient_id: None,
         granting_object: None,
         ability_targets: None,
+        last_created_set: None,
     }
 }
 
@@ -15156,6 +15585,7 @@ fn object_shares_quality_with_reference_filter(
         pre_entry_battlefield: None,
         threshold_binding: source.threshold_binding,
         linked_pile: None,
+        last_created_set: None,
     };
     // CR 109.2 + CR 205.3m: resolve a bare descriptive reference such as "a
     // creature you control" or "a creature card in your graveyard" to the zone
@@ -15254,7 +15684,7 @@ fn most_prevalent_creature_types_in_zone(
         }
     }
 
-    let max_count = counts.values().copied().max().unwrap_or(0);
+    let max_count = crate::game::extremum::greatest(counts.values().copied()).unwrap_or(0);
     counts
         .into_iter()
         .filter_map(|(creature_type, count)| (count == max_count).then_some(creature_type))
@@ -15572,6 +16002,45 @@ pub fn player_matches_target_filter_in_state(
     source_controller: Option<PlayerId>,
     source_id: Option<ObjectId>,
 ) -> bool {
+    player_matches_target_filter_in_trigger_context(
+        state,
+        filter,
+        player_id,
+        source_controller,
+        source_id,
+        None,
+    )
+}
+
+/// CR 603.2 + CR 115.7d: [`player_matches_target_filter_in_state`] with the
+/// stack entry bound in `ctx`, and "you" and the source from `ctx`.
+pub(crate) fn player_matches_target_filter_in_context(
+    state: &GameState,
+    filter: &TargetFilter,
+    player_id: PlayerId,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    player_matches_target_filter_in_trigger_context(
+        state,
+        filter,
+        player_id,
+        ctx.source_controller,
+        Some(ctx.source_id),
+        ctx.stack_trigger_context,
+    )
+}
+
+/// CR 603.2 + CR 115.7d: [`player_matches_target_filter_in_state`] for a
+/// `PlayerMatching` predicate evaluated against one bound stack entry's
+/// trigger event (`None`: the resolving trigger's).
+pub(crate) fn player_matches_target_filter_in_trigger_context(
+    state: &GameState,
+    filter: &TargetFilter,
+    player_id: PlayerId,
+    source_controller: Option<PlayerId>,
+    source_id: Option<ObjectId>,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> bool {
     player_matches_target_filter_with(
         filter,
         player_id,
@@ -15593,9 +16062,16 @@ pub fn player_matches_target_filter_in_state(
         // "you": with no controller the payload's `relation` axis is unanswerable,
         // so fail closed — likewise with no source object.
         &|player, candidate| match (source_controller, source_id) {
-            (Some(controller), Some(source)) => crate::game::effects::matches_player_scope(
-                state, candidate, player, controller, source,
-            ),
+            (Some(controller), Some(source)) => {
+                crate::game::effects::matches_player_scope_in_trigger_context(
+                    state,
+                    candidate,
+                    player,
+                    controller,
+                    source,
+                    stack_trigger_context,
+                )
+            }
             _ => false,
         },
     )
@@ -17115,8 +17591,8 @@ mod tests {
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Bear".to_string());
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&copied]);
         let mut event = carried_entry(
@@ -17363,8 +17839,8 @@ mod tests {
             (
                 obj.card_types.clone(),
                 obj.color.clone(),
-                obj.power,
-                obj.toughness,
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside),
                 obj.keywords.clone(),
             )
         };
@@ -17582,10 +18058,10 @@ mod tests {
                 let obj = runner.state_mut().objects.get_mut(&relic).unwrap();
                 obj.card_types.core_types = vec![CoreType::Artifact];
                 obj.base_card_types = obj.card_types.clone();
-                obj.power = None;
-                obj.toughness = None;
-                obj.base_power = None;
-                obj.base_toughness = None;
+                obj.set_power(None);
+                obj.set_toughness(None);
+                obj.set_copiable_base_power(None);
+                obj.set_copiable_base_toughness(None);
             }
             let state = runner.state_mut().clone();
             let ctx = FilterContext::from_source(&state, ObjectId(100));
@@ -19328,10 +19804,10 @@ mod tests {
             LKISnapshot {
                 name: "Forest".to_string(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 0,
                 controller: PlayerId(1),
                 owner: PlayerId(0),
@@ -19392,10 +19868,10 @@ mod tests {
         let mut state = setup();
         let id = add_creature(&mut state, PlayerId(0), "Summed Bear");
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
 
         let total_filter = |scope, comparator, value| {
             TargetFilter::Typed(TypedFilter::creature().properties(vec![
@@ -19627,7 +20103,11 @@ mod tests {
             is_combat: true,
             ..Default::default()
         });
-        state.objects.get_mut(&creature).unwrap().damage_marked = 0;
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_damage_marked(0);
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::WasDealtDamageThisTurn]),
@@ -21125,9 +21605,9 @@ mod tests {
         let neg = add_creature(&mut state, PlayerId(0), "Negative");
         let zero = add_creature(&mut state, PlayerId(0), "Zero");
         let pos = add_creature(&mut state, PlayerId(0), "Positive");
-        state.objects.get_mut(&neg).unwrap().power = Some(-1);
-        state.objects.get_mut(&zero).unwrap().power = Some(0);
-        state.objects.get_mut(&pos).unwrap().power = Some(1);
+        state.objects.get_mut(&neg).unwrap().set_power(Some(-1));
+        state.objects.get_mut(&zero).unwrap().set_power(Some(0));
+        state.objects.get_mut(&pos).unwrap().set_power(Some(1));
 
         // CR 208.1: "power less than 0" is strict, so power −1 matches while 0 and
         // +1 do not — the discriminating boundary.
@@ -21262,7 +21742,7 @@ mod tests {
             .push("Goblin".to_string());
 
         let filter = TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         assert!(
@@ -22444,6 +22924,62 @@ mod tests {
         );
     }
 
+    /// CR 608.2h: `scan_last_created` builds an O(1) membership view once when a
+    /// filter embeds `TargetFilter::LastCreated` (including inside
+    /// `FilterProp::DistinctFrom`), skips building a view when `LastCreated` is
+    /// absent or already bound, and agrees identically with direct evaluation.
+    #[test]
+    fn last_created_scan_view_matches_probe_under_distinct_from_and_builds_only_when_needed() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Martial Coup".into(),
+            Zone::Stack,
+        );
+        let creatures: Vec<ObjectId> = (2..7)
+            .map(|n| add_creature(&mut state, PlayerId(0), &format!("Soldier {n}")))
+            .collect();
+        state.last_created_token_ids = creatures[..2].to_vec();
+
+        let ctx = FilterContext::from_source(&state, source);
+        let distinct_from_created = TargetFilter::Typed(TypedFilter::creature().properties(vec![
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::LastCreated),
+            },
+        ]));
+        let plain = TargetFilter::Typed(TypedFilter::creature());
+
+        let direct: Vec<bool> = creatures
+            .iter()
+            .map(|id| super::matches_target_filter(&state, *id, &distinct_from_created, &ctx))
+            .collect();
+        let last_created = scan_last_created(&state, &distinct_from_created, &ctx);
+        assert!(
+            last_created.is_some(),
+            "`DistinctFrom {{ LastCreated }}` must build a per-scan membership view"
+        );
+        let scoped = ctx.scoped_to_last_created(&last_created);
+        let viewed: Vec<bool> = creatures
+            .iter()
+            .map(|id| super::matches_target_filter(&state, *id, &distinct_from_created, &scoped))
+            .collect();
+        assert_eq!(viewed, direct);
+        assert_eq!(
+            direct,
+            vec![false, false, true, true, true],
+            "reach guard: created tokens excluded, older creatures matched"
+        );
+
+        assert!(scan_last_created(&state, &TargetFilter::LastCreated, &ctx).is_some());
+        assert!(scan_last_created(&state, &plain, &ctx).is_none());
+        assert!(
+            scan_last_created(&state, &distinct_from_created, &scoped).is_none(),
+            "a context already carrying a LastCreated view must not rebuild a second one"
+        );
+    }
+
     /// CR 607.2a + CR 400.7: a snapshot entry names the object it captured. The
     /// card matches while it stays in exile; once it leaves exile it no longer
     /// matches, and it still does not match after it is exiled again, because
@@ -22787,20 +23323,20 @@ mod tests {
         let entered = add_creature(&mut state, PlayerId(0), "Entered Creature");
         {
             let obj = state.objects.get_mut(&entered).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
         }
         let matching = add_creature(&mut state, PlayerId(0), "Matching Creature");
         {
             let obj = state.objects.get_mut(&matching).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(1);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(1));
         }
         let nonmatching = add_creature(&mut state, PlayerId(0), "Nonmatching Creature");
         {
             let obj = state.objects.get_mut(&nonmatching).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         let ability = ResolvedAbility::new(
             Effect::SearchLibrary {
@@ -24207,10 +24743,10 @@ mod tests {
             lki: LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 0,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -24220,7 +24756,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -24906,6 +25442,7 @@ mod tests {
             vec![FilterProp::DealtDamageThisTurn {
                 kind: DamageKindFilter::Any,
                 recipient: Some(PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::Any,
                     source: Some(Box::new(TargetFilter::LastCreated)),
                     min_sources: 1,
@@ -25293,7 +25830,7 @@ mod tests {
                 FilterProp::InZone {
                     zone: Zone::Graveyard
                 },
-                FilterProp::IsChosenCreatureType
+                FilterProp::CHOSEN_CREATURE_TYPE
             ]
         );
     }
@@ -25417,6 +25954,7 @@ mod tests {
                             FilterProp::DealtDamageThisTurn {
                                 kind: DamageKindFilter::Any,
                                 recipient: Some(PlayerFilter::OpponentDealtDamage {
+                                    window: crate::types::ability::HistoryWindow::ThisTurn,
                                     kind: DamageKindFilter::Any,
                                     source: Some(Box::new(owned())),
                                     min_sources: 1,
@@ -25700,6 +26238,7 @@ mod tests {
                 FilterProp::DealtDamageThisTurn {
                     kind: DamageKindFilter::Any,
                     recipient: Some(PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::Any,
                         source: Some(Box::new(chosen())),
                         min_sources: 1,
@@ -25728,14 +26267,14 @@ mod tests {
             );
             assert!(
                 filter_contains_filter_prop(filter, &|prop| {
-                    matches!(prop, FilterProp::IsChosenCreatureType)
+                    matches!(prop, FilterProp::IsChosenCreatureType { .. })
                 }),
                 "retargeting must preserve the nested property as creature-type in {filter:#?}"
             );
         }
 
         let mut control = TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         );
         assert!(
             !filter_contains_filter_prop(&control, &|prop| {
@@ -25759,7 +26298,7 @@ mod tests {
         let mut filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
             // An existing creature-type discriminator is an unrelated control:
             // retargeting must add the nested replacement without disturbing it.
-            FilterProp::IsChosenCreatureType,
+            FilterProp::CHOSEN_CREATURE_TYPE,
             FilterProp::Cmc {
                 comparator: Comparator::GE,
                 value: QuantityExpr::Ref {
@@ -25790,7 +26329,7 @@ mod tests {
         );
         assert!(
             filter_contains_filter_prop(&filter, &|prop| {
-                matches!(prop, FilterProp::IsChosenCreatureType)
+                matches!(prop, FilterProp::IsChosenCreatureType { .. })
             }),
             "rewriter must retain the existing control and add the nested creature-type leaf"
         );
@@ -25808,7 +26347,7 @@ mod tests {
             filters: vec![
                 // An unrelated existing discriminator must remain unchanged.
                 TargetFilter::Typed(
-                    TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 ),
                 TargetFilter::PlayerMatching {
                     player: Box::new(PlayerFilter::PlayerAttribute {
@@ -25826,7 +26365,7 @@ mod tests {
                                 // mutator changes only the card-type leaf.
                                 filter: TargetFilter::Typed(TypedFilter::creature().properties(
                                     vec![
-                                        FilterProp::IsChosenCreatureType,
+                                        FilterProp::CHOSEN_CREATURE_TYPE,
                                         FilterProp::IsChosenCardType,
                                     ],
                                 )),
@@ -25858,7 +26397,7 @@ mod tests {
             TargetFilter::And {
                 filters: vec![
                     TargetFilter::Typed(
-                        TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType,])
+                        TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE,])
                     ),
                     TargetFilter::PlayerMatching {
                         player: Box::new(PlayerFilter::PlayerAttribute {
@@ -25866,7 +26405,7 @@ mod tests {
                             attr: Box::new(QuantityRef::ObjectCount {
                                 filter: TargetFilter::Typed(
                                     TypedFilter::creature()
-                                        .properties(vec![FilterProp::IsChosenCreatureType,]),
+                                        .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE,]),
                                 ),
                             }),
                             comparator: Comparator::GE,
@@ -25874,8 +26413,8 @@ mod tests {
                                 qty: QuantityRef::ObjectCount {
                                     filter: TargetFilter::Typed(
                                         TypedFilter::creature().properties(vec![
-                                            FilterProp::IsChosenCreatureType,
-                                            FilterProp::IsChosenCreatureType,
+                                            FilterProp::CHOSEN_CREATURE_TYPE,
+                                            FilterProp::CHOSEN_CREATURE_TYPE,
                                         ]),
                                     ),
                                 },
@@ -26984,9 +27523,9 @@ mod tests {
         };
         let mut state = setup();
         let weak = add_creature(&mut state, PlayerId(0), "Weak");
-        state.objects.get_mut(&weak).unwrap().power = Some(2);
+        state.objects.get_mut(&weak).unwrap().set_power(Some(2));
         let strong = add_creature(&mut state, PlayerId(0), "Strong");
-        state.objects.get_mut(&strong).unwrap().power = Some(5);
+        state.objects.get_mut(&strong).unwrap().set_power(Some(5));
 
         let filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
             FilterProp::PtComparison {
@@ -27348,14 +27887,14 @@ mod tests {
             .objects
             .get_mut(&three)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         let one = add_creature(&mut state, PlayerId(0), "One");
         state
             .objects
             .get_mut(&one)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let filter =
@@ -27398,7 +27937,7 @@ mod tests {
             .objects
             .get_mut(&with)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let without = add_creature(&mut state, PlayerId(0), "Bare");
 
@@ -27428,14 +27967,14 @@ mod tests {
             .objects
             .get_mut(&stunned)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let pumped = add_creature(&mut state, PlayerId(0), "Pumped");
         state
             .objects
             .get_mut(&pumped)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let bare = add_creature(&mut state, PlayerId(0), "Bare");
 
@@ -27465,8 +28004,10 @@ mod tests {
         let mixed = add_creature(&mut state, PlayerId(0), "Mixed");
         {
             let obj = state.objects.get_mut(&mixed).unwrap();
-            obj.counters.insert(CounterType::Stun, 1);
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Stun, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         let ctx = FilterContext::from_source_with_controller(ObjectId(999), PlayerId(0));
 
@@ -27903,7 +28444,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&cre).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.counters.insert(CounterType::Plus1Plus1, 1);
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
 
         let filter =
@@ -28250,10 +28792,10 @@ mod tests {
         let lki = crate::types::game_state::LKISnapshot {
             name: "Returned Creature".into(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 3,
             controller: PlayerId(1),
             owner: PlayerId(1),
@@ -28302,10 +28844,10 @@ mod tests {
         let lki = crate::types::game_state::LKISnapshot {
             name: "Original Entrant".into(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -28444,10 +28986,10 @@ mod tests {
         let mut lki = crate::types::game_state::LKISnapshot {
             name: "Destroyed Land".into(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(1),
             owner: PlayerId(1),
@@ -28594,10 +29136,10 @@ mod tests {
         let lki = |tapped: bool| LKISnapshot {
             name: "Tap Probe".to_string(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -28701,10 +29243,10 @@ mod tests {
         // base 1/1, current 2/2 (had a +1/+1 counter when it left the battlefield).
         let record = ZoneChangeRecord {
             core_types: vec![CoreType::Creature],
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(1),
-            base_toughness: Some(1),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(1)).into(),
+            base_toughness: (Some(1)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(7), Some(Zone::Battlefield), Zone::Graveyard)
         };
 
@@ -28755,9 +29297,9 @@ mod tests {
             "Layered Creature".to_string(),
             Zone::Battlefield,
         );
-        object.base_toughness = Some(1);
-        object.layer_base_toughness = Some(4);
-        object.toughness = Some(7);
+        object.set_copiable_base_toughness(Some(1));
+        object.set_layer_base_toughness(Some(4));
+        object.set_toughness(Some(7));
 
         assert_eq!(
             object_pt_value(&object, PtStat::Toughness, PtValueScope::Base),
@@ -28792,22 +29334,31 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             // Base 1/1 (layer-7b values), plus a +1/+1 counter (layer 7c).
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.base_card_types = obj.card_types.clone();
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
 
         // Live layer pass: current becomes 2/2, base stays 1/1.
         evaluate_layers(&mut state);
         {
             let obj = &state.objects[&id];
-            assert_eq!(obj.power, Some(2), "counter should raise current power");
-            assert_eq!(obj.toughness, Some(2));
-            assert_eq!(obj.base_power, Some(1), "layer-7b base power unchanged");
-            assert_eq!(obj.base_toughness, Some(1));
+            assert_eq!(
+                obj.power(Reader::Outside),
+                Some(2),
+                "counter should raise current power"
+            );
+            assert_eq!(obj.toughness(Reader::Outside), Some(2));
+            assert_eq!(
+                obj.copiable_base_power(Reader::Outside),
+                Some(1),
+                "layer-7b base power unchanged"
+            );
+            assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(1));
         }
 
         // Authoritative production snapshot constructor (the dies/LTB path).
@@ -28818,13 +29369,17 @@ mod tests {
         );
         // The record must carry the layer-7b base, not the current value.
         assert_eq!(
-            record.base_power,
+            record.base_power.read(Reader::Outside),
             Some(1),
             "snapshot must capture layer-7b base power, not current"
         );
-        assert_eq!(record.base_toughness, Some(1));
-        assert_eq!(record.power, Some(2), "snapshot must capture current power");
-        assert_eq!(record.toughness, Some(2));
+        assert_eq!(record.base_toughness.read(Reader::Outside), Some(1));
+        assert_eq!(
+            record.power.read(Reader::Outside),
+            Some(2),
+            "snapshot must capture current power"
+        );
+        assert_eq!(record.toughness.read(Reader::Outside), Some(2));
 
         let source_ctx =
             source_context_from_filter(&state, id, Some(PlayerId(0)), None, None, None, None, None);
@@ -28987,6 +29542,7 @@ mod tests {
             .unwrap()
             .lki
             .counters
+            .read_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let malformed = ZoneChangeRecord {
             object_id: ObjectId(101),
@@ -29584,10 +30140,10 @@ mod tests {
             trigger_source_context: None,
             departure_copy: None,
             pile_hand_controller: None,
-            power: Some(2),
-            toughness: Some(3),
-            base_power: Some(2),
-            base_toughness: Some(3),
+            power: (Some(2)).into(),
+            toughness: (Some(3)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(3)).into(),
             colors: vec![],
             mana_value: 5,
             controller: PlayerId(0),
@@ -29693,10 +30249,10 @@ mod tests {
         let creature_lki = LKISnapshot {
             name: "Test Creature".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -29706,7 +30262,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -29718,10 +30274,10 @@ mod tests {
         let land_lki = LKISnapshot {
             name: "Test Land".to_string(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -29731,7 +30287,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -29864,10 +30420,10 @@ mod tests {
         let copied_lki = LKISnapshot {
             name: "Grizzly Bears".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: PlayerId(1),
             owner: PlayerId(1),
@@ -29877,7 +30433,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -30015,10 +30571,10 @@ mod tests {
             LKISnapshot {
                 name: "Stolen Bear".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 // The pre-exile (at-departure) controller is P0 — what the
                 // look-back filter must read.
@@ -30092,10 +30648,10 @@ mod tests {
             LKISnapshot {
                 name: "Cast From Exile".to_string(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -30193,6 +30749,7 @@ mod tests {
         TargetFilter::Typed(TypedFilter::default().properties(vec![
             FilterProp::ControllerMatches {
                 player: Box::new(crate::types::ability::PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: crate::types::ability::DamageKindFilter::CombatOnly,
                     source: Some(Box::new(TargetFilter::Typed(
                         TypedFilter::creature().with_type(
@@ -30693,8 +31250,8 @@ mod tests {
             let obj = state.objects.get_mut(&green_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.color = vec![ManaColor::Green];
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         let values =
             crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&green_source]);
@@ -31157,8 +31714,8 @@ mod characteristic_read_classification_tests {
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenCreatureType { .. }
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -31381,6 +31938,70 @@ mod characteristic_read_classification_tests {
         }
     }
 
+    /// CR 205.1 + CR 613.1d: the layer-4 kind is the union of the type line's
+    /// three parts, and each type read reports the part it tests: card types
+    /// (CR 205.2), subtypes (CR 205.3, which also see through Changeling,
+    /// CR 702.73a) and supertypes (CR 205.4). Historic reads all three
+    /// (CR 700.6), and a type filter matching every object reads none.
+    #[test]
+    fn type_reads_report_the_type_line_part_they_test() {
+        use CharacteristicKinds as K;
+        assert_eq!(
+            K::CARD_TYPES,
+            K::CORE_TYPES.union(K::SUBTYPES).union(K::SUPERTYPES)
+        );
+        for part in [K::CORE_TYPES, K::SUBTYPES, K::SUPERTYPES] {
+            assert!(K::ALL.contains(part));
+            for other in [K::CORE_TYPES, K::SUBTYPES, K::SUPERTYPES] {
+                assert_eq!(part.intersects(other), part == other);
+            }
+        }
+
+        let typed = |type_filter: TypeFilter| {
+            target_filter_characteristic_reads(&TargetFilter::Typed(TypedFilter {
+                type_filters: vec![type_filter],
+                ..TypedFilter::default()
+            }))
+        };
+        assert_eq!(typed(TypeFilter::Creature), K::CORE_TYPES);
+        assert_eq!(
+            typed(TypeFilter::Non(Box::new(TypeFilter::Permanent))),
+            K::CORE_TYPES
+        );
+        assert_eq!(
+            typed(TypeFilter::Subtype("Merfolk".to_string())),
+            K::SUBTYPES.union(K::ABILITIES)
+        );
+        assert_eq!(typed(TypeFilter::Card), K::EMPTY);
+        assert_eq!(typed(TypeFilter::Any), K::EMPTY);
+
+        let reads = |prop: FilterProp| target_filter_characteristic_reads(&only(prop));
+        assert_eq!(
+            reads(FilterProp::HasSupertype {
+                value: Supertype::Legendary
+            }),
+            K::SUPERTYPES
+        );
+        assert_eq!(reads(FilterProp::IsChosenCardType), K::CORE_TYPES);
+        assert_eq!(reads(FilterProp::Historic), K::CARD_TYPES);
+        assert_eq!(
+            reads(FilterProp::SharesQuality {
+                quality: SharedQuality::LandType,
+                reference: None,
+                relation: SharedQualityRelation::Shares,
+            }),
+            K::SUBTYPES
+        );
+        assert_eq!(
+            reads(FilterProp::SharesQuality {
+                quality: SharedQuality::CardType,
+                reference: None,
+                relation: SharedQualityRelation::Shares,
+            }),
+            K::CORE_TYPES
+        );
+    }
+
     /// CR 702.95e: a soulbond pair breaks when either half changes controller
     /// (layer 2, CR 613.1b) or stops being a creature (layer 4, CR 613.1d).
     #[test]
@@ -31421,9 +32042,111 @@ mod characteristic_read_classification_tests {
             "CR 702.10: the haste branch is a keyword read"
         );
         assert!(
-            enlist.contains(CharacteristicKinds::CARD_TYPES),
-            "CR 302.6: the creature-typeline guard is a layer-4 read"
+            enlist.contains(CharacteristicKinds::CORE_TYPES),
+            "CR 302.6: the creature-typeline guard is a layer-4 card-type read"
         );
+    }
+
+    /// CR 301.5f + CR 303.4: `EquippedBy` / `EnchantedBy` read what the object
+    /// matcher inspects. State-blind, or from an unattached source, that is an
+    /// Aura / Equipment subtype (CR 205.3) and no other part of the type line.
+    /// From an attached source it is the identity of the object the source is
+    /// attached to, which no layer writes; the binding follows the filter's
+    /// own structure (`Not`, `Or`, `And`, `AnyOf`, `Not` props), while a payload
+    /// filter nested in a property is read unbound.
+    #[test]
+    fn attachment_referent_reads_follow_the_source_binding() {
+        use crate::game::game_object::AttachTarget;
+        use CharacteristicKinds as K;
+
+        let mut state = GameState::new_two_player(42);
+        let host = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let attached = crate::game::zones::create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Runed Stalactite".to_string(),
+            Zone::Battlefield,
+        );
+        let unattached = crate::game::zones::create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Amorphous Axe".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&attached).unwrap().attached_to = Some(AttachTarget::Object(host));
+        state
+            .objects
+            .get_mut(&host)
+            .unwrap()
+            .attachments
+            .push(attached);
+
+        for prop in [FilterProp::EquippedBy, FilterProp::EnchantedBy] {
+            let equipped_creature =
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![prop.clone()]));
+            assert_eq!(
+                target_filter_characteristic_reads(&only(prop.clone())),
+                K::SUBTYPES,
+                "{prop:?}: state-blind"
+            );
+            assert_eq!(
+                source_relative_filter_characteristic_reads(&state, &equipped_creature, unattached),
+                K::CORE_TYPES.union(K::SUBTYPES),
+                "{prop:?}: unattached source"
+            );
+            assert_eq!(
+                source_relative_filter_characteristic_reads(&state, &equipped_creature, attached),
+                K::CORE_TYPES,
+                "{prop:?}: attached source"
+            );
+
+            let structural = [
+                TargetFilter::Not {
+                    filter: Box::new(only(prop.clone())),
+                },
+                TargetFilter::Or {
+                    filters: vec![only(prop.clone()), TargetFilter::SelfRef],
+                },
+                TargetFilter::And {
+                    filters: vec![only(prop.clone()), TargetFilter::SelfRef],
+                },
+                only(FilterProp::AnyOf {
+                    props: vec![prop.clone(), FilterProp::Token],
+                }),
+                only(FilterProp::Not {
+                    prop: Box::new(prop.clone()),
+                }),
+            ];
+            for filter in &structural {
+                assert_eq!(
+                    source_relative_filter_characteristic_reads(&state, filter, attached),
+                    K::EMPTY,
+                    "{prop:?}: the binding follows {filter:?}"
+                );
+                assert_eq!(
+                    source_relative_filter_characteristic_reads(&state, filter, unattached),
+                    K::SUBTYPES,
+                    "{prop:?}: unbound through {filter:?}"
+                );
+            }
+
+            let payload = only(FilterProp::Targets {
+                filter: Box::new(only(prop.clone())),
+            });
+            assert_eq!(
+                source_relative_filter_characteristic_reads(&state, &payload, attached),
+                K::SUBTYPES,
+                "{prop:?}: a nested payload filter is read unbound"
+            );
+        }
     }
 }
 
@@ -31630,6 +32353,135 @@ mod declared_group_binder_tests {
                 }
             }
         );
+    }
+
+    /// Synthetic nested traversal fixture covering `AttachmentReferent::Host`,
+    /// `PlayerFilter::AnyOf`, `PlayerFilter::AllExcept`, `FilterProp::Owned`,
+    /// and `TargetFilter::DeclaredPlayer` in one shared detection/binding pass
+    /// (no single printed card nests all of these shapes together; the nearest
+    /// printed witnesses are The Fall of Kroog for `Typed.controller(DeclaredPlayer)`
+    /// and Memory's Journey for `FilterProp::Owned(DeclaredPlayer)`).
+    ///
+    /// Each nested branch is checked both for independent detection and against
+    /// the exact rewritten AST so skipping any single traversal arm fails the test.
+    #[test]
+    fn declared_player_refs_detection_and_binding_agree_across_nested_forms() {
+        use crate::types::ability::{Comparator, PlayerFilter, PlayerRelation};
+
+        const G3: ChosenGroupId = ChosenGroupId(2);
+
+        let make_host = |ctrl: ControllerRef| {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::AttachedTo {
+                    to: AttachmentReferent::Host {
+                        filter: Box::new(TargetFilter::Typed(
+                            TypedFilter::creature().controller(ctrl),
+                        )),
+                    },
+                }]),
+            )
+        };
+        let make_controls_land = |ctrl: ControllerRef| PlayerFilter::ControlsCount {
+            relation: PlayerRelation::All,
+            filter: TargetFilter::Typed(TypedFilter::land().controller(ctrl)),
+            comparator: Comparator::GE,
+            count: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        let make_all_except = |ctrl: ControllerRef| PlayerFilter::AllExcept {
+            exclude: Box::new(make_controls_land(ctrl)),
+            relation: PlayerRelation::All,
+        };
+        let make_player_nested = |any_of_ctrl: ControllerRef, all_except_ctrl: ControllerRef| {
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::AnyOf {
+                    filters: vec![
+                        make_controls_land(any_of_ctrl),
+                        make_all_except(all_except_ctrl),
+                    ],
+                }),
+            }
+        };
+        let make_owned = |ctrl: ControllerRef| {
+            TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::Owned { controller: ctrl }]),
+            )
+        };
+
+        let host_nested = make_host(declared(G));
+        let all_except_only = TargetFilter::PlayerMatching {
+            player: Box::new(make_all_except(ControllerRef::TargetOpponent)),
+        };
+        let player_nested = make_player_nested(declared(G3), ControllerRef::TargetOpponent);
+        let owned_nested = make_owned(ControllerRef::TargetPlayer);
+
+        // Per-branch detection guards: skipping any arm fails its isolated check.
+        assert_eq!(
+            declared_player_refs(&host_nested),
+            vec![DeclaredPlayerRef::Group(G)]
+        );
+        assert_eq!(
+            declared_player_refs(&all_except_only),
+            vec![DeclaredPlayerRef::TargetPlayer]
+        );
+        assert_eq!(
+            declared_player_refs(&player_nested),
+            vec![
+                DeclaredPlayerRef::Group(G3),
+                DeclaredPlayerRef::TargetPlayer
+            ]
+        );
+        assert_eq!(
+            declared_player_refs(&owned_nested),
+            vec![DeclaredPlayerRef::TargetPlayer]
+        );
+
+        let combined = TargetFilter::And {
+            filters: vec![
+                host_nested,
+                player_nested,
+                owned_nested,
+                TargetFilter::DeclaredPlayer { group: G2 },
+            ],
+        };
+
+        assert_eq!(
+            declared_player_refs(&combined),
+            vec![
+                DeclaredPlayerRef::Group(G),
+                DeclaredPlayerRef::Group(G3),
+                DeclaredPlayerRef::TargetPlayer,
+                DeclaredPlayerRef::Group(G2),
+            ]
+        );
+        // `declared_groups` still sees only named groups and leaves TargetPlayer/TargetOpponent alone.
+        assert_eq!(declared_groups(&combined), vec![G, G3, G2]);
+
+        let mut bound = combined.clone();
+        assert!(bind_declared_player_refs(
+            &mut bound,
+            &[
+                (DeclaredPlayerRef::Group(G), P1),
+                (DeclaredPlayerRef::Group(G3), P2),
+                (DeclaredPlayerRef::TargetPlayer, P2),
+                (DeclaredPlayerRef::Group(G2), P1),
+            ]
+        ));
+
+        // Direct structural assertion: every nested controller/node reference must
+        // be rewritten to `SpecificPlayer`, independent of the detector.
+        let expected_bound = TargetFilter::And {
+            filters: vec![
+                make_host(ControllerRef::SpecificPlayer { id: P1 }),
+                make_player_nested(
+                    ControllerRef::SpecificPlayer { id: P2 },
+                    ControllerRef::SpecificPlayer { id: P2 },
+                ),
+                make_owned(ControllerRef::SpecificPlayer { id: P2 }),
+                TargetFilter::SpecificPlayer { id: P1 },
+            ],
+        };
+        assert_eq!(bound, expected_bound);
+        assert!(declared_player_refs(&bound).is_empty());
     }
 }
 
@@ -32407,11 +33259,11 @@ mod entry_projection_tests {
                 .condition(StaticCondition::ChosenLabelIs {
                     label: "1/6".to_string(),
                 }),
-                CharacteristicKinds::CARD_TYPES,
+                CharacteristicKinds::CORE_TYPES,
             ),
             (
                 chosen_subtype().condition(StaticCondition::SourceIsAttacking),
-                CharacteristicKinds::CARD_TYPES,
+                CharacteristicKinds::SUBTYPES,
             ),
             // Painter's Servant: an absent affected set is every object.
             (
@@ -32599,6 +33451,7 @@ mod entry_projection_tests {
                     None,
                     None,
                     &state.all_creature_types,
+                    false, // test: not a CDA
                 ),
                 TypeColorModification::Applied
             );
@@ -32641,6 +33494,7 @@ mod entry_projection_tests {
                 Some("Angel"),
                 None,
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::Applied
         );
@@ -32654,6 +33508,7 @@ mod entry_projection_tests {
                 None,
                 Some(ManaColor::Blue),
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::Applied
         );
@@ -32665,6 +33520,7 @@ mod entry_projection_tests {
                 Some("Island"),
                 None,
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::Unsupported
         );
@@ -32675,6 +33531,7 @@ mod entry_projection_tests {
                 None,
                 None,
                 &types,
+                false, // test: not a CDA
             ),
             TypeColorModification::OtherLayer
         );
@@ -33130,10 +33987,10 @@ mod entry_observation_tests {
             let obj = state.objects.get_mut(&entrant).expect("created");
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.card_types.subtypes = vec!["Bear".to_string()];
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.keywords = keywords.to_vec();
             obj.base_keywords = keywords.to_vec();
             shape(obj);
@@ -33185,7 +34042,7 @@ mod entry_observation_tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, n);
         mark_layers_full(state);
         flush_layers(state);
@@ -33195,7 +34052,11 @@ mod entry_observation_tests {
     fn entry_observation_overrides_later_counters() {
         let mut f = fixture(true);
         add_counters(&mut f.state, f.entrant, 2);
-        assert_eq!(f.state.objects[&f.entrant].power, Some(3), "precondition");
+        assert_eq!(
+            f.state.objects[&f.entrant].power(Reader::Outside),
+            Some(3),
+            "precondition"
+        );
         let record = f.record.clone();
         assert_eq!(both(&f, &record, &power_at_least(3)), (false, true));
     }
@@ -33610,10 +34471,10 @@ mod attached_set_host_filter_tests {
         crate::types::game_state::LKISnapshot {
             name: String::new(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -33815,10 +34676,10 @@ mod attached_set_host_filter_tests {
             crate::types::game_state::LKISnapshot {
                 name: "Host".into(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),

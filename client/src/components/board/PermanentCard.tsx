@@ -1,6 +1,6 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { animate as animateMotion, motion, useReducedMotion, visualElementStore, type Easing, type Transition } from "framer-motion";
+import { animate as animateMotion, motion, useReducedMotion, visualElementStore, type Transition } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,7 +26,8 @@ import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
-import { attackLungeBand, sampleLunge } from "../../animation/attackLunge.ts";
+import { attackLungeBand } from "../../animation/attackLunge.ts";
+import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -83,7 +84,7 @@ interface PermanentCardProps {
 // subtype badge lives, so a rightward peek surfaces the type indicator
 // without eating any of the host's frame.
 //
-/** The furthest a permanent's mounted attachment tree peeks past its right edge. */
+/** The furthest a permanent's mounted attachment tree peeks past its right edge, before the decoration scale it is painted at. */
 function attachmentReachPx(card: Element): number {
   return Math.max(0, ...Array.from(card.querySelectorAll<HTMLElement>(":scope > [data-attach-peek]"), (wrapper) =>
     Number(wrapper.dataset.attachPeek) + (wrapper.firstElementChild ? attachmentReachPx(wrapper.firstElementChild) : 0)));
@@ -175,13 +176,6 @@ function declaredNow(id: ObjectId): boolean {
     .getState()
     .events.some((event) => event.type === "AttackersDeclared" && event.data.attacker_ids.includes(id));
 }
-
-/** Fraction of the lunge at which the wind-up position is reached. */
-const LUNGE_ARRIVAL = 0.18;
-/** Hold-to-thrust gap for the hanging bands; short next to the hold. */
-const LUNGE_SNAP = 0.12;
-/** Per-segment easing for a hanging lunge: pull out, hold, snap in, settle. */
-const LUNGE_HANG_EASE: Easing[] = ["easeOut", "linear", "easeIn", "easeOut"];
 
 /** The y translation currently painted on a card (its own transform, if any). */
 function currentTranslateY(element: HTMLElement | null): number {
@@ -494,6 +488,10 @@ export const PermanentCard = memo(function PermanentCard({
   // flips — not every PermanentCard on the board. O(1) per hover, not O(N).
   const isHovered = useUiStore((s) => s.hoveredObjectId === objectId);
   const isInspected = useUiStore((s) => s.inspectedObjectId === objectId);
+  const isRemovalRowHighlighted = useUiStore((s) =>
+    (s.hoveredRemovalObjectId ?? s.focusedRemovalObjectId) === objectId,
+  );
+  const isRemovalCandidate = useUiStore((s) => s.removalCandidateIds?.has(objectId) ?? false);
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
   // never re-renders on hover. Attached cards re-render only when their lifted
@@ -545,7 +543,8 @@ export const PermanentCard = memo(function PermanentCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
   // How far a fanned-out attachment tree reaches past this permanent's right edge. Read from what is mounted after every render, so
-  // a fan nested under an attachment counts too; only the outermost permanent takes the room.
+  // a fan nested under an attachment counts too; only the outermost permanent takes the room. The peeks paint at the decoration
+  // scale, which changes without a render here, so this stays unscaled and the room it takes is scaled in CSS, as the peeks are.
   const [fanReserve, setFanReserve] = useState(0);
   const isAttachment = attachmentRenderPath.length > 0;
   useLayoutEffect(() => {
@@ -792,39 +791,15 @@ export const PermanentCard = memo(function PermanentCard({
       // the direction because its slide already points the other way. Direction
       // follows the area that renders the card: the perspective seat's own area
       // is at the bottom, every other seat's is mirrored above it.
-      const magnitude = isCompactHeight ? 12 : 30;
       const direction = obj.controller === perspectivePlayerId ? -1 : 1;
-      const from = currentTranslateY(cardRef.current);
-      // Wind-up pulls back from wherever the card sits; the thrust is measured
-      // from the card's slot.
-      const windUp = from - direction * magnitude * band.windUp;
-      const thrust = direction * magnitude * band.thrust;
-      const rest = direction * magnitude;
-      const hanging = band.hang > 0;
-      const next: CardLunge = {
-        ...(hanging
-          ? {
-              // A hanging band repeats the wind-up frame with explicit times,
-              // then snaps to the thrust over a short, accelerating segment.
-              yKeyframes: [from, windUp, windUp, thrust, rest],
-              scaleKeyframes: [1, band.windUpScale, band.windUpScale, band.peakScale, 1],
-              times: [
-                0,
-                LUNGE_ARRIVAL,
-                LUNGE_ARRIVAL + band.hang,
-                LUNGE_ARRIVAL + band.hang + LUNGE_SNAP,
-                1,
-              ],
-              ease: LUNGE_HANG_EASE,
-            }
-          : {
-              ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, band.peakScale, 1]),
-              ease: "linear" as const,
-            }),
-        durationMs: band.durationMs * Math.min(multiplier, 1),
-        elapsedMs: 0,
-      };
-      recordLunge(objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next });
+      // The thrust and the rest both stop at the edge of the card's own area, the line between the seats.
+      // An attacker picked but not yet declared is measured already turned: a small tilt arrives with the declaration.
+      const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
+      const room = attackRoomPx(cardRef.current, direction, turn, seatNow(cardRef.current));
+      const half = turnedHalfHeight(cardRef.current, turn);
+      const intent = { band, direction, from: currentTranslateY(cardRef.current), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
+      const next = shapeLunge(intent, room, half, attackSlidePx(isCompactHeight));
+      recordLunge(objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next, intent });
       setLunge(next);
     };
     advance();
@@ -836,7 +811,7 @@ export const PermanentCard = memo(function PermanentCard({
       if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
       recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
     }
-  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration]);
+  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration, tapAngle]);
 
   // The lunge is a finite keyframe run; after it, y is the resting slide again.
   useEffect(() => {
@@ -928,6 +903,34 @@ export const PermanentCard = memo(function PermanentCard({
     };
   }, [activeTapTurn, settleTapTurn]);
 
+  // Attacker slide-forward: the perspective player's creatures slide up, every
+  // other area's slide down; the card follows the area that renders it and
+  // stops at the edge of that area, the line between the seats.
+  const attackDirection = obj?.controller === perspectivePlayerId ? -1 : 1;
+  const attackTurn = obj?.tapped || tapAngle <= 45 ? tapAngle : 0;
+  const { room: attackRoom, half: attackHalf } = useAttackRoom(
+    cardRef,
+    committedAttackerIds.has(objectId) || (combatMode === "attackers" && selectedAttackers.includes(objectId)),
+    attackDirection,
+    attackTurn,
+  );
+  const attackStep = attackStepPx(attackRoom, attackSlidePx(isCompactHeight));
+  // A lunge is recorded as what it means to do and when it began. What plays is shaped from that in the geometry there is now, so room
+  // that shrinks or comes back and a card that changes size while it runs (a row wraps, the screen turns), or before a redrawn card
+  // picks it up, shape the rest of the run: same timing, nothing replayed.
+  useLayoutEffect(() => {
+    if (!lunge || !Number.isFinite(attackRoom)) return;
+    const record = lungeRecord(objectId, sessionGeneration);
+    const left = record && remainingLunge(record, performance.now());
+    if (!record?.intent || !left) return;
+    const shaped = shapeLunge(record.intent, attackRoom, attackHalf, attackSlidePx(isCompactHeight));
+    // Compared by value: an equal shape set again would never settle. Any difference is played, however small: each frame is held
+    // to the room on its own, and a near-equal older one could reach past it.
+    const same = (a: number[], b: number[]) => a.every((value, index) => value === b[index]);
+    if (same(shaped.yKeyframes, lunge.yKeyframes) && same(shaped.scaleKeyframes, lunge.scaleKeyframes)) return;
+    setLunge({ ...shaped, elapsedMs: left.elapsedMs });
+  }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, sessionGeneration]);
+
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -994,6 +997,12 @@ export const PermanentCard = memo(function PermanentCard({
   const exileLinksExpanded = exileLinks.length <= 1 || isHovered || isSelected || isInspected;
   const visibleExileLinks = exileLinksExpanded ? exileLinks : exileLinks.slice(0, 1);
   const hiddenExileCount = exileLinks.length - visibleExileLinks.length;
+  // Room below for the exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by. Both paint
+  // down from the same edge, so the host keeps the larger of the two.
+  const roomBelowPx = Math.max(
+    visibleExileLinks.length * EXILE_GHOST_OFFSET_PX,
+    reservesTilt && tapAngle > 45 ? Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180)) : 0,
+  );
 
   // Combat state — check both UI selection and committed combat state
   const isSelectingAttacker =
@@ -1090,9 +1099,7 @@ export const PermanentCard = memo(function PermanentCard({
   // Attacker slide-forward: the perspective player's creatures slide up, every
   // other area's slide down; the card follows the area that renders it.
   // Reduced on compact-height where 30px would overflow the small creature row.
-  const attackSlideMagnitude = isCompactHeight ? 12 : 30;
-  const attacksUpward = obj.controller === perspectivePlayerId;
-  const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
+  const attackSlide = isAttacking ? attackDirection * attackStep : 0;
 
   const handleClick = (e: React.MouseEvent) => {
     if (longPressFired.current) { longPressFired.current = false; return; }
@@ -1291,17 +1298,11 @@ export const PermanentCard = memo(function PermanentCard({
         ...(fanReserve > 0
           ? {
             marginRight: holdsTapRoom
-              ? `calc(${fanReserve}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
-              : `${fanReserve}px`,
+              ? `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
+              : `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)))`,
           }
           : {}),
-        // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
-        marginBottom:
-          visibleExileLinks.length > 0
-            ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--deco-scale, var(--screen-scale)))`
-            : reservesTilt && fanReserve > 0 && tapAngle > 45
-              ? `${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px`
-              : undefined,
+        marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
       }}
       animate={{
         rotate: declarativeRotate,
@@ -1315,7 +1316,7 @@ export const PermanentCard = memo(function PermanentCard({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
-      {isAttacking && <AttackArrow upward={attacksUpward} />}
+      {isAttacking && <AttackArrow upward={attackDirection < 0} reachPx={attackRoom - attackStep} />}
       {tapFlashActive && expiredTapFlash !== tapEdge?.sequence && (
         <motion.div
           key={`tap-flash-${tapEdge?.sequence}`}
@@ -1355,6 +1356,10 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
+              // There is no remaining inline space at left:100%. An auto
+              // width lets the image's max-width:100% shrink a full-card
+              // attachment to its borders. Give it the row's face width.
+              width: useArtCrop ? undefined : "var(--card-w)",
               transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}
@@ -1609,6 +1614,19 @@ export const PermanentCard = memo(function PermanentCard({
         />
       )}
 
+      {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
+        <div
+          data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
+          className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
+        >
+          {renderCardBack && isRemovalCandidate && (
+            <span className="absolute bottom-1 left-1 rounded bg-gray-950 px-1.5 py-0.5 text-xs font-bold text-white">
+              {t("priorZoneChoices.object", { id: objectId })}
+            </span>
+          )}
+        </div>
+      )}
+
       {isSelectableForBoardChoice && boardChoice && (
         // Selected cards get a checkmark + solid, white-ringed badge; eligible-
         // but-unselected cards get the same opaque label, so the current
@@ -1803,23 +1821,28 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   );
 });
 
-/** Two sharp chevrons pointing out of the attacking card's leading edge. */
-function AttackArrow({ upward }: { upward: boolean }) {
+/** Two sharp chevrons pointing out of the attacking card's leading edge, under the card's face. They reach up to a third of the card
+ * past it, but no further than the room left in front of the stepped card (`reachPx`: to the line between the seats, or to a card in
+ * the next line of a wrapped row), so they cross into another seat or over another card only by the short floor that keeps them
+ * readable when there is no room at all. */
+function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();
   const quality = usePreferencesStore((s) => s.vfxQuality);
   const animateEnergy = !reduceMotion && quality !== "minimal";
+  // Unmeasured, or nothing in the way: the full reach.
+  const reach = Number.isFinite(reachPx) ? `clamp(12%, ${Math.max(0, reachPx)}px, 34%)` : "34%";
   return (
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "-top-[34%] bottom-[94%]" : "-bottom-[34%] top-[94%] rotate-180"}`}
+      className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "bottom-[94%]" : "top-[94%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
-      style={{ transformOrigin: upward ? "bottom" : "top" }}
+      style={{ transformOrigin: upward ? "bottom" : "top", [upward ? "top" : "bottom"]: `calc(-1 * ${reach})` }}
       transition={{ duration: 0.2, ease: "easeOut" }}
     >
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="block h-full w-full overflow-visible">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={`block h-full w-full overflow-visible ${upward ? "" : "rotate-180"}`}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="#d9fbff" stopOpacity="0.9" />

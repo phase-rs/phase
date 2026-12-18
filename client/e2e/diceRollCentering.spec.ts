@@ -1,7 +1,6 @@
 /// <reference lib="dom" />
-// The starting-player roll-off (CR 103.1) is laid out over the board column,
-// not the whole window: with the game log docked beside the board, the roll's
-// caption centres on the board. Starts a real Momir AI match so the engine's
+// The roll centres over the battlefield, excluding the game log and any
+// side docks. Starts a real Momir AI match so the engine's
 // own StartingPlayerContest event opens the overlay.
 
 import { readFileSync } from "node:fs";
@@ -50,11 +49,11 @@ async function openContest(page: Page, log: "open" | "closed") {
   await expect(page.getByText(/won the roll/i)).toBeVisible({ timeout: 60_000 });
 }
 
-/** How far the roll's winner caption sits from the board column's centre. */
+/** How far the roll's winner caption sits from the battlefield's centre. */
 const offCentre = (page: Page) => page.evaluate(() => {
   const caption = Array.from(document.querySelectorAll("[role=status] *"))
     .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""));
-  const board = document.querySelector("[data-game-board-column]");
+  const board = document.querySelector('[data-flex-zone="battlefield"]');
   if (!caption || !board) return Number.POSITIVE_INFINITY;
   const text = caption.getBoundingClientRect();
   const column = board.getBoundingClientRect();
@@ -93,6 +92,35 @@ for (const { width, height } of SIZES) {
     });
   }
 }
+
+// The roll's band is `game-board-x`, which falls back to the whole window where
+// no board edges are published (a page that does not publish them). GamePage
+// always publishes, so this takes the two variables away from the live page.
+test("the starting-player roll's band spans the whole window when no board edges are published", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await openContest(page, "open");
+  await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+  const band = () => page.evaluate(() => {
+    const box = document.querySelector("[data-testid=dice-roll-board-box]");
+    if (!box) return null;
+    const sides = box.getBoundingClientRect();
+    const style = getComputedStyle(box);
+    return {
+      left: Math.round(sides.left), right: Math.round(sides.right), viewport: window.innerWidth,
+      published: style.getPropertyValue("--game-board-left") !== "" || style.getPropertyValue("--game-board-right") !== "",
+    };
+  });
+  // Published: the band ends where the docked log begins, so taking the variables away changes it.
+  await expect.poll(band).toMatchObject({ left: 0, published: true });
+  expect((await band())!.right).toBeLessThan(1920 - 300);
+  // Unpublished: neither variable is set anywhere above the band, which then spans the viewport.
+  await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>("[style*='--game-board-left']")!;
+    root.style.removeProperty("--game-board-left");
+    root.style.removeProperty("--game-board-right");
+  });
+  await expect.poll(band).toEqual({ left: 0, right: 1920, viewport: 1920, published: false });
+});
 
 /** The dismiss button's box, rounded, and whether it is what a tap in the
  *  middle of the docked log lands on. */
@@ -265,7 +293,7 @@ test("six in-game dice wrap onto more rows when the board is too narrow for one"
   await expect(row.locator("xpath=./*")).toHaveCount(6);
 
   const layout = () => row.evaluate((element) => {
-    const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
     const dice = Array.from(element.children) as HTMLElement[];
     return {
       room: element.parentElement!.clientWidth,
@@ -306,8 +334,11 @@ for (const { width, height } of IN_GAME_SIZES) {
       // Every die has landed and shows its result badge.
       await expect(row.locator("span").filter({ hasText: /^\d+$/ })).toHaveCount(6);
 
-      const layout = await page.evaluate(() => {
-        const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+      // Resolving the spell frees the stack dock. Measure the dice and the
+      // field together while the overlay refits to the released space.
+      const measure = () => page.evaluate(() => {
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
         const log = document.querySelector("[role=region][aria-label='Game log panel']")?.getBoundingClientRect();
         const dice = document.querySelector("[data-testid=dice-row]")!;
         const boxes = Array.from(dice.children).map((die) => die.getBoundingClientRect());
@@ -317,27 +348,29 @@ for (const { width, height } of IN_GAME_SIZES) {
         const left = Math.min(...boxes.map((box) => box.left));
         const right = Math.max(...boxes.map((box) => box.right));
         return {
-          board: { left: board.left, right: board.right }, logLeft: log?.left ?? null,
+          board: { left: board.left, right: board.right }, columnRight: column.right, logLeft: log?.left ?? null,
           pieces: [...boxes, ...badges].map((box) => ({ left: box.left, right: box.right, top: box.top, bottom: box.bottom })),
           offCentre: Math.abs((left + right) / 2 - (board.left + board.width / 2)),
         };
       });
-      if (log === "open") {
-        // The log is docked beside the board.
-        expect(layout.logLeft).not.toBeNull();
-        expect(Math.abs(layout.board.right - layout.logLeft!)).toBeLessThanOrEqual(1);
-      } else {
-        expect(layout.logLeft).toBeNull();
-      }
-      expect(layout.pieces).toHaveLength(12);
-      for (const piece of layout.pieces) {
-        // Each die and badge sits on the board: on screen, and clear of the log.
-        expect(piece.left).toBeGreaterThanOrEqual(layout.board.left);
-        expect(piece.right).toBeLessThanOrEqual(layout.board.right);
-        expect(piece.top).toBeGreaterThanOrEqual(0);
-        expect(piece.bottom).toBeLessThanOrEqual(height);
-      }
-      expect(layout.offCentre).toBeLessThanOrEqual(2);
+      await expect(async () => {
+        const layout = await measure();
+        if (log === "open") {
+          expect(layout.logLeft).not.toBeNull();
+          expect(Math.abs(layout.columnRight - layout.logLeft!)).toBeLessThanOrEqual(1);
+        } else {
+          expect(layout.logLeft).toBeNull();
+        }
+        expect(layout.board.right).toBeLessThanOrEqual(layout.columnRight);
+        expect(layout.pieces).toHaveLength(12);
+        for (const piece of layout.pieces) {
+          expect(piece.left).toBeGreaterThanOrEqual(layout.board.left);
+          expect(piece.right).toBeLessThanOrEqual(layout.board.right);
+          expect(piece.top).toBeGreaterThanOrEqual(0);
+          expect(piece.bottom).toBeLessThanOrEqual(height);
+        }
+        expect(layout.offCentre).toBeLessThanOrEqual(2);
+      }).toPass({ timeout: 2000, intervals: [50] });
       await page.screenshot({ path: info.outputPath(`six-dice-${width}x${height}-log-${log}.png`) });
     });
   }

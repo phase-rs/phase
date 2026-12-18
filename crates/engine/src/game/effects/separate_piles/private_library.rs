@@ -159,7 +159,7 @@ fn offer_election(
         PileElectionPurpose::Separator => frame.look = None,
         PileElectionPurpose::Chooser => frame.bound_chooser = None,
     }
-    state.waiting_for = WaitingFor::SeparatePilesChooseOpponent {
+    let prompt = WaitingFor::SeparatePilesChooseOpponent {
         purpose: Some(purpose),
         player: frame.context.controller,
         candidates,
@@ -170,6 +170,7 @@ fn offer_election(
         source_id: frame.context.source_id,
         pile_source: frame.source,
     };
+    state.set_waiting_for(prompt);
 }
 
 fn chooser_role(frame: &PrivateLibraryPiles) -> crate::types::game_state::PileChooserRole {
@@ -188,7 +189,7 @@ fn bind_separator(state: &mut GameState, player: PlayerId) {
         looker: player,
         cards: frame.cards.clone(),
     });
-    state.waiting_for = WaitingFor::SeparatePilesPartition {
+    let prompt = WaitingFor::SeparatePilesPartition {
         player,
         eligible: frame.cards.iter().map(|card| card.object_id).collect(),
         remaining_subjects: Default::default(),
@@ -199,13 +200,14 @@ fn bind_separator(state: &mut GameState, player: PlayerId) {
         source_id: frame.context.source_id,
         pile_source: frame.source,
     };
+    state.set_waiting_for(prompt);
 }
 
 fn bind_chooser(state: &mut GameState, player: PlayerId) {
     let frame = frame_mut(state);
     frame.substitute_for = None;
     frame.bound_chooser = Some(player);
-    state.waiting_for = WaitingFor::SeparatePilesChoice {
+    let prompt = WaitingFor::SeparatePilesChoice {
         player,
         pending: Default::default(),
         current: frame
@@ -217,6 +219,7 @@ fn bind_chooser(state: &mut GameState, player: PlayerId) {
         source_id: frame.context.source_id,
         pile_source: frame.source,
     };
+    state.set_waiting_for(prompt);
 }
 
 fn public_pile_identity(object: &GameObject) -> (String, Option<&str>) {
@@ -447,7 +450,7 @@ fn choose_pile(state: &mut GameState, side: PileSide, events: &mut Vec<GameEvent
         let context = frame.context;
         if other.len() > 1 {
             frame_mut(state).bottom_hand = Some(hand);
-            state.waiting_for = WaitingFor::new_dig_rest_split(
+            state.set_waiting_for(WaitingFor::new_dig_rest_split(
                 context.library_owner,
                 context.library_owner,
                 other,
@@ -455,7 +458,7 @@ fn choose_pile(state: &mut GameState, side: PileSide, events: &mut Vec<GameEvent
                 DigRestSplitScope::OrderOnly,
                 Some(context.source_id),
                 Some(Box::new(BatchCompletion::PrivateLibraryPiles)),
-            );
+            ));
         } else {
             deliver(state, &hand, &other, Zone::Library, events);
         }
@@ -1025,11 +1028,11 @@ pub(crate) fn reconcile_departure(
                 finish(state, events);
                 return DepartureSettlement::Settled;
             }
-            if let WaitingFor::SeparatePilesChooseOpponent { candidates, .. } =
-                &mut state.waiting_for
-            {
-                *candidates = live;
-            }
+            state.edit_waiting_for(|prompt| {
+                if let WaitingFor::SeparatePilesChooseOpponent { candidates, .. } = prompt {
+                    *candidates = live;
+                }
+            });
             return DepartureSettlement::NotSettled;
         }
         WaitingFor::SeparatePilesPartition { player, .. } if !players::is_alive(state, player) => {

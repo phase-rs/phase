@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, DelayedTriggerCondition, DelayedTriggerKind, Effect, EffectError,
     EffectKind, ManaProduction, PtValue, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter,
@@ -220,6 +221,25 @@ pub fn resolve(
         };
         bind_death_return_to_arrival(&mut effect_def.effect);
         Some(pin)
+    } else if matches!(&condition, DelayedTriggerCondition::WheneverEvent { trigger, .. }
+        if trigger.mode == crate::types::triggers::TriggerMode::DamageDone
+            && trigger.valid_source == Some(TargetFilter::ParentTarget))
+    {
+        // CR 603.7c + CR 400.7: "that creature" watches the chosen
+        // incarnation even when the payload itself names only its source.
+        ability
+            .context
+            .forwarded_result_context
+            .as_deref()
+            .and_then(|result| {
+                match (
+                    ability.targets.as_slice(),
+                    result.object_incarnations.as_slice(),
+                ) {
+                    ([TargetRef::Object(id)], [pin]) if *id == pin.object_id => Some(*pin),
+                    _ => None,
+                }
+            })
     } else {
         None
     };
@@ -1101,7 +1121,12 @@ pub fn resolve(
                 .flatten()
                 .any(|filter| {
                     crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
-                        matches!(prop, crate::types::ability::FilterProp::IsChosenColor)
+                        matches!(
+                            prop,
+                            crate::types::ability::FilterProp::IsChosenColor {
+                                chosen_by: crate::types::ability::ChosenColorBy::Source
+                            }
+                        )
                     })
                 });
             if reads_chosen_color {
@@ -2145,7 +2170,7 @@ fn snapshot_quantity_expr(
     });
 }
 
-fn snapshot_quantity_leaves(
+pub(super) fn snapshot_quantity_leaves(
     expr: &mut QuantityExpr,
     snapshot: &dyn Fn(&QuantityRef) -> Option<i32>,
 ) {
@@ -2215,13 +2240,16 @@ fn snapshot_quantity_ref(
         if !on_battlefield {
             if let Some(lki) = state.lki_cache.get(&source_id) {
                 return Some(crate::game::quantity::counter_count_from_map(
-                    &lki.counters,
+                    lki.counters.read(Reader::Ability),
                     counter_type.as_ref(),
                 ));
             }
         }
         return live.map(|obj| {
-            crate::game::quantity::counter_count_from_map(&obj.counters, counter_type.as_ref())
+            crate::game::quantity::counter_count_from_map(
+                obj.counters(Reader::Ability),
+                counter_type.as_ref(),
+            )
         });
     }
     // CR 603.7c + CR 603.12 + CR 202.3e: A reflexive/delayed trigger that
@@ -7011,10 +7039,10 @@ mod tests {
             LKISnapshot {
                 name: "Nine-Lives Familiar".to_string(),
                 token_image_ref: None,
-                power: Some(3),
-                toughness: Some(3),
-                base_power: Some(3),
-                base_toughness: Some(3),
+                power: (Some(3)).into(),
+                toughness: (Some(3)).into(),
+                base_power: (Some(3)).into(),
+                base_toughness: (Some(3)).into(),
                 mana_value: 4,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -7024,7 +7052,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: lki_counters,
+                counters: (lki_counters).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,

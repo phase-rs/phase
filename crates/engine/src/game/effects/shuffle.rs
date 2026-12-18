@@ -45,16 +45,14 @@ pub fn resolve(
         crate::game::targeting::resolve_tracked_set_sentinel(state, shuffle_target.clone());
     if let TargetFilter::TrackedSet { id } = resolved_target {
         use rand::seq::SliceRandom;
-        let GameState {
-            tracked_object_sets,
-            rng,
-            ..
-        } = state;
-        let pile = tracked_object_sets.get_mut(&id).map(|set| {
-            set.shuffle(rng.draw(RandomDraw::Placement));
-            set.clone()
+        let pile = state.tracked_object_sets.get(&id).cloned().map(|mut pile| {
+            pile.shuffle(state.rng.draw(RandomDraw::Placement));
+            pile
         });
         if let Some(pile) = pile {
+            crate::game::ledger::rewrite_tracked_set(state, id, |row| {
+                row.members = Some(pile.clone());
+            });
             crate::game::exile_links::reset_look_latches(state, &pile);
         }
         events.push(GameEvent::EffectResolved {

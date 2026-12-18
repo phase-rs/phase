@@ -4,6 +4,7 @@
 //! common game situations. Each test constructs a board state where the correct
 //! play is unambiguous and asserts the AI chooses it.
 
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
@@ -81,6 +82,7 @@ fn blocks_lethal_attack() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -119,6 +121,7 @@ fn does_not_block_when_safe() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -1192,6 +1195,7 @@ fn ai_vs_ai_completes_combat_sequence() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -1259,6 +1263,7 @@ fn run_ai_actions_non_empty_batch_carries_break_reason() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -1329,6 +1334,7 @@ fn declare_blockers_never_produces_pass_priority() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -3283,7 +3289,11 @@ fn production_scorer_scores_a_repeat_that_kills_the_land_beside_a_death_payoff()
     let (runner, nexus, animation, ()) = tatyova_nexus(1, add_cutthroat);
     let land = &runner.state().objects[&nexus];
     assert_eq!(
-        (land.power, land.toughness, land.damage_marked),
+        (
+            land.power(Reader::Outside),
+            land.toughness(Reader::Outside),
+            land.damage_marked(Reader::Outside)
+        ),
         (Some(3), Some(3), 1),
         "reach guard: Tatyova made the Nexus a damaged 3/3"
     );
@@ -3349,7 +3359,11 @@ fn umbra_nexus_under_disenchant(damage: u32) -> (GameRunner, ObjectId, GameActio
     rearm_p0_priority(&mut runner);
     let land = &runner.state().objects[&nexus];
     assert_eq!(
-        (land.zone, land.attachments.as_slice(), land.toughness),
+        (
+            land.zone,
+            land.attachments.as_slice(),
+            land.toughness(Reader::Outside)
+        ),
         (
             engine::types::zones::Zone::Battlefield,
             [umbra].as_slice(),

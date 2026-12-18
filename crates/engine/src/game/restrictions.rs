@@ -1,6 +1,7 @@
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
     CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
@@ -629,10 +630,12 @@ pub fn record_attackers_declared(
 
 pub fn record_discard(state: &mut crate::types::game_state::GameState, player: PlayerId) {
     state.players_who_discarded_card_this_turn.insert(player);
-    *state
-        .cards_discarded_this_turn_by_player
-        .entry(player)
-        .or_insert(0) += 1;
+    // CR 701.9a: one more card this player discarded this turn.
+    crate::game::ledger::record_turn_tally(
+        state,
+        crate::types::resolved_commands::ResolvedTurnTally::CardsDiscarded { player },
+    )
+    .expect("a discard tally increments from its live count");
 }
 
 /// CR 702.187b: Stamp a card that was just put into a graveyard by a discard
@@ -643,10 +646,17 @@ pub fn record_discard(state: &mut crate::types::game_state::GameState, player: P
 /// discarded card actually went to the graveyard (not when a replacement
 /// redirected it elsewhere, e.g. Madness → exile).
 pub fn record_card_discarded(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
-    let turn = state.turn_number;
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.discarded_turn = Some(turn);
-    }
+    let Some(old) = state.objects.get(&object_id).map(|obj| obj.discarded_turn) else {
+        return;
+    };
+    crate::game::zones::resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        crate::types::resolved_commands::ObjectProvenanceEdit::Discarded {
+            old,
+            new: Some(state.turn_number),
+        },
+    );
 }
 
 pub fn record_token_created(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
@@ -681,18 +691,20 @@ pub fn record_sacrifice(
     let Some(obj) = state.objects.get(&object_id) else {
         return;
     };
-    state
-        .sacrificed_permanents_this_turn
-        .push_back(obj.snapshot_for_zone_change(
-            object_id,
-            Some(Zone::Battlefield),
-            Zone::Graveyard,
-        ));
-    if obj.card_types.core_types.contains(&CoreType::Artifact) {
-        state
-            .players_who_sacrificed_artifact_this_turn
-            .insert(player);
-    }
+    // CR 701.21a: the sacrificed permanent's row, as it stood on the battlefield.
+    let record =
+        Box::new(obj.snapshot_for_zone_change(object_id, Some(Zone::Battlefield), Zone::Graveyard));
+    let expected_len = u32::try_from(state.sacrificed_permanents_this_turn.len())
+        .expect("a turn's sacrifices fit the ledger's count");
+    crate::game::zones::resolve_and_apply_zone_record_edit(
+        state,
+        crate::types::resolved_commands::ResolvedZoneRecordEdit::Sacrificed {
+            record,
+            player,
+            expected_len,
+        },
+    )
+    .expect("a sacrifice row appends at the ledger's live length");
 }
 
 /// CR 608.2i: the entry-time snapshot record [`record_battlefield_entry`] pushes for
@@ -783,9 +795,11 @@ pub fn update_battlefield_entry_record_for_object(
     else {
         return;
     };
-    if let Some(record) = state.battlefield_entries_this_turn.get_mut(index) {
-        *record = new_record;
-    }
+    let rewrite =
+        crate::game::zones::row_rewrite(&state.battlefield_entries_this_turn, index, |record| {
+            *record = new_record;
+        });
+    crate::game::zones::rewrite_zone_rows(state, None, rewrite);
 }
 
 fn entry_controller_matches(
@@ -1270,9 +1284,9 @@ pub fn ability_usage_key(
     Some(ability_usage_key_for_definition(source_id, &definition))
 }
 
-/// CR 602.2a + CR 602.5c: stable identity of an announced ability
-/// definition's `(cost, effect, ability_tag)` triple. Pure function of the
-/// definition body: identical at load synthesis, runtime synthesis, layer
+/// CR 602.2a + CR 602.5c: normalize the definition's `(cost, effect,
+/// ability_tag)` triple. The fingerprint depends on the definition body
+/// and is identical at load synthesis, runtime synthesis, layer
 /// recompute, and index shift — cost concretization runs inside
 /// `activation_ability_definition` before this is computed, so Brawl-style
 /// placeholders never fingerprint as `{0}`.
@@ -1289,10 +1303,10 @@ pub fn ability_usage_key(
 /// The normalized triple prints as its canonical JSON `Value`
 /// (`serde_json::Map` is key-sorted, so the encoding is deterministic within
 /// a save-compatible binary — saves already fail closed across binaries).
-pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
+pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
     use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
-    let mut value = serde_json::to_value((
+    let mut value = crate::types::display_only::rules_projection(&(
         &definition.cost,
         &definition.effect,
         &definition.ability_tag,
@@ -1306,11 +1320,16 @@ pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
             leaf.clear();
         }
     });
-    // CR 113.2c + CR 602.5c: Identical abilities carrying concessions from
-    // different transient modifications have independent activation budgets.
+    format!("{value:?}")
+}
+
+/// CR 113.2c + CR 602.5c: identical abilities carrying concessions from
+/// different transient modifications have independent activation budgets.
+pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
+    let text = ability_text_fingerprint(definition);
     match definition.activated_ability_grant {
-        Some(grant) => format!("{value:?}@{}:{}", grant.transient_id, grant.mod_index),
-        None => format!("{value:?}"),
+        Some(grant) => format!("{text}@{}:{}", grant.transient_id, grant.mod_index),
+        None => text,
     }
 }
 
@@ -1814,7 +1833,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(&level_counter))
+                .and_then(|obj| obj.counters(Reader::Ability).get(&level_counter))
                 .copied()
                 .unwrap_or(0);
             count >= *minimum && maximum.is_none_or(|max| count <= max)
@@ -1834,7 +1853,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .map(|obj| counters.count_in(&obj.counters))
+                .map(|obj| counters.count_in(obj.counters(Reader::Ability)))
                 .unwrap_or(0);
             crate::game::conditions::counter_count_within_bounds(count, *minimum, *maximum)
         }
@@ -2045,7 +2064,7 @@ fn evaluate_condition_for_granter(
         ParsedCondition::SourcePowerAtLeast { minimum } => state
             .objects
             .get(&source_id)
-            .and_then(|obj| obj.power)
+            .and_then(|obj| obj.power(Reader::Ability))
             .is_some_and(|power| power >= *minimum),
         ParsedCondition::SourceHasCounterAtLeast {
             counter_type,
@@ -2054,7 +2073,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 >= *count
@@ -2063,7 +2082,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 == 0
@@ -2267,14 +2286,16 @@ fn evaluate_condition_for_granter(
         ParsedCondition::YouControlCreatureWithPowerAtLeast { minimum } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power.is_some_and(|power| power >= *minimum)
+                    && obj
+                        .power(Reader::Ability)
+                        .is_some_and(|power| power >= *minimum)
             }) >= 1
         }
         ParsedCondition::YouControlCreatureWithPt { power, toughness } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power == Some(*power)
-                    && obj.toughness == Some(*toughness)
+                    && obj.power(Reader::Ability) == Some(*power)
+                    && obj.toughness(Reader::Ability) == Some(*toughness)
             }) >= 1
         }
         ParsedCondition::YouControlAnotherColorlessCreature => {
@@ -3075,7 +3096,7 @@ fn controlled_creature_power_count(
         {
             continue;
         }
-        if let Some(power) = obj.power {
+        if let Some(power) = obj.power(Reader::Ability) {
             powers.insert(power);
         }
     }
@@ -3099,25 +3120,26 @@ fn controlled_land_same_name_count(
             *counts.entry(obj.name.clone()).or_insert(0) += 1;
         }
     }
-    counts.into_values().max().unwrap_or(0)
+    crate::game::extremum::greatest(counts.into_values()).unwrap_or(0)
 }
 
 fn total_power_of_controlled_creatures(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
 ) -> i32 {
-    state
-        .battlefield
-        .iter()
-        .filter_map(|object_id| state.objects.get(object_id))
-        .filter(|obj| {
-            // CR 702.26b: phased-out creatures do not contribute to the total.
-            obj.controller == player
-                && obj.is_phased_in()
-                && obj.card_types.core_types.contains(&CoreType::Creature)
-        })
-        .map(|obj| obj.power.unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        state
+            .battlefield
+            .iter()
+            .filter_map(|object_id| state.objects.get(object_id))
+            .filter(|obj| {
+                // CR 702.26b: phased-out creatures do not contribute to the total.
+                obj.controller == player
+                    && obj.is_phased_in()
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+            })
+            .map(|obj| obj.power(Reader::Ability).unwrap_or(0)),
+    )
 }
 
 fn player_hand_size(state: &crate::types::game_state::GameState, player: PlayerId) -> usize {
@@ -3363,7 +3385,7 @@ mod tests {
             .unwrap();
         assert_eq!(runner.state().objects[&bear].zone, Zone::Exile);
         assert_eq!(
-            runner.state().objects[&bear].counters[&CounterType::Time],
+            runner.state().objects[&bear].counters(Reader::Outside)[&CounterType::Time],
             2
         );
         assert!(crate::game::keywords::object_has_effective_keyword_kind(
@@ -3381,7 +3403,7 @@ mod tests {
             .objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 2);
         assert!(!crate::game::keywords::object_has_effective_keyword_kind(
             runner.state(),
@@ -4161,7 +4183,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
         let power_cond = ParsedCondition::CreaturesYouControlTotalPowerAtLeast { minimum: 4 };
 
@@ -4176,7 +4198,7 @@ mod tests {
             let obj = state.objects.get_mut(&goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
         let other_goblin = create_object(
             &mut state,
@@ -4189,7 +4211,7 @@ mod tests {
             let obj = state.objects.get_mut(&other_goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(2);
+            obj.set_power(Some(2));
         }
         let subtype_count_cond = ParsedCondition::YouControlSubtypeCountAtLeast {
             subtype: "Goblin".to_string(),
@@ -4810,7 +4832,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
+            obj.set_power(Some(power));
         }
 
         assert!(parse_and_evaluate_condition(
@@ -5140,7 +5162,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&artifact).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
 
         assert!(parse_and_evaluate_condition(

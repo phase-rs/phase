@@ -27,6 +27,7 @@ import type { ObjectId } from "../adapter/types.ts";
  * CAPTURE phase (which runs before the caller's bubble-phase onClick), so the
  * preview gesture never also toggles selection — callers keep a plain onClick
  * and need no firedRef plumbing.
+ * A caller can supply a touch long-press handler to replace the sticky preview.
  *
  *   const hoverProps = useInspectHoverProps();
  *   <button {...hoverProps(id)} onClick={() => select(id)} />
@@ -40,7 +41,10 @@ import type { ObjectId } from "../adapter/types.ts";
  *
  * For per-card components (where useCardHover is callable), prefer useCardHover.
  */
-export function useInspectHoverProps() {
+export function useInspectHoverProps(
+  onTouchLongPress?: (id: ObjectId) => void,
+  source?: "pointerHover",
+) {
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
@@ -55,6 +59,10 @@ export function useInspectHoverProps() {
     useCallback((pointerType: string) => {
       const target = pressedTargetRef.current;
       if (target != null) {
+        if (onTouchLongPress && typeof target === "number") {
+          onTouchLongPress(target);
+          return;
+        }
         inspectObjectSticky(
           target,
           undefined,
@@ -65,7 +73,7 @@ export function useInspectHoverProps() {
           pointerType,
         );
       }
-    }, [inspectObjectSticky]),
+    }, [inspectObjectSticky, onTouchLongPress]),
   );
 
   // `useLongPress` returns a fresh object literal every render, so capture the
@@ -96,12 +104,11 @@ export function useInspectHoverProps() {
       },
       onPointerEnter: (e: React.PointerEvent) => {
         if (e.pointerType === "touch") return;
-        inspectObject(
-          target,
-          undefined,
-          "hover",
-          e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor",
-        );
+        const placement = e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor";
+        // A card-selection prompt opts into passive mouse previews. Other
+        // surfaces retain their own mobile and keyboard inspection behavior.
+        if (source) inspectObject(target, undefined, "hover", placement, source);
+        else inspectObject(target, undefined, "hover", placement);
       },
       onPointerLeave: (e: React.PointerEvent) => {
         cancelLongPress(e);
@@ -124,6 +131,6 @@ export function useInspectHoverProps() {
       // still over the card (choice modals, zone lists).
       "data-card-hover": true,
     }),
-    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers],
+    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers, source],
   );
 }
