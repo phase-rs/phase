@@ -7,7 +7,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * box, top first, for a point whose topmost element is the card itself, and fails the test if
  * there is none: a test can never pass by clicking whatever happens to lie over the card.
  */
-export async function visibleHandCardPoint(page: Page, card: Locator): Promise<{ x: number; y: number }> {
+export async function visibleHandCardPoint(card: Locator): Promise<{ x: number; y: number }> {
   await expect(card).toBeVisible();
   const objectId = await card.getAttribute("data-object-id");
   const point = await card.evaluate((element) => {
@@ -29,6 +29,6 @@ export async function visibleHandCardPoint(page: Page, card: Locator): Promise<{
 
 /** Double-click a hand card where it shows (see `visibleHandCardPoint`). */
 export async function dblclickVisibleHandCard(page: Page, card: Locator): Promise<void> {
-  const { x, y } = await visibleHandCardPoint(page, card);
+  const { x, y } = await visibleHandCardPoint(card);
   await page.mouse.dblclick(x, y);
 }
