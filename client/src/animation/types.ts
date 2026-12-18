@@ -1,6 +1,7 @@
-import type { GameEvent, GameState } from "../adapter/types";
+import type { GameEvent, GameState, Zone } from "../adapter/types";
 import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
+import type { QuietRemovalTiming } from "./quietRemoval.ts";
 import { damageCauseOf } from "./damageCause";
 
 /** Visual effects tier.
@@ -77,6 +78,12 @@ export interface StepEffect {
   duration: number;
   displayOnly?: true;
   drawFlight?: CardDrawFlight;
+  /** Batch-classified departure; null means this move has no quiet cue. */
+  quietRemoval?: QuietRemovalTiming | null;
+  /** The paired move's destination, including across step boundaries. */
+  reportedBattlefieldExit?: Zone | null;
+  /** Category pacing for an uncovered departure; zero means commit without motion. */
+  quietRemovalPacing?: number;
   /** Cue a reported draw/deal. */
   drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.

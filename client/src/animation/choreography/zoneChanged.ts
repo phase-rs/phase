@@ -6,6 +6,7 @@ import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { getCardColors } from "../wubrgColors.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { visiblePostEventSnapshot, visiblePreEventSnapshot } from "./snapshots.ts";
+import { quietRemovalSurfaces } from "../presenters/quietRemovalVeil.ts";
 
 export const presentZoneChanged: Choreography = (effect, context) => {
   const { event } = effect;
@@ -78,5 +79,29 @@ export const presentZoneChanged: Choreography = (effect, context) => {
         Math.min(1, pace),
       );
     }
+  } else if (context.quietRemoval && fromZone !== null) {
+    const { look, staggerMs, pace: timeScale } = context.quietRemoval;
+    const pre = useGameStore.getState().gameState?.objects[object_id];
+    const post = useAnimationStore.getState().animationNewState?.objects[object_id];
+    const ownerId = post?.owner ?? pre?.owner;
+    const position = ownerId === undefined ? null
+      : classic.quietRemovalPosition(object_id, fromZone, look, ownerId, event.data.record?.library_pile_seat);
+    // A later hop of one batch starts from a zone the board never showed the card in.
+    if (!position || (pre && pre.zone !== fromZone)) {
+      context.onQuietRemovalLanded?.();
+      return;
+    }
+    classic.spawnQuietRemoval({
+      objectId: object_id,
+      look,
+      position,
+      cardName: pre ? visiblePreEventSnapshot(object_id)?.cardName ?? null : null,
+      timeScale,
+      delayMs: Math.max(0, staggerMs * timeScale - (elapsedMs ?? 0)),
+      snapshotSeq: context.snapshotSeq,
+      ...quietRemovalSurfaces(fromZone, pre, post),
+      signal: context.presentationLifetime,
+      onLanded: context.onQuietRemovalLanded ?? context.landings.registerRemoval(effect),
+    });
   }
 };

@@ -6,6 +6,7 @@ const DRAW_TAIL_WATCHDOG_MS = 8_000;
 
 interface Tail {
   active: Set<() => void>;
+  landedVeils: Set<() => void>;
   watchdog?: ReturnType<typeof setTimeout>;
 }
 const tails = new Map<number, Tail>();
@@ -15,26 +16,38 @@ function onMotionChange({ matches }: MediaQueryListEvent): void {
   if (matches) cancelPresentationTails();
 }
 
-export function trackFlight(seq: number, cancel: () => void): () => void {
+function track(seq: number, cancel: () => void, kind: "active" | "landedVeils"): () => void {
   if (seq <= 0) return () => {};
   if (tails.size === 0) {
     motionQuery = drawMotionPreference();
     motionQuery?.addEventListener?.("change", onMotionChange);
   }
   let tail = tails.get(seq);
-  if (!tail) tails.set(seq, tail = { active: new Set() });
+  if (!tail) tails.set(seq, tail = { active: new Set(), landedVeils: new Set() });
   const tracked = tail;
-  tracked.active.add(cancel);
+  tracked[kind].add(cancel);
   return () => {
-    if (!tracked.active.delete(cancel)) return;
-    if (tracked.active.size === 0 && tails.get(seq) === tracked) discardPresentationTail(seq);
+    if (!tracked[kind].delete(cancel) || tails.get(seq) !== tracked || tracked.active.size > 0) return;
+    // The flights are done; only a landed veil's DOM handoff may remain.
+    clearTimeout(tracked.watchdog);
+    tracked.watchdog = undefined;
+    if (tracked.landedVeils.size === 0) discardPresentationTail(seq);
   };
+}
+
+export function trackFlight(seq: number, cancel: () => void): () => void {
+  return track(seq, cancel, "active");
+}
+
+/** A landed veil stays cancellable until its DOM handoff is done. */
+export function trackLandedVeil(seq: number, cancel: () => void): () => void {
+  return track(seq, cancel, "landedVeils");
 }
 
 /** Once committed, bound how long a stalled renderer may keep a hand slot veiled. */
 export function commitPresentationTail(seq: number): void {
   const tail = tails.get(seq);
-  if (tail && tail.watchdog === undefined) {
+  if (tail && tail.active.size > 0 && tail.watchdog === undefined) {
     tail.watchdog = setTimeout(discardPresentationTail, DRAW_TAIL_WATCHDOG_MS, seq);
   }
 }
@@ -49,6 +62,7 @@ export function discardPresentationTail(seq: number): void {
   }
   clearTimeout(tail.watchdog);
   for (const cancel of tail.active) cancel();
+  for (const cancel of tail.landedVeils) cancel();
 }
 
 let cancelEpoch = 0;

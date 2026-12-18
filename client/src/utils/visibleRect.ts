@@ -1,6 +1,9 @@
 const ARROW_SCROLLPORTS =
   "[data-stack-pile-scroller], [data-seat-rows-scroller], [data-opponent-rows-scroller], [data-opponent-dock-scroller], [data-card-swing-clip], [data-split-seats], [data-board-scrollport]";
 
+/** A viewport-space box the presenting layer is confined to. */
+export type PresentingBounds = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
+
 /** The painted client box, excluding borders and scrollbar gutters. */
 export function scrollportRect(element: Element): DOMRect {
   const frame = element.getBoundingClientRect();
@@ -33,4 +36,24 @@ export function visibleRect(element: Element, rect = element.getBoundingClientRe
     rect = new DOMRect(left, top, right - left, bottom - top);
   }
   return rect;
+}
+
+/** A full-size animated copy cannot use a card clipped by its board or scrollport. */
+export function hasUnclippedAnchor(
+  element: Element,
+  bounds: PresentingBounds,
+  rect = element.getBoundingClientRect(),
+): boolean {
+  const contains = (clip: typeof bounds) =>
+    rect.left >= clip.left && rect.top >= clip.top && rect.right <= clip.right && rect.bottom <= clip.bottom;
+  if (rect.width <= 0 || rect.height <= 0 || !contains(bounds)) return false;
+  const scrollports = `${ARROW_SCROLLPORTS}, [data-battlefield-row][style*="overflow-y"]`;
+  for (
+    let port = element.parentElement?.closest(scrollports);
+    port;
+    port = port.parentElement?.closest(scrollports)
+  ) {
+    if (!contains(port.getBoundingClientRect())) return false;
+  }
+  return true;
 }
