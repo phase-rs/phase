@@ -34801,35 +34801,6 @@ pub(super) fn has_untap_direction_tap_creatures_cost(cost: &AbilityCost) -> bool
     }
 }
 
-fn ability_cost_has_tap_leaf(cost: &AbilityCost) -> bool {
-    match cost {
-        AbilityCost::Tap => true,
-        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
-            costs.iter().any(ability_cost_has_tap_leaf)
-        }
-        _ => false,
-    }
-}
-
-fn collect_tap_creature_tap_legs<'a>(
-    cost: &'a AbilityCost,
-    out: &mut Vec<(&'a TapCreaturesRequirement, &'a TargetFilter)>,
-) {
-    match cost {
-        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
-            for cost in costs {
-                collect_tap_creature_tap_legs(cost, out);
-            }
-        }
-        AbilityCost::TapCreatures {
-            requirement,
-            filter,
-            direction,
-        } if direction.is_tap() => out.push((requirement, filter)),
-        _ => {}
-    }
-}
-
 fn untap_leg_eligible_count(
     state: &GameState,
     player: PlayerId,
@@ -35015,12 +34986,7 @@ fn manual_activation_untap_witness_successors(
             if !super::mana_abilities::is_mana_ability(def) {
                 continue;
             }
-            let Some(ability_cost) = def.cost.as_ref() else {
-                continue;
-            };
-            let mut tap_legs = Vec::new();
-            collect_tap_creature_tap_legs(ability_cost, &mut tap_legs);
-            if !ability_cost_has_tap_leaf(ability_cost) && tap_legs.is_empty() {
+            if def.cost.is_none() {
                 continue;
             }
             if !super::mana_abilities::can_activate_mana_ability_now(
@@ -35065,8 +35031,11 @@ fn manual_activation_untap_witness_successors(
 }
 
 /// CR 601.2g + CR 605.3b: settle the production prompts of one simulated
-/// witness mana ability through the real handlers, branching only over mana
-/// colors the activation's mana cost can actually use.
+/// witness mana ability through the real handlers. Cost prompts choose a legal
+/// non-essential payment (preserving mana sources and untap-cost targets) and
+/// color prompts branch over legal answers, preferring colors the activation's
+/// mana component can spend while still exploring a legal unused-color answer
+/// so tapping a source for an off-cost color remains a valid CR 601.2g route.
 #[allow(clippy::too_many_arguments)]
 fn settle_witness_mana_ability(
     mut state: GameState,
@@ -35149,80 +35118,257 @@ fn settle_witness_mana_ability(
                 out,
             );
         }
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } => {
+            if count == 0 || choices.len() < count {
+                return;
+            }
+            let granting_object =
+                activated_ability_granting_object(&state, outer_source, outer_ability_index);
+            let ctx =
+                super::filter::FilterContext::from_source_with_controller(outer_source, player)
+                    .with_granting_object(granting_object);
+            // CR 601.2g: the witness needs a legal sacrifice payment, not every
+            // possible one. Prefer sacrificing permanents without mana abilities
+            // so mana sources (Apprentice Wizard class) stay available for the
+            // rest of the window, then avoid sacrificing permanents that can
+            // become untap-cost targets; stable sorting keeps battlefield order
+            // as the final deterministic tiebreak.
+            let mut ranked = choices.clone();
+            ranked.sort_by_key(|&id| {
+                state.objects.get(&id).map_or((true, true, true), |object| {
+                    let has_mana_ability = object
+                        .abilities
+                        .iter()
+                        .any(super::mana_abilities::is_mana_ability);
+                    let joins_untap_filter = !object.tapped
+                        && !super::replacement::untap_would_be_prevented(&state, id)
+                        && super::filter::matches_target_filter(&state, id, outer_filter, &ctx);
+                    (has_mana_ability, joins_untap_filter, object.tapped)
+                })
+            });
+            let chosen: Vec<ObjectId> = ranked.into_iter().take(count).collect();
+            if chosen.len() != count {
+                return;
+            }
+            let mut events = Vec::new();
+            let Ok(next_waiting) = super::mana_abilities::handle_sacrifice_for_mana_ability(
+                &mut state,
+                count,
+                &choices,
+                &mana_ability,
+                &chosen,
+                &mut events,
+            ) else {
+                return;
+            };
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                depth - 1,
+                out,
+            );
+        }
+        WaitingFor::PayCost {
+            kind: PayCostKind::Discard,
+            choices,
+            count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } => {
+            if count == 0 || choices.len() < count {
+                return;
+            }
+            let chosen: Vec<ObjectId> = choices.iter().copied().take(count).collect();
+            let mut events = Vec::new();
+            let Ok(next_waiting) = super::mana_abilities::handle_discard_for_mana_ability(
+                &mut state,
+                count,
+                &choices,
+                &mana_ability,
+                &chosen,
+                &mut events,
+            ) else {
+                return;
+            };
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                depth - 1,
+                out,
+            );
+        }
+        WaitingFor::PayCost {
+            kind: PayCostKind::ExileFromManaZone { .. },
+            choices,
+            count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } => {
+            if count == 0 || choices.len() < count {
+                return;
+            }
+            let chosen: Vec<ObjectId> = choices.iter().copied().take(count).collect();
+            let mut events = Vec::new();
+            let Ok(next_waiting) = super::mana_abilities::handle_exile_for_mana_ability(
+                &mut state,
+                count,
+                &choices,
+                &mana_ability,
+                &chosen,
+                &mut events,
+            ) else {
+                return;
+            };
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                depth - 1,
+                out,
+            );
+        }
         WaitingFor::ChooseManaColor {
             choice,
             context: ManaChoiceContext::ManaAbility(pending),
             ..
-        } => match &choice {
-            ManaChoicePrompt::SingleColor { options } => {
-                let useful: Vec<ManaType> = options
-                    .iter()
-                    .copied()
-                    .filter(|&color| witness_mana_cost_accepts_mana_type(mana_cost, color))
-                    .collect();
-                for color in useful {
-                    let mut next = state.clone();
-                    let mut events = Vec::new();
-                    let Ok(next_waiting) = super::mana_abilities::handle_choose_mana_color(
-                        &mut next,
-                        &pending,
-                        &choice,
-                        ManaChoice::SingleColor(color),
-                        &mut events,
-                    ) else {
-                        continue;
-                    };
-                    settle_witness_mana_ability(
-                        next,
-                        next_waiting,
-                        player,
-                        outer_source,
-                        outer_ability_index,
-                        outer_filter,
-                        mana_cost,
-                        depth - 1,
-                        out,
-                    );
-                }
+        } => {
+            for mana_choice in witness_mana_choices(&choice, mana_cost) {
+                let mut next = state.clone();
+                let mut events = Vec::new();
+                let Ok(next_waiting) = super::mana_abilities::handle_choose_mana_color(
+                    &mut next,
+                    &pending,
+                    &choice,
+                    mana_choice,
+                    &mut events,
+                ) else {
+                    continue;
+                };
+                settle_witness_mana_ability(
+                    next,
+                    next_waiting,
+                    player,
+                    outer_source,
+                    outer_ability_index,
+                    outer_filter,
+                    mana_cost,
+                    depth - 1,
+                    out,
+                );
             }
-            ManaChoicePrompt::Combination { options } => {
-                let useful: Vec<Vec<ManaType>> = options
-                    .iter()
-                    .filter(|combo| {
-                        combo
-                            .iter()
-                            .any(|&color| witness_mana_cost_accepts_mana_type(mana_cost, color))
-                    })
-                    .cloned()
-                    .collect();
-                for combo in useful {
-                    let mut next = state.clone();
-                    let mut events = Vec::new();
-                    let Ok(next_waiting) = super::mana_abilities::handle_choose_mana_color(
-                        &mut next,
-                        &pending,
-                        &choice,
-                        ManaChoice::Combination(combo),
-                        &mut events,
-                    ) else {
-                        continue;
-                    };
-                    settle_witness_mana_ability(
-                        next,
-                        next_waiting,
-                        player,
-                        outer_source,
-                        outer_ability_index,
-                        outer_filter,
-                        mana_cost,
-                        depth - 1,
-                        out,
-                    );
-                }
-            }
-            ManaChoicePrompt::AnyCombination { .. } => {}
-        },
+        }
         _ => {}
+    }
+}
+
+/// CR 106.4 + CR 601.2g: legal mana-choice answers for one simulated witness
+/// mana ability. Cost-useful answers are tried first; all other legal answers
+/// follow because the produced mana may pay another mana ability's cost inside
+/// the same window (Phyrexian Altar's {U} paying Apprentice Wizard), and
+/// tapping the source is itself the CR 601.2g action the witness needs even
+/// when its color is unused by the outer activation cost.
+fn witness_mana_choices(prompt: &ManaChoicePrompt, mana_cost: &ManaCost) -> Vec<ManaChoice> {
+    match prompt {
+        ManaChoicePrompt::SingleColor { options } => {
+            let mut colors: Vec<ManaType> = Vec::new();
+            for &color in options {
+                if witness_mana_cost_accepts_mana_type(mana_cost, color) && !colors.contains(&color)
+                {
+                    colors.push(color);
+                }
+            }
+            for &color in options {
+                if !colors.contains(&color) {
+                    colors.push(color);
+                }
+            }
+            colors.into_iter().map(ManaChoice::SingleColor).collect()
+        }
+        ManaChoicePrompt::Combination { options } => {
+            let mut combos: Vec<Vec<ManaType>> = Vec::new();
+            for combo in options {
+                if combo
+                    .iter()
+                    .any(|&color| witness_mana_cost_accepts_mana_type(mana_cost, color))
+                    && !combos.contains(combo)
+                {
+                    combos.push(combo.clone());
+                }
+            }
+            for combo in options {
+                if !combos.contains(combo) {
+                    combos.push(combo.clone());
+                }
+            }
+            combos.into_iter().map(ManaChoice::Combination).collect()
+        }
+        ManaChoicePrompt::AnyCombination { count, options } => {
+            if *count == 0 || options.is_empty() {
+                return Vec::new();
+            }
+            let mut distinct_options: Vec<ManaType> = Vec::new();
+            for &color in options {
+                if !distinct_options.contains(&color) {
+                    distinct_options.push(color);
+                }
+            }
+            let accepted: Vec<ManaType> = distinct_options
+                .iter()
+                .copied()
+                .filter(|&color| witness_mana_cost_accepts_mana_type(mana_cost, color))
+                .collect();
+            let mut combos: Vec<Vec<ManaType>> = Vec::new();
+            for &color in &accepted {
+                let combo = vec![color; *count];
+                if !combos.contains(&combo) {
+                    combos.push(combo);
+                }
+            }
+            if accepted.len() > 1 {
+                let mixed: Vec<ManaType> = (0..*count)
+                    .map(|slot| accepted[slot % accepted.len()])
+                    .collect();
+                if !combos.contains(&mixed) {
+                    combos.push(mixed);
+                }
+            }
+            // Homogeneous legal combinations for every option keep off-cost
+            // colors (e.g. a Wizard's {U}) reachable as intermediate mana; the
+            // first option is the arbitrary fallback when no color is useful.
+            for &color in &distinct_options {
+                let combo = vec![color; *count];
+                if !combos.contains(&combo) {
+                    combos.push(combo);
+                }
+            }
+            let mixed_all: Vec<ManaType> = (0..*count)
+                .map(|slot| distinct_options[slot % distinct_options.len()])
+                .collect();
+            if !combos.contains(&mixed_all) {
+                combos.push(mixed_all);
+            }
+            combos.into_iter().map(ManaChoice::Combination).collect()
+        }
     }
 }
 

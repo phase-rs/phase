@@ -15,6 +15,14 @@
 //! - Springleaf Drum: `{T}, Tap an untapped creature you control: Add one mana
 //!   of any color.`
 //! - Avacyn's Pilgrim: `{T}: Add {W}.`
+//! - Apprentice Wizard: `{U}, {T}: Add {C}{C}{C}.`
+//! - Phyrexian Altar: `Sacrifice a creature: Add one mana of any color.`
+//! - Sage of the Maze: `{T}: Add two mana in any combination of colors.` (plus
+//!   its printed land-animation and Gate-untap abilities)
+//! - Urborg Elf: `{T}: Add {B}, {G}, or {U}.`
+//! - Sunken Ruins: `{T}: Add {C}. / {U/B}, {T}: Add {U}{U}, {U}{B}, or {B}{B}.`
+//! - Cadaverous Bloom: `Exile a card from your hand: Add {B}{B} or {G}{G}.`
+//! - Bog Witch: `{B}, {T}, Discard a card: Add {B}{B}{B}.`
 
 use engine::ai_support::legal_actions;
 use engine::game::cost_payability::AbilityCostPayability;
@@ -27,7 +35,9 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, GameState, PayCostKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, ManaChoice, ManaChoicePrompt, PayCostKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -42,6 +52,12 @@ const AVACYN_PILGRIM_ORACLE: &str = "{T}: Add {W}.";
 const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
 const PRINCESS_LUCREZIA_ORACLE: &str = "{T}: Add {U}.";
 const APPRENTICE_WIZARD_ORACLE: &str = "{U}, {T}: Add {C}{C}{C}.";
+const PHYREXIAN_ALTAR_ORACLE: &str = "Sacrifice a creature: Add one mana of any color.";
+const SAGE_OF_THE_MAZE_ORACLE: &str = "{T}: Add two mana in any combination of colors.\n{T}: Until end of turn, target land you control becomes an X/X Citizen creature with haste in addition to its other types, where X is twice the number of Gates you control. Activate only as a sorcery.\nTap an untapped Gate you control: Untap this creature.";
+const URBORG_ELF_ORACLE: &str = "{T}: Add {B}, {G}, or {U}.";
+const SUNKEN_RUINS_ORACLE: &str = "{T}: Add {C}.\n{U/B}, {T}: Add {U}{U}, {U}{B}, or {B}{B}.";
+const CADAVEROUS_BLOOM_ORACLE: &str = "Exile a card from your hand: Add {B}{B} or {G}{G}.";
+const BOG_WITCH_ORACLE: &str = "{B}, {T}, Discard a card: Add {B}{B}{B}.";
 
 fn white_mana(n: usize) -> Vec<ManaUnit> {
     (0..n)
@@ -816,6 +832,829 @@ fn halo_fountain_manual_mana_cost_tapper_route_untaps_wizard() {
             .count_color(ManaType::Colorless),
         3,
         "the Wizard's unused colorless mana remains in the pool"
+    );
+    resolve_priority(&mut runner);
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
+}
+
+#[test]
+fn halo_fountain_manual_sacrifice_mana_ability_taps_altar_cost_wizard() {
+    // CR 601.2g + CR 701.26b: Phyrexian Altar's sacrifice cost is a legal mana
+    // ability in the window. Sacrificing Grizzly Bears (not a mana source) for
+    // {U} pays Apprentice Wizard's {U}, {T} cost so the Wizard taps and can be
+    // untapped for Halo's cost; skipping non-tap mana abilities rejects the
+    // legal Manual activation.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let wizard = scenario
+        .add_creature_from_oracle(P0, "Apprentice Wizard", 0, 1, APPRENTICE_WIZARD_ORACLE)
+        .id();
+    let altar = scenario
+        .add_artifact_from_oracle(P0, "Phyrexian Altar", PHYREXIAN_ALTAR_ORACLE)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual
+            } if *source_id == halo
+        )),
+        "Altar sacrifice -> Wizard -> untap is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Phyrexian Altar's sacrifice mana ability");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Phyrexian Altar's sacrifice cost prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&bears),
+        "Grizzly Bears is a legal sacrifice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .expect("sacrifice Grizzly Bears to Phyrexian Altar");
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach: Grizzly Bears was actually sacrificed"
+    );
+    let WaitingFor::ChooseManaColor {
+        choice: ManaChoicePrompt::SingleColor { options },
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Phyrexian Altar's any-color prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(options.contains(&ManaType::Blue));
+    let result = runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Blue),
+            count: 1,
+        })
+        .expect("Phyrexian Altar produces {U}");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "the Altar mana returns to the Halo mana window, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        1,
+        "reach: the Altar produced the {{U}} that pays for Apprentice Wizard"
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: wizard,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("pay {U} to activate Apprentice Wizard's {U}, {T} mana ability");
+    assert!(
+        tapped(runner.state(), wizard),
+        "reach: Apprentice Wizard tapped as its mana ability's {{T}} cost"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        0,
+        "the Altar's {{U}} was consumed by Apprentice Wizard's cost"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        3,
+        "Apprentice Wizard produced three colorless mana"
+    );
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&wizard),
+        "the Wizard tapped for mana is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![wizard],
+        })
+        .expect("select the Wizard to untap for Halo's cost");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == wizard)
+    ));
+    assert!(!tapped(runner.state(), wizard), "the Wizard untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert!(
+        tapped(runner.state(), plains),
+        "the Plains paid Halo's {{W}} cost during the window"
+    );
+    resolve_priority(&mut runner);
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
+}
+
+#[test]
+fn halo_fountain_manual_any_combination_mana_ability_untaps_sage() {
+    // CR 106.4 + CR 601.2g + CR 701.26b: Sage of the Maze's {T} ability adds
+    // two mana in any combination of colors. Tapping it during the window and
+    // choosing {W}{W} pays Halo's {W} and makes Sage the tapped untap target.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let sage = scenario
+        .add_creature_from_oracle(P0, "Sage of the Maze", 1, 3, SAGE_OF_THE_MAZE_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual
+            } if *source_id == halo
+        )),
+        "Sage's any-combination mana ability is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: sage,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Sage of the Maze for two mana in any combination");
+    assert!(
+        result.events.iter().any(
+            |event| matches!(event, GameEvent::PermanentTapped { object_id, .. } if *object_id == sage)
+        ),
+        "reach: Sage of the Maze tapped as its {{T}} cost"
+    );
+    assert!(tapped(runner.state(), sage));
+    let WaitingFor::ChooseManaColor {
+        choice: ManaChoicePrompt::AnyCombination { count, options },
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Sage of the Maze's any-combination prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert_eq!(*count, 2);
+    assert!(options.contains(&ManaType::White));
+    let result = runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::Combination(vec![ManaType::White, ManaType::White]),
+            count: 1,
+        })
+        .expect("Sage of the Maze produces {W}{W}");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "Sage's mana returns to the Halo mana window, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        2,
+        "reach: Sage produced the {{W}} that pays for Halo"
+    );
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&sage),
+        "the Sage tapped for mana is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards { cards: vec![sage] })
+        .expect("select Sage of the Maze to untap for Halo's cost");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == sage)
+    ));
+    assert!(!tapped(runner.state(), sage), "Sage of the Maze untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "one of Sage's two white mana paid Halo's {{W}}"
+    );
+    resolve_priority(&mut runner);
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
+}
+
+#[test]
+fn halo_fountain_manual_unused_color_single_color_mana_ability_untaps_elf() {
+    // CR 106.4 + CR 601.2g + CR 701.26b: Urborg Elf taps for {B}, {G}, or {U},
+    // none of which pays Halo's {W} (Plains does). Tapping the Elf for an unused
+    // color is still the legal action that makes it an untap-cost target.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let elf = scenario
+        .add_creature_from_oracle(P0, "Urborg Elf", 1, 1, URBORG_ELF_ORACLE)
+        .id();
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual
+            } if *source_id == halo
+        )),
+        "Urborg Elf's off-cost mana ability is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Plains for Halo's {W}");
+    assert!(tapped(runner.state(), plains));
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: elf,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Urborg Elf for an off-cost color");
+    assert!(
+        result.events.iter().any(
+            |event| matches!(event, GameEvent::PermanentTapped { object_id, .. } if *object_id == elf)
+        ),
+        "reach: Urborg Elf tapped as its {{T}} cost"
+    );
+    assert!(tapped(runner.state(), elf));
+    let WaitingFor::ChooseManaColor {
+        choice: ManaChoicePrompt::SingleColor { options },
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Urborg Elf's color prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        !options.is_empty() && !options.contains(&ManaType::White),
+        "Urborg Elf's options {options:?} cannot pay Halo's {{W}}"
+    );
+    let unused = options[0];
+    let result = runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(unused),
+            count: 1,
+        })
+        .expect("Urborg Elf produces one mana of an unused color");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "Urborg Elf's mana returns to the Halo mana window, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.count_color(unused),
+        1,
+        "reach: Urborg Elf's off-cost mana remains in the pool"
+    );
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&elf),
+        "the Urborg Elf tapped for mana is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards { cards: vec![elf] })
+        .expect("select Urborg Elf to untap for Halo's cost");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == elf)
+    ));
+    assert!(!tapped(runner.state(), elf), "Urborg Elf untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        0,
+        "the Plains paid Halo's {{W}}"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.count_color(unused),
+        1,
+        "Urborg Elf's off-cost mana remains unused in the pool"
+    );
+    resolve_priority(&mut runner);
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
+}
+
+#[test]
+fn halo_fountain_manual_unused_color_combination_mana_ability_untaps_wizard() {
+    // CR 106.4 + CR 601.2g + CR 701.26b: Sunken Ruins' filter ability produces
+    // {U}{U}, {U}{B}, or {B}{B}; none of those combinations pays Halo's {W}
+    // (Plains does). Its combination still supplies {U} for Apprentice Wizard,
+    // which taps and becomes Halo's untap-cost target.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let wizard = scenario
+        .add_creature_from_oracle(P0, "Apprentice Wizard", 0, 1, APPRENTICE_WIZARD_ORACLE)
+        .id();
+    let ruins = scenario
+        .add_land_from_oracle(P0, "Sunken Ruins", SUNKEN_RUINS_ORACLE)
+        .id();
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual
+            } if *source_id == halo
+        )),
+        "Sunken Ruins' combination mana ability is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: swamp,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Swamp for the hybrid {U/B} mana");
+    assert!(tapped(runner.state(), swamp));
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Black),
+        1
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: ruins,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Sunken Ruins' {{U/B}}, {{T}} filter ability");
+    assert!(
+        tapped(runner.state(), ruins),
+        "Sunken Ruins tapped for mana"
+    );
+    let WaitingFor::ChooseManaColor {
+        choice: ManaChoicePrompt::Combination { options },
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Sunken Ruins' combination prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    let chosen = options
+        .iter()
+        .find(|combo| combo.contains(&ManaType::Blue))
+        .cloned()
+        .expect("a legal combination produces {U}");
+    assert!(!options
+        .iter()
+        .flatten()
+        .any(|&color| color == ManaType::White));
+    let blue_produced = chosen
+        .iter()
+        .filter(|&&color| color == ManaType::Blue)
+        .count();
+    let result = runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::Combination(chosen),
+            count: 1,
+        })
+        .expect("Sunken Ruins produces its chosen combination");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "Sunken Ruins' mana returns to the Halo mana window, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        blue_produced,
+        "reach: Sunken Ruins produced the {{U}} for Apprentice Wizard"
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: wizard,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("pay {U} to activate Apprentice Wizard's {U}, {T} mana ability");
+    assert!(
+        tapped(runner.state(), wizard),
+        "reach: Apprentice Wizard tapped as its mana ability's {{T}} cost"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Blue),
+        blue_produced - 1,
+        "one {{U}} from Sunken Ruins paid for Apprentice Wizard"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        3,
+        "Apprentice Wizard produced three colorless mana"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Plains for Halo's {W}");
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&wizard),
+        "the Wizard tapped for mana is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![wizard],
+        })
+        .expect("select the Wizard to untap for Halo's cost");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == wizard)
+    ));
+    assert!(!tapped(runner.state(), wizard), "the Wizard untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert!(
+        tapped(runner.state(), plains),
+        "the Plains paid Halo's {{W}}"
+    );
+    resolve_priority(&mut runner);
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
+}
+
+#[test]
+fn halo_fountain_manual_exile_and_discard_mana_abilities_untap_bog_witch() {
+    // CR 601.2g + CR 701.26b: Cadaverous Bloom's exile-from-hand cost and Bog
+    // Witch's discard cost are both legal mana-ability payments in the window.
+    // Bloom exiles a card for {B}{B}, Bog Witch spends {B}, taps itself, and
+    // discards the other card for {B}{B}{B}, becoming Halo's untap target.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let bloom = scenario
+        .add_enchantment_from_oracle(P0, "Cadaverous Bloom", CADAVEROUS_BLOOM_ORACLE)
+        .id();
+    let bog_witch = scenario
+        .add_creature_from_oracle(P0, "Bog Witch", 1, 1, BOG_WITCH_ORACLE)
+        .id();
+    let exiled_card = scenario.add_card_to_hand(P0, "Hand Card One");
+    let discarded_card = scenario.add_card_to_hand(P0, "Hand Card Two");
+    let spare_card = scenario.add_card_to_hand(P0, "Hand Card Three");
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual
+            } if *source_id == halo
+        )),
+        "Bloom exile + Bog Witch discard is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo activation opens the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: bloom,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Cadaverous Bloom's exile mana ability");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::ExileFromManaZone { .. },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Cadaverous Bloom's exile-from-hand prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(choices.contains(&exiled_card));
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![exiled_card],
+        })
+        .expect("exile a card from hand to Cadaverous Bloom");
+    assert_eq!(
+        runner.state().objects[&exiled_card].zone,
+        Zone::Exile,
+        "reach: the hand card was exiled to Bloom"
+    );
+    let WaitingFor::ChooseManaColor {
+        choice: ManaChoicePrompt::Combination { options },
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Cadaverous Bloom's combination prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    let black_combo = options
+        .iter()
+        .find(|combo| combo.iter().all(|&color| color == ManaType::Black))
+        .cloned()
+        .expect("Bloom can produce {B}{B}");
+    let result = runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::Combination(black_combo),
+            count: 1,
+        })
+        .expect("Cadaverous Bloom produces {B}{B}");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "Bloom's mana returns to the Halo mana window, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Black),
+        2,
+        "reach: Bloom produced the {{B}} that activates Bog Witch"
+    );
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: bog_witch,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Bog Witch's {{B}}, {{T}}, discard mana ability");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Discard,
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Bog Witch's discard cost prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&discarded_card) && choices.contains(&spare_card),
+        "Bog Witch offers the remaining hand cards as discard choices"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![discarded_card],
+        })
+        .expect("discard a card to Bog Witch");
+    assert_eq!(
+        runner.state().objects[&discarded_card].zone,
+        Zone::Graveyard,
+        "reach: the second hand card was discarded to Bog Witch"
+    );
+    assert!(
+        tapped(runner.state(), bog_witch),
+        "reach: Bog Witch tapped as its {{T}} cost"
+    );
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "Bog Witch's mana returns to the Halo mana window, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Black),
+        4,
+        "Bog Witch spent one {{B}} and produced three"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Plains for Halo's {W}");
+
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&bog_witch),
+        "the Bog Witch tapped for mana is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![bog_witch],
+        })
+        .expect("select Bog Witch to untap for Halo's cost");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == bog_witch)
+    ));
+    assert!(!tapped(runner.state(), bog_witch), "Bog Witch untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert!(
+        tapped(runner.state(), plains),
+        "the Plains paid Halo's {{W}}"
     );
     resolve_priority(&mut runner);
     assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
