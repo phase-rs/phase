@@ -474,8 +474,10 @@ fn mass_tap_state_selection(
     target: &TargetFilter,
 ) -> Vec<ObjectId> {
     let effective_filter = crate::game::effects::resolved_object_filter(state, ability, target);
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per scan.
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     state
         .battlefield
         .iter()

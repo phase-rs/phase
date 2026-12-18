@@ -312,6 +312,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "skips destruction_member_index, a derived lookup cache its rendering omits",
     ),
+    (
+        "PreviewObjectRoot",
+        PositionRead::Unread,
+        "compares object-map identity; a speculative replacement-index seed, never position",
+    ),
 ];
 
 /// Foreign types whose `PartialEq` agrees with their `Debug` in both directions, the hashed ones
@@ -579,6 +584,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         game_end,
         next_resolve_all_consent_epoch,
         viewer_projection,
+        // Serialization policy for filtered snapshots only. It never changes a game position.
+        viewer_serialization: _,
         resolve_all_consent_run,
         stack_resolution_session,
         interaction_session_id,
@@ -784,6 +791,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired,
         battlefield_entries_this_turn,
         damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn,
         assassin_or_commander_dealt_combat_damage_this_turn,
@@ -959,6 +967,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_cast,
         legacy_unrouted_pending_casts,
         legacy_unmarked_placement_queue,
+        legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
@@ -970,6 +979,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         planar_controller,
         planar_die_actions_this_turn,
         scheme_deck,
+        // DisplayOnly: the record of schemes set in motion is presentation only.
+        scheme_history: _,
         archenemy,
         horde_wave_remaining,
         horde_wave_nontokens_remaining,
@@ -1032,6 +1043,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attacker_declarations_this_turn, created_tokens_this_turn, counter_added_this_turn,
         sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
         instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
         pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
@@ -1122,7 +1134,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_damage_delivery_owner_id, next_attach_operation_id, pending_player_scope_reveal,
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
-        legacy_unmarked_placement_queue,
+        legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
     );
     compare!(by_render:
@@ -4468,6 +4480,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             sub_link: _,
             target_reads: _,
             entry_onset: _,
+            printed_clause: _,
             accepted_counter_placement: _,
             sibling_condition: _,
             modal: _,
@@ -5021,6 +5034,7 @@ impl AdvanceOperands for PendingTriggerContext {
             batch_origin: _,
             firing,
             causes,
+            target_prompt_policy: _,
             placement_process: _,
         } = self;
         pending.operands(f);

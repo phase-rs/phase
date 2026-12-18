@@ -30,7 +30,8 @@ vi.mock("../../stores/replayStore", () => ({
   useReplayStore: (selector: (state: typeof replayState) => unknown) => selector(replayState),
 }));
 
-vi.mock("../../stores/gameStore", () => ({
+vi.mock("../../stores/gameStore", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useGameStore: (selector: (state: { gameState: unknown }) => unknown) =>
     selector({ gameState: gameState.current }),
 }));

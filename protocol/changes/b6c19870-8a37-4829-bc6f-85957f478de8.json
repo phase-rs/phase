@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "StaticMode serializes the keyword used to determine damage results for effects like Everlasting Torment."
+}

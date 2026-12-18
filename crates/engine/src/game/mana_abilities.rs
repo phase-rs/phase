@@ -19529,6 +19529,36 @@ mod tests {
                 && counters_on_bears(state) == 0,
             "reach-guard: P1's ordering prompt is parked and no counter has landed"
         );
+        // Compare the actual parked signature with a nested execute carrier.
+        let signature = |present: bool| {
+            use crate::types::ability::{AbilityDefinition, PrintedClause, PrintedProducer};
+            let mut probe = state.clone();
+            let rid = probe.pending_replacement.as_ref().unwrap().candidates[0];
+            let mut execute = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            execute.printed_clause =
+                crate::types::display_only::DisplayOnly::new(present.then(|| {
+                    Box::new(PrintedClause {
+                        face_name: "Sentinel".into(),
+                        producer: PrintedProducer::Spell(0),
+                        depth: 0,
+                        fragment: "private".into(),
+                    })
+                }));
+            probe
+                .objects
+                .get_mut(&rid.source)
+                .unwrap()
+                .replacement_definitions
+                .get_mut_by_rid(rid)
+                .unwrap()
+                .execute = Some(Box::new(execute));
+            replacement_prompt_signature(&probe).unwrap()
+        };
+        assert_ne!(
+            signature(false),
+            replacement_prompt_signature(state).unwrap()
+        );
+        assert_eq!(signature(false), signature(true));
         // CR 616.1: Hardened Scales first gives (1 + 1) x 2 counters, Doubling
         // Season first 1 x 2 + 1.
         let mut answered: Vec<u32> = settle_projected_replacements(state.clone())

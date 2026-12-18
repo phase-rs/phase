@@ -571,6 +571,8 @@ pub fn battlefield_active_statics(
 pub fn game_active_statics(
     state: &GameState,
 ) -> impl Iterator<Item = (&GameObject, &StaticDefinition)> {
+    #[cfg(any(test, feature = "test-support"))]
+    super::replacement::count_replacement_work(|work| work.static_walks += 1);
     state
         .battlefield
         .iter()
