@@ -4558,25 +4558,20 @@ fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
             ));
         }
         for without_card in [false, true] {
-            let mut legacy = current.clone();
             for path in &slots {
+                let mut legacy = current.clone();
                 let definition = legacy.pointer_mut(path).unwrap();
                 assert_eq!(*definition, serde_json::to_value(&printed).unwrap());
                 definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
                 if without_card {
                     definition["valid_card"]["type_filters"] = serde_json::json!(["Land"]);
                 }
+                assert_eq!(
+                    legacy.pointer(&donor).unwrap(),
+                    &serde_json::to_value(&printed).unwrap()
+                );
+                assert_legacy_graveyard_limit_refused(legacy);
             }
-            assert_eq!(
-                legacy.pointer(&donor).unwrap(),
-                &serde_json::to_value(&printed).unwrap()
-            );
-            let error = serde_json::from_value::<PersistedGameState>(legacy)
-                .expect_err("incompatible copy must not decode");
-            assert_eq!(
-                error.to_string(),
-                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
-            );
         }
     }
 }
