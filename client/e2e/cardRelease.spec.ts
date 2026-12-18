@@ -374,7 +374,8 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
           const rect = face.getBoundingClientRect();
           const right = Math.min(rect.right, innerWidth);
           const bottom = Math.min(rect.bottom, innerHeight);
-          for (let fy = 0.1; fy < 1; fy += 0.15) {
+          // The bar is a thin row now: sample finely enough that a strip a few percent of the card tall is hit.
+          for (let fy = 0.02; fy < 1; fy += 0.04) {
             for (let fx = 0.1; fx < 1; fx += 0.15) {
               const layers = document.elementsFromPoint(
                 rect.left + (right - rect.left) * fx, rect.top + (bottom - rect.top) * fy,

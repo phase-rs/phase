@@ -57,6 +57,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
+import { useIsPhoneScreen } from "../hooks/useIsPhoneScreen.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { useStripRoom } from "../hooks/useStripRoom.ts";
@@ -1167,9 +1168,9 @@ function GamePageContent({
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
-  // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
-  // compact-height desktops, the stacked HUD stays in the board.
-  const slimBar = !isMobile && !isCompactHeight;
+  // The docked slim bar draws on anything wider than a phone (tablets held
+  // upright included). Phones, either way up, keep the stacked HUD in the board.
+  const slimBar = !useIsPhoneScreen();
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows();
@@ -2408,8 +2409,8 @@ function GamePageContent({
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
-                <MobilePhaseChip compact />
-                {isMobile && <PriorityModeChip />}
+                {!slimBar && <MobilePhaseChip compact />}
+                {isMobile && !slimBar && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
               <DayNightBadge />

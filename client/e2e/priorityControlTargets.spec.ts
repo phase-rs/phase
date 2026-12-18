@@ -30,11 +30,11 @@ const handForest = {
   trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
   replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1,
 };
-function stateFor(seats: number) {
+function stateFor(seats: number, phase = "PreCombatMain") {
   const ids = Array.from({ length: seats }, (_, id) => id);
   return {
     ...native,
-    turn_number: 2, active_player: 0, phase: "PreCombatMain",
+    turn_number: 2, active_player: 0, phase,
     ...(seats > 2 ? {
       format_config: { ...(native.format_config as Record<string, unknown>), format: "FreeForAll", starting_life: 40, min_players: 2, max_players: seats },
     } : {}),
@@ -52,24 +52,27 @@ const database = {
   },
 };
 
-async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed"): Promise<Locator> {
+async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed", phase?: string, railScale = 1): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((logPanelLastChoice) => {
+  await page.addInitScript(({ logPanelLastChoice, railScale }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, masterVolume: 0,
         sfxVolume: 0, musicVolume: 0, priorityPassingMode: "FullControl", cardPreviewMode: "side", boardBackground: "none",
         ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
+        ...(railScale !== 1 ? {
+          flexLayout: { activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: {} },
+        } : {}),
       },
     }));
-  }, logPanelLastChoice);
+  }, { logPanelLastChoice, railScale });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const control = page.getByTestId("bar-mode-chip").filter({ visible: true });
   await expect(control).toBeVisible();
@@ -103,7 +106,8 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       expect(await chip.textContent()).toBe("");
       const rail = page.locator('[data-flex-zone="actionRail"]');
       await expect(rail.getByRole("button", { name: /^(Full control|Normal|Fewer stops|Auto-pass)$/ })).toHaveCount(0);
-      if (layout.viewport.width >= 1024) {
+      // A tablet portrait width now draws the same row as a desktop; only phones keep the chip beside the rail.
+      if (layout.viewport.width >= 1024 || (layout.viewport.width >= 600 && layout.viewport.height >= 500)) {
         const host = layout.viewport.height < 500 ? page.getByTestId("action-column") : page.locator("[data-player-bar-layout]");
         await expect(host.getByTestId("bar-mode-chip")).toBeVisible();
         if (layout.viewport.height >= 500) {
@@ -133,10 +137,10 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       expect(await rows.evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-checked")))).toEqual(["true", "false", "false", "false"]);
       await expect(menu.getByText("✓", { exact: true }).filter({ visible: true })).toHaveCount(1);
       for (const row of await rows.all()) {
-        await row.scrollIntoViewIfNeeded();
-        // The two-row corner panel is taller than main's one row, so on a 390px tall phone the chip sits
-        // 40px higher and the menu scrolls inside the viewport: a row may stop up to 3% (1.3px of a 44px row) short of the edge.
-        await expect(row).toBeInViewport({ ratio: layout.viewport.height < 500 && layout.viewport.width < 1024 ? 0.97 : 1 });
+        // Nearest-edge scrolling can round a fractional row bottom out of the
+        // scrollport. Aim for the centre and require the entire row on screen.
+        await row.evaluate((item) => item.scrollIntoView({ block: "center" }));
+        await expect(row).toBeInViewport({ ratio: 1 });
         await expect(row).toHaveAccessibleDescription(/\S/);
         expect(await row.evaluate((button) => Array.from(button.querySelectorAll("span"))
           .every((text) => text.scrollWidth <= text.clientWidth + 1))).toBe(true);
@@ -185,16 +189,18 @@ test.describe("touch-tablet reach", () => {
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);
+        // Every step is its own button at any width the row fits; the current one is the check here.
         const current = bar.locator('[data-phase-current="true"]:visible');
         await expect(current).toHaveCount(1);
         await expect(current).toBeVisible();
         await expectReach44(current);
+        // The old row's one button that opened every step is gone: each step is a button on the row itself.
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-        await expectReach44(tiles);
-        const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
+        if (await tiles.count()) await expectReach44(tiles);
+        const overflow = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
         if (await overflow.count()) {
           await overflow.first().click();
-          const stops = page.getByTestId("bar-phase-stops").getByRole("button");
+          const stops = page.locator('[data-testid="bar-phase-stops"]').getByRole("button");
           await expect(stops).toHaveCount(11);
           await expectReach44(stops);
         } else {
@@ -220,8 +226,10 @@ for (const [width, height, touch] of [
       await page.setViewportSize({ width, height });
       const chip = await loadControl(page, seats);
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
-      await expectReach44(chip);
-      await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }));
+      // Below 1500px a mouse draws the row at 0.8, 27px tall: the design's 24px floor stands in for 44 on its height.
+      const rowFloor = !touch && width < 1500 ? 24 : 44;
+      await expectReach44(chip, rowFloor);
+      await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }), rowFloor);
       await chip.click();
       const rows = page.getByRole("menu", { name: "Priority control" }).getByRole("menuitemradio");
       await expect(rows).toHaveCount(4);
@@ -230,8 +238,9 @@ for (const [width, height, touch] of [
   }
 });
 
-// Main's desktop phase stops were 32px square; the 28px tiles keep that click.
-for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
+// The Two mains row's phase stops take a 24px click with a mouse (the design's floor; main's were 32px).
+// Below 1500px the row is one button that opens every step, so only the wide sizes have separate stops.
+for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
   test(`the phase stops take a 32px click at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadControl(page, 2);
@@ -240,11 +249,56 @@ for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
     const missed = await tiles.evaluateAll((buttons) => buttons.filter((button) => {
       const box = button.getBoundingClientRect();
       const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
-      // 15px: Chromium's 1x1px hit area gives a half pixel inside to a neighbour
+      // 11px (a 24px click, less the half pixel): Chromium's 1x1px hit area gives a half pixel inside to a neighbour
       // that only touches.
-      return [[cx - 15, cy], [cx + 15, cy], [cx, cy - 15], [cx, cy + 15]]
+      return [[cx - 11, cy], [cx + 11, cy], [cx, cy - 11], [cx, cy + 11]]
         .some(([x, y]) => !button.contains(document.elementFromPoint(x, y)));
     }).length);
     expect(missed).toBe(0);
   });
 }
+
+// The Two mains row marks the current step with its own underline, not an amber tick.
+for (const [width, height] of [[1440, 900], [1920, 1080], [3840, 2160]] as const) {
+  test(`the Two mains row draws no tick at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadControl(page, 2, "closed", "BeginCombat");
+    await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
+    await expect(page.getByTestId("two-mains-underline")).toBeVisible();
+    await expect(page.locator(".phase-tick")).toHaveCount(0);
+  });
+}
+
+test("a phone with no inline strip has no tick, and opening its stop sheet adds none", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadControl(page, 2, "closed", "BeginCombat");
+  await expect(page.locator(".phase-tick")).toHaveCount(0);
+  await page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.locator(".phase-tick")).toHaveCount(0);
+});
+
+test("the bar and the priority controls stay mounted while the inline stops give way and return", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const chip = await loadControl(page, 2, "closed", "BeginCombat");
+  const bar = page.locator("[data-player-bar-layout]");
+  const stops = bar.getByTestId("bar-phase-tiles").getByRole("button").filter({ visible: true });
+  const pass = page.getByRole("button", { name: "Pass turn", exact: true });
+  for (const node of [bar, chip, pass]) await node.evaluate((element) => element.setAttribute("data-same-node", ""));
+  for (const [width, inline] of [[1920, true], [1024, false], [1920, true]] as const) {
+    await page.setViewportSize({ width, height: 1080 });
+    await expect(stops).toHaveCount(inline ? 11 : 0);
+    await expect(page.locator(".phase-tick")).toHaveCount(0);
+    for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");
+    await pass.click({ trial: true });
+    await chip.click();
+    await expect(page.getByRole("menu").getByRole("menuitemradio")).toHaveCount(4);
+    await page.keyboard.press("Escape");
+    if (!inline) {
+      await bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true }).first().click();
+      await expect(page.locator('[data-testid="bar-phase-stops"]').getByRole("button")).toHaveCount(11);
+      await expect(page.locator(".phase-tick")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
+  }
+});

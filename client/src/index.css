@@ -884,8 +884,11 @@ select.select-dark option {
    the corner column's reserve, the docked log and the pile cluster. */
 @media (min-width: 64rem) {
   :root {
-    --player-bar-height: calc(54px * var(--screen-scale));
-    --player-bar-bottom: 6px;
+    /* The Two mains row: 34px (44px for a finger; 0.8 of that below 1500px with a
+       mouse, where the bar is zoomed). The mode chips stand 44px tall in it, so the
+       gap below scales with the screen to keep their lower edge on screen. */
+    --player-bar-height: calc(34px * var(--screen-scale));
+    --player-bar-bottom: calc(6px * var(--screen-scale));
     /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
        the bar's top edge, so the hand is lifted exactly as far as the bar covers
        and no card is clipped. */
@@ -909,6 +912,8 @@ select.select-dark option {
       )
     );
   }
+  @media (pointer: coarse) { :root { --player-bar-height: calc(44px * var(--screen-scale)); } }
+  @media (pointer: fine) and (max-width: 1499px) { :root { --player-bar-height: calc(27.2px * var(--screen-scale)); } }
 }
 
 /* The board column owns the one computed corner-control scale. It is also the
@@ -2488,3 +2493,140 @@ select.select-dark option {
     translate: -50% -50%;
   }
 }
+
+/* "Two mains": the local player's unboxed row along the bottom. */
+[data-two-mains] { --two-mains-h: 34px; }
+@media (max-width: 1499px) and (pointer: fine) {
+  [data-two-mains] { zoom: 0.8; }
+  /* The mode chips keep their 44px click area at the smaller row. */
+  [data-two-mains] [data-testid="priority-mode-chips"] { zoom: 1.25; }
+  /* The 44px chips overhang the 27px row by 8px each side: lift them off the screen's edge so the bottom of their click area is not clipped. */
+  [data-two-mains] [data-testid="priority-mode-chips"] { translate: 0 calc(-1 * max(0px, 8.4px - var(--player-bar-bottom, 0px))); }
+}
+@media (pointer: coarse) {
+  [data-two-mains] { --two-mains-h: 44px; }
+}
+.two-mains-row { height: var(--two-mains-h); }
+/* The band owns its strip: solid, with finished rounded top ends, and it runs down
+   past the screen's edge so no hand card shows below it or through it. */
+.two-mains-fade {
+  position: absolute;
+  /* Drawn 480px wider each side than the row and clipped back to it, so useRowGlide can
+     open and close it with the items (BAND_SPAN_PX). */
+  inset: 0 -480px calc(-1 * var(--player-bar-bottom, 0px) - 200px);
+  clip-path: inset(0 480px 0 480px round 12px 12px 0 0);
+  pointer-events: none;
+  border-radius: 12px 12px 0 0;
+  background: #02040c;
+  box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.16);
+}
+.two-mains-life span { color: #34e27a; font-size: 21px; font-weight: 800; line-height: 1; }
+.two-mains-who { color: var(--turn); font-size: 13px; font-weight: 700; }
+.two-mains-track, .two-mains-group, .two-mains-combat { display: flex; align-items: center; }
+.two-mains-track { height: var(--two-mains-h); gap: 13px; }
+.two-mains-group { gap: 0; }
+/* A dot is drawn small; its click area is not. */
+.two-mains-step[data-step-look="dot"] { min-width: 24px; }
+.two-mains-combat { height: 100%; gap: 0; padding: 0; }
+.two-mains-combat[data-in-combat] {
+  gap: 16px;
+  padding: 0 16px;
+  background: linear-gradient(90deg, transparent, #e11d4830 14%, #e11d4830 86%, transparent);
+}
+.two-mains-step, .two-mains-closed {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--two-mains-h);
+  min-width: 12px;
+  border-radius: 6px;
+  color: #8896ab;
+  font-size: 14px;
+  font-weight: 500;
+  transition: color 150ms ease;
+}
+/* A hidden bold copy of each label reserves the width the bold current step
+   needs, so bolding it shifts no other label or the underline. */
+.two-mains-step[data-label], .two-mains-closed[data-label] { flex-direction: column; row-gap: 0; }
+.two-mains-step[data-label]::after, .two-mains-closed[data-label]::after {
+  content: attr(data-label);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 700;
+}
+.two-mains-step:hover, .two-mains-closed:hover { color: #fff; }
+.two-mains-step:focus-visible, .two-mains-closed:focus-visible { outline: 2px solid #67e8f9; outline-offset: -2px; }
+.two-mains-step[data-step-look="main"] { color: #b4c0d1; font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
+.two-mains-step[data-phase-done] { color: #56657b; }
+.two-mains-combat[data-in-combat] .two-mains-step { color: #e0a3b0; }
+.two-mains-combat[data-in-combat] .two-mains-step[data-phase-done] { color: #8d6573; }
+.two-mains-step[data-phase-current] { color: #fff; font-weight: 700; }
+.two-mains-underline {
+  position: absolute;
+  bottom: 2px;
+  left: 0;
+  z-index: 1;
+  width: 1px;
+  height: 2.5px;
+  opacity: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  background: var(--turn);
+  box-shadow: 0 0 8px var(--turn);
+}
+.two-mains-sizer { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.two-mains-sizer > .two-mains-combat { width: max-content; }
+.two-mains-sizer .two-mains-step::before { content: attr(data-label); }
+.two-mains-sizer .two-mains-step::after { content: none; }
+.two-mains-ghost { position: absolute; top: 0; pointer-events: none; }
+.two-mains-stop {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.two-mains-stops { position: absolute; bottom: 100%; left: 50%; display: flex; gap: 2px; margin-bottom: 1px; transform: translateX(-50%); }
+.two-mains-stops > span { width: 6px; height: 6px; border-radius: 50%; }
+.two-mains-pip { width: 6px; height: 6px; border-radius: 50%; background-color: #64748b; }
+.two-mains-step[data-phase-stop] > .two-mains-pip { width: 9px; height: 9px; }
+/* A set stop reads at main's strength: the scope colour as an outline round a word step,
+   and a ringed dot on a dot step; never only a small dot. */
+.two-mains-step[data-phase-stop="AllTurns"] { --stop: var(--color-amber-400); }
+.two-mains-step[data-phase-stop="OwnTurn"] { --stop: var(--color-emerald-400); }
+.two-mains-step[data-phase-stop="OpponentsTurns"] { --stop: var(--color-rose-400); }
+.two-mains-step[data-phase-stop]:not([data-step-look="dot"]) { box-shadow: inset 0 0 0 1.5px var(--stop); border-radius: 7px; padding: 0 6px; }
+.two-mains-step[data-phase-stop] > .two-mains-pip { box-shadow: 0 0 0 2px #02040c, 0 0 0 3.5px var(--stop); }
+.two-mains-pip.bg-amber-400 { background-color: var(--color-amber-400); }
+.two-mains-pip.bg-emerald-400 { background-color: var(--color-emerald-400); }
+.two-mains-pip.bg-rose-400 { background-color: var(--color-rose-400); }
+.two-mains-rule { width: 22px; height: 1.5px; background: #475569; }
+.two-mains-closed { gap: 9px; }
+@media (max-width: 1499px) {
+  .two-mains-rule { width: 14px; }
+  .two-mains-closed { gap: 6px; }
+  .two-mains-track { gap: 8px; }
+  .two-mains-combat { gap: 11px; padding: 0 12px; }
+}
+@media (pointer: coarse) {
+  .two-mains-step, .two-mains-closed { min-width: 44px; }
+  .two-mains-track { gap: 4px; }
+}
+/* The pass-mode and mana controls are bare icons on this row. */
+.two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] { border-color: transparent; background-color: transparent; }
+/* The hand and drop icons read at the weight of the step labels (about 1.2x), kept on their centre. */
+.two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] svg { scale: 1.2; }
+[data-more-badges="0"] > :nth-child(-n + 0),
+[data-more-badges="1"] > :nth-child(-n + 1), [data-more-badges="2"] > :nth-child(-n + 2),
+[data-more-badges="3"] > :nth-child(-n + 3) { display: none; }
+[data-plate-badges][data-badge-cap="0"] > * { display: none; }
+[data-plate-badges][data-badge-cap="1"] > :nth-child(n + 2),
+[data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
+[data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }

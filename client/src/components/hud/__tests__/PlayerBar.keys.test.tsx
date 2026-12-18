@@ -1,5 +1,5 @@
 /**
- * The bar's two overflow triggers must keep Enter and Space: the table's
+ * The row's overflow trigger must keep Enter and Space: the table's
  * shortcuts would otherwise pass priority or toggle auto-pass, and cancel the
  * key before the button could open its menu.
  */
@@ -23,10 +23,10 @@ function Table() {
   return <PlayerHud />;
 }
 
-describe("PlayerBar overflow triggers and the table's shortcuts", () => {
+describe("PlayerBar overflow trigger and the table's shortcuts", () => {
   beforeEach(() => {
     // A row wider than its box walks the bar down to its collapsed arrangement,
-    // where both triggers are mounted.
+    // where the trigger is mounted.
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1000);
     const gameState = buildGameState();
@@ -46,10 +46,9 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
   });
 
-  it.each([
-    ["phase stop", /Open phase stop settings/],
-    ["more details", "Show more bar details"],
-  ])("keeps Enter and Space on the %s trigger for the trigger", (_, name) => {
+  const name = "Show more bar details";
+
+  it("keeps Enter and Space on the more details trigger for the trigger", () => {
     render(<Table />);
     const trigger = screen.getByRole("button", { name });
     // `true`: nothing cancelled the key, so the button's own activation runs.
@@ -67,10 +66,7 @@ describe("PlayerBar overflow triggers and the table's shortcuts", () => {
     expect(screen.getByRole("button", { name: "Show more bar details" })).toHaveFocus();
   });
 
-  it.each([
-    ["phase stop", /Open phase stop settings/],
-    ["more details", "Show more bar details"],
-  ])("keeps an armed auto-pass when Escape closes the %s menu", (_, name) => {
+  it("keeps an armed auto-pass when Escape closes the more details menu", () => {
     const gameState = buildGameState({ auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     render(<Table />);

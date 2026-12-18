@@ -3309,7 +3309,13 @@
       "AutoPass": "Passes until your next turn begins, then your previous mode returns."
     }
   },
+  "phaseStep": {
+    "mainNumbered": "Main {{number}}",
+    "combatNumbered": "Combat {{number}}",
+    "combat": "Combat steps"
+  },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Bar details",
     "moreAria": "Show more bar details"
   },

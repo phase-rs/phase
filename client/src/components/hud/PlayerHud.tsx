@@ -8,6 +8,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -167,9 +168,9 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   const seatColor = useSeatColor(playerId);
   const avatarIdentity = useMultiplayerStore((s) => s.playerAvatars.get(playerId) ?? null);
   const stepText = useTurnStepText();
-  // Below `lg`, and on a compact-height desktop, the stacked HUD is unchanged.
-  // Only the normal-height desktop gets the docked slim bar.
-  const slimBar = !compact;
+  // Phones (either way up) keep the stacked HUD; wider screens — tablets held
+  // upright included — get the docked slim bar.
+  const slimBar = !useIsPhoneScreen();
   const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
   const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsHost);
   const sideControlsNode = useMovableNode(
