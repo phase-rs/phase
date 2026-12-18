@@ -173,6 +173,19 @@ describe("useFitSeatZoom", () => {
     expect(content.style.zoom).not.toBe("");
   });
 
+  it("keeps the mark that limits a split summary's width on the picture, so the summary does not widen while it is up", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    const lands = container.querySelector('[data-battlefield-row="lands"]')!;
+    lands.setAttribute("data-split-summary", "");
+    lands.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector("[data-seat-hold]")!;
+    expect(hold.querySelectorAll('[data-battlefield-row="lands"][data-split-summary]')).toHaveLength(1);
+    // Anything no style reads is still left off.
+    expect(hold.querySelector("[data-expanded-groups]")).toBeNull();
+  });
+
   it("replays a press, release and click on the control on screen, and keeps focus off the picture", async () => {
     const { container, getByTestId } = render(<Seat strayLand />);
     await pass(5000);

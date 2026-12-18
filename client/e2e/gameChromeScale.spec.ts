@@ -818,7 +818,8 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   const face = area.locator('[data-permanent-card="102"]');
   const summary = area.getByRole("button", { name: /^Open lands drawer/ });
   const measure = async () => ({
-    face: await face.evaluate(element => parseFloat(getComputedStyle(element).height)),
+    // The painted height: a seat zoom shrinks the face without changing its CSS height.
+    face: await face.evaluate(element => element.getBoundingClientRect().height),
     summary: (await summary.boundingBox())!,
     label: await summary.locator(":scope > span:first-child > span:first-child").evaluate(element => {
       let zoom = 1;
@@ -862,7 +863,12 @@ test("eight-seat crowded split fits the 1440p creature lanes and recovers 85px f
         const room = (await lane.boundingBox())!.height;
         const floor = height === 1440 ? Math.min(85, (room - 3 * 12) / 4) : 85;
         const smallest = await faces.evaluateAll(elements =>
-          Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))));
+          Math.min(...elements.map(element => {
+            // The upright height as painted: the CSS height at every zoom above it (a tapped face's box is taller than the face).
+            let zoom = 1;
+            for (let node: Element | null = element; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+            return parseFloat(getComputedStyle(element).height) * zoom;
+          })));
         return smallest - Math.max(floor, 44 * 2560 / 1920);
       }).toBeGreaterThanOrEqual(0);
       const header = page.getByTestId(`opponent-seat-header-${seat}`);
@@ -891,6 +897,205 @@ test("eight-seat split: every opponent header keeps main's size, 56px at 1080p a
   await expect.poll(heights).toEqual(Array.from({ length: 7 }, () => 56));
   await page.setViewportSize({ width: 3840, height: 2160 });
   await expect.poll(heights).toEqual(Array.from({ length: 7 }, () => 112));
+});
+
+// Two Auras on a permanent of each side, with other permanents beside it. The fan opens when its host is selected.
+function fannedBoard() {
+  const state = boardState(2, false, undefined, 2);
+  const add = (object: ReturnType<typeof boardObject>) => {
+    state.objects[object.id] = object;
+    state.battlefield.push(object.id);
+  };
+  add(boardObject("darksteel citadel", 112, 1));
+  add(boardObject("serra angel", 801, 0));
+  add(boardObject("wurmcoil engine", 802, 0));
+  for (const id of [811, 812]) add(boardObject("pacifism", id, 0, "Battlefield", { attached_to: { type: "Object", data: 101 } }));
+  Object.assign(state.objects[101], { attachments: [811, 812] });
+  state.next_object_id = 900;
+  return state;
+}
+
+/** The room between a permanent's furthest paint (its own face, or its fan) and the next permanent in its row, in screen px. */
+const roomBesideFan = (page: Page, hostId: number) => page.evaluate((hostId) => {
+  const host = document.querySelector<HTMLElement>(`[data-permanent-card="${hostId}"]`)!;
+  const box = host.getBoundingClientRect();
+  const reach = Math.max(box.right, ...Array.from(host.querySelectorAll("[data-attach-peek]"), (peek) => peek.getBoundingClientRect().right));
+  const next = Array.from(host.closest("[data-battlefield-row]")!.querySelectorAll("[data-permanent-card]"))
+    .filter((card) => !host.contains(card) && !card.parentElement!.closest("[data-permanent-card]"))
+    .map((card) => ({ id: card.getAttribute("data-permanent-card"), rect: card.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.left > box.left && rect.top < box.bottom && rect.bottom > box.top)
+    .sort((a, b) => a.rect.left - b.rect.left)[0];
+  if (!next) throw new Error(`Nothing beside permanent ${hostId}`);
+  // What a click just inside the next permanent's left edge lands on.
+  const hit = document.elementFromPoint(next.rect.left + 3, next.rect.top + next.rect.height / 2);
+  return {
+    room: next.rect.left - reach, fanned: reach - box.right,
+    takesItsClick: hit?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") === next.id,
+  };
+}, hostId);
+
+for (const display of ["art_crop", "full_card"] as const) {
+  for (const { side, hostId } of [{ side: "the viewer's creature", hostId: 101 }, { side: "the opponent's land", hostId: 111 }]) {
+    test(`4K ${display}: the Auras fanned out from ${side} stay clear of the next permanent`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await loadBoard(page, { seats: 2, display, restoredState: fannedBoard() });
+      const host = page.locator(`[data-permanent-card="${hostId}"]`);
+      await expect(host).toBeVisible({ timeout: 30_000 });
+      await host.click({ position: { x: 10, y: 20 } });
+      await page.mouse.move(0, 0);
+      await expect(host).toHaveAttribute("data-fan", "true");
+      await page.waitForTimeout(1500);
+      const small = await roomBesideFan(page, hostId);
+      expect(small.fanned).toBeGreaterThan(20);
+      expect(small.room).toBeGreaterThanOrEqual(0);
+      // The window grows and shrinks with the fan still open: the room follows the size the fan is painted at.
+      await page.setViewportSize({ width: 3840, height: 2160 });
+      await page.waitForTimeout(1500);
+      await expect(host).toHaveAttribute("data-fan", "true");
+      const large = await roomBesideFan(page, hostId);
+      await testInfo.attach("room", { body: JSON.stringify({ small, large }), contentType: "application/json" });
+      expect(large.fanned).toBeGreaterThan(small.fanned);
+      expect(large.room).toBeGreaterThanOrEqual(0);
+      expect(large.takesItsClick).toBe(true);
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await page.waitForTimeout(1500);
+      const again = await roomBesideFan(page, hostId);
+      expect(Math.abs(again.room - small.room)).toBeLessThan(1);
+      // The room alone would pass with a fan and a margin that both kept the 4K size.
+      expect(Math.abs(again.fanned - small.fanned)).toBeLessThan(1);
+    });
+  }
+}
+
+test("1080p to 4K and back: a full creature row makes room for the fan it paints, and no card leaves the row", async ({ page }) => {
+  const state = fannedBoard();
+  // Enough different creatures that the row's width, not its height, sets their size.
+  for (let index = 0; index < 8; index++) {
+    const id = 820 + index;
+    state.objects[id] = boardObject("grizzly bears", id, 0, "Battlefield", { counters: { P1P1: index + 1 } });
+    state.battlefield.push(id);
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 2, display: "art_crop", restoredState: state });
+  const host = page.locator('[data-permanent-card="101"]');
+  await expect(host).toBeVisible({ timeout: 30_000 });
+  const measure = () => host.evaluate((element) => {
+    const row = element.closest("[data-battlefield-row]")!;
+    const box = row.getBoundingClientRect();
+    const cards = Array.from(row.querySelectorAll("[data-permanent-card]"))
+      .filter((card) => !card.parentElement!.closest("[data-permanent-card]")).map((card) => card.getBoundingClientRect());
+    return {
+      cards: cards.length, width: element.getBoundingClientRect().width,
+      lines: new Set(cards.map((card) => Math.round(card.bottom))).size,
+      spill: Math.max(...cards.map((card) => Math.max(box.left - card.left, card.right - box.right))),
+    };
+  });
+  await page.waitForTimeout(1500);
+  const before = await measure();
+  expect(before).toMatchObject({ cards: 11, lines: 1 });
+  await host.click({ position: { x: 10, y: 20 } });
+  await page.mouse.move(0, 0);
+  await expect(host).toHaveAttribute("data-fan", "true");
+  await page.waitForTimeout(1500);
+  const small = await measure();
+  expect(small.width, "the row was full").toBeLessThan(before.width);
+  // The fan stays open while the window grows and shrinks: each time, the row sizes its cards for the fan as it is painted now.
+  for (const [width, height] of [[1920, 1080], [3840, 2160], [1920, 1080]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(1500);
+    await expect(host).toHaveAttribute("data-fan", "true");
+    const after = await measure();
+    expect(after.lines).toBe(1);
+    expect(after.spill).toBeLessThanOrEqual(0.5);
+    const beside = await roomBesideFan(page, 101);
+    expect(beside.room).toBeGreaterThanOrEqual(0);
+    expect(beside.takesItsClick).toBe(true);
+    if (width === 1920) expect(Math.abs(after.width - small.width), "the 1080p size").toBeLessThan(0.5);
+    else expect(after.width).toBeGreaterThan(small.width);
+  }
+});
+
+// Nightveil Specter attacked and connected, so it is tapped and holds the cards it exiled; two Pacifisms were then cast on it.
+// One exiled card peeks out less far than the open fan, and three peek out farther.
+for (const { side, seat, exiledIds } of [
+  { side: "the viewer's", seat: 0, exiledIds: [890] },
+  { side: "the opponent's", seat: 1, exiledIds: [890] },
+  { side: "the viewer's", seat: 0, exiledIds: [890, 891, 892] },
+  { side: "the opponent's", seat: 1, exiledIds: [890, 891, 892] },
+]) {
+  test(`4K: ${side} tapped Nightveil Specter keeps its fanned Auras and its exiled cards (${exiledIds.length}) in the row`, async ({ page }) => {
+    const state = boardState(2, false, undefined, 0);
+    const exiled = exiledIds.map((id) => boardObject("forest", id, 1 - seat, "Exile"));
+    const specter = boardObject("nightveil specter", 800, seat, "Battlefield", { tapped: true, attachments: [811, 812] });
+    const auras = [811, 812].map((id) => boardObject("pacifism", id, 0, "Battlefield", { attached_to: { type: "Object", data: 800 } }));
+    for (const object of [specter, ...auras, ...exiled]) state.objects[object.id] = object;
+    state.battlefield.push(800, 811, 812);
+    state.exile.push(...exiledIds);
+    Object.assign(state, { exile_links: exiledIds.map((exiled_id) => ({ exiled_id, source_id: 800, kind: "TrackedBySource" })), next_object_id: 900 });
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, { seats: 2, display: "art_crop", tapRotation: "classic", restoredState: state });
+    const host = page.locator('[data-permanent-card="800"]');
+    await expect(host).toHaveAttribute("data-tap-angle", "90", { timeout: 30_000 });
+    await expect(page.locator('[data-exile-ghost="890"]')).toBeVisible();
+    /** How far each paints below the turned card, and how much of the row is left below the lowest of them, in screen px. */
+    const below = () => host.evaluate((element) => {
+      const bottom = (target: Element) => target.getBoundingClientRect().bottom;
+      const face = bottom(element);
+      const fan = Math.max(face, ...Array.from(element.querySelectorAll("[data-attach-peek] [data-permanent-card]"), (card) => bottom(card))) - face;
+      const exiled = Math.max(...Array.from(element.querySelectorAll("[data-exile-ghost]"), (ghost) => bottom(ghost))) - face;
+      return { fan, exiled, spare: bottom(element.closest("[data-battlefield-row]")!) - face - Math.max(fan, exiled) };
+    });
+    await page.waitForTimeout(1500);
+    const closed = await below();
+    expect(closed.exiled).toBeGreaterThan(10);
+    expect(closed.spare).toBeGreaterThanOrEqual(0);
+    await host.click();
+    await page.mouse.move(0, 0);
+    await expect(host).toHaveAttribute("data-fan", "true");
+    await page.waitForTimeout(1500);
+    // Selecting the host opens its exiled cards too.
+    await expect(host.locator("[data-exile-ghost]")).toHaveCount(exiledIds.length);
+    const open = await below();
+    // The quarter turn swings the fan's sideways peek down, past one exiled card that peeks out below but not past three.
+    if (exiledIds.length === 1) expect(open.fan).toBeGreaterThan(open.exiled);
+    else expect(open.exiled).toBeGreaterThan(open.fan);
+    // The row keeps its room for the tap's swing below whichever paints lowest, as it did before the fan opened.
+    expect(open.spare).toBeGreaterThanOrEqual(closed.spare - 0.5);
+  });
+}
+
+for (const [width, height, scale] of [[1920, 1080, 1], [3840, 2160, 2]] as const) {
+  test(`${width}x${height}: a creature's attachment count stays between its smallest and largest size`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 2, display: "full_card", cardSize: "small", restoredState: fannedBoard() });
+    // It stands on the host while its Auras are fanned out.
+    const host = page.locator('[data-permanent-card="101"]');
+    await expect(host).toBeVisible({ timeout: 30_000 });
+    await host.click({ position: { x: 10, y: 20 } });
+    const count = page.getByRole("button", { name: "View Grizzly Bears's 2 attached cards", exact: true });
+    await expect(count).toBeVisible();
+    await expect.poll(async () => (await count.boundingBox())!.width).toBeGreaterThanOrEqual(20 * scale - 0.5);
+    expect((await count.boundingBox())!.width).toBeLessThanOrEqual(28 * scale + 0.5);
+    expect(await count.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12 * scale - 0.1);
+  });
+}
+
+test("a pile's count keeps its size at 4K when the pile opens", async ({ page }) => {
+  const state = boardState(2);
+  for (const id of [801, 802]) {
+    state.objects[id] = boardObject("grizzly bears", id, 0);
+    state.battlefield.push(id);
+  }
+  state.next_object_id = 900;
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadBoard(page, { seats: 2, display: "art_crop", restoredState: state });
+  const area = page.getByTestId("player-area-0");
+  const closed = area.getByRole("button", { name: "Expand Grizzly Bears group", exact: true });
+  await expect(closed).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await closed.boundingBox())!.width).toBeCloseTo(40, 0);
+  await closed.click();
+  const open = area.getByRole("button", { name: "Collapse Grizzly Bears group", exact: true });
+  await expect.poll(async () => (await open.boundingBox())?.width ?? 0).toBeCloseTo(40, 0);
 });
 
 test("2 seats: action buttons and life plate grow with a 4K window", async ({ page }) => {
