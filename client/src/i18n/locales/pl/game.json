@@ -1332,7 +1332,9 @@
         "commander": "twojego dowódcy",
         "notOwnedByCaster": "czarów, których nie posiadasz",
         "noAbilities": "czarów bez zdolności",
-        "withoutXInManaCost": "czarów bez {X} w koszcie many"
+        "withoutXInManaCost": "czarów bez {X} w koszcie many",
+        "noncreature": "czarów niebędących stworzeniami",
+        "kicked": "czarów z kickerem"
       },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",
@@ -2584,6 +2586,21 @@
   },
   "choiceModal": {
     "holdForFullCard": "Przytrzymaj, aby zobaczyć całą kartę"
+  },
+  "entryPayment": {
+    "payToEnter": "Zapłacić {{amount}} pkt. życia, aby {{name}} wszedł odtapowany?",
+    "payQuestion": "Zapłacić {{amount}} pkt. życia?",
+    "discardToEnter": "Odrzucić ląd, aby {{name}} wszedł na pole bitwy?",
+    "discardQuestion": "Odrzucić ląd za {{name}}?",
+    "pay": "Zapłać {{amount}} pkt. życia",
+    "decline": "Nie płać",
+    "tapped": "{{action}} · wchodzi przekręcony",
+    "untapped": "{{action}} · wchodzi odkręcony",
+    "change": "Życie: {{before}} → {{after}}",
+    "unchanged": "Życie pozostaje na poziomie {{before}}",
+    "discard": "Odrzuć ląd",
+    "graveyard": "Umieść {{name}} na cmentarzu",
+    "keep": "Nie odrzucaj lądu"
   },
   "choicePrompt": {
     "step": {

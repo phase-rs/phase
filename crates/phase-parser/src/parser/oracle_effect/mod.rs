@@ -47018,6 +47018,27 @@ fn combine_choose_filter_parts(filter_part: &str, suffix_part: &str) -> String {
     }
 }
 
+/// CR 608.2c + CR 608.2d: split a post-reveal choice clause whose count is a
+/// trailing "for each <quantity>" ("you choose a nonland card from it for each
+/// card discarded this way" — Last Rites) into the choosing phrase and that
+/// count. The quantity is read by the shared for-each grammar, so the count's
+/// own population ("card discarded this way") stays independent of the choice's
+/// card filter ("nonland"). When no trailing phrase reads as a quantity the
+/// clause is returned whole with no count.
+pub(super) fn split_reveal_choice_for_each<'a>(
+    lower: &'a str,
+    ctx: &ParseContext,
+) -> (&'a str, Option<QuantityExpr>) {
+    nom_primitives::scan_at_word_boundaries_with_offset(lower, |input| {
+        preceded(tag::<_, _, OracleError<'_>>("for each "), rest).parse(input)
+    })
+    .and_then(|(offset, clause, _)| {
+        parse_for_each_clause_expr_with_context(clause, ctx)
+            .map(|count| (lower[..offset].trim_end(), Some(count)))
+    })
+    .unwrap_or((lower, None))
+}
+
 fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
     // Extract type info between "choose" and "card from it"
     // Handle both "choose X" and "you choose X" forms
@@ -62101,6 +62122,7 @@ fn parse_effect_chain_ir_body(
                     // predicate — distinct from the `Typed { Opponent }`
                     // "target opponent" encoding, which mints a target slot.
                     clause.effect = Effect::RevealHand {
+                        choice_count: None,
                         target: TargetFilter::PlayerMatching {
                             player: Box::new(PlayerFilter::Opponent),
                         },

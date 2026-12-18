@@ -63,10 +63,11 @@ use super::ability_utils::{
     assign_selected_slots_in_chain, auto_select_targets_for_ability,
     begin_target_selection_for_ability, build_target_slots, build_target_slots_labelled,
     build_target_slots_with_distribution_cap, declared_targets_in_chain,
-    has_departed_target_announcer, park_announcing_receipt, prompt_actor_for_selection,
-    random_select_targets_for_ability, reelect_departed_announcers, replay_announcing_receipt,
-    target_constraints_from_modal, KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection,
-    TargetAssignmentPolicy, TargetCostSignature,
+    has_departed_target_announcer, has_legal_target_assignment_for_ability,
+    park_announcing_receipt, prompt_actor_for_selection, random_select_targets_for_ability,
+    reelect_departed_announcers, replay_announcing_receipt, target_constraints_from_modal,
+    KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection, TargetAssignmentPolicy,
+    TargetCostSignature,
 };
 use super::effects::life::StagedLifeGainOutcome;
 use super::life_costs::{LifeGainCostRecipients, PayLifeCostResult};
@@ -3239,6 +3240,15 @@ fn handle_decide_kicker_cost(
 
     pending.ability.context.additional_cost_paid = true;
     pending.ability.context.kickers_paid.push(variant);
+    // CR 702.33d: once the controller declares the intention to pay a kicker
+    // cost, the spell has been "kicked". Stamp it on the spell object now
+    // (before cost payment, when `state.pending_cast` is withheld) so the
+    // payment-time `SpellMeta` snapshot can answer kicked-spell spend
+    // restrictions such as Elfhame Druid's "{G}{G} ... only to cast kicked
+    // spells".
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.kickers_paid.push(variant);
+    });
     // CR 601.2b + CR 601.2f + CR 702.33d: Kicker is declared before total cost is
     // locked in. Recompute now so "kicked spell" cost reducers see the paid kicker
     // through `state.pending_cast` before mana payment.
@@ -3304,10 +3314,29 @@ fn next_kicker_option(
     None
 }
 
-fn next_offerable_kicker_option(
+/// Which feasibility checks a kicker offer must pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KickerOfferContext {
+    /// Castability probes payment alone; its caller checks the declaration's
+    /// targets separately against the projected cast state.
+    PaymentProbe,
+    /// A live announcement prompt before its targets are declared may offer
+    /// only a kicker whose resulting declaration can also declare its required
+    /// targets (CR 702.33g).
+    Announcement,
+    /// A live prompt reached outside the deferred-target path: the spell's
+    /// targets are already declared, or the spell is modal with its modes and
+    /// targets still ahead (the modal guard above skips this check), so target
+    /// existence must not reject the kicker here; CR 608.2b checks legality at
+    /// resolution.
+    TargetsDeclared,
+}
+
+pub(crate) fn next_offerable_kicker_option(
     state: &mut GameState,
     player: PlayerId,
     pending: &mut PendingCast,
+    context: KickerOfferContext,
 ) -> Result<
     Option<(
         KickerVariant,
@@ -3325,6 +3354,18 @@ fn next_offerable_kicker_option(
         // resulting total cost is payable. Preview the kicked state so reducers
         // such as Vine Gecko participate, and skip an unavailable and/or
         // kicker so a later, payable kicker remains selectable.
+        if context == KickerOfferContext::Announcement
+            && !kicker_declaration_targets_are_feasible(state, player, pending, variant)
+        {
+            if repeatability.is_repeatable() {
+                pending.additional_cost_flow = None;
+                return Ok(None);
+            }
+            if !pending.declined_kickers.contains(&variant) {
+                pending.declined_kickers.push(variant);
+            }
+            continue;
+        }
         let mut preview = pending.clone();
         preview.ability.context.additional_cost_paid = true;
         preview.ability.context.kickers_paid.push(variant);
@@ -3343,6 +3384,87 @@ fn next_offerable_kicker_option(
             pending.declined_kickers.push(variant);
         }
     }
+}
+
+/// CR 601.2b + CR 601.2c + CR 702.33g: whether the kicker declaration's target
+/// requirements can be met by the same target-declaration authority the live
+/// cast uses. A paid override that declares its own targets (Blood Beckoning's
+/// two-target replacement) is judged on the paid chain; one that inherits the
+/// parent target (Shivan Fire's damage override) preserves the base target
+/// requirement.
+fn kicker_declaration_targets_are_feasible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    variant: KickerVariant,
+) -> bool {
+    if pending.deferred_modal_choice.is_some() {
+        // CR 601.2b + CR 700.2a: a modal spell's modes are chosen after the
+        // kicker decision, and the placeholder carries only the first mode.
+        // Its target legality cannot reject the kicker before the mode prompt;
+        // the mode prompt evaluates legality under the announced kicker context.
+        return true;
+    }
+    if super::casting::requires_additional_cost_declaration_before_targets(&pending.ability) {
+        let mut declared = pending.clone();
+        declared.ability.context.additional_cost_paid = true;
+        declared.ability.context.kickers_paid.push(variant);
+        stamp_pending_ability_context_recursive(&mut declared);
+        let constraints =
+            super::casting::additional_cost_paid_declaration_target_constraints(&pending.ability);
+        return target_declaration_is_feasible(state, player, &declared, constraints);
+    }
+    let constraints = if pending.target_constraints.is_empty() {
+        pending.ability.target_constraints.as_slice()
+    } else {
+        pending.target_constraints.as_slice()
+    };
+    let mut base = pending.clone();
+    base.ability.context.additional_cost_paid = false;
+    stamp_pending_ability_context_recursive(&mut base);
+    target_declaration_is_feasible(state, player, &base, constraints)
+}
+
+fn target_declaration_is_feasible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    constraints: &[crate::types::game_state::TargetSelectionConstraint],
+) -> bool {
+    if pending.chosen_modes.is_empty() {
+        return match super::ability_utils::announcing_target_assignment_exists(
+            state,
+            &pending.ability,
+            pending.distribute.as_ref(),
+            constraints,
+        ) {
+            Ok(feasible) => feasible,
+            Err(_) => {
+                // Mirror castability's chosen-X fallback: an unresolved X target
+                // declaration is not yet proven infeasible, but only when the
+                // cast has an X source to announce.
+                super::ability_utils::ability_target_legality_needs_chosen_x(
+                    &pending.ability,
+                    pending.distribute.as_ref(),
+                ) && (required_additional_cost_can_declare_x(state, player, pending.object_id)
+                    .is_some()
+                    || state
+                        .objects
+                        .get(&pending.object_id)
+                        .is_some_and(|object| cost_has_x(&object.mana_cost)))
+            }
+        };
+    }
+    let Ok((target_slots, _)) = build_deferred_target_slots(state, pending) else {
+        return false;
+    };
+    target_slots.is_empty()
+        || has_legal_target_assignment_for_ability(
+            state,
+            &pending.ability,
+            &target_slots,
+            constraints,
+        )
 }
 
 fn handle_decide_repeatable_additional_cost(
@@ -4200,9 +4322,12 @@ pub(crate) fn finish_pending_cost_or_cast(
         Some(AdditionalCost::Kicker { .. })
     ) {
         if pending.deferred_target_selection {
-            if let Some((_, current_cost, repeatability)) =
-                next_offerable_kicker_option(state, player, &mut pending)?
-            {
+            if let Some((_, current_cost, repeatability)) = next_offerable_kicker_option(
+                state,
+                player,
+                &mut pending,
+                KickerOfferContext::Announcement,
+            )? {
                 // CR 702.33c/d: present the live Kicker cost (not a laundered
                 // Optional) so the frontend can render a kicker-aware modal and
                 // know whether the kicker is repeatable.
@@ -4232,9 +4357,12 @@ pub(crate) fn finish_pending_cost_or_cast(
                 );
             }
         }
-        if let Some((_, current_cost, repeatability)) =
-            next_offerable_kicker_option(state, player, &mut pending)?
-        {
+        if let Some((_, current_cost, repeatability)) = next_offerable_kicker_option(
+            state,
+            player,
+            &mut pending,
+            KickerOfferContext::TargetsDeclared,
+        )? {
             // CR 702.33c/d: present the live Kicker cost (not a laundered Optional)
             // so the frontend renders the kicker re-prompt with the running kick count.
             let times_kicked = pending.ability.context.kickers_paid.len() as u32;
@@ -18819,10 +18947,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
         // condition. Cast-triggers resolve BEFORE the spell does (CR 603.3), so
         // the permanent-entry stamp in stack.rs is too late for them. The
         // stamped Vec<KickerVariant> also carries multikicker counts
-        // (CR 702.33c).
-        if !kickers_paid.is_empty() {
-            stamp.kickers_paid.clone_from(&kickers_paid);
-        }
+        // (CR 702.33c). Overwrite unconditionally so an unkicked recast can
+        // never retain an earlier declaration's stamp.
+        stamp.kickers_paid.clone_from(&kickers_paid);
         // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object
         // (kickers_paid pattern) so delivery / future permanent ETB consumers
         // can read it after the spell leaves the stack.

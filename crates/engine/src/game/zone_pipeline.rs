@@ -7645,6 +7645,7 @@ fn settle_batch_owner(
         | Some(
             BatchCompletion::CounterDelivery { .. }
             | BatchCompletion::RecordInstructionZoneResult { .. }
+            | BatchCompletion::PublishPausedZoneResult { .. }
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
             | BatchCompletion::ExploreLandDeliveryComplete { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -7737,31 +7738,11 @@ fn settle_batch_owner(
             // CR 400.7j + CR 614.6 + CR 730.3c/e: publish the actual arrivals
             // before the following instruction reads them. A merged permanent
             // can produce component arrivals with a different destination.
-            let group = &pending.logical_zone_change_group;
-            let mut records = crate::types::game_state::settled_logical_zone_change_records(group);
-            let announced_successors: HashSet<_> = records
-                .iter()
-                .filter_map(|record| record.recorded_zone_change_successor())
-                .collect();
-            records.extend(
-                group
-                    .all_origin_occurrences
-                    .iter()
-                    .filter_map(|occurrence| {
-                        let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
-                            return None;
-                        };
-                        let successor = record.recorded_zone_change_successor()?;
-                        let object = state.objects.get(&successor.object_id)?;
-                        let survivor = object.split_from_merge_survivor?;
-                        (record.from_zone.is_none()
-                            && !announced_successors.contains(&successor)
-                            && announced_successors.contains(&survivor)
-                            && object.incarnation == successor.incarnation
-                            && object.zone == record.to_zone)
-                            .then(|| (**record).clone())
-                    }),
-            );
+            let records =
+                crate::types::game_state::settled_logical_zone_change_records_with_merge_components(
+                    state,
+                    &pending.logical_zone_change_group,
+                );
             crate::game::effects::publish_return_result(state, *occurrence_id, *result_id, records)
                 .expect("destroy publishes to its retained occurrence exactly once");
         }

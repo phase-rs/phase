@@ -1873,6 +1873,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     {
         return AbilityCost::EffectCost {
             effect: Box::new(crate::types::ability::Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::SelfRef,
                 card_filter: TargetFilter::Any,
                 count: None,

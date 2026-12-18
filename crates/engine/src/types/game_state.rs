@@ -854,6 +854,129 @@ mod departed_activation_tally_map {
     }
 }
 
+/// CR 400.7: string codec for tallies keyed by an exact object incarnation
+/// (`object_tap_count_this_turn`). A key encodes as `"<id>#<incarnation>"`,
+/// written in sorted order. A legacy bare `"<id>"` key, written before the
+/// tally was keyed by incarnation, decodes to `LEGACY_INCARNATION`: it cannot
+/// prove which incarnation it counted, so it matches no live object.
+mod object_incarnation_tally_map {
+    use super::{ObjectId, ObjectIncarnationRef};
+    use crate::types::identifiers::LEGACY_INCARNATION;
+    use serde::{de, ser::SerializeMap, Deserializer, Serializer};
+    use std::fmt;
+
+    pub(super) fn encode_key(key: &ObjectIncarnationRef) -> String {
+        format!("{}#{}", key.object_id.0, key.incarnation)
+    }
+
+    pub(super) fn decode_key(raw: &str) -> Result<ObjectIncarnationRef, String> {
+        let invalid = || format!("invalid object incarnation tally key: {raw}");
+        let (object_id, incarnation) = match raw.split_once('#') {
+            Some((object_id, incarnation)) => (
+                object_id,
+                incarnation.parse::<u64>().map_err(|_| invalid())?,
+            ),
+            None => (raw, LEGACY_INCARNATION),
+        };
+        let object_id = object_id.parse::<u64>().map_err(|_| invalid())?;
+        Ok(ObjectIncarnationRef::of(ObjectId(object_id), incarnation))
+    }
+
+    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        &'a M: IntoIterator<Item = (&'a ObjectIncarnationRef, &'a u32)>,
+        S: Serializer,
+    {
+        let mut entries: Vec<_> = map.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, val) in entries {
+            ser_map.serialize_entry(&encode_key(key), val)?;
+        }
+        ser_map.end()
+    }
+
+    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    where
+        D: Deserializer<'de>,
+        M: Default + Extend<(ObjectIncarnationRef, u32)>,
+    {
+        struct IncarnationTallyVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Default + Extend<(ObjectIncarnationRef, u32)>> de::Visitor<'de>
+            for IncarnationTallyVisitor<T>
+        {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map with encoded object incarnation tally keys")
+            }
+
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut map = T::default();
+                while let Some((key, val)) = access.next_entry::<String, u32>()? {
+                    let key = decode_key(&key).map_err(de::Error::custom)?;
+                    map.extend([(key, val)]);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_map(IncarnationTallyVisitor(std::marker::PhantomData))
+    }
+}
+
+#[cfg(test)]
+mod object_incarnation_tally_map_tests {
+    use super::*;
+    use crate::types::identifiers::LEGACY_INCARNATION;
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Probe {
+        #[serde(with = "super::object_incarnation_tally_map")]
+        map: HashMap<ObjectIncarnationRef, u32>,
+    }
+
+    /// CR 400.7: two incarnations of one storage id keep separate entries and
+    /// round-trip through the `"<id>#<incarnation>"` encoding in sorted order.
+    #[test]
+    fn incarnation_keys_round_trip() {
+        let probe = Probe {
+            map: HashMap::from([
+                (ObjectIncarnationRef::of(ObjectId(7), 2), 1),
+                (ObjectIncarnationRef::of(ObjectId(7), 1), 2),
+            ]),
+        };
+        let json = serde_json::to_string(&probe).expect("tally serializes");
+        assert_eq!(json, r#"{"map":{"7#1":2,"7#2":1}}"#);
+        let restored: Probe = serde_json::from_str(&json).expect("tally deserializes");
+        assert_eq!(restored, probe);
+    }
+
+    /// A legacy bare-id key decodes to `LEGACY_INCARNATION`; a malformed key
+    /// fails closed.
+    #[test]
+    fn legacy_bare_id_key_decodes_to_the_legacy_incarnation() {
+        let legacy: Probe = serde_json::from_str(r#"{"map":{"3":1}}"#).expect("legacy decodes");
+        assert_eq!(
+            legacy.map,
+            HashMap::from([(ObjectIncarnationRef::of(ObjectId(3), LEGACY_INCARNATION), 1)])
+        );
+        for bad in [r#"{"map":{"x#1":1}}"#, r#"{"map":{"3#y":1}}"#] {
+            let err = serde_json::from_str::<Probe>(bad).expect_err("malformed key fails");
+            assert!(
+                err.to_string()
+                    .contains("invalid object incarnation tally key"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod ability_usage_key_map_tests {
     use super::*;
@@ -3104,10 +3227,20 @@ impl ZoneChangeRecord {
     /// CR 400.7j + CR 730.3c: The prior identity supplies the successor pin
     /// for an ordinary move or an absorbed component's originless arrival.
     pub(crate) fn recorded_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
+        if !self.to_zone.is_public() {
+            return None;
+        }
+        self.publication_zone_change_successor()
+    }
+
+    /// CR 608.2c + CR 730.3: As [`Self::recorded_zone_change_successor`], without
+    /// its public-zone limit. CR 400.7j lets an effect find an object only in a
+    /// public zone; this identity finds nothing for the effect and only counts
+    /// the components an instruction delivered to a hand or library.
+    pub(crate) fn publication_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
         let identity = self.trigger_source_context()?.identity;
         let departure = identity.reference;
         if !self.departure.is_moved()
-            || !self.to_zone.is_public()
             || self
                 .from_zone
                 .is_some_and(|zone| zone != identity.expected_zone)
@@ -12086,6 +12219,17 @@ pub(crate) fn settle_batch_delivery_outcome(
             );
             *settled_records = Some(settled_logical_zone_change_records(group));
         }
+        BatchCompletion::PublishPausedZoneResult {
+            settled_records, ..
+        } => {
+            assert!(
+                settled_records.is_none(),
+                "paused zone result settled twice"
+            );
+            *settled_records = Some(settled_logical_zone_change_records_with_merge_components(
+                state, group,
+            ));
+        }
         BatchCompletion::RevealRestPile {
             delivery_stage: DigDeliveryStage::Kept,
             kept_delivery,
@@ -12125,6 +12269,44 @@ pub(crate) fn settled_logical_zone_change_records(
             Some((**record).clone())
         })
         .collect()
+}
+
+/// CR 608.2c + CR 614.6 + CR 730.3: The final records of a settled logical
+/// zone-change group plus any absorbed component cards that arrived as their
+/// own originless events. A merged permanent can produce component arrivals
+/// with a different destination, so publishing only the announced permanents
+/// would drop them from arrivals and "this way" results.
+pub(crate) fn settled_logical_zone_change_records_with_merge_components(
+    state: &GameState,
+    group: &LogicalZoneChangeGroup,
+) -> Vec<ZoneChangeRecord> {
+    let mut records = settled_logical_zone_change_records(group);
+    let announced_successors: HashSet<_> = records
+        .iter()
+        .filter_map(|record| record.publication_zone_change_successor())
+        .collect();
+    records.extend(
+        group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| {
+                let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
+                    return None;
+                };
+                if record.from_zone.is_some() {
+                    return None;
+                }
+                let successor = record.publication_zone_change_successor()?;
+                let object = state.objects.get(&successor.object_id)?;
+                let survivor = object.split_from_merge_survivor?;
+                (!announced_successors.contains(&successor)
+                    && announced_successors.contains(&survivor)
+                    && object.incarnation == successor.incarnation
+                    && object.zone == record.to_zone)
+                    .then(|| (**record).clone())
+            }),
+    );
+    records
 }
 
 fn zone_change_record_at(
@@ -12359,6 +12541,22 @@ pub struct DigSecondKeepPrompt {
     pub library_owner: PlayerId,
 }
 
+/// CR 608.2c + CR 614.6: What a replacement-paused zone-change instruction
+/// publishes once its whole batch has settled. Both variants name the declared
+/// destination because the paused ledger and tracked set describe only members
+/// that actually arrived there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PausedZonePublication {
+    /// Publish only the final zone-change ledger of destination arrivals.
+    LedgerOnly { destination: Zone },
+    /// Publish the destination arrivals as the ledger and the chain tracked
+    /// set, stamped with the action that destination names for `effect_kind`.
+    TrackedSet {
+        effect_kind: EffectKind,
+        destination: Zone,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
     /// CR 701.6a + CR 608.2f: every physical victim was countered before
@@ -12373,6 +12571,14 @@ pub enum BatchCompletion {
     RecordInstructionZoneResult {
         occurrence_id: ReturnResultOccurrenceId,
         result_id: ReturnResultId,
+        settled_records: Option<Vec<ZoneChangeRecord>>,
+    },
+    /// CR 608.2c + CR 614.6 + CR 616.1: A paused zone-change instruction's
+    /// batch settled. Publish its terminal "this way" outcome from the actual
+    /// member records. `settled_records` is filled only at the settlement seam,
+    /// never while the batch is parked.
+    PublishPausedZoneResult {
+        publication: PausedZonePublication,
         settled_records: Option<Vec<ZoneChangeRecord>>,
     },
     /// CR 303.4g + CR 614.1 + CR 616.1: A return-as-Aura host had no legal
@@ -21746,6 +21952,30 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
     Ok(())
 }
 
+/// CR 400.7 + CR 702.33d: a kicker declaration belongs to the spell object
+/// currently being cast (or the permanent that spell became). The released
+/// v0.145.0 writer left `kickers_paid` on a permanent that had left the
+/// battlefield (for example, a kicked Kavu Titan bounced to its owner's hand),
+/// and a restored game then offered an unkicked recast on kicked-only mana if
+/// that hand card's stamp was read at priority. Clear any stamp outside Stack
+/// or Battlefield unless it belongs to the live cast announcement, whose
+/// provisional declaration is legitimately stamped on the card in its origin
+/// zone.
+pub(crate) fn normalize_stale_kicker_stamps(state: &mut GameState) {
+    let active_cast_object = state
+        .active_cast_announcement()
+        .map(|pending| pending.object_id);
+    for (_, object) in state.objects.iter_mut() {
+        if object.kickers_paid.is_empty()
+            || matches!(object.zone, Zone::Stack | Zone::Battlefield)
+            || active_cast_object == Some(object.id)
+        {
+            continue;
+        }
+        object.kickers_paid.clear();
+    }
+}
+
 /// CR 732.2a: an offer restored from a predecessor save that carries unmeasured headroom and
 /// no proved crossing or confirmed period can take no positive count and proves no predictable
 /// outcome. Retire it to ordinary priority rather than prompting the player with an undeclarable
@@ -22980,6 +23210,17 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
                             "return-result {:?} is prematurely settled in a parked batch",
                             result_id
                         ));
+                    }
+                }
+                if let Some(BatchCompletion::PublishPausedZoneResult {
+                    settled_records, ..
+                }) = &batch.completion
+                {
+                    if settled_records.is_some() {
+                        return Err(
+                            "paused zone result is prematurely settled in a parked batch"
+                                .to_string(),
+                        );
                     }
                 }
                 if let Some(BatchCompletion::ChangeZonePopulationSettled { tail, settled }) =
@@ -24627,6 +24868,73 @@ fn migrate_legacy_coin_flip_effects(value: &mut serde_json::Value) {
         }
         _ => {}
     }
+}
+
+/// CR 106.6 + CR 105.2b + CR 702.33d: normalize the dead card-type strings that
+/// older writers persisted for noncreature, multicolored, and kicked mana-spend
+/// restrictions. Both carriers are covered:
+/// - parse-time `Effect::Mana` templates (`ManaSpendRestriction::SpellType`);
+/// - produced-mana runtime restrictions (`ManaRestriction::OnlyForSpellType`).
+///
+/// A released save stored `{"SpellType":"Noncreature"}` / `"Kicked"` /
+/// `"Multicolored"` on the card object and the lowered
+/// `{"OnlyForSpellType": ...}` payload on floating mana units. Decoding those
+/// strings unchanged leaves the mana unusable because no spell carries such a
+/// card type, so restore rewrites them to the typed property or color-count
+/// leaves a fresh parse produces. Current shapes and live card-type strings
+/// (e.g. `"Creature"`) are untouched; the walk is idempotent.
+fn migrate_legacy_mana_spend_restriction_properties(value: &mut serde_json::Value) {
+    fn visit(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    visit(item);
+                }
+            }
+            serde_json::Value::Object(object) => {
+                if object.len() == 1 {
+                    let (source_tag, property_tag, colored_tag) =
+                        if object.contains_key("SpellType") {
+                            ("SpellType", "SpellProperty", "SpellWithColorCount")
+                        } else if object.contains_key("OnlyForSpellType") {
+                            (
+                                "OnlyForSpellType",
+                                "OnlyForSpellProperty",
+                                "OnlyForSpellWithColorCount",
+                            )
+                        } else {
+                            ("", "", "")
+                        };
+                    if !source_tag.is_empty() {
+                        let raw = object
+                            .get(source_tag)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        let replacement = match raw.as_deref() {
+                            Some(property @ ("Noncreature" | "Kicked")) => {
+                                Some((property_tag, serde_json::Value::String(property.into())))
+                            }
+                            Some("Multicolored") => Some((
+                                colored_tag,
+                                serde_json::json!({ "comparator": "GE", "count": 2 }),
+                            )),
+                            _ => None,
+                        };
+                        if let Some((tag, payload)) = replacement {
+                            object.clear();
+                            object.insert(tag.to_string(), payload);
+                            return;
+                        }
+                    }
+                }
+                for child in object.values_mut() {
+                    visit(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(value);
 }
 
 fn migrate_legacy_coin_flip_effect(effect: &mut serde_json::Value) {
@@ -26581,6 +26889,11 @@ pub struct PreparedPersistedGameState {
     state: GameState,
     finalization: PersistedRestoreFinalization,
     recovered_terminal_rest: bool,
+    /// The ambiguous id-keyed tap counts of the live board and of a staged
+    /// recovery checkpoint, decided after rehydration
+    /// (`triggers::settle_unattributed_legacy_tap_counts`).
+    unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
+    checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -26675,6 +26988,17 @@ pub enum PersistedRestoreError {
     /// statics.
     #[error("persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
     AmbiguousLegacyDamageHistory { object_id: ObjectId },
+    /// CR 400.7 + CR 603.4: a save written while the tap history was keyed
+    /// by object id alone holds one count for every object that id has been
+    /// this turn. The save cannot prove which of them made those taps, and
+    /// the game contains a "first time ... tapped this turn" ability that
+    /// reads the count (on the board or in a card it can bring in from
+    /// outside the game), so it is refused rather than loaded with a guessed
+    /// history (`triggers::settle_unattributed_legacy_tap_counts`). The same
+    /// holds when the save cannot prove how many of the counted taps survived
+    /// a manual mana undo.
+    #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it may have changed zones, or a mana tap of it may have been undone). An ability in this game, or a card it can bring in, may need that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
+    LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -26938,6 +27262,39 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // CR 400.7 + CR 603.4: an id-keyed tap count the saved facts do not
+        // attribute is refused only when the scan finds a possible first-tap
+        // reader (which may never read it this turn), and the callback can
+        // introduce a reader that the saved definitions did not yet contain,
+        // so it is decided here, on both boards, before anything finalizes
+        // them (including outside-game cards' current faces, looked up in the
+        // live database for both boards). CR 400.11b: the checkpoint's own
+        // card database, booster shelf and conjure registry are rebuilt only
+        // when the restore finishes, so both boards read the live game's.
+        let card_db = state.card_db.clone();
+        let shelf = Arc::clone(&state.booster_shelf);
+        let registry = Arc::clone(&state.card_face_registry);
+        let outside = crate::game::effects::deal_damage::OutsideCards {
+            db: card_db.as_deref(),
+            shelf: &shelf,
+            registry: &registry,
+        };
+        crate::game::triggers::settle_unattributed_legacy_tap_counts(
+            &mut state,
+            self.unattributed_tap_counts,
+            Some(outside),
+        )?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            crate::game::triggers::settle_unattributed_legacy_tap_counts(
+                &mut checkpoint.state,
+                self.checkpoint_unattributed_tap_counts,
+                Some(outside),
+            )?;
+        }
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
@@ -27281,6 +27638,22 @@ impl PersistedGameState {
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
         crate::game::triggers::refuse_legacy_unmarked_placement(&mut state)?;
+        // CR 400.7 + CR 603.4: re-attribute an older save's id-keyed tap
+        // history to the incarnation that made the taps, before anything can
+        // recheck a pending "first time ... tapped this turn" condition. The
+        // recovery checkpoint becomes the game when its payment settles, so it
+        // passes the same repair. Counts the saved facts do not attribute are
+        // decided after rehydration (`finish_after_rehydration`).
+        let unattributed_tap_counts =
+            crate::game::triggers::restore_legacy_object_tap_tally(&mut state);
+        let checkpoint_unattributed_tap_counts = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+            .map(|checkpoint| {
+                crate::game::triggers::restore_legacy_object_tap_tally(&mut checkpoint.state)
+            })
+            .unwrap_or_default();
         crate::game::engine_casting::restore_legacy_pitch_cost_resume(&mut state);
         crate::game::effects::choose_from_zone::migrate_legacy_per_player_frame_on_restore(
             &mut state,
@@ -27345,6 +27718,8 @@ impl PersistedGameState {
             state,
             finalization,
             recovered_terminal_rest,
+            unattributed_tap_counts,
+            checkpoint_unattributed_tap_counts,
         })
     }
 
@@ -36939,14 +37314,27 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub exerted_this_turn: std::collections::HashSet<ObjectId>,
     /// CR 701.26 + CR 603.4: Count of times each object became tapped this turn,
-    /// keyed by object id. Populated at the central `GameEvent::PermanentTapped`
-    /// observer (the same sink that records damage), so combat, effect, and crew
-    /// taps all count. Cleared at turn start. A value of 1 means "first time this
-    /// turn" — the count model (not a HashSet) keeps the CR 603.4 resolution-time
-    /// re-check of `FirstTimeObjectTappedThisTurn` correct.
-    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
-    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
-    pub object_tap_count_this_turn: std::collections::HashMap<ObjectId, u32>,
+    /// keyed by the exact incarnation the `GameEvent::PermanentTapped` event
+    /// carries. Populated at the central `PermanentTapped` observer (the same
+    /// sink that records damage), so combat, effect, and crew taps all count.
+    /// Cleared at turn start. A value of 1 means "first time this turn" — the
+    /// count model (not a HashSet) keeps the CR 603.4 resolution-time re-check of
+    /// `FirstTimeObjectTappedThisTurn` correct. CR 400.7: a permanent that leaves
+    /// and returns is a new object, so its taps start a fresh entry while the
+    /// departed incarnation keeps its own, even when the tap is collected after
+    /// the move. Legacy saves keyed by bare `ObjectId` decode as
+    /// `LEGACY_INCARNATION`, which matches no live object; the restore path
+    /// re-attributes or refuses those entries
+    /// (`triggers::restore_legacy_object_tap_tally`, then
+    /// `triggers::settle_unattributed_legacy_tap_counts` after rehydration).
+    /// A legacy count of an object that can have had a manual mana tap undone
+    /// is re-attributed only when the saved board proves no undone tap is in it.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::HashMap::is_empty",
+        with = "object_incarnation_tally_map"
+    )]
+    pub object_tap_count_this_turn: std::collections::HashMap<ObjectIncarnationRef, u32>,
     /// CR 122.1 + CR 603.4: Count of distinct counter-placement *occurrences*
     /// (put-events, not records) on each object this turn, keyed by object id.
     /// Bumped once per object per batch in `observe_object_counter_placements`
@@ -40458,6 +40846,7 @@ fn visit_batch_completion_chains<'a>(
         }
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -41622,9 +42011,11 @@ impl GameStateDecode {
         migrate_legacy_attack_exert_conditions(&mut value)?;
         migrate_legacy_spell_cost_elections(&mut value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(&mut value)?;
+        migrate_legacy_mana_spend_restriction_properties(&mut value);
         migrate_legacy_replacement_library_placement(&mut value, &[])?;
         migrate_legacy_shortcut_repetition_bound(&mut value)?;
         let mut state = Self::materialize_prepared(value)?;
+        normalize_stale_kicker_stamps(&mut state);
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
@@ -41701,6 +42092,7 @@ impl GameStateDecode {
         migrate_legacy_attack_exert_conditions(value)?;
         migrate_legacy_spell_cost_elections(value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(value)?;
+        migrate_legacy_mana_spend_restriction_properties(value);
         // The v1 reader owns the v1 delivery-owner roots, so it runs this
         // migration itself (`resolution.rs`); no other mode has such roots.
         if !matches!(mode, GameStateDecodeMode::ResolutionWireV1) {
@@ -46748,33 +47140,37 @@ impl GameState {
             return;
         }
         let mut referenced = BTreeSet::new();
-        // The live queue is read through a copy of each event, never written.
-        self.for_each_trigger_event_carrier_mut_with(
-            &mut |event| {
-                if let GameEvent::ControllerChanged {
-                    evidence: crate::types::events::ControlChangeEvidence::Observed(id),
-                    ..
-                } = event
-                {
-                    referenced.insert(*id);
-                }
-            },
-            |queue, f| {
-                for context in queue.iter() {
-                    for event in context
-                        .pending
-                        .trigger_event
-                        .iter()
-                        .chain(&context.trigger_events)
-                        .chain(&context.causes)
-                    {
-                        f(&mut event.clone());
-                    }
-                }
-            },
-        );
+        self.for_each_trigger_event_carrier(&mut |event| {
+            if let GameEvent::ControllerChanged {
+                evidence: crate::types::events::ControlChangeEvidence::Observed(id),
+                ..
+            } = event
+            {
+                referenced.insert(*id);
+            }
+        });
         self.control_change_observations
             .retain(|id, _| referenced.contains(id));
+    }
+
+    /// Reads every event a retained trigger-event carrier holds
+    /// ([`Self::for_each_trigger_event_carrier_mut`]'s traversal). The live
+    /// queue is read through a copy of each event, never written, and `f`
+    /// receives every other carrier's event read-only.
+    pub(crate) fn for_each_trigger_event_carrier(&mut self, f: &mut impl FnMut(&GameEvent)) {
+        self.for_each_trigger_event_carrier_mut_with(&mut |event| f(event), |queue, f| {
+            for context in queue.iter() {
+                for event in context
+                    .pending
+                    .trigger_event
+                    .iter()
+                    .chain(&context.trigger_events)
+                    .chain(&context.causes)
+                {
+                    f(&mut event.clone());
+                }
+            }
+        });
     }
 
     /// Records one published control change's observation and returns the
@@ -56252,6 +56648,7 @@ mod resolved_information_tests {
                 selection: CardSelectionMode::Chosen,
                 choice_optional: false,
                 reveal: true,
+                choice_count: None,
                 cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
             },
             vec![TargetRef::Player(PlayerId(1))],
@@ -75198,6 +75595,402 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 .unwrap_err(),
             PersistedRestoreError::MissingPlayerDamageHistory
         );
+    }
+
+    const CAPTAIN_AMERICA: &str = "Captain America, Living Legend";
+    const TALE: &str = "Tale of Katara and Toph";
+
+    /// A recovery-checkpoint board: `live` with `checkpoint` installed as its
+    /// recovery checkpoint, which holds one id-keyed tap count (the released
+    /// v0.145.0 tally shape) for its permanent `id`, on the battlefield the
+    /// whole turn when `blinked` is `false` (the count is provably its own),
+    /// or returned this turn after leaving the battlefield when `true` (the
+    /// count is ambiguous).
+    fn recovered_board_with_legacy_tap_count(
+        live: GameState,
+        checkpoint: GameState,
+        id: ObjectId,
+        blinked: bool,
+    ) -> GameState {
+        let mut state = with_recovered_payment_board(live);
+        let waiting_for = state.waiting_for.clone();
+        let board = &mut state
+            .payment_transaction
+            .as_deref_mut()
+            .unwrap()
+            .recovered
+            .as_deref_mut()
+            .unwrap()
+            .state;
+        **board = checkpoint;
+        board.waiting_for = waiting_for;
+        if blinked {
+            let turn = board.turn_number;
+            let object = board.objects.get_mut(&id).unwrap();
+            object.incarnation += 1;
+            object.entered_battlefield_turn = Some(turn);
+            board
+                .zone_changes_this_turn
+                .push_back(ZoneChangeRecord::test_minimal(
+                    id,
+                    Some(Zone::Battlefield),
+                    Zone::Exile,
+                ));
+        }
+        board
+            .object_tap_count_this_turn
+            .insert(ObjectIncarnationRef::of(id, LEGACY_INCARNATION), 1);
+        assert!(
+            state.object_tap_count_this_turn.is_empty(),
+            "reach: only the checkpoint holds a tap count"
+        );
+        state
+    }
+
+    fn checkpoint_of(state: &GameState) -> &GameState {
+        &state
+            .payment_transaction
+            .as_deref()
+            .unwrap()
+            .recovered
+            .as_deref()
+            .unwrap()
+            .state
+    }
+
+    /// A board holding a vanilla permanent, plus `extra` real cards from the
+    /// tap-history fixture. Returns the board and the permanent.
+    fn permanent_board(
+        db: &crate::database::CardDatabase,
+        extra: &[(&str, Zone)],
+    ) -> (GameState, ObjectId) {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let mut scenario = GameScenario::new();
+        let id = scenario.add_vanilla(P0, 2, 2);
+        for &(name, zone) in extra {
+            scenario.add_real_card(P0, name, zone, db);
+        }
+        (scenario.build().state().clone(), id)
+    }
+
+    /// A board holding only `cards`, real cards from the tap-history fixture.
+    fn real_board(db: &crate::database::CardDatabase, cards: &[(&str, Zone)]) -> GameState {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let mut scenario = GameScenario::new();
+        for &(name, zone) in cards {
+            scenario.add_real_card(P0, name, zone, db);
+        }
+        scenario.build().state().clone()
+    }
+
+    /// `state` as the released v0.145.0 writer saved it: every first-tap
+    /// condition is removed, as Tale's released parse had none (a saved Captain
+    /// America is stripped too, a stricter shape than his released parse). Returns the save
+    /// and how many conditions were removed.
+    fn released_parse(state: GameState) -> (PersistedGameState, usize) {
+        let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+        let stripped = crate::test_support::strip_first_tap_conditions(&mut wire);
+        assert!(
+            !wire.to_string().contains("FirstTimeObjectTappedThisTurn"),
+            "reach: the save holds no first-tap condition"
+        );
+        (serde_json::from_value(wire).unwrap(), stripped)
+    }
+
+    /// The production restore of the WASM engine and the server: prepare,
+    /// then rehydrate the printed faces of both boards from `db` and install
+    /// it, then finalize. `inspect` sees the rehydrated state.
+    fn restore_with_installed_db(
+        save: PersistedGameState,
+        db: &Arc<crate::database::CardDatabase>,
+        inspect: impl FnOnce(&GameState),
+    ) -> Result<GameState, PersistedRestoreError> {
+        save.prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("no reader is decided before rehydration")
+            .finalize_after_rehydration(|state| {
+                crate::game::rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    crate::game::CardDbRehydrationFinalization::Defer,
+                );
+                crate::game::install_card_db(state, Arc::clone(db));
+                inspect(state);
+                Ok(())
+            })
+    }
+
+    fn has_first_tap_reader(board: &GameState) -> bool {
+        board.objects.values().any(|object| {
+            object.trigger_definitions.iter_all().any(|entry| {
+                entry
+                    .definition
+                    .condition
+                    .as_ref()
+                    .is_some_and(|condition| {
+                        condition.any_leaf(|leaf| {
+                            matches!(leaf, TriggerCondition::FirstTimeObjectTappedThisTurn)
+                        })
+                    })
+            })
+        })
+    }
+
+    /// CR 400.7 + CR 603.4: a staged payment's recovery checkpoint becomes the
+    /// game when the payment settles, so its id-keyed tap count is
+    /// re-attributed by the same restore: a provable count moves to the live
+    /// key before rehydration.
+    #[test]
+    fn recovered_checkpoint_legacy_tap_count_is_reattributed() {
+        let db = crate::test_support::tap_history_db();
+        let (checkpoint, id) = permanent_board(&db, &[]);
+        let state = recovered_board_with_legacy_tap_count(
+            GameState::new_two_player(42),
+            checkpoint,
+            id,
+            false,
+        );
+        let mut seen = None;
+        let _ = PersistedGameState::capture(state)
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("the checkpoint's tap count is provable")
+            .finalize_after_rehydration(|state| {
+                let checkpoint = checkpoint_of(state);
+                seen = Some((
+                    checkpoint.object_tap_count_this_turn.clone(),
+                    ObjectIncarnationRef::of(id, checkpoint.objects[&id].incarnation),
+                ));
+                Ok(())
+            });
+        let (tally, live) = seen.expect("reach: the rehydration callback ran");
+        assert_eq!(
+            tally.into_iter().collect::<Vec<_>>(),
+            vec![(live, 1)],
+            "the checkpoint's count is on its live key"
+        );
+    }
+
+    /// CR 400.7 + CR 603.4: the checkpoint's ambiguous id-keyed tap count is
+    /// decided after rehydration against the checkpoint's own definitions.
+    /// The saved Captain America, Living Legend has its first-tap condition
+    /// stripped (stricter than his released parse, which kept it);
+    /// rehydration installs the current one. On the
+    /// checkpoint it refuses the restore; on the live board alone, or on
+    /// neither board, the restore succeeds and the checkpoint's unread count
+    /// is dropped.
+    #[test]
+    fn recovered_checkpoint_ambiguous_tap_count_is_decided_after_rehydration() {
+        let db = crate::test_support::tap_history_db();
+        let captain = [(CAPTAIN_AMERICA, Zone::Battlefield)];
+        for (reader_on_checkpoint, reader_on_live) in [(true, false), (false, true), (false, false)]
+        {
+            let (checkpoint, id) =
+                permanent_board(&db, if reader_on_checkpoint { &captain } else { &[] });
+            let live = real_board(&db, if reader_on_live { &captain } else { &[] });
+            let (save, stripped) = released_parse(recovered_board_with_legacy_tap_count(
+                live, checkpoint, id, true,
+            ));
+            assert_eq!(
+                stripped >= 1,
+                reader_on_checkpoint || reader_on_live,
+                "reach: the saved Captain America has no first-tap condition"
+            );
+            let result = restore_with_installed_db(save, &db, |state| {
+                assert_eq!(
+                    has_first_tap_reader(checkpoint_of(state)),
+                    reader_on_checkpoint,
+                    "reach: rehydration installed the checkpoint's reader"
+                );
+                assert_eq!(
+                    has_first_tap_reader(state),
+                    reader_on_live,
+                    "reach: rehydration installed the live board's reader"
+                );
+            });
+            if reader_on_checkpoint {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+                );
+            } else {
+                let restored = result.expect("no reader on the checkpoint: restores");
+                assert!(
+                    checkpoint_of(&restored)
+                        .object_tap_count_this_turn
+                        .is_empty(),
+                    "the checkpoint's unread count is dropped"
+                );
+            }
+        }
+    }
+
+    /// CR 603.4 + CR 400.7: the checkpoint passes the same count-exactness
+    /// gate. Its untapped Dryad Arbor never left the battlefield, but a manual
+    /// mana tap of it can have been undone, so its count is not attributed:
+    /// Captain America, Living Legend on the checkpoint (rehydrated from a
+    /// save stripped of the condition) refuses the restore, and without him the count is
+    /// dropped.
+    #[test]
+    fn recovered_checkpoint_untapped_land_count_is_decided_after_rehydration() {
+        let db = crate::test_support::tap_history_db();
+        for reader in [true, false] {
+            let mut cards = vec![("Dryad Arbor", Zone::Battlefield)];
+            if reader {
+                cards.push((CAPTAIN_AMERICA, Zone::Battlefield));
+            }
+            let checkpoint = real_board(&db, &cards);
+            let arbor = checkpoint
+                .objects
+                .values()
+                .find(|object| object.name == "Dryad Arbor")
+                .map(|object| object.id)
+                .expect("reach: Dryad Arbor");
+            assert!(!checkpoint.objects[&arbor].tapped, "reach: untapped");
+            let (save, _) = released_parse(recovered_board_with_legacy_tap_count(
+                GameState::new_two_player(42),
+                checkpoint,
+                arbor,
+                false,
+            ));
+            let mut seen = None;
+            let result = restore_with_installed_db(save, &db, |state| {
+                let board = checkpoint_of(state);
+                assert_eq!(has_first_tap_reader(board), reader, "reach: rehydrated");
+                seen = Some(board.object_tap_count_this_turn.len());
+            });
+            assert_eq!(seen, Some(1), "reach: the count is still unattributed");
+            if reader {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable {
+                        object_id: arbor
+                    })
+                );
+            } else {
+                let restored = result.expect("no reader: restores");
+                assert!(
+                    checkpoint_of(&restored)
+                        .object_tap_count_this_turn
+                        .is_empty(),
+                    "the checkpoint's unread count is dropped"
+                );
+            }
+        }
+    }
+
+    /// CR 400.11b + CR 603.2e: a card the checkpoint can bring in from outside
+    /// the game is read through the live database, since the checkpoint has
+    /// none of its own until the restore finishes. The checkpoint's sideboard
+    /// holds Tale of Katara and Toph as the released writer saved it (no
+    /// first-tap condition), and neither board has a reader on it: the current
+    /// face reads the checkpoint's ambiguous count, so the restore is refused.
+    /// With Dryad Arbor in the sideboard instead, the count is dropped.
+    #[test]
+    fn recovered_checkpoint_sideboard_reader_is_read_through_the_live_database() {
+        use crate::game::deck_loading::DeckEntry;
+        let db = crate::test_support::tap_history_db();
+        for sideboard in [TALE, "Dryad Arbor"] {
+            let (mut checkpoint, id) = permanent_board(&db, &[]);
+            checkpoint.deck_pools.push(PlayerDeckPool {
+                player: PlayerId(0),
+                current_sideboard: Arc::new(vec![DeckEntry::from_resolved_face(
+                    &db,
+                    db.get_face_by_name(sideboard).unwrap(),
+                    1,
+                )]),
+                ..Default::default()
+            });
+            let (save, stripped) = released_parse(recovered_board_with_legacy_tap_count(
+                GameState::new_two_player(42),
+                checkpoint,
+                id,
+                true,
+            ));
+            assert_eq!(
+                stripped,
+                usize::from(sideboard == TALE),
+                "reach: only the saved Tale held the reader"
+            );
+            let result = restore_with_installed_db(save, &db, |state| {
+                assert!(
+                    !has_first_tap_reader(state) && !has_first_tap_reader(checkpoint_of(state)),
+                    "reach: no reader on either board"
+                );
+                assert!(
+                    checkpoint_of(state).card_db.is_none(),
+                    "reach: the checkpoint has no database of its own"
+                );
+            });
+            if sideboard == TALE {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+                );
+            } else {
+                let restored = result.expect("no reader: restores");
+                assert!(
+                    checkpoint_of(&restored)
+                        .object_tap_count_this_turn
+                        .is_empty(),
+                    "the checkpoint's unread count is dropped"
+                );
+            }
+        }
+    }
+
+    /// CR 400.11b + CR 603.2e: Booster Tutor can open a pack from the live
+    /// game's shelf, stocked at rehydration from the game's Cube source. The
+    /// checkpoint's own shelf is empty until the restore finishes, so its
+    /// ambiguous count is decided against the live shelf: Tale of Katara and
+    /// Toph there refuses the restore; Dryad Arbor there does not.
+    #[test]
+    fn recovered_checkpoint_count_is_decided_against_the_live_booster_shelf() {
+        let db = crate::test_support::tap_history_db();
+        for cube in [TALE, "Dryad Arbor"] {
+            let tutor = [("Booster Tutor", Zone::Hand)];
+            let (checkpoint, id) = permanent_board(&db, &tutor);
+            let mut live = real_board(&db, &tutor);
+            live.booster_pack_pool = Some(Arc::new(vec![cube.to_string()]));
+            let (save, stripped) = released_parse(recovered_board_with_legacy_tap_count(
+                live, checkpoint, id, true,
+            ));
+            assert_eq!(stripped, 0, "reach: no saved first-tap condition");
+            let result = restore_with_installed_db(save, &db, |state| {
+                let BoosterShelf::Cube(cards) = state.booster_shelf.as_ref() else {
+                    panic!("reach: the live shelf is the game's Cube");
+                };
+                assert_eq!(
+                    cards
+                        .iter()
+                        .map(|face| face.name.as_str())
+                        .collect::<Vec<_>>(),
+                    vec![cube],
+                    "reach: the live shelf holds the Cube card"
+                );
+                assert!(
+                    checkpoint_of(state).booster_shelf.is_empty(),
+                    "reach: the checkpoint's own shelf is not stocked yet"
+                );
+                assert!(
+                    !has_first_tap_reader(state) && !has_first_tap_reader(checkpoint_of(state))
+                );
+            });
+            if cube == TALE {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+                );
+            } else {
+                let restored = result.expect("no reader: restores");
+                assert!(
+                    checkpoint_of(&restored)
+                        .object_tap_count_this_turn
+                        .is_empty(),
+                    "the checkpoint's unread count is dropped"
+                );
+            }
+        }
     }
 
     #[test]

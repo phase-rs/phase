@@ -255,6 +255,11 @@ export function permanentSurface(id: ObjectId): HTMLElement | null {
   return firstRenderedOf(permanentSelectors(id));
 }
 
+/** A collapsed battlefield zone, never another zone's pile or a card to veil. */
+export function battlefieldSummary(id: ObjectId): HTMLElement | null {
+  return firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
+}
+
 /** Player `id`'s HUD, where damage to them lands. */
 export function playerHudSurface(id: PlayerId): HTMLElement | null {
   return firstRendered(`[data-player-hud="${id}"]`);

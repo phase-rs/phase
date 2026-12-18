@@ -3,10 +3,8 @@ use crate::parser::oracle_nom::error::{oracle_err, OracleError};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::{anychar, char};
-use nom::combinator::{
-    all_consuming, map, map_opt, not, opt, peek, recognize, rest as nom_rest, value,
-};
-use nom::multi::{many1, separated_list1};
+use nom::combinator::{all_consuming, map, map_opt, not, opt, peek, recognize, rest as nom_rest, value};
+use nom::multi::many1;
 use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
@@ -2072,6 +2070,9 @@ fn parse_monocolored_spell_of_source_chosen_color(rest: &str) -> bool {
 
 /// CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
 /// Parse the static spell-property spend clauses:
+/// - "noncreature spell(s)" (Chandra, Chill of Compliance; CR 205.2a)
+/// - "kicked spell(s)" (Elfhame Druid; CR 702.33a + CR 702.33d)
+/// - "multicolored spell(s)" (Obsidian Obelisk; CR 105.2b color count)
 /// - "your commander" (Jeweled Lotus, Queen's Diamond)
 /// - "spells you don't own" / "a spell you don't own" (Thieving Varmint)
 /// - "[creature] spells with no abilities" (Jasmine Boreal of the Seven)
@@ -2086,6 +2087,67 @@ fn parse_monocolored_spell_of_source_chosen_color(rest: &str) -> bool {
 /// the possessive forms accept both `'` (U+0027) and `’` (U+2019).
 fn parse_spell_property_clause(rest: &str) -> Option<Vec<ManaSpendRestriction>> {
     let rest_lower = rest.to_lowercase();
+
+    // CR 106.6 + CR 205.2a: "noncreature spell(s)" is a spell-property leaf, not
+    // the card-type name "Noncreature" (which no spell carries).
+    if nom_on_lower(rest, &rest_lower, |i| {
+        value(
+            (),
+            all_consuming((
+                opt(nom_primitives::parse_article),
+                tag("noncreature "),
+                alt((tag("spells"), tag("spell"))),
+            )),
+        )
+        .parse(i)
+    })
+    .is_some()
+    {
+        return Some(vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::Noncreature,
+        )]);
+    }
+
+    // CR 702.33a + CR 702.33d + CR 106.6: "kicked spell(s)" is a spell-property
+    // leaf read from the cast's kicker declarations, not a card type.
+    if nom_on_lower(rest, &rest_lower, |i| {
+        value(
+            (),
+            all_consuming((
+                opt(nom_primitives::parse_article),
+                tag("kicked "),
+                alt((tag("spells"), tag("spell"))),
+            )),
+        )
+        .parse(i)
+    })
+    .is_some()
+    {
+        return Some(vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::Kicked,
+        )]);
+    }
+
+    // CR 105.2b + CR 106.6: "multicolored spell(s)" is a spell with two or more
+    // colors — the existing color-count leaf rather than a card-type name.
+    if nom_on_lower(rest, &rest_lower, |i| {
+        value(
+            (),
+            all_consuming((
+                opt(nom_primitives::parse_article),
+                tag("multicolored "),
+                alt((tag("spells"), tag("spell"))),
+            )),
+        )
+        .parse(i)
+    })
+    .is_some()
+    {
+        return Some(vec![ManaSpendRestriction::SpellWithColorCount {
+            comparator: Comparator::GE,
+            count: 2,
+        }]);
+    }
 
     // CR 903.3d: "your commander".
     if nom_on_lower(rest, &rest_lower, |i| {
@@ -2484,44 +2546,63 @@ fn parse_one_disjunction_clause(input: &str) -> OracleResult<'_, &str> {
     .parse(input)
 }
 
-fn parse_disjunctive_cast_clauses(rest: &str) -> Option<ManaSpendRestriction> {
-    // CR 106.6: Split the remainder into top-level disjunction clauses with a nom
-    // separated list — delimiters are " or ", " and ", and the Oxford-comma forms
-    // (", " / ", or " / ", and "). Longest delimiter first so ", or "/", and "
-    // win over their ", " prefix. Each clause is the run of input up to the next
-    // delimiter; a type union inside one clause ("instant or sorcery spells",
-    // "instant and sorcery spells") never reaches here because the caller tries
-    // the whole remainder as a single clause first.
-    let (_, fragments) = all_consuming(separated_list1(
-        alt((
-            tag(", or "),
+/// Parse one disjunction sequence by trying each delimiter position as a split
+/// boundary. A type union ("an instant or sorcery spell or a kicked spell") has
+/// an internal ` or ` that does not split clauses, so a left fragment that does
+/// not parse is extended to the next delimiter before trying again.
+fn parse_disjunctive_clause_sequence(input: &str) -> Option<Vec<ManaSpendRestriction>> {
+    let mut cursor = input;
+    let mut saw_delimiter = false;
+    while !cursor.is_empty() {
+        let (after_clause, _clause) = parse_one_disjunction_clause(cursor).ok()?;
+        if after_clause.is_empty() {
+            break;
+        }
+        let (after_delimiter, _delimiter) = alt((
+            tag::<_, _, OracleError<'_>>(", or "),
             tag(", and "),
             tag(", "),
             tag(" or "),
             tag(" and "),
-        )),
-        parse_one_disjunction_clause,
-    ))
-    .parse(rest)
-    .ok()?;
-
-    if fragments.len() < 2 {
+        ))
+        .parse(after_clause)
+        .ok()?;
+        saw_delimiter = true;
+        let split_end = input.len() - after_clause.len();
+        let left = &input[..split_end];
+        if let Some(first) = parse_disjunctive_clause(left) {
+            if let Some(mut tail) = parse_disjunctive_clause_sequence(after_delimiter) {
+                tail.insert(0, first);
+                return Some(tail);
+            }
+        }
+        cursor = after_delimiter;
+    }
+    if saw_delimiter {
         return None;
     }
+    parse_disjunctive_clause(input).map(|restriction| vec![restriction])
+}
 
-    let mut subs = Vec::with_capacity(fragments.len());
-    for fragment in fragments {
-        let restriction = parse_disjunctive_clause(fragment)?;
-        // CR 106.6: XCostOnly defers full {X}-cost detection to its call site and
-        // cannot be self-evaluated inside a disjunction — drop the whole thing.
-        if matches!(restriction, ManaSpendRestriction::XCostOnly) {
-            return None;
-        }
-        subs.push(restriction);
+fn parse_disjunctive_cast_clauses(rest: &str) -> Option<ManaSpendRestriction> {
+    // CR 106.6: Split the remainder into top-level disjunction clauses with nom
+    // delimiters (" or ", " and ", and the Oxford-comma forms). Delimiter
+    // positions are only split points when the resulting left side is itself a
+    // valid clause, so internal "or"/"and" in a type union ("instant or sorcery
+    // spell") stays inside one `SpellType` clause.
+    let subs = parse_disjunctive_clause_sequence(rest)?;
+    if subs.len() < 2 {
+        return None;
     }
-
-    // Only emit a disjunction for ≥2 successfully-parsed clauses.
-    (subs.len() >= 2).then_some(ManaSpendRestriction::Any(subs))
+    // CR 106.6: XCostOnly defers full {X}-cost detection to its call site and
+    // cannot be self-evaluated inside a disjunction — drop the whole thing.
+    if subs
+        .iter()
+        .any(|restriction| matches!(restriction, ManaSpendRestriction::XCostOnly))
+    {
+        return None;
+    }
+    Some(ManaSpendRestriction::Any(subs))
 }
 
 /// CR 106.6 + CR 702: Parse "[a spell|spells] [with|that has|that have]
