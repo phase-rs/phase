@@ -32678,17 +32678,12 @@ fn replace_target_with_parent(effect: &mut Effect) {
         {
             *target = TargetFilter::ParentTarget;
         }
-        // Damage is the only one of these whose subject can be a player
-        // (CR 120.1 — damage is dealt to a player, planeswalker, or
-        // creature). A single direct player reference must never be rebound
-        // to ParentTarget, so it is preserved. Composite filters containing a
-        // player leg stay on this rewriter's existing ParentTarget path: that
-        // preserves the pre-PR shapes for anaphoric composites ("that permanent
-        // or player", Urza's Rage / Cragganwick Cremator) and avoids minting a
-        // second target slot on nested damage instructions. Fresh per-kick
-        // "target player or planeswalker" declarations (Goblin Barrage,
-        // Unstable Footing) still collapse here as a pre-existing parser gap,
-        // not as correct shared-parent-target behavior.
+        // CR 120.1: objects can deal damage to battles, creatures,
+        // planeswalkers, and players. A direct player reference is kept.
+        // Composite filters still collapse to ParentTarget. That is right for
+        // Urza's Rage's "that permanent or player", and a known parser gap for
+        // the "target player or planeswalker" that Cragganwick Cremator, Goblin
+        // Barrage, and Unstable Footing declare on their own.
         Effect::DealDamage { target, .. }
             if !target_filter_is_single_player_reference(target)
                 // CR 608.2c: a numbered chain slot names a specific earlier

@@ -72283,7 +72283,7 @@ fn urzas_rage_kicked_anaphoric_target_keeps_parent_target() {
         damage_targets(ability, &mut targets);
     }
     assert!(
-        targets.iter().any(|target| *target == TargetFilter::ParentTarget),
+        targets.contains(&TargetFilter::ParentTarget),
         "Urza's Rage's anaphoric 'that permanent or player' rider must read the parent target, got {targets:?}"
     );
     assert!(

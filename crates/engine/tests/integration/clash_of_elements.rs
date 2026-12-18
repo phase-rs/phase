@@ -5,8 +5,8 @@
 //!
 //! CR 108.3 + CR 608.2d: the targeted permanent's OWNER announces the optional
 //! top-of-library move and takes the 2 damage when they accept. CR 608.2c:
-//! the decline branch puts the card on the bottom only when the optional move
-//! was not performed.
+//! the last instruction puts the card on the bottom when it was not put on top,
+//! whether the owner declined or the move was replaced.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
