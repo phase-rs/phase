@@ -810,7 +810,7 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
 /// CR 702.43a: keyword names whose keyword defines a triggered ability that
 /// carries an `AbilityTag` at synthesis, as printed in "a <keyword> triggered
 /// ability would …" (Zabaz, the Glimmerwasp). Only keywords a printed card
-/// names in that grammar are listed (charter D10; one today). The caller
+/// names in that grammar are listed (one today: Modular). The caller
 /// supplies the trailing word boundary (" triggered ability …"), as
 /// `oracle_static::cost_mod::parse_taggable_ability_tag` (the activated-keyword
 /// sibling) does.

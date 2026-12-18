@@ -227,7 +227,8 @@ fn target_modular_trigger(
         );
     };
     assert_eq!(*player, controller);
-    // CR 702.43a: "target artifact creature" — one target slot (ruling R-W1).
+    // CR 702.43a: "target artifact creature" — one target slot; the counters
+    // can't be split among two or more artifact creatures (Modular ruling).
     assert_eq!(target_slots.len(), 1, "a single target slot");
     for object in legal.iter().chain(std::iter::once(&target)) {
         assert!(
@@ -286,7 +287,8 @@ fn decide_modular(runner: &mut GameRunner, controller: PlayerId, accept: bool) -
         .events
 }
 
-/// Z-1 — CR 702.43a + CR 603.5 + CR 614.1a + CR 614.5 + rulings R-W1/R-M1:
+/// Z-1 — CR 702.43a + CR 603.5 + CR 614.1a + CR 614.5 + Modular rulings (single
+/// target, no split; count taken before it left the battlefield):
 /// the parsed replacement turns a Modular 2 dies transfer (lethal damage) onto
 /// a creature you control into 3 counters, applied once, on the single target.
 #[test]
@@ -306,7 +308,11 @@ fn zabaz_parsed_replacement_adds_one_to_modular_dies_transfer() {
     assert_complete(runner.state());
 
     assert_eq!(p1p1(runner.state(), a), 3, "Modular 2 under Zabaz: 2 + 1");
-    assert_eq!(p1p1(runner.state(), b), 0, "no split (ruling R-W1)");
+    assert_eq!(
+        p1p1(runner.state(), b),
+        0,
+        "no split: the counters go to a single target"
+    );
     assert_eq!(
         zabaz_applications(&events, zabaz),
         1,
@@ -315,7 +321,9 @@ fn zabaz_parsed_replacement_adds_one_to_modular_dies_transfer() {
     assert_eq!(p1p1(runner.state(), zabaz), 1, "Zabaz itself is untouched");
 }
 
-/// Z-2 — CR 113.6 + CR 603.10a + ruling R-Z1: Zabaz's replacement works only
+/// Z-2 — CR 113.6 + CR 603.10a + Zabaz ruling ("requires it to be on the
+/// battlefield to work … it won't increase the counters given by its own
+/// modular ability"): Zabaz's replacement works only
 /// while Zabaz is on the battlefield, so its own modular is not boosted.
 #[test]
 fn zabaz_does_not_boost_its_own_modular_trigger() {
@@ -350,7 +358,8 @@ fn zabaz_does_not_boost_its_own_modular_trigger() {
     assert_eq!(zabaz_applications(&events, zabaz), 0);
 }
 
-/// Z-3 — CR 704.3 + CR 704.5f + CR 704.5q + rulings R-Z2/R-M1: Arcbound Worker
+/// Z-3 — CR 704.3 + CR 704.5f + CR 704.5q + Modular ruling (count = +1/+1
+/// counters "before it left the battlefield"): Arcbound Worker
 /// with one +1/+1 counter gets a -1/-1 counter and dies; modular counts the
 /// +1/+1 counters it had before leaving (1), and Zabaz makes that 2.
 #[test]
@@ -381,7 +390,7 @@ fn zabaz_boosts_modular_count_after_minus_one_counter_death() {
     assert_eq!(zabaz_applications(&events, zabaz), 1);
 }
 
-/// Z-4 — CR 707.10 + CR 707.10c + ruling R-H1: Strionic Resonator's copy of a
+/// Z-4 — CR 707.10 + CR 707.10c: Strionic Resonator's copy of a
 /// Modular trigger is still a modular triggered ability; the copy and the
 /// original are each boosted, on distinct recipients.
 #[test]
@@ -507,7 +516,8 @@ fn zabaz_scopes_recipient_to_its_controller_and_origin_to_any_controller() {
     assert_eq!(zabaz_applications(&events, zabaz), 1);
 }
 
-/// Z-7 — CR 704.3 + CR 704.5f + ruling R-M1: a Modular creature with no
+/// Z-7 — CR 704.3 + CR 704.5f + Modular ruling (count = +1/+1 counters "before
+/// it left the battlefield"): a Modular creature with no
 /// +1/+1 counters dies; its transfer proposes no placement, so "that many plus
 /// one" never manufactures counters.
 #[test]
