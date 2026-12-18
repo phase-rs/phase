@@ -9,11 +9,12 @@ use crate::types::ability::{
     CastingPermission, ChoiceType, CombatRelationSubject, ContinuousModification, ControllerRef,
     CostMoveOutcome, CostObjectCount, CostPaidObjectSnapshot, CostReduction, CountScope,
     CounterCostSelection, Duration, Effect, EffectKind, FilterProp, GameRestriction,
-    ModalSelectionCondition, NameStickerSet, ObjectScope, ParsedCondition, PlayFromExileProvenance,
-    PlayWindow, PlayerFilter, PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef,
-    ResolvedAbility, RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition,
-    StaticDefinition, SubAbilityLink, TapCreaturesRequirement, TapCreaturesSelectionMode,
-    TapStateChange, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    ModalSelectionCondition, NameStickerSet, ObjectScope, ObjectSelectionCardinality,
+    ParsedCondition, PlayFromExileProvenance, PlayWindow, PlayerFilter, PlayerScope,
+    ProhibitedActivity, QuantityExpr, QuantityRef, ResolvedAbility, RestrictionPlayerScope,
+    SacrificeCost, SacrificeRequirement, StaticCondition, StaticDefinition, SubAbilityLink,
+    TapCreaturesRequirement, TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef,
+    TypeFilter, TypedFilter,
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
@@ -32,9 +33,9 @@ use crate::types::game_state::{
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AlternativeAdditionalCostDescription,
     CastOfferKind, CastPaymentMode, CastTimingRoute, CastingPermissionIndex, CastingVariant,
-    CastingVariantChoiceOption, CastingVariantFace, ConvokeMode, CostResume, DistributionUnit,
-    EmergeSacrificeQuality, GameState, ManaAbilityCostParent, ManaAbilityResume, ManaChoice,
-    ManaChoiceContext, ManaChoicePrompt, NextSpellModifier, PayCostKind, PendingCast,
+    CastingVariantChoiceOption, CastingVariantFace, CollectEvidenceResume, ConvokeMode, CostResume,
+    DistributionUnit, EmergeSacrificeQuality, GameState, ManaAbilityCostParent, ManaAbilityResume,
+    ManaChoice, ManaChoiceContext, ManaChoicePrompt, NextSpellModifier, PayCostKind, PendingCast,
     PendingCostMoveResume, PersistedRestoreError, SneakPlacement, SpellCostSource, StackEntry,
     StackEntryKind, TargetEffectDetail, TargetSelectionSlot, WaitingFor,
 };
@@ -35031,11 +35032,22 @@ fn manual_activation_untap_witness_successors(
 }
 
 /// CR 601.2g + CR 605.3b: settle the production prompts of one simulated
-/// witness mana ability through the real handlers. Cost prompts choose a legal
-/// non-essential payment (preserving mana sources and untap-cost targets) and
-/// color prompts branch over legal answers, preferring colors the activation's
-/// mana component can spend while still exploring a legal unused-color answer
-/// so tapping a source for an off-cost color remains a valid CR 601.2g route.
+/// witness mana ability through the real handlers/actions. Object-cost prompts
+/// branch over bounded legal payments (tap/untap creature sets, sacrifice,
+/// discard, exile) preferring payments that preserve mana sources and
+/// untap-cost targets; color prompts
+/// branch over legal answers, preferring colors the activation's mana
+/// component can spend while still exploring a legal unused-color answer so
+/// tapping a source for an off-cost color remains a valid CR 601.2g route.
+/// Reveal, pay-amount, collect-evidence, and hybrid pool payment prompts are
+/// answered through their production continuations. Action-dispatched arms set
+/// `state.waiting_for` to the current prompt before reducer dispatch; direct
+/// handler arms delegate to the production handler, and every settled
+/// successor's `waiting_for` is restored by the witness caller.
+/// CR 701.26b: the Tap/Untap creature-cost settlement handles both directions:
+/// a Tap-direction cost prefers choices that become untap-cost targets, while
+/// an Untap-direction cost prefers choices outside the outer untap filter so
+/// it does not reduce the outer activation's untap eligibility.
 #[allow(clippy::too_many_arguments)]
 fn settle_witness_mana_ability(
     mut state: GameState,
@@ -35061,11 +35073,7 @@ fn settle_witness_mana_ability(
             resume: CostResume::ManaAbility { mana_ability },
             ..
         } => {
-            if direction != TapStateChange::Tap
-                || mode != TapCreaturesSelectionMode::Fixed
-                || count == 0
-                || choices.len() < count
-            {
+            if mode != TapCreaturesSelectionMode::Fixed || count == 0 || choices.len() < count {
                 return;
             }
             let granting_object =
@@ -35073,50 +35081,77 @@ fn settle_witness_mana_ability(
             let ctx =
                 super::filter::FilterContext::from_source_with_controller(outer_source, player)
                     .with_granting_object(granting_object);
-            let mut preferred = Vec::new();
-            let mut other = Vec::new();
-            for &id in &choices {
-                let joins_untap_filter = state.objects.get(&id).is_some_and(|object| {
-                    !object.tapped
-                        && !super::replacement::untap_would_be_prevented(&state, id)
-                        && super::filter::matches_target_filter(&state, id, outer_filter, &ctx)
-                });
-                if joins_untap_filter {
-                    preferred.push(id);
-                } else {
-                    other.push(id);
+            let mut ranked = choices.clone();
+            match direction {
+                TapStateChange::Tap => {
+                    // CR 601.2g: prefer tapping untapped objects that will
+                    // satisfy the outer Untap-direction cost, making them
+                    // eligible targets for Halo's own untap leg.
+                    ranked.sort_by_key(|&id| {
+                        state.objects.get(&id).map_or(true, |object| {
+                            let joins_untap_filter = !object.tapped
+                                && !super::replacement::untap_would_be_prevented(&state, id)
+                                && super::filter::matches_target_filter(
+                                    &state,
+                                    id,
+                                    outer_filter,
+                                    &ctx,
+                                );
+                            !joins_untap_filter
+                        })
+                    });
+                }
+                TapStateChange::Untap => {
+                    // CR 701.26b: prefer untapping objects outside the outer
+                    // untap filter so the paid cost does not reduce the outer
+                    // activation's currently eligible untap targets.
+                    ranked.sort_by_key(|&id| {
+                        state.objects.get(&id).map_or(true, |object| {
+                            let removes_untap_target = object.tapped
+                                && !super::replacement::untap_would_be_prevented(&state, id)
+                                && super::filter::matches_target_filter(
+                                    &state,
+                                    id,
+                                    outer_filter,
+                                    &ctx,
+                                );
+                            removes_untap_target
+                        })
+                    });
                 }
             }
-            preferred.extend(other);
-            let chosen: Vec<ObjectId> = preferred.into_iter().take(count).collect();
-            if chosen.len() != count {
-                return;
-            }
-            let mut events = Vec::new();
-            let Ok(next_waiting) = super::mana_abilities::handle_tap_creatures_for_mana_ability(
-                &mut state,
-                min_count,
+            for chosen in witness_object_selection_branches(
+                &ranked,
                 count,
-                mode,
-                direction,
-                &choices,
-                &mana_ability,
-                &chosen,
-                &mut events,
-            ) else {
-                return;
-            };
-            settle_witness_mana_ability(
-                state,
-                next_waiting,
-                player,
-                outer_source,
-                outer_ability_index,
-                outer_filter,
-                mana_cost,
-                depth - 1,
-                out,
-            );
+                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
+            ) {
+                let mut next = state.clone();
+                let mut events = Vec::new();
+                let Ok(next_waiting) = super::mana_abilities::handle_tap_creatures_for_mana_ability(
+                    &mut next,
+                    min_count,
+                    count,
+                    mode,
+                    direction,
+                    &choices,
+                    &mana_ability,
+                    &chosen,
+                    &mut events,
+                ) else {
+                    continue;
+                };
+                settle_witness_mana_ability(
+                    next,
+                    next_waiting,
+                    player,
+                    outer_source,
+                    outer_ability_index,
+                    outer_filter,
+                    mana_cost,
+                    depth - 1,
+                    out,
+                );
+            }
         }
         WaitingFor::PayCost {
             kind: PayCostKind::Sacrifice,
@@ -35133,51 +35168,57 @@ fn settle_witness_mana_ability(
             let ctx =
                 super::filter::FilterContext::from_source_with_controller(outer_source, player)
                     .with_granting_object(granting_object);
-            // CR 601.2g: the witness needs a legal sacrifice payment, not every
-            // possible one. Prefer sacrificing permanents without mana abilities
-            // so mana sources (Apprentice Wizard class) stay available for the
-            // rest of the window, then avoid sacrificing permanents that can
-            // become untap-cost targets; stable sorting keeps battlefield order
-            // as the final deterministic tiebreak.
+            // CR 601.2g: branch over bounded legal sacrifice payments instead
+            // of committing to one heuristic choice, because a legal payment's
+            // identity can decide whether the window keeps the only untap-cost
+            // target or an activatable mana source. The ranking is only a
+            // deterministic preference order: preserve activatable mana
+            // abilities, then any eligible outer untap target (tapped or not),
+            // with battlefield order as the final tiebreak.
             let mut ranked = choices.clone();
             ranked.sort_by_key(|&id| {
                 state.objects.get(&id).map_or((true, true, true), |object| {
-                    let has_mana_ability = object
-                        .abilities
-                        .iter()
-                        .any(super::mana_abilities::is_mana_ability);
-                    let joins_untap_filter = !object.tapped
-                        && !super::replacement::untap_would_be_prevented(&state, id)
+                    let has_activatable_mana_ability =
+                        object.abilities.iter().enumerate().any(|(index, def)| {
+                            super::mana_abilities::is_mana_ability(def)
+                                && super::mana_abilities::can_activate_mana_ability_now(
+                                    &state, player, id, index, def,
+                                )
+                        });
+                    let is_untap_target = !super::replacement::untap_would_be_prevented(&state, id)
                         && super::filter::matches_target_filter(&state, id, outer_filter, &ctx);
-                    (has_mana_ability, joins_untap_filter, object.tapped)
+                    (has_activatable_mana_ability, is_untap_target, object.tapped)
                 })
             });
-            let chosen: Vec<ObjectId> = ranked.into_iter().take(count).collect();
-            if chosen.len() != count {
-                return;
-            }
-            let mut events = Vec::new();
-            let Ok(next_waiting) = super::mana_abilities::handle_sacrifice_for_mana_ability(
-                &mut state,
+            for chosen in witness_object_selection_branches(
+                &ranked,
                 count,
-                &choices,
-                &mana_ability,
-                &chosen,
-                &mut events,
-            ) else {
-                return;
-            };
-            settle_witness_mana_ability(
-                state,
-                next_waiting,
-                player,
-                outer_source,
-                outer_ability_index,
-                outer_filter,
-                mana_cost,
-                depth - 1,
-                out,
-            );
+                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
+            ) {
+                let mut next = state.clone();
+                let mut events = Vec::new();
+                let Ok(next_waiting) = super::mana_abilities::handle_sacrifice_for_mana_ability(
+                    &mut next,
+                    count,
+                    &choices,
+                    &mana_ability,
+                    &chosen,
+                    &mut events,
+                ) else {
+                    continue;
+                };
+                settle_witness_mana_ability(
+                    next,
+                    next_waiting,
+                    player,
+                    outer_source,
+                    outer_ability_index,
+                    outer_filter,
+                    mana_cost,
+                    depth - 1,
+                    out,
+                );
+            }
         }
         WaitingFor::PayCost {
             kind: PayCostKind::Discard,
@@ -35189,13 +35230,177 @@ fn settle_witness_mana_ability(
             if count == 0 || choices.len() < count {
                 return;
             }
-            let chosen: Vec<ObjectId> = choices.iter().copied().take(count).collect();
-            let mut events = Vec::new();
-            let Ok(next_waiting) = super::mana_abilities::handle_discard_for_mana_ability(
-                &mut state,
-                count,
+            for chosen in witness_object_selection_branches(
                 &choices,
-                &mana_ability,
+                count,
+                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
+            ) {
+                let mut next = state.clone();
+                let mut events = Vec::new();
+                let Ok(next_waiting) = super::mana_abilities::handle_discard_for_mana_ability(
+                    &mut next,
+                    count,
+                    &choices,
+                    &mana_ability,
+                    &chosen,
+                    &mut events,
+                ) else {
+                    continue;
+                };
+                settle_witness_mana_ability(
+                    next,
+                    next_waiting,
+                    player,
+                    outer_source,
+                    outer_ability_index,
+                    outer_filter,
+                    mana_cost,
+                    depth - 1,
+                    out,
+                );
+            }
+        }
+        WaitingFor::PayCost {
+            kind: PayCostKind::ExileFromManaZone { .. },
+            choices,
+            count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } => {
+            if count == 0 || choices.len() < count {
+                return;
+            }
+            for chosen in witness_object_selection_branches(
+                &choices,
+                count,
+                MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
+            ) {
+                let mut next = state.clone();
+                let mut events = Vec::new();
+                let Ok(next_waiting) = super::mana_abilities::handle_exile_for_mana_ability(
+                    &mut next,
+                    count,
+                    &choices,
+                    &mana_ability,
+                    &chosen,
+                    &mut events,
+                ) else {
+                    continue;
+                };
+                settle_witness_mana_ability(
+                    next,
+                    next_waiting,
+                    player,
+                    outer_source,
+                    outer_ability_index,
+                    outer_filter,
+                    mana_cost,
+                    depth - 1,
+                    out,
+                );
+            }
+        }
+        WaitingFor::RevealChoice {
+            cards,
+            cardinality,
+            pending_mana_ability: Some(pending),
+            ..
+        } => {
+            // CR 601.2g + CR 605.3b + CR 107.1c: answer a reveal inside a
+            // mana ability's immediate resolution (Metalworker class) through
+            // the production continuation handler. "Any number" reveals every
+            // eligible card (including the legal empty selection when nothing
+            // is eligible); an exact count takes that many when available.
+            let chosen = match cardinality {
+                ObjectSelectionCardinality::AnyNumber => cards.clone(),
+                ObjectSelectionCardinality::Exactly { count } => {
+                    let Ok(count) = usize::try_from(count) else {
+                        return;
+                    };
+                    if cards.len() < count {
+                        return;
+                    }
+                    cards.iter().copied().take(count).collect()
+                }
+            };
+            let mut events = Vec::new();
+            let Ok(next_waiting) = super::mana_abilities::handle_reveal_choice_for_mana_ability(
+                &mut state,
+                *pending,
+                &cards,
+                cardinality,
+                chosen,
+                &mut events,
+            ) else {
+                return;
+            };
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                depth - 1,
+                out,
+            );
+        }
+        waiting @ WaitingFor::PayAmountChoice {
+            player: prompt_player,
+            min,
+            max,
+            pending_mana_ability: Some(_),
+            ..
+        } => {
+            // CR 107.1c + CR 107.3a + CR 605.3b: answer a mana ability's
+            // announced X / chosen counter count through the production
+            // reducer action with a deterministic legal amount.
+            let amount = if min == 0 && max > 0 { 1 } else { min };
+            if amount < min || amount > max {
+                return;
+            }
+            state.set_waiting_for(waiting);
+            if apply_for_seat_with_mode(
+                &mut state,
+                prompt_player,
+                GameAction::SubmitPayAmount { amount },
+                PublicFinalizeMode::RulesOnly,
+            )
+            .is_err()
+            {
+                return;
+            }
+            let next_waiting = state.waiting_for.clone();
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                depth - 1,
+                out,
+            );
+        }
+        WaitingFor::CollectEvidenceChoice {
+            player: prompt_player,
+            minimum_mana_value,
+            cards,
+            resume,
+        } if matches!(resume.as_ref(), CollectEvidenceResume::ManaAbility { .. }) => {
+            // CR 605.2 + CR 701.59: answer collect evidence with the full
+            // eligible evidence pool; the production handler validates that
+            // the selection meets the threshold and exiles it.
+            let chosen = cards.clone();
+            let mut events = Vec::new();
+            let Ok(next_waiting) = super::effects::collect_evidence::handle_choice(
+                &mut state,
+                prompt_player,
+                minimum_mana_value,
+                &cards,
+                resume.as_ref(),
                 &chosen,
                 &mut events,
             ) else {
@@ -35213,28 +35418,31 @@ fn settle_witness_mana_ability(
                 out,
             );
         }
-        WaitingFor::PayCost {
-            kind: PayCostKind::ExileFromManaZone { .. },
-            choices,
-            count,
-            resume: CostResume::ManaAbility { mana_ability },
+        waiting @ WaitingFor::PayManaAbilityMana {
+            player: prompt_player,
             ..
         } => {
-            if count == 0 || choices.len() < count {
-                return;
-            }
-            let chosen: Vec<ObjectId> = choices.iter().copied().take(count).collect();
-            let mut events = Vec::new();
-            let Ok(next_waiting) = super::mana_abilities::handle_exile_for_mana_ability(
-                &mut state,
-                count,
-                &choices,
-                &mana_ability,
-                &chosen,
-                &mut events,
-            ) else {
+            // CR 605.3a + CR 601.2h + CR 107.4e: dispatch the production hybrid
+            // mana-payment prompt with the first enumerated legal plan.
+            let payment = match &waiting {
+                WaitingFor::PayManaAbilityMana { options, .. } => options.first().cloned(),
+                _ => None,
+            };
+            let Some(payment) = payment else {
                 return;
             };
+            state.set_waiting_for(waiting);
+            if apply_for_seat_with_mode(
+                &mut state,
+                prompt_player,
+                GameAction::PayManaAbilityMana { payment },
+                PublicFinalizeMode::RulesOnly,
+            )
+            .is_err()
+            {
+                return;
+            }
+            let next_waiting = state.waiting_for.clone();
             settle_witness_mana_ability(
                 state,
                 next_waiting,
@@ -35277,8 +35485,60 @@ fn settle_witness_mana_ability(
                 );
             }
         }
+        // CR 601.2g + CR 605.3b: every interactive prompt a simulated
+        // automatic mana-ability activation can return is settled above
+        // (Priority, mana-ability PayCost, ChooseManaColor, RevealChoice,
+        // PayAmountChoice, CollectEvidenceChoice, PayManaAbilityMana). Any
+        // other prompt is not produced on that path and fails closed.
         _ => {}
     }
+}
+
+/// CR 601.2g + CR 605.3b: bounded deterministic list of legal count-sized
+/// object-cost payments drawn from `ranked`, exploring alternative choices
+/// within the witness budget rather than committing to one heuristic payment.
+const MAX_WITNESS_OBJECT_SELECTION_BRANCHES: usize = 32;
+
+fn witness_object_selection_branches(
+    ranked: &[ObjectId],
+    count: usize,
+    cap: usize,
+) -> Vec<Vec<ObjectId>> {
+    fn collect(
+        ranked: &[ObjectId],
+        count: usize,
+        start: usize,
+        current: &mut Vec<ObjectId>,
+        out: &mut Vec<Vec<ObjectId>>,
+        cap: usize,
+    ) {
+        if out.len() >= cap {
+            return;
+        }
+        if current.len() == count {
+            out.push(current.clone());
+            return;
+        }
+        let remaining = count - current.len();
+        let Some(last_start) = ranked.len().checked_sub(remaining) else {
+            return;
+        };
+        for index in start..=last_start {
+            if out.len() >= cap {
+                break;
+            }
+            current.push(ranked[index]);
+            collect(ranked, count, index + 1, current, out, cap);
+            current.pop();
+        }
+    }
+    let mut selections = Vec::new();
+    if count == 0 || count > ranked.len() || cap == 0 {
+        return selections;
+    }
+    let mut current = Vec::with_capacity(count);
+    collect(ranked, count, 0, &mut current, &mut selections, cap);
+    selections
 }
 
 /// CR 106.4 + CR 601.2g: legal mana-choice answers for one simulated witness
