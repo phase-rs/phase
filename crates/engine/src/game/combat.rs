@@ -6558,7 +6558,8 @@ fn validate_blockers_for_player_hard_rules(
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
-    validate_blockers_for_player_with_mode(state, player, assignments, TeamMaximumCheck::Relax)
+    validate_blockers_for_player_classified(state, player, assignments, TeamMaximumCheck::Relax)
+        .map_err(BlockRefusal::into_message)
 }
 
 /// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
@@ -6567,17 +6568,35 @@ pub fn validate_blockers_for_player(
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
-    validate_blockers_for_player_with_mode(state, player, assignments, TeamMaximumCheck::Enforce)
+    validate_blockers_for_player_classified(state, player, assignments, TeamMaximumCheck::Enforce)
+        .map_err(BlockRefusal::into_message)
 }
 
-fn validate_blockers_for_player_with_mode(
+/// Why a blocker declaration was refused, so callers can tell a violation of a
+/// hard rule from a refusal of team-maximum preservation alone (CR 805.10d).
+enum BlockRefusal {
+    /// A hard rule (CR 509.1b, CR 509.1c requirement coverage, etc.) refused it.
+    HardRule(String),
+    /// Every hard rule passed; only CR 805.10d team-maximum preservation refused.
+    TeamMaximumOnly(String),
+}
+
+impl BlockRefusal {
+    fn into_message(self) -> String {
+        match self {
+            BlockRefusal::HardRule(message) | BlockRefusal::TeamMaximumOnly(message) => message,
+        }
+    }
+}
+
+fn validate_blockers_for_player_classified(
     state: &GameState,
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
     team_maximum: TeamMaximumCheck,
-) -> Result<(), String> {
+) -> Result<(), BlockRefusal> {
     if let Some(judged) = block_judgement_state(state) {
-        return validate_blockers_for_player_with_mode(&judged, player, assignments, team_maximum);
+        return validate_blockers_for_player_classified(&judged, player, assignments, team_maximum);
     }
     // With no requirements to score, required and score are both zero. The
     // team-maximum gate below still runs (teammates may carry requirements of
@@ -6585,10 +6604,11 @@ fn validate_blockers_for_player_with_mode(
     let valid = get_valid_block_targets_for_player(state, player);
     let pairs = legal_block_pairs(&valid);
     let requirements = collect_block_declaration_requirements(state, player, &valid, &pairs);
-    validate_blockers_core(state, player, assignments)?;
+    validate_blockers_core(state, player, assignments).map_err(BlockRefusal::HardRule)?;
     if requirements.is_empty() {
         if team_maximum == TeamMaximumCheck::Enforce {
-            enforce_team_maximum_preservation(state, player, assignments)?;
+            enforce_team_maximum_preservation(state, player, assignments)
+                .map_err(BlockRefusal::TeamMaximumOnly)?;
         }
         return Ok(());
     }
@@ -6601,7 +6621,8 @@ fn validate_blockers_for_player_with_mode(
     // stranded-split rollback.
     if no_requirement_tax_free_satisfiable(state, &requirements, &pairs) {
         if team_maximum == TeamMaximumCheck::Enforce {
-            enforce_team_maximum_preservation(state, player, assignments)?;
+            enforce_team_maximum_preservation(state, player, assignments)
+                .map_err(BlockRefusal::TeamMaximumOnly)?;
         }
         return Ok(());
     }
@@ -6649,9 +6670,21 @@ fn validate_blockers_for_player_with_mode(
             let viable_exists = remaining.iter().any(|defender| {
                 defender_has_legal_completion(state, player, assignments, *defender, None)
             });
+            let shortfall_error = || {
+                BlockRefusal::HardRule(format!(
+                    "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
+                ))
+            };
             match team_maximum {
-                TeamMaximumCheck::Relax => viable_exists,
+                TeamMaximumCheck::Relax => {
+                    if !viable_exists {
+                        return Err(shortfall_error());
+                    }
+                }
                 TeamMaximumCheck::Enforce => {
+                    if !viable_exists {
+                        return Err(shortfall_error());
+                    }
                     // CR 509.1c + CR 805.10d: judge the team requirement
                     // maximum before and after this declaration over the
                     // undecided team.
@@ -6664,24 +6697,29 @@ fn validate_blockers_for_player_with_mode(
                             .score
                             .max(greedy_feasible_team_score(state, &undecided, &team_set))
                     };
-                    viable_exists
-                        && team_maximum_survives(
-                            fresh.complete,
-                            fresh_lower,
-                            after.score,
-                            after.complete,
-                        )
+                    if !team_maximum_survives(
+                        fresh.complete,
+                        fresh_lower,
+                        after.score,
+                        after.complete,
+                    ) {
+                        return Err(BlockRefusal::TeamMaximumOnly(format!(
+                            "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
+                        )));
+                    }
                 }
             }
+            true
         };
         if !completable {
-            return Err(format!(
+            return Err(BlockRefusal::HardRule(format!(
                 "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
-            ));
+            )));
         }
     }
     if team_maximum == TeamMaximumCheck::Enforce {
-        enforce_team_maximum_preservation(state, player, assignments)?;
+        enforce_team_maximum_preservation(state, player, assignments)
+            .map_err(BlockRefusal::TeamMaximumOnly)?;
     }
     Ok(())
 }
@@ -6724,13 +6762,16 @@ fn validate_blockers_for_player_or_last_resort(
     assignments: &[(ObjectId, ObjectId)],
     budgets: BlockWitnessBudgets,
 ) -> Result<(), String> {
-    match validate_blockers_for_player(state, player, assignments) {
+    match validate_blockers_for_player_classified(
+        state,
+        player,
+        assignments,
+        TeamMaximumCheck::Enforce,
+    ) {
         Ok(()) => Ok(()),
-        Err(original) => {
+        Err(BlockRefusal::HardRule(original)) => Err(original),
+        Err(BlockRefusal::TeamMaximumOnly(original)) => {
             if remaining_defenders_after(state, player).is_empty() {
-                return Err(original);
-            }
-            if validate_blockers_for_player_hard_rules(state, player, assignments).is_err() {
                 return Err(original);
             }
             let Some(offer) = last_resort_block_offer(state, player, budgets) else {
@@ -31719,6 +31760,110 @@ mod tests {
             last_resort_offer_computations_for_test(),
             0,
             "the hard-rule failure must return before computing the last-resort offer"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the classified validator agrees with running the
+    /// strict and relax modes separately — a declaration is TeamMaximumOnly
+    /// exactly when Enforce refuses it and Relax accepts it.
+    #[test]
+    fn blocker_refusal_classification_agrees_with_enforce_and_relax() {
+        let (state, _seats, team_set, attacker_a, p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+
+        // Requirement-free shared-team board.
+        let mut plain = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        plain.turn_number = 2;
+        plain.active_player = PlayerId(0);
+        plain.phase = Phase::DeclareBlockers;
+        let plain_attacker = create_creature(&mut plain, PlayerId(0), "Bear", 2, 2);
+        let plain_p2 = create_creature(&mut plain, PlayerId(2), "P2 Bear", 2, 2);
+        let _plain_p3 = create_creature(&mut plain, PlayerId(3), "P3 Bear", 2, 2);
+        plain.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(plain_attacker, PlayerId(2))],
+            ..Default::default()
+        });
+
+        // F1-style taxed requirement board: the requirement exists but no pair
+        // can satisfy it tax-free, so the tax-free short-circuit fires before
+        // the team-maximum gate.
+        let mut taxed = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        taxed.turn_number = 2;
+        taxed.active_player = PlayerId(0);
+        taxed.phase = Phase::DeclareBlockers;
+        let taxed_attacker = create_creature(&mut taxed, PlayerId(0), "Taxing Raider", 3, 3);
+        add_must_be_blocked(&mut taxed, taxed_attacker);
+        let block_tax = parse_static_line(
+            "As long as this creature is attacking, creatures can't block unless their \
+             controller pays {1} for each of those creatures.",
+        )
+        .expect("the block-tax static should parse");
+        taxed
+            .objects
+            .get_mut(&taxed_attacker)
+            .unwrap()
+            .static_definitions
+            .push(block_tax);
+        let taxed_p2 = create_creature(&mut taxed, PlayerId(2), "P2 Wall", 2, 2);
+        let _taxed_p3 = create_creature(&mut taxed, PlayerId(3), "P3 Wall", 2, 2);
+        taxed.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(taxed_attacker, PlayerId(2))],
+            ..Default::default()
+        });
+
+        /// One validator case: the board, the declaring player and the declaration.
+        type Case<'a> = (&'a GameState, PlayerId, Vec<(ObjectId, ObjectId)>);
+        let cases: Vec<Case<'_>> = vec![
+            (&state, PlayerId(2), Vec::new()),
+            (&state, PlayerId(2), vec![(p2_a, attacker_a)]),
+            (&state, PlayerId(2), offer),
+            (&plain, PlayerId(2), Vec::new()),
+            (&plain, PlayerId(2), vec![(plain_p2, plain_attacker)]),
+            (&taxed, PlayerId(2), Vec::new()),
+            (&taxed, PlayerId(2), vec![(taxed_p2, taxed_attacker)]),
+        ];
+        let mut saw_team_maximum_only = false;
+        for (state, player, declaration) in cases {
+            let classified = validate_blockers_for_player_classified(
+                state,
+                player,
+                &declaration,
+                TeamMaximumCheck::Enforce,
+            );
+            let strict = validate_blockers_for_player(state, player, &declaration);
+            let relaxed = validate_blockers_for_player_hard_rules(state, player, &declaration);
+            assert_eq!(
+                strict.is_ok(),
+                classified.is_ok(),
+                "classified result must match strict acceptance: {declaration:?}"
+            );
+            match &classified {
+                Ok(()) => assert!(strict.is_ok()),
+                Err(BlockRefusal::HardRule(message)) => {
+                    assert!(strict.is_err());
+                    assert!(
+                        relaxed.is_err(),
+                        "a HardRule must be refused relaxed: {declaration:?}"
+                    );
+                    assert_eq!(strict.as_ref().err(), Some(message));
+                    assert_eq!(relaxed.as_ref().err(), Some(message));
+                }
+                Err(BlockRefusal::TeamMaximumOnly(message)) => {
+                    saw_team_maximum_only = true;
+                    assert!(strict.is_err());
+                    assert!(
+                        relaxed.is_ok(),
+                        "TeamMaximumOnly must be accepted relaxed: {declaration:?}"
+                    );
+                    assert_eq!(strict.as_ref().err(), Some(message));
+                }
+            }
+        }
+        assert!(
+            saw_team_maximum_only,
+            "cases must include a TeamMaximumOnly refusal"
         );
     }
 }
