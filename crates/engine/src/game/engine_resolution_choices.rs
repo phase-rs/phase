@@ -2691,7 +2691,15 @@ pub(crate) fn route_rest_partition(
         // consumes entropy.
         ordered_ids.shuffle(state.rng.draw(RandomDraw::Placement));
     }
-    route_rest_partition_then(state, &ordered_ids, rest_zone, source_id, None, None, events)
+    route_rest_partition_then(
+        state,
+        &ordered_ids,
+        rest_zone,
+        source_id,
+        None,
+        None,
+        events,
+    )
 }
 
 pub(crate) fn route_rest_partition_then(
@@ -3329,14 +3337,12 @@ fn apply_search_partition(
     // The searcher is `controller`; the ability's controller is the source object's controller.
     let source_controller = state.objects.get(&source_id).map(|o| o.controller);
     let ability = state.resolution_stack.last_ability();
-    let primary_enters_under = split
-        .primary_enters_under
-        .as_ref()
-        .and_then(|cr| crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr));
-    let rest_enters_under = split
-        .rest_enters_under
-        .as_ref()
-        .and_then(|cr| crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr));
+    let primary_enters_under = split.primary_enters_under.as_ref().and_then(|cr| {
+        crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr)
+    });
+    let rest_enters_under = split.rest_enters_under.as_ref().and_then(|cr| {
+        crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr)
+    });
 
     let mut requests = Vec::with_capacity(primary_ids.len());
     for object_id in primary_ids {

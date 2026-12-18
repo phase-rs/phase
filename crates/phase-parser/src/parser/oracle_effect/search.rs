@@ -9,14 +9,14 @@ use nom::Parser;
 
 use super::super::oracle_nom::bridge::nom_on_lower;
 use super::super::oracle_nom::condition::take_group_shared_quality;
+use super::super::oracle_nom::enters_under::{
+    bind_control_clause, name_entry_control_antecedent, parse_leading_control_clause,
+    ControlClausePossessor,
+};
 use super::super::oracle_nom::filter as nom_filter;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_quantity;
-use super::super::oracle_nom::enters_under::{
-    bind_control_clause, parse_leading_control_clause, ControlClausePossessor,
-    name_entry_control_antecedent,
-};
 use super::super::oracle_target::{
     distribute_properties_to_or, parse_mana_value_suffix, parse_shared_quality_clause,
     parse_shared_quality_reference, parse_target, parse_target_disjunction, parse_target_with_ctx,
@@ -2840,7 +2840,8 @@ fn parse_search_split_destination_raw(input: &str) -> OracleResult<'_, RawSearch
     let (input, _) = opt(tag("put ")).parse(input)?;
     let (input, _) = parse_rest_cards_reference(input)?;
     // Parse rest destination with optional control clause (for battlefield destinations)
-    let (input, (rest_destination, rest_control)) = parse_choice_partition_destination_with_control(input)?;
+    let (input, (rest_destination, rest_control)) =
+        parse_choice_partition_destination_with_control(input)?;
     Ok((
         input,
         RawSearchDestinationSplit {
@@ -2885,7 +2886,8 @@ fn parse_choice_partition_destination_with_control(
 fn parse_zone_pair_search_split_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = nom_primitives::parse_number(input)?;
     // Parse primary destination with optional control clause
-    let (input, (primary_destination, primary_control)) = parse_choice_partition_destination_with_control(input)?;
+    let (input, (primary_destination, primary_control)) =
+        parse_choice_partition_destination_with_control(input)?;
     // Parse optional tapped for primary (only relevant for battlefield)
     let (input, primary_tapped) = if primary_destination == Zone::Battlefield {
         let (input, tapped) = opt(tag(" tapped")).parse(input)?;
@@ -2897,13 +2899,16 @@ fn parse_zone_pair_search_split_raw(input: &str) -> OracleResult<'_, RawSearchDe
     let (input, _) = opt(tag("put ")).parse(input)?;
     let (input, _) = parse_rest_cards_reference(input)?;
     // Parse rest destination with optional control clause
-    let (input, (rest_destination, rest_control)) = parse_choice_partition_destination_with_control(input)?;
+    let (input, (rest_destination, rest_control)) =
+        parse_choice_partition_destination_with_control(input)?;
     Ok((
         input,
         RawSearchDestinationSplit {
             primary_destination,
             primary_count,
-            primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(primary_tapped.is_some()),
+            primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(
+                primary_tapped.is_some(),
+            ),
             primary_control_possessor: primary_control,
             rest_destination,
             rest_control_possessor: rest_control,
@@ -2917,12 +2922,14 @@ fn bind_search_split_destination(
     ctx: &mut ParseContext,
 ) -> SearchDestinationSplit {
     let antecedent = name_entry_control_antecedent(None, ctx);
-    let primary_enters_under = raw.primary_control_possessor.map(|p| {
-        bind_control_clause(Some(p), antecedent.clone()).as_controller_ref()
-    }).flatten();
-    let rest_enters_under = raw.rest_control_possessor.map(|p| {
-        bind_control_clause(Some(p), antecedent).as_controller_ref()
-    }).flatten();
+    let primary_enters_under = raw
+        .primary_control_possessor
+        .map(|p| bind_control_clause(Some(p), antecedent.clone()).as_controller_ref())
+        .flatten();
+    let rest_enters_under = raw
+        .rest_control_possessor
+        .map(|p| bind_control_clause(Some(p), antecedent).as_controller_ref())
+        .flatten();
     SearchDestinationSplit {
         primary_destination: raw.primary_destination,
         primary_count: raw.primary_count,

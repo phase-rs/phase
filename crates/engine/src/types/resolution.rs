@@ -5562,11 +5562,9 @@ impl ResolutionStack {
 
     /// Find the last ability on the stack (from the top down).
     pub(crate) fn last_ability(&self) -> Option<&ResolvedAbility> {
-        self.frames.iter_rev().find_map(|frame| {
-            match frame {
-                ResolutionFrame::AbilityContinuation(acf) => Some(&*acf.pending.chain),
-                _ => None,
-            }
+        self.frames.iter_rev().find_map(|frame| match frame {
+            ResolutionFrame::AbilityContinuation(acf) => Some(&*acf.pending.chain),
+            _ => None,
         })
     }
 
