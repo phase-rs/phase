@@ -47,6 +47,14 @@ function mockBoard(board: HTMLElement) {
   }) as DOMRect);
 }
 
+/** Happy DOM has no DOMMatrixReadOnly: a transform's translate is its m41. */
+function stubMatrix() {
+  vi.stubGlobal("DOMMatrixReadOnly", class {
+    m41: number;
+    constructor(transform: string) { this.m41 = Number(/matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform)![1]); }
+  });
+}
+
 function Page() {
   const boardRef = useRef<HTMLDivElement>(null);
   const portalRef = useRef<HTMLDivElement>(null);
@@ -72,12 +80,29 @@ describe("boardColumnInsets", () => {
     expect(boardColumnInsets(board)).toEqual({ left: 0, right: DOCKED_LOG_PX });
     shift = 14;
     vi.spyOn(window, "getComputedStyle").mockReturnValue({ transform: "matrix(1, 0, 0, 1, 14, 0)" } as CSSStyleDeclaration);
-    // Happy DOM has no DOMMatrixReadOnly: the shake's translate is its m41.
-    vi.stubGlobal("DOMMatrixReadOnly", class {
-      m41: number;
-      constructor(transform: string) { this.m41 = Number(/matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform)![1]); }
-    });
+    stubMatrix();
     expect(boardColumnInsets(board)).toEqual({ left: 0, right: DOCKED_LOG_PX });
+  });
+
+  it("leaves out a lane glide on the frame inside the column as well as the column's shake", () => {
+    const column = document.createElement("div");
+    column.setAttribute("data-game-board-column", "");
+    const frame = document.createElement("div");
+    const board = document.createElement("div");
+    frame.append(board);
+    column.append(frame);
+    mockBoard(board);
+    // Restore tapped halfway through a 45px glide, during a 14px shake.
+    shift = 14 - 22.5;
+    const transforms = new Map<Element, string>([
+      [column, "matrix(1, 0, 0, 1, 14, 0)"],
+      [frame, "matrix(1, 0, 0, 1, -22.5, 0)"],
+    ]);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element) => ({ transform: transforms.get(element) ?? "none" }) as CSSStyleDeclaration,
+    );
+    stubMatrix();
+    expect(boardColumnInsets(board)).toEqual({ left: 0, right: 0 });
   });
 
   it("reports a column that starts right of the window's left edge as a left inset", () => {

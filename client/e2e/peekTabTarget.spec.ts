@@ -1314,8 +1314,11 @@ test.describe("coarse 812x375 board beside the restore tab with reduced motion",
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
   test("with reduced motion the board moves at once", async ({ page }) => {
-    // `load` emulates reduced motion.
-    const panics = await load(page, { ...fullBoard(2), preferences: { logPanelLastChoice: "closed" } });
+    // `load` emulates reduced motion; speed 1 leaves that the only thing holding the glide back.
+    const panics = await load(page, {
+      ...fullBoard(2),
+      preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
+    });
     await startLaneRecorder(page);
     await page.getByLabel(PEEK).click();
     await expect(page.getByLabel(RESTORE)).toBeVisible();
