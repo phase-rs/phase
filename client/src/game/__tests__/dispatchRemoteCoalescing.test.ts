@@ -276,6 +276,28 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(useGameStore.getState().eventHistory).toEqual(events);
   });
 
+  it("does not present draws for a stale modal response, which carries an older board's events", async () => {
+    useGameStore.setState({ gameMode: "online" });
+    const { before, after } = drawSnapshots();
+    const events: GameEvent[] = [{ type: "PlayerPerformedAction", data: { player_id: 2, action: "Draw" } }];
+    await processRemoteUpdate(before, []);
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(after.state, {
+        submitInteraction: async () => ({ events, stale: true }),
+        getSnapshot: async () => after,
+      }),
+    });
+    const pending = dispatchInteraction({
+      interactionId: "arrange" as InteractionId,
+      response: { type: "libraryTopArrangement", data: { arrangements: [] } },
+    }, 0);
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(sfx.mock.calls.filter(([cue]) => cue === "CardDrawn")).toHaveLength(0);
+    expect(useGameStore.getState().gameState).toBe(after.state);
+  });
+
   it("reports a modal response as applied when a newer update commits for both", async () => {
     useGameStore.setState({ gameMode: "online" });
     const { before, after } = drawSnapshots();

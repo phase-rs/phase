@@ -1648,7 +1648,8 @@ export async function dispatchInteraction(
     // A modal response can resume an instruction that draws for another seat.
     // Hand that update to the same serialized presentation as a remote action
     // instead of committing its incoming slots before the flight can veil them.
-    if (hasRemoteHumans(gameMode) && result.delivery === undefined && !isDocumentHidden()
+    // A stale correlated reply carries an older board's events, so it shows no draw.
+    if (hasRemoteHumans(gameMode) && result.delivery === undefined && !result.stale && !isDocumentHidden()
         && useGameStore.getState().gameState === gameState
         && inferAnonymousDraws(result.events, gameState, snapshot.state, getPlayerId()).length > 0) {
       await processRemoteUpdate(snapshot, result.events, result.log_entries);

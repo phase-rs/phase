@@ -1023,6 +1023,32 @@ describe("CardVfxLayer present contract", () => {
     expect(unveilSpy).toHaveBeenCalledWith(X);
   });
 
+  it("releases a draw's hand veil when its flight is disposed synchronously while it starts", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene;
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const pose = { x: 40, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
+    const draw = {
+      anchors: { from: pose, to: pose, layer: "board" as const },
+      timing: { ownerId: 0, slotIndex: 0, drawCount: 1, delayMs: 0, pace: 1 },
+      snapshot: null,
+      projectionEpoch: 0,
+      startsFaceUp: false,
+    };
+    const start = scene.startCardFlight.bind(scene);
+    vi.spyOn(scene, "startCardFlight").mockImplementation((request) => {
+      const started = start(request);
+      // A flight disposed synchronously before startCardFlight returns.
+      request.draw?.dispose(false);
+      return started;
+    });
+
+    present({ ...spec(X, { from: "Library", to: "Hand", ownerId: 0 }), draw });
+
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+  });
+
   it("V4-2: casts and graveyard landings kick up no dust", async () => {
     const { present } = await readyLayer();
     handCard(X);

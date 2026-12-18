@@ -884,6 +884,7 @@ class CardVfxController {
       releaseDraw();
       finishTail();
     };
+    if (draw) releaseDraw = useAnimationStore.getState().holdDrawVeil(objectId);
     const started = scene.startCardFlight({
       departureLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.startBack?.seat, viewer),
       arrivalLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.endBack?.seat, viewer),
@@ -932,13 +933,13 @@ class CardVfxController {
       } }),
     });
     if (!started) {
+      releaseDraw();
       front?.dispose();
       rest?.surface.dispose();
       runAll(classics);
       return;
     }
     if (draw) {
-      releaseDraw = useAnimationStore.getState().holdDrawVeil(objectId);
       // The scene can replace an earlier non-draw effect without calling its
       // release; transfer its hand veil to this draw's scoped hold.
       const previous = this.veilHolds.get(objectId)?.flight;
@@ -946,8 +947,12 @@ class CardVfxController {
         this.cancelCommitWait(previous);
         this.release(objectId, "flight", previous);
       }
-      finishTail = trackFlight(snapshotSeq, finishDraw);
-      draw.signal?.addEventListener("abort", finishDraw, { once: true });
+      // A flight disposed synchronously inside startCardFlight already finished
+      // this draw and released its veil; nothing is left to track or wait for.
+      if (!stopped) {
+        finishTail = trackFlight(snapshotSeq, finishDraw);
+        draw.signal?.addEventListener("abort", finishDraw, { once: true });
+      }
     } else this.hold(objectId, "flight", holder);
   }
 
