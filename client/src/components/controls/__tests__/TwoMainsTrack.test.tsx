@@ -54,7 +54,7 @@ describe("TwoMainsTrack", () => {
 
   it("numbers an added combat and an added main phase once they begin", () => {
     draw();
-    at("DeclareAttackers", { BeginCombat: 2 });
+    at("BeginCombat", { BeginCombat: 2 });
     expect(within(track()).getByText("Combat 2")).toBeInTheDocument();
     at("PostCombatMain", { PostCombatMain: 2 });
     expect(within(track()).getByText("Main 3")).toBeInTheDocument();
