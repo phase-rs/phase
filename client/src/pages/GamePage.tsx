@@ -2293,12 +2293,12 @@ function GamePageContent({
           data-mobile-action-right
           data-corner-controls=""
           data-tap-through
-          className="game-scaled-chrome flex w-full min-w-0 flex-col items-end gap-1.5 max-lg:portrait:relative max-lg:portrait:items-stretch tight-rail:gap-0.5 [&>*]:max-w-full"
+          className="game-scaled-chrome flex w-full min-w-0 flex-col items-end gap-1.5 max-lg:portrait:items-stretch tight-rail:gap-0.5 [&>*]:max-w-full"
         >
-          {/* On an upright phone or tablet the hint floats above the rail instead of adding its height to
-              the bottom band, which would come straight out of the board (and out of the opponent rows
-              the hint's yield rule already protects). Elsewhere it stays in the rail's flow. */}
-          <div data-tap-through className="contents max-lg:portrait:absolute max-lg:portrait:bottom-full max-lg:portrait:right-0 max-lg:portrait:mb-1.5 max-lg:portrait:block max-lg:portrait:w-full">
+          {/* On an upright phone or tablet with the game log docked, the board has no height to give: the hint
+              would add its own to the bottom band (and floating it would cover the wings and the hand). It waits
+              until the log is closed; nothing is dismissed. Elsewhere it stays in the rail's flow. */}
+          <div data-tap-through className="contents max-lg:portrait:[[data-log-open]_&]:hidden">
             {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
             {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
             {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}

@@ -372,7 +372,8 @@ for (const [width, height] of [[820, 1180], [768, 1024]] as const) {
     for (const log of [false, true]) {
       test(`the hint leaves the battlefield clear, log ${log ? "open" : "closed"}`, async ({ page }) => {
         await open(page, 2, 7, log, undefined, false, true);
-        await expect(page.getByText("Learn Flow", { exact: true })).toBeVisible();
+        // Docked log on an upright screen: the hint waits until the log closes instead of taking board height.
+        await expect(page.getByText("Learn Flow", { exact: true })).toBeVisible({ visible: !log });
         await expect(async () => {
           const read = await measure(page);
           expect(read.count).toBeGreaterThan(0);
