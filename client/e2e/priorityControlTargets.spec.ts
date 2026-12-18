@@ -261,13 +261,13 @@ for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
   });
 }
 
-// The Two mains row marks the current step with its own underline, not an amber tick.
+// The Two mains row marks the current step with its own lit tile, not an amber tick.
 for (const [width, height] of [[1440, 900], [1920, 1080], [3840, 2160]] as const) {
   test(`the Two mains row draws no tick at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadControl(page, 2, "closed", "BeginCombat");
     await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
-    await expect(page.getByTestId("two-mains-underline")).toBeVisible();
+    await expect(page.locator("[data-player-bar-layout] [data-phase-current='true']")).toBeVisible();
     await expect(page.locator("[data-player-bar-layout] .phase-tick")).toHaveCount(0);
   });
 }

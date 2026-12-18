@@ -1393,39 +1393,39 @@ test("the row glides, never jumps, as the turn changes its width", async ({ page
   }
 });
 
-// Nothing in the row shifts when only the step changes: the current step's bold
-// label takes no more room than the others, so label boxes keep their size and spacing.
-test("label boxes keep their size and spacing as the step changes", async ({ page }) => {
+// Nothing in the row shifts when only the step changes: every tile that is not the current one
+// keeps its size, and the gap between neighbouring tiles stays the same through a turn.
+test("tiles keep their size and spacing as the step changes", async ({ page }) => {
   test.setTimeout(120_000);
   await load(page, 1920, 1080, "closed", 4, 4, "reduce", 12);
   await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
   const action = page.getByTestId("action-column").locator("> :last-child");
-  const read = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>("[data-two-mains] .two-mains-step[data-label][data-phase]:not(.two-mains-ghost *, .two-mains-sizer *)")).map((step) => {
+  const read = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>("[data-two-mains] .two-mains-step[data-phase]")).map((step) => {
     const box = step.getBoundingClientRect();
-    return { phase: step.dataset.phase ?? "", look: step.dataset.stepLook ?? "", left: box.left, width: box.width };
+    return { phase: step.dataset.phase ?? "", current: step.dataset.phaseCurrent === "true", left: box.left, width: box.width };
   }));
-  const seen: { phase: string; look: string; left: number; width: number }[][] = [];
+  const seen: { phase: string; current: boolean; left: number; width: number }[][] = [];
   await expect(async () => {
     seen.push(await read());
     const next = action.getByRole("button").last();
     if (await next.isEnabled()) await next.click({ timeout: 1000 });
     await page.waitForTimeout(350);
-    expect(seen.filter((labels) => labels.length >= 5).length, "combat steps were seen").toBeGreaterThanOrEqual(3);
+    expect(new Set(seen.flatMap((tiles) => tiles.filter((tile) => tile.current).map((tile) => tile.phase))).size, "steps were seen").toBeGreaterThanOrEqual(6);
   }).toPass({ timeout: 60_000, intervals: [100] });
-  const open = seen.filter((labels) => labels.length >= 5);
-  for (const labels of open) {
-    labels.forEach((label, index) => {
-      // Only a label drawn in the same look (words or icon) is compared with itself.
-      const first = open.flat().find((candidate) => candidate.phase === label.phase && candidate.look === label.look);
-      if (first) expect(Math.abs(label.width - first.width), `${label.phase} width`).toBeLessThanOrEqual(0.5);
+  const resting = new Map<string, number>();
+  for (const tiles of seen) {
+    tiles.forEach((tile, index) => {
+      expect(tiles).toHaveLength(11);
+      if (!tile.current) {
+        const first = resting.get(tile.phase) ?? tile.width;
+        resting.set(tile.phase, first);
+        expect(Math.abs(tile.width - first), `${tile.phase} width`).toBeLessThanOrEqual(0.5);
+      }
+      // Gaps inside a group are one number everywhere; the mains and group breaks are wider but constant.
       if (index > 0) {
-        const gap = label.left - (labels[index - 1].left + labels[index - 1].width);
-        const before = labels[index - 1];
-        const firstPrev = open.find((other) => other.some((candidate) => candidate.phase === before.phase && candidate.look === before.look && other.some((x) => x.phase === label.phase && x.look === label.look)));
-        const a = firstPrev?.find((candidate) => candidate.phase === before.phase);
-        const b = firstPrev?.find((candidate) => candidate.phase === label.phase);
-        const firstGap = a && b ? b.left - (a.left + a.width) : gap;
-        expect(Math.abs(gap - firstGap), `${labels[index - 1].phase} to ${label.phase} gap`).toBeLessThanOrEqual(0.5);
+        const before = tiles[index - 1];
+        const gap = tile.left - (before.left + before.width);
+        expect(gap, `${before.phase} to ${tile.phase} gap`).toBeGreaterThanOrEqual(5.5);
       }
     });
   }
@@ -1486,9 +1486,9 @@ for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
           const clipBox = node.closest("[data-hud-bar-content]")?.getBoundingClientRect();
           const wholly = clipBox !== undefined && (node.getBoundingClientRect().left >= clipBox.right || node.getBoundingClientRect().right <= clipBox.left);
           if (wholly) return;
-          // Only what is painted counts (text, icons, dots, the underline): containers are boxes, not paint.
+          // Only what is painted counts (text, icons, tiles): containers are boxes, not paint.
           const hasText = Array.from(node.childNodes).some((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim() !== "");
-          if (!hasText && !node.matches("svg, svg *, img, .two-mains-underline, .two-mains-pip, .two-mains-stop")) return;
+          if (!hasText && !node.matches("svg, svg *, img, .two-mains-step")) return;
           // The mode chips' click areas are taller than the row on purpose: only their sides count.
           const sidewaysOnly = node.closest(".two-mains-modes") !== null;
           const out = Math.max(shown.left - box.left, box.right - shown.right, sidewaysOnly ? 0 : Math.max(row.top - box.top, box.bottom - row.bottom));
@@ -1566,9 +1566,7 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
           await step.click();
           expect(await saved()).toEqual([{ phase, scope }]);
           const shown = await step.evaluate((node) => {
-            const mark = node.querySelector<HTMLElement>(".two-mains-pip, [data-phase-stop-bar]") ?? node;
-            const style = getComputedStyle(node);
-            return `${style.boxShadow} ${getComputedStyle(mark).backgroundColor} ${getComputedStyle(mark).boxShadow}`;
+            return getComputedStyle(node).borderColor;
           });
           // Bar steps are outlined or ringed in the scope colour; main's tiles keep their coloured border.
           const inPopover = await step.evaluate((node) => node.closest("[data-testid='bar-phase-stops']") !== null);

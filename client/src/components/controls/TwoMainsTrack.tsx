@@ -6,11 +6,7 @@ import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { PhaseIconFor } from "./phaseIcons.tsx";
-import {
-  getPhaseTooltip,
-  SCOPE_DOT_CLASS,
-  usePhaseStopCycle,
-} from "./PhaseStopBar.tsx";
+import { getPhaseTooltip, usePhaseStopCycle } from "./PhaseStopBar.tsx";
 
 const BEGINNING: Phase[] = ["Upkeep", "Draw"];
 export const COMBAT_STEPS: Phase[] = [
@@ -21,14 +17,6 @@ export const COMBAT_STEPS: Phase[] = [
   "EndCombat",
 ];
 const ENDING: Phase[] = ["End", "Cleanup"];
-
-/** `main` and `name` are words; `icon` is a combat step where the words do not
- *  fit; `dot` is a step that is not current and not a main (every one of them
- *  is still its own button, so any stop can be set with one press). */
-type StepLook = "main" | "name" | "icon" | "dot" | "tile";
-
-/** Scratch: the stop-style option under review (set on <html data-stop-style>). */
-const STOP_STYLE = typeof document === "undefined" ? undefined : document.documentElement.dataset.stopStyle;
 
 /** A main or combat phase's ordinal this turn, when an effect has added one
  *  (CR 500.8). Read from the engine's own tally of steps begun, so an added
@@ -42,10 +30,10 @@ function useStepLabel(phase: Phase): string {
   return t(`phaseShortName.${phase}`);
 }
 
-/** One step: the same stop button in every look (`usePhaseStopCycle` is the
- *  only authority for what a click does). */
-function PhaseStep({ phase, look: wanted }: { phase: Phase; look: StepLook }) {
-  const look: StepLook = STOP_STYLE === "B" ? "tile" : wanted;
+/** One step: a small tile with its icon, and its name while it is the current step. It is
+ *  the same stop button for every step (`usePhaseStopCycle` is the only authority for what
+ *  a click does); a stop shows as an outline in the scope's colour. */
+function PhaseStep({ phase }: { phase: Phase }) {
   const { t } = useTranslation("game");
   const tooltipId = useId();
   const currentPhase = useGameStore((s) => s.gameState?.phase);
@@ -56,83 +44,42 @@ function PhaseStep({ phase, look: wanted }: { phase: Phase; look: StepLook }) {
   const isDone = !isActive && begun > 0;
   const tooltip = getPhaseTooltip(t, phase, stop?.scope, isActive);
 
-  const marks = {
-    "data-phase": phase,
-    "data-glide": `step-${phase}`,
-    "data-label": look === "main" || look === "name" ? label : undefined,
-    "data-phase-current": isActive ? ("true" as const) : undefined,
-    "data-phase-done": isDone ? ("true" as const) : undefined,
-    "data-phase-stop": stop?.scope,
-    "data-step-look": look,
-    className: "two-mains-step group",
-  };
-  const face = look === "tile" ? (
-    <>
-      <PhaseIconFor phase={phase} className="h-3.5 w-3.5 shrink-0" />
-      {isActive && <span aria-hidden className="text-[12px] font-bold">{label}</span>}
-    </>
-  ) : look === "dot" ? (
-    <span aria-hidden className={`two-mains-pip ${stop ? SCOPE_DOT_CLASS[stop.scope] : ""}`} />
-  ) : (
-    <>
-      {look === "icon" && <PhaseIconFor phase={phase} className="h-4 w-4 shrink-0" />}
-      {look !== "icon" && <span aria-hidden>{label}</span>}
-      {stop && <span aria-hidden data-phase-stop-bar className={`two-mains-stop ${SCOPE_DOT_CLASS[stop.scope]}`} />}
-    </>
-  );
   return (
     <button
-      {...marks}
       type="button"
+      data-phase={phase}
+      data-glide={`step-${phase}`}
+      data-phase-current={isActive ? "true" : undefined}
+      data-phase-done={isDone ? "true" : undefined}
+      data-phase-stop={stop?.scope}
+      className="two-mains-step group"
       onClick={cyclePhase}
       onKeyDown={keepActivationKeysLocal}
       aria-label={tooltip}
       aria-describedby={tooltipId}
       aria-pressed={stop !== undefined}
     >
-      {face}
+      <PhaseIconFor phase={phase} className="h-3.5 w-3.5 shrink-0" />
+      {isActive && <span aria-hidden className="two-mains-step-name">{label}</span>}
       <GameplayTooltip id={tooltipId}>{tooltip}</GameplayTooltip>
     </button>
   );
 }
 
-/** Two mains: Main 1 and Main 2 always in words, the combat steps between them
- *  (words while combat runs, small dots otherwise), the beginning and ending
- *  steps as dots until one is current. Every step is its own button at every
- *  size the bar has room for; when it has not, the bar folds to main's tiles
- *  (`PlayerBar` collapsed), never to a button that opens another one. */
-export function TwoMainsTrack({ compact }: {
-  /** Combat steps other than the current one show as icons. */
-  compact: boolean;
-}) {
-  const { t } = useTranslation("game");
-  const phase = useGameStore((s) => s.gameState?.phase);
-  const inCombat = phase !== undefined && COMBAT_STEPS.includes(phase);
-
-  const dots = (steps: Phase[]) => steps.map((step) => (
-    <PhaseStep key={step} phase={step} look={step === phase ? "name" : "dot"} />
-  ));
-
+/** The turn's eleven steps as small tiles in three groups, the combat steps between the
+ *  two mains: the current tile widens to name its step, a stopped tile is outlined in its
+ *  scope's colour. Every step is its own button at every size the bar has room for; when
+ *  it has not, the bar folds to main's popover of tiles (`PlayerBar` collapsed). */
+export function TwoMainsTrack() {
   return (
-    <>
-      <div data-testid="bar-phase-tiles" className="two-mains-track">
-        <div className="two-mains-group">{dots(BEGINNING)}</div>
-        <PhaseStep phase="PreCombatMain" look="main" />
-        <div data-testid="two-mains-combat" data-in-combat={inCombat ? "true" : undefined} className="two-mains-combat">
-          {COMBAT_STEPS.map((step) => (
-            <PhaseStep key={step} phase={step} look={!inCombat ? "dot" : compact && step !== phase ? "icon" : "name"} />
-          ))}
-        </div>
-        <PhaseStep phase="PostCombatMain" look="main" />
-        <div className="two-mains-group">{dots(ENDING)}</div>
+    <div data-testid="bar-phase-tiles" className="two-mains-track">
+      <div className="two-mains-group">{BEGINNING.map((step) => <PhaseStep key={step} phase={step} />)}</div>
+      <PhaseStep phase="PreCombatMain" />
+      <div data-testid="two-mains-combat" className="two-mains-group">
+        {COMBAT_STEPS.map((step) => <PhaseStep key={step} phase={step} />)}
       </div>
-      {/* Never drawn: the width the open combat steps will need. Clipped to
-          nothing, so that it never reads as the row overflowing. */}
-      <span aria-hidden className="two-mains-sizer">
-        <span data-combat-sizer="" data-in-combat="true" className="two-mains-combat">
-          {COMBAT_STEPS.map((step) => <span key={step} data-label={t(`phaseShortName.${step}`)} className="two-mains-step" />)}
-        </span>
-      </span>
-    </>
+      <PhaseStep phase="PostCombatMain" />
+      <div className="two-mains-group">{ENDING.map((step) => <PhaseStep key={step} phase={step} />)}</div>
+    </div>
   );
 }

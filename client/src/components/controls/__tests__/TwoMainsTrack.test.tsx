@@ -25,7 +25,7 @@ function at(phase: Phase, begun: Partial<Record<Phase, number>> = {}) {
 }
 
 const track = () => screen.getByTestId("bar-phase-tiles");
-const draw = () => render(<TwoMainsTrack compact={false} />);
+const draw = () => render(<TwoMainsTrack />);
 
 describe("TwoMainsTrack", () => {
   beforeEach(() => {
@@ -38,18 +38,18 @@ describe("TwoMainsTrack", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the combat steps in words only while combat runs, as dots otherwise", () => {
+  it("shows every step as a tile, and names only the current one", () => {
     draw();
-    const combat = screen.getByTestId("two-mains-combat");
-    expect(combat).not.toHaveAttribute("data-in-combat");
-    expect(within(combat).getAllByRole("button")).toHaveLength(5);
-    expect(combat.querySelectorAll("[data-step-look='dot']")).toHaveLength(5);
-    expect(within(track()).getByText("Main 1")).toBeInTheDocument();
-    expect(within(track()).getByText("Main 2")).toBeInTheDocument();
-
+    const tiles = within(track()).getAllByRole("button", { name: /^Phase stop:/ });
+    expect(tiles.map((tile) => tile.getAttribute("data-phase"))).toEqual(PHASE_TILE_ORDER);
+    expect(tiles.every((tile) => tile.querySelector("svg") !== null)).toBe(true);
+    // The current step carries its name, the others only their icon.
+    expect(within(track()).getAllByText("Main 1")).toHaveLength(1);
+    expect(within(track()).queryByText("Main 2")).toBeNull();
+    expect(within(track()).queryByText("Blockers")).toBeNull();
     at("DeclareBlockers");
-    expect(screen.getByTestId("two-mains-combat")).toHaveAttribute("data-in-combat", "true");
     expect(within(screen.getByTestId("two-mains-combat")).getByText("Blockers")).toBeInTheDocument();
+    expect(within(track()).queryByText("Main 1")).toBeNull();
   });
 
   it("numbers an added combat and an added main phase once they begin", () => {
@@ -92,11 +92,7 @@ describe("TwoMainsTrack", () => {
     ]);
   });
 
-  it.each([
-    ["AllTurns", "amber"],
-    ["OwnTurn", "emerald"],
-    ["OpponentsTurns", "rose"],
-  ] as const)("shows a %s stop in %s on a word step and on a dot step", (scope, hue) => {
+  it.each(["AllTurns", "OwnTurn", "OpponentsTurns"] as const)("marks a %s stop on its tile, word or icon alike", (scope) => {
     usePreferencesStore.setState({
       phaseStops: [
         { phase: "PreCombatMain", scope },
@@ -104,11 +100,11 @@ describe("TwoMainsTrack", () => {
       ],
     });
     draw();
-    const word = track().querySelector<HTMLElement>("[data-phase='PreCombatMain']")!;
-    const dot = track().querySelector<HTMLElement>("[data-phase='Upkeep']")!;
-    expect(word).toHaveAttribute("data-phase-stop", scope);
-    expect(word.querySelector(`.bg-${hue}-400`)).not.toBeNull();
-    expect(dot).toHaveAttribute("data-phase-stop", scope);
-    expect(dot.querySelector(`.two-mains-pip.bg-${hue}-400`)).not.toBeNull();
+    for (const phase of ["PreCombatMain", "Upkeep"]) {
+      const tile = track().querySelector<HTMLElement>(`[data-phase='${phase}']`)!;
+      expect(tile).toHaveAttribute("data-phase-stop", scope);
+      expect(tile).toHaveAttribute("aria-pressed", "true");
+    }
+    expect(track().querySelector("[data-phase='Draw']")).not.toHaveAttribute("data-phase-stop");
   });
 });

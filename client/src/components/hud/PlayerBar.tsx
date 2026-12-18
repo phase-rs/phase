@@ -184,7 +184,7 @@ export function PlayerBar({
   const badgeCap = BADGE_CAPS[capStep];
   const hiddenBadges = Math.max(0, badgeCount - badgeCap);
   // What a `compact` row still too wide gives up: mana behind its total (1),
-  // then the turn owner's name (2), leaving the seat colour of the underline.
+  // then the turn owner's name (2).
   const [fold, setFold] = useState(0);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
   // The previous commit's arrangement and inline trailing-content width. A
@@ -195,7 +195,6 @@ export function PlayerBar({
   const arrangement = `${layout}:${capStep}:${fold}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
-  const underlineRef = useRef<HTMLSpanElement>(null);
   // A render counter, not a value the layout reads: the slot-resize handler
   // bumps it to force the measurement pass below to run even when the ladder
   // is already at `full`.
@@ -305,7 +304,7 @@ export function PlayerBar({
 
   // The row stays centred on the hand's centre line in every state: it grows
   // from the middle and `useRowGlide` carries the move.
-  useRowGlide(frameRef, underlineRef);
+  useRowGlide(frameRef);
 
   // Leaving `collapsed` unmounts the open popover with no close to report.
   useLayoutEffect(() => {
@@ -406,7 +405,6 @@ export function PlayerBar({
         className="two-mains-row relative flex w-full min-w-0 max-w-full items-center px-3"
       >
         <span aria-hidden className="two-mains-fade" />
-        <span aria-hidden ref={underlineRef} data-testid="two-mains-underline" className="two-mains-underline" />
         {underAttack && (
           <>
             <UnderAttackOverlay />
@@ -561,7 +559,7 @@ export function PlayerBar({
         ) : (
           <div ref={tilesRef} className="flex shrink-0 items-center gap-1.5">
             {stepChip}
-            <TwoMainsTrack compact={layout === "compact"} />
+            <TwoMainsTrack />
           </div>
         )}
         <div className="two-mains-right">
