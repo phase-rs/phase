@@ -1,11 +1,9 @@
-//! CR 903.9b + CR 616.1 + CR 608.2c: Aether Gale returns all six targets even
-//! when a target is a commander whose owner is offered the hand-or-command-zone
-//! replacement choice.
+//! CR 903.9b: Aether Gale returns all six targets even when a target is a
+//! commander whose owner is offered the hand-or-command-zone replacement choice.
 //!
-//! Reported from a 4-player Commander game: Aether Gale was cast with six legal
-//! nonland-permanent targets, one of them a commander. The resolver returned on
-//! the first target's replacement pause and abandoned every remaining target, so
-//! the spell appeared to do nothing.
+//! Constructed 4-player Commander board: two of the six targets are commanders.
+//! The resolver used to return on the first target's replacement pause and
+//! abandon every remaining target.
 
 use engine::game::morph::apply_face_down_creature_characteristics;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -37,8 +35,8 @@ fn aether_gale_returns_every_target_after_commander_replacement_choices() {
         scenario.add_basic_land(P0, ManaColor::Blue);
     }
 
-    // Two commanders and four ordinary nonland permanents, matching the
-    // reported board where the first target was a commander.
+    // Two commanders and four ordinary nonland permanents. The first target is
+    // a commander, so the first move already pauses.
     let commander_a = scenario
         .add_creature(P1, "Commander A", 2, 2)
         .commander()

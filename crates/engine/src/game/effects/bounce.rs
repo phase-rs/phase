@@ -412,21 +412,20 @@ pub fn resolve(
         return Ok(());
     }
 
-    // CR 400.3 + CR 603.10 + CR 608.2c + CR 614.6: every targeted object moves
-    // to its destination as ONE simultaneous batch through the zone-change
-    // pipeline. Battlefield is the usual origin; graveyard covers both LTB
-    // self-return triggers (Rancor class) and explicit graveyard-targeted return
-    // spells (Treasured Find class — `Card` typed filter scoped to graveyard via
-    // `InZone` property). CR 112.1 also lets return-to-hand effects move targeted
-    // spell objects off the stack; activated and triggered ability stack entries
-    // are not cards and are intentionally excluded here.
+    // CR 400.3: each returned object goes to its owner's corresponding zone. All
+    // targets are handed to the zone-change pipeline as one batch. Battlefield is
+    // the usual origin; graveyard covers LTB self-return triggers (Rancor class).
+    // CR 112.1 also lets return-to-hand effects move targeted spell objects off
+    // the stack; activated and triggered ability stack entries are not cards and
+    // are intentionally excluded here.
     //
-    // CR 616.1 + CR 903.9b: a replacement choice on one target (for example a
-    // commander's owner choosing between their hand and the command zone) parks
-    // the whole batch and resumes every remaining target after the choice, so a
-    // multi-target return cannot abandon the rest of its targets on the first
-    // pause. A batch that pauses returns before `EffectResolved`; the
-    // replacement-choice resume path drains the parked batch and finishes it.
+    // CR 614.6 + CR 903.9b: each move is proposed separately, so a replacement
+    // can redirect it (for example a commander's owner choosing the command zone
+    // over their hand). A choice on one target parks the batch, and the remaining
+    // targets are delivered after the answer. Moves to a hand are not approved as
+    // a group (`zone_pipeline::staged_batch_admission`), so choices are asked in
+    // target order and earlier targets have already moved by then. A batch that
+    // pauses returns before `EffectResolved`.
     let reqs: Vec<ZoneMoveRequest> = targets
         .into_iter()
         .filter_map(|obj_id| {
