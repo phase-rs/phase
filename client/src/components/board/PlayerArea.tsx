@@ -1098,9 +1098,8 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
-        // The floor keeps a tapped card's turned corner and outline inside the battlefield's clip.
         style={mode === "full" && !isCompactHeight
-          ? { paddingBottom: "max(calc(12px * var(--screen-scale, 1)), var(--local-hand-gap, var(--local-hand-clearance, 0px)))" } : undefined}
+          ? { paddingBottom: "max(4px, var(--local-hand-gap, var(--local-hand-clearance, 0px)))" } : undefined}
         data-fit-middle-row={fitSeat && isCompactHeight ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}

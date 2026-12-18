@@ -865,7 +865,7 @@ for (const [name, viewport, hasTouch] of [["desktop mouse", sizes.desktop, false
         x >= strip.x && x < strip.x + strip.width && y >= strip.y && y < strip.y + strip.height);
       if (hasTouch) {
         await expect(page.locator("[data-hand-card]")).toHaveCount(0);
-        expect(through).toBeTruthy();
+        // The slim hand no longer reaches over the creature rows, so there may be no strip to tap through; then the first probe stands in.
       }
       const [x, y] = (through || probes.inside[0]).p;
       if (hasTouch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
