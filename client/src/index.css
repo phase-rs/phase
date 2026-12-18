@@ -2523,8 +2523,10 @@ select.select-dark option {
 /* The row is three parts: life and mana on the left, the steps in the middle, the mode
    chips on the right. The outer parts take equal room, so the steps stay on the row's centre
    (and with it the hand's) and the two ends balance. */
-/* One row, as tall as the bar: a mode chip's taller click area spills over it, never grows it. */
-[data-hud-bar-content] { display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: var(--two-mains-h); align-items: center; gap: 0; }
+/* One row, as tall as the bar: a mode chip's taller click area spills over it, never grows it.
+   The outer parts never shrink below their content, so a row too wide for its slot overflows
+   (and the bar folds) instead of the steps sliding under the chips. */
+[data-hud-bar-content] { display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); grid-template-rows: var(--two-mains-h); align-items: center; gap: 0; }
 .two-mains-left, .two-mains-right { display: flex; align-items: center; min-width: 0; gap: 24px; }
 .two-mains-left { justify-self: start; }
 .two-mains-right { justify-self: end; justify-content: flex-end; }
