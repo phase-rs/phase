@@ -391,6 +391,12 @@ pub struct ArchenemyView {
     pub active_scheme_ids: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hero_player_ids: Vec<PlayerId>,
+    /// Every recorded set-in-motion, most recent first
+    /// (`GameState::scheme_history` reversed). Includes the schemes still in
+    /// `active_scheme_ids`. A game resumed from a save that predates the
+    /// record starts it empty, so it is not claimed complete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheme_history: Vec<crate::game::archenemy::SchemeHistoryEntry>,
 }
 
 /// Engine-authored Horde presentation state: which seats are the Horde, which
@@ -2959,6 +2965,7 @@ fn derive_views_with_authority(
                 scheme_deck_count: state.scheme_deck.len(),
                 active_scheme_ids: crate::game::archenemy::active_schemes(state),
                 hero_player_ids,
+                scheme_history: state.scheme_history.get().iter().rev().cloned().collect(),
             });
         }
     }

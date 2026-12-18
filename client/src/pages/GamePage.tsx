@@ -194,6 +194,7 @@ import { ResolutionProgressOverlay } from "../components/board/ResolutionProgres
 import { LobbyProgress } from "../components/multiplayer/LobbyProgress.tsx";
 import { DisconnectChoiceDialog } from "../components/hud/DisconnectChoiceDialog.tsx";
 import { PlayerEnchantmentsDialog } from "../components/hud/PlayerEnchantmentsDialog.tsx";
+import { SchemesDialog } from "../components/board/SchemesDialog.tsx";
 import { AttachmentFan } from "../components/board/AttachmentFan.tsx";
 import { PausedBanner } from "../components/chrome/PausedBanner.tsx";
 import { P2PHostAdapter, type P2PAdapterEvent } from "../adapter/p2p-adapter.ts";
@@ -2670,6 +2671,9 @@ function GamePageContent({
                 so the dialog's `fixed inset-0` shell anchors to the viewport
                 instead of HudPlate's transform-CB bounding box. */}
             <PlayerEnchantmentsDialog />
+
+            {/* Archenemy scheme viewer, opened from ArchenemyPanel. */}
+            <SchemesDialog />
 
             {/* Permanent-attachment fan (Equipment / Aura / Fortification on a
                 battlefield object): a centered spread of the host + attachments,

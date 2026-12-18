@@ -38795,6 +38795,13 @@ declare_game_state! {
     /// that are set in motion turn face up and stay in the command zone, NOT here.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub scheme_deck: im::Vector<ObjectId>,
+    /// CR 701.32b / CR 904.9: Every scheme set in motion since recording began
+    /// (a save from before this field loads empty), oldest first,
+    /// snapshotted by value each time, including a re-fire of a scheme that was
+    /// already face up. Public history for the Archenemy presentation; no rules
+    /// path reads it, so it is display-only and never part of state identity.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
+    pub scheme_history: DisplayOnly<im::Vector<crate::game::archenemy::SchemeHistoryEntry>>,
     /// CR 904.2a: The archenemy — owner/controller of all scheme cards
     /// (CR 314.5 / CR 904.7). `None` outside an Archenemy game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49354,6 +49361,7 @@ impl GameState {
             planar_controller: None,
             planar_die_actions_this_turn: HashMap::new(),
             scheme_deck: im::Vector::new(),
+            scheme_history: Default::default(),
             archenemy,
             horde_wave_remaining: 0,
             horde_wave_nontokens_remaining: 0,
@@ -54014,6 +54022,7 @@ impl GameState {
             planar_controller: _,
             planar_die_actions_this_turn: _,
             scheme_deck: _,
+            scheme_history: _,
             archenemy: _,
             pending_horde_reveal: _,
             horde_wave_remaining: _,
@@ -55499,6 +55508,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         planar_controller: _,
         planar_die_actions_this_turn: _,
         scheme_deck: _,
+        scheme_history: _,
         archenemy: _,
         // Horde Magic wave/turn bookkeeping: strict-compared in `impl
         // PartialEq for GameState` below (fail-safe: wave progress and the
@@ -56186,6 +56196,7 @@ impl PartialEq for GameState {
             && self.planar_controller == other.planar_controller
             && self.planar_die_actions_this_turn == other.planar_die_actions_this_turn
             && self.scheme_deck == other.scheme_deck
+        // Exclude scheme_history (display evidence only).
             && self.archenemy == other.archenemy
             && self.horde_wave_remaining == other.horde_wave_remaining
             && self.horde_wave_nontokens_remaining == other.horde_wave_nontokens_remaining
