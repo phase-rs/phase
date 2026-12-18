@@ -1171,7 +1171,6 @@ face = [
   { key = "largepox", class = "wrong_count", clauses = ["then sacrifices an artifact, a creature, an enchantment, a land, a planeswalker, and a tribal permanent"] },
   { key = "last chance", class = "trigger_wrong", clauses = ["At the beginning of that turn's end step, you lose the game."] },
   { key = "last light of durin's day", class = "condition_wrong", clauses = ["If you search your library this way, shuffle."] },
-  { key = "last rites", class = "wrong_count", clauses = ["Target player reveals their hand, then you choose a nonland card from it for each card discarded this way.", "That player discards those cards."] },
   { key = "laughing jasper flint", class = "wrong_object", clauses = ["Creatures you control but don't own are Mercenaries in addition to their other types.", "Until end of turn, you may cast spells from among those cards, and mana of any type can be spent to cast those spells."] },
   { key = "lavabrink floodgates", class = "wrong_player", clauses = ["At the beginning of each player's upkeep, that player may put a doom counter on this artifact or remove a doom counter from it."] },
   { key = "lazotep archway", class = "wrong_object", clauses = ["Eternalize {3}{W}{B}"] },

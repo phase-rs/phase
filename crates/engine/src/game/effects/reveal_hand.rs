@@ -31,7 +31,7 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (card_filter, count, random, choice_optional, is_reveal, target, cardinality) =
+    let (card_filter, count, random, choice_optional, is_reveal, target, cardinality, choice_count) =
         match &ability.effect {
             Effect::RevealHand {
                 card_filter,
@@ -41,6 +41,7 @@ pub fn resolve(
                 reveal,
                 target,
                 cardinality,
+                choice_count,
             } => (
                 card_filter.clone(),
                 count.clone(),
@@ -49,6 +50,7 @@ pub fn resolve(
                 *reveal,
                 target.clone(),
                 *cardinality,
+                choice_count.clone(),
             ),
             _ => (
                 TargetFilter::Any,
@@ -58,6 +60,7 @@ pub fn resolve(
                 true,
                 TargetFilter::Any,
                 ObjectSelectionCardinality::SINGLE,
+                None,
             ),
         };
 
@@ -196,6 +199,17 @@ pub fn resolve(
         return Ok(());
     }
 
+    // CR 608.2c + CR 608.2d: a printed "for each <quantity>" choice count
+    // ("choose a nonland card from it for each card discarded this way" — Last
+    // Rites) is read now, as the instruction is followed, and is the exact
+    // number of cards chosen.
+    let effective_cardinality = match &choice_count {
+        Some(qty) => ObjectSelectionCardinality::Exactly {
+            count: u32::try_from(resolve_quantity_with_targets(state, qty, ability)).unwrap_or(0),
+        },
+        None => cardinality,
+    };
+
     let mut hand = full_hand;
     if random {
         hand.shuffle(state.rng.draw(RandomDraw::Outcome));
@@ -258,7 +272,7 @@ pub fn resolve(
                 filter: card_filter,
                 optional: true,
                 decline_runs_continuation: false,
-                cardinality,
+                cardinality: effective_cardinality,
                 pending_mana_ability: None,
             });
         }
@@ -335,7 +349,13 @@ pub fn resolve(
         return Ok(());
     }
 
-    if eligible.is_empty() {
+    // CR 609.3: an exact count above the eligible cards takes all of them, so
+    // the published prompt is always answerable.
+    let cardinality = achievable_cardinality(effective_cardinality, eligible.len());
+    // CR 608.2c: a choice of zero cards ("for each card discarded this way"
+    // after discarding none) chooses nothing, exactly like an empty eligible
+    // set — the hand stays revealed, but no card is chosen for the follow-up.
+    if eligible.is_empty() || cardinality == (ObjectSelectionCardinality::Exactly { count: 0 }) {
         if !is_reveal {
             state.private_look_ids.clear();
             state.private_look_player = None;
@@ -356,7 +376,7 @@ pub fn resolve(
                 filter: card_filter,
                 optional: true,
                 decline_runs_continuation: false,
-                cardinality,
+                cardinality: effective_cardinality,
                 pending_mana_ability: None,
             });
         }
@@ -368,7 +388,6 @@ pub fn resolve(
         return Ok(());
     }
 
-    let cardinality = achievable_cardinality(cardinality, eligible.len());
     state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,
         cards: eligible,
@@ -666,6 +685,7 @@ mod tests {
                 .push(CoreType::Creature);
             let mut ability = ResolvedAbility::new(
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Controller,
                     card_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                     count: None,
@@ -734,6 +754,7 @@ mod tests {
                 .push(CoreType::Creature);
             let mut ability = ResolvedAbility::new(
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Controller,
                     card_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                     count: None,
@@ -936,6 +957,7 @@ mod tests {
     fn make_reveal_ability(controller: PlayerId, target_player: PlayerId) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Any,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -980,6 +1002,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Typed(
                     TypedFilter::default().controller(ControllerRef::Opponent),
                 ),
@@ -1040,6 +1063,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 // Filter would resolve to the opponent (PlayerId(1))…
                 target: TargetFilter::Typed(
                     TypedFilter::default().controller(ControllerRef::Opponent),
@@ -1074,6 +1098,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Any,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -1205,6 +1230,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Any,
                 card_filter: TargetFilter::Any,
                 count: Some(crate::types::ability::QuantityExpr::Fixed { value: 1 }),
@@ -1276,6 +1302,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: Some(QuantityExpr::Offset {
@@ -1332,6 +1359,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::None,
                 count: None,
@@ -1387,6 +1415,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::None,
                 count: None,

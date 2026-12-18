@@ -44808,6 +44808,7 @@ pub mod tests {
                                 reveal: true,
                                 cardinality:
                                     crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                                choice_count: None,
                             },
                         )
                         .sub_ability(

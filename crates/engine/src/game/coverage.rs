@@ -4131,6 +4131,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             selection,
             cardinality,
+            choice_count,
             ..
         } => {
             d.push(("player".into(), fmt_target(target)));
@@ -4143,7 +4144,9 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if selection.is_random() {
                 d.push(("selection".into(), "random".into()));
             }
-            if *cardinality == ObjectSelectionCardinality::AnyNumber {
+            if let Some(c) = choice_count {
+                d.push(("choice count".into(), fmt_quantity(c)));
+            } else if *cardinality == ObjectSelectionCardinality::AnyNumber {
                 d.push(("cardinality".into(), "any number".into()));
             }
         }
