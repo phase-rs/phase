@@ -316,6 +316,7 @@ fn install_copy_values(
             // CR 614.16: copy-entry exceptions are entering-with-counters
             // placements (replacement-driven entry modification).
             cause: CounterCause::ReplacementOrPrevention,
+            ability_tag: None,
         })
         .collect();
         for (index, addition) in additions.iter().cloned().enumerate() {
@@ -325,6 +326,7 @@ fn install_copy_values(
                 counter_type,
                 count,
                 cause,
+                ability_tag: _,
             } = addition
             else {
                 continue;

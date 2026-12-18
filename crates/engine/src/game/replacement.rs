@@ -769,6 +769,7 @@ fn apply_compleated_replacement(
                     object_id,
                     counter_type: CounterType::Loyalty,
                     cause,
+                    ability_tag,
                 },
             count,
             mut applied,
@@ -782,11 +783,13 @@ fn apply_compleated_replacement(
                 event_type: ReplacementEvent::AddCounter.to_string(),
             });
             ProposedEvent::promote_counter_placement_cause(ProposedEvent::AddCounter {
+                // CR 616.2: the modified placement keeps its proposing ability's origin.
                 placement: CounterPlacement::Object {
                     actor,
                     object_id,
                     counter_type: CounterType::Loyalty,
                     cause,
+                    ability_tag,
                 },
                 count: count.saturating_sub(life_paid.saturating_mul(2)),
                 applied,
@@ -12482,6 +12485,17 @@ fn evaluate_replacement_condition(
                 Some(CounterCause::ResolvingEffect | CounterCause::ReplacementOrPrevention)
             )
         }
+        // CR 614.1a + CR 702.43a: "if a modular triggered ability would put ..." —
+        // true iff this object counter placement was proposed by a resolving ability
+        // whose keyword origin is `tag`. Player/energy placements and a MoveCounter's
+        // add stage carry no origin (no printed card gates them by origin): false.
+        ReplacementCondition::PlacementByTaggedAbility { tag } => matches!(
+            event,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object { ability_tag: Some(origin), .. },
+                ..
+            } if origin == tag
+        ),
         // CR 500.7 + CR 614.10: Replacement applies only for extra turns.
         // Checks the event's `is_extra_turn` flag directly; returns `false` for
         // any non-`BeginTurn` event so a misattached `OnlyExtraTurn` doesn't
@@ -20340,6 +20354,8 @@ impl CounterPlacementProhibitions {
                 object_id,
                 counter_type: counter_type.clone(),
                 cause,
+                // CR 614.17: no counter prohibition is gated on keyword origin.
+                ability_tag: None,
             },
             count,
             applied: HashSet::new(),
@@ -27572,6 +27588,7 @@ mod tests {
                         object_id: ObjectId(1),
                         counter_type: CounterType::Plus1Plus1,
                         cause: CounterCause::Other,
+                        ability_tag: None,
                     },
                     count: 1,
                     applied: HashSet::new(),
@@ -28204,6 +28221,7 @@ mod tests {
                 object_id: compleated,
                 counter_type: CounterType::Loyalty,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 5,
             applied: HashSet::new(),
@@ -28571,6 +28589,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -28630,6 +28649,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -29690,6 +29710,7 @@ mod tests {
                 object_id: ObjectId(10),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: u32::MAX,
             applied: HashSet::new(),
@@ -34249,6 +34270,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -34390,6 +34412,110 @@ mod tests {
         );
     }
 
+    /// CR 614.1a + CR 702.43a: `PlacementByTaggedAbility { tag }` is true iff
+    /// the event is an object counter placement whose snapshotted keyword
+    /// origin equals `tag`, whatever its `CounterCause`. A sibling tag, an
+    /// origin-less placement, player/energy placements, the move's add stage,
+    /// and non-placement events all fail closed. Hand-built defs over
+    /// hand-built events: the unit-level arm proof, complementing the
+    /// production rows in `tests/integration/modular_counter_placement_origin.rs`.
+    #[test]
+    fn placement_by_tagged_ability_matches_only_that_origin() {
+        use crate::types::ability::AbilityTag;
+        use crate::types::player::PlayerCounterKind;
+
+        let state = test_state_with_object(ObjectId(10), Zone::Battlefield, Vec::new());
+        let condition = ReplacementCondition::PlacementByTaggedAbility {
+            tag: AbilityTag::Modular,
+        };
+        let check = |event: &ProposedEvent| {
+            evaluate_replacement_condition(
+                &condition,
+                PlayerId(0),
+                ObjectId(10),
+                &state,
+                None,
+                event,
+            )
+        };
+        let add_object = |cause, ability_tag| ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object {
+                actor: PlayerId(0),
+                object_id: ObjectId(30),
+                counter_type: CounterType::Plus1Plus1,
+                cause,
+                ability_tag,
+            },
+            count: 1,
+            applied: HashSet::new(),
+        };
+
+        // Origin is independent of cause: every cause with the matching tag holds.
+        for cause in [
+            CounterCause::ResolvingEffect,
+            CounterCause::ReplacementOrPrevention,
+            CounterCause::Other,
+        ] {
+            assert!(
+                check(&add_object(cause, Some(AbilityTag::Modular))),
+                "{cause:?} modular-origin object placement must match"
+            );
+        }
+        // Sibling tag (equality, not `is_some`) and no origin fail closed.
+        assert!(
+            !check(&add_object(
+                CounterCause::ResolvingEffect,
+                Some(AbilityTag::Evolve)
+            )),
+            "an evolve-origin placement must not match a modular gate"
+        );
+        assert!(
+            !check(&add_object(CounterCause::ResolvingEffect, None)),
+            "an origin-less placement must not match"
+        );
+        // Player / energy placements and the move's add stage carry no origin.
+        assert!(!check(&ProposedEvent::AddCounter {
+            placement: CounterPlacement::Player {
+                actor: PlayerId(0),
+                player_id: PlayerId(1),
+                counter_kind: PlayerCounterKind::Poison,
+                cause: CounterCause::ResolvingEffect,
+            },
+            count: 1,
+            applied: HashSet::new(),
+        }));
+        assert!(!check(&ProposedEvent::AddCounter {
+            placement: CounterPlacement::Energy {
+                actor: PlayerId(0),
+                player_id: PlayerId(0),
+                cause: CounterCause::ResolvingEffect,
+            },
+            count: 1,
+            applied: HashSet::new(),
+        }));
+        assert!(!check(&ProposedEvent::MoveCounter {
+            actor: PlayerId(0),
+            source_id: ObjectId(30),
+            destination_id: ObjectId(31),
+            counter_type: CounterType::Plus1Plus1,
+            remove_count: 1,
+            add_count: 1,
+            stage: CounterMoveStage::Add,
+            cause: CounterCause::ResolvingEffect,
+            applied: HashSet::new(),
+        }));
+        // A non-placement event never matches.
+        assert!(!check(&ProposedEvent::Discard {
+            player_id: PlayerId(1),
+            object_id: ObjectId(40),
+            source_id: None,
+            source_controller: None,
+            caused_by_effect: true,
+            discard_frame: None,
+            applied: HashSet::new(),
+        }));
+    }
+
     /// CR 614.16 (M4): `add_counter_applier` promotes a modified placement's
     /// cause to `ReplacementOrPrevention` on all four placement shapes
     /// (Object, Player, Energy, MoveCounter-Add), for every
@@ -34401,6 +34527,7 @@ mod tests {
     /// production rows (R1–R5).
     #[test]
     fn add_counter_applier_promotes_placement_cause_on_modify() {
+        use crate::types::ability::AbilityTag;
         use crate::types::player::PlayerCounterKind;
 
         let run = |modification: QuantityModification, event: ProposedEvent| {
@@ -34430,6 +34557,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause,
+                ability_tag: None,
             },
             count,
             applied: HashSet::new(),
@@ -34523,6 +34651,43 @@ mod tests {
                 }
                 other => panic!("{label}: expected a modified AddCounter, got {other:?}"),
             }
+        }
+
+        // CR 616.2 + CR 702.43a: modification keeps the placement's keyword
+        // origin while promoting its cause, so an origin-gated replacement
+        // (Zabaz) still applies after another replacement (Hardened Scales)
+        // modified the event first.
+        match run(
+            QuantityModification::Plus { value: 1 },
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    actor: PlayerId(0),
+                    object_id: ObjectId(30),
+                    counter_type: CounterType::Plus1Plus1,
+                    cause: CounterCause::ResolvingEffect,
+                    ability_tag: Some(AbilityTag::Modular),
+                },
+                count: 2,
+                applied: HashSet::new(),
+            },
+        ) {
+            ApplyResult::Modified(ProposedEvent::AddCounter {
+                placement:
+                    CounterPlacement::Object {
+                        cause, ability_tag, ..
+                    },
+                count,
+                ..
+            }) => {
+                assert_eq!(count, 3, "tagged: the applier must scale the count");
+                assert_eq!(cause, CounterCause::ReplacementOrPrevention);
+                assert_eq!(
+                    ability_tag,
+                    Some(AbilityTag::Modular),
+                    "tagged: modification must preserve the keyword origin"
+                );
+            }
+            other => panic!("tagged: expected a modified object AddCounter, got {other:?}"),
         }
 
         // Prevent suppresses the placement outright (CR 614.6) — no placement
@@ -40329,6 +40494,7 @@ mod tests {
                 object_id: opponent_creature,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 5,
             applied: HashSet::new(),
@@ -40389,6 +40555,7 @@ mod tests {
                 object_id: own_creature,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 5,
             applied: HashSet::new(),
@@ -40683,6 +40850,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -40752,6 +40920,7 @@ mod tests {
                 object_id: ObjectId(30),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41321,6 +41490,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Minus1Minus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41337,6 +41507,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41385,6 +41556,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41400,6 +41572,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Minus1Minus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41452,6 +41625,7 @@ mod tests {
                     object_id: target,
                     counter_type: ct.clone(),
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 1,
                 applied: HashSet::new(),
@@ -41543,6 +41717,7 @@ mod tests {
                 object_id: host,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41560,6 +41735,7 @@ mod tests {
                 object_id: other,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41632,6 +41808,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41652,6 +41829,7 @@ mod tests {
                 object_id: unrelated,
                 counter_type: CounterType::Loyalty,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41667,6 +41845,7 @@ mod tests {
                 object_id: exiled_artifact_id,
                 counter_type: CounterType::Generic("egg".to_string()),
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -41704,6 +41883,7 @@ mod tests {
                 object_id: target,
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -42171,6 +42351,7 @@ mod tests {
                 object_id: planeswalker_id,
                 counter_type: CounterType::Loyalty,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),

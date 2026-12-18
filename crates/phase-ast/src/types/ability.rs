@@ -40328,6 +40328,8 @@ pub enum AbilityTag {
     Equip,
     /// Unstable Augment hand-activated combine ability.
     Augment,
+    /// CR 702.43a: This ability originated from a Modular keyword definition — stamped only on the dies-transfer triggered ability, never on the "enters with N +1/+1 counters" static half.
+    Modular,
 }
 
 impl AbilityTag {
@@ -40346,6 +40348,7 @@ impl AbilityTag {
             AbilityTag::PowerUp => "power-up",
             AbilityTag::Equip => "equip",
             AbilityTag::Augment => "augment",
+            AbilityTag::Modular => "modular",
         }
     }
 
@@ -40362,6 +40365,7 @@ impl AbilityTag {
             "power-up" => Some(AbilityTag::PowerUp),
             "equip" => Some(AbilityTag::Equip),
             "augment" => Some(AbilityTag::Augment),
+            "modular" => Some(AbilityTag::Modular),
             _ => None,
         }
     }
@@ -45444,6 +45448,8 @@ pub enum ReplacementCondition {
     /// (`ProposedEvent::AddCounter` via its `CounterPlacement`, or the add
     /// stage of `ProposedEvent::MoveCounter`).
     EffectCausedPlacement,
+    /// CR 614.1a + CR 702.43a: Replacement applies only to an object counter placement proposed by a resolving ability whose keyword origin is `tag` (Zabaz, the Glimmerwasp: "If a modular triggered ability would put one or more +1/+1 counters on ..."). RUNTIME-evaluated by `evaluate_replacement_condition` against `CounterPlacement::Object::ability_tag`, which is snapshotted at proposal and survives modification by other replacements (CR 616.2). Player, energy, and `MoveCounter` placements carry no origin and never match.
+    PlacementByTaggedAbility { tag: AbilityTag },
     /// CR 500.7 + CR 614.10: Replacement applies only when the triggering
     /// event is an *extra* turn (granted by an effect, not a natural turn).
     /// Used by Stranglehold ("If a player would begin an extra turn...").
@@ -45611,6 +45617,7 @@ impl ReplacementCondition {
             | Self::EventSourceControlledBy { .. }
             | Self::EffectCausedDiscard
             | Self::EffectCausedPlacement
+            | Self::PlacementByTaggedAbility { .. }
             | Self::OnlyExtraTurn
             | Self::TokenSubtypeMatches { .. }
             | Self::TokenCoreTypeMatches { .. }
@@ -54934,6 +54941,28 @@ mod tests {
             ..ReplacementDefinition::new(ReplacementEvent::DamageDone)
         };
         let json = serde_json::to_string(&replacement).unwrap();
+        let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(replacement, deserialized);
+    }
+
+    /// CR 614.1a + CR 702.43a: a replacement gated on the proposing ability's
+    /// keyword origin round-trips through JSON with its `AbilityTag` intact.
+    #[test]
+    fn placement_by_tagged_ability_replacement_roundtrip() {
+        let replacement = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(QuantityModification::Plus { value: 1 })
+            .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+            .valid_card(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
+            .condition(ReplacementCondition::PlacementByTaggedAbility {
+                tag: AbilityTag::Modular,
+            });
+        let json = serde_json::to_string(&replacement).unwrap();
+        assert!(
+            json.contains(r#""PlacementByTaggedAbility""#) && json.contains(r#""Modular""#),
+            "serialized condition must carry its variant and tag: {json}"
+        );
         let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
         assert_eq!(replacement, deserialized);
     }

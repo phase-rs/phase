@@ -14030,6 +14030,9 @@ pub enum PendingCounterAddition {
         /// CR 614.16 provenance; inert until the eligibility gate lands.
         #[serde(default)]
         cause: CounterCause,
+        /// CR 702.43a: keyword origin carried into the proposed placement; see `CounterPlacement::Object::ability_tag`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_tag: Option<crate::types::ability::AbilityTag>,
     },
     Player {
         actor: PlayerId,
@@ -86925,6 +86928,7 @@ mod pending_counter_cause_backcompat_tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             PendingCounterAddition::Player {
                 actor: PlayerId(0),
@@ -86983,6 +86987,44 @@ mod pending_counter_cause_backcompat_tests {
             .remove("cause");
         let legacy: PendingCounterMove = serde_json::from_value(wire).expect("legacy move loads");
         assert_eq!(legacy.cause, CounterCause::Other);
+
+        // CR 702.43a: the queued keyword origin is absent from an origin-less
+        // save, serializes flat when stamped, round-trips, and a pre-origin
+        // save (no `ability_tag` key) loads as `None`.
+        let untagged = PendingCounterAddition::Object {
+            actor: PlayerId(0),
+            object_id: ObjectId(1),
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+            cause: CounterCause::ResolvingEffect,
+            ability_tag: None,
+        };
+        let wire = serde_json::to_value(&untagged).unwrap();
+        assert!(wire["Object"].get("ability_tag").is_none());
+        let tagged = PendingCounterAddition::Object {
+            actor: PlayerId(0),
+            object_id: ObjectId(1),
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+            cause: CounterCause::ResolvingEffect,
+            ability_tag: Some(crate::types::ability::AbilityTag::Modular),
+        };
+        let mut wire = serde_json::to_value(&tagged).unwrap();
+        // Reach-guard: a fresh stamped save carries the origin key.
+        assert_eq!(
+            wire["Object"]["ability_tag"],
+            serde_json::json!({"type": "Modular"})
+        );
+        let roundtrip: PendingCounterAddition =
+            serde_json::from_value(wire.clone()).expect("tagged addition loads");
+        assert_eq!(roundtrip, tagged);
+        wire["Object"]
+            .as_object_mut()
+            .expect("variant payload is an object")
+            .remove("ability_tag");
+        let legacy: PendingCounterAddition =
+            serde_json::from_value(wire).expect("pre-origin addition loads");
+        assert_eq!(legacy, untagged);
     }
 }
 

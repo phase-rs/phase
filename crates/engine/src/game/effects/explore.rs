@@ -59,6 +59,7 @@ fn add_explore_counter(
             counter_type: CounterType::Plus1Plus1,
             // CR 614.16: explore's counter is placed by a resolving ability.
             cause: CounterCause::ResolvingEffect,
+            ability_tag: None,
         },
         count: 1,
         applied: HashSet::new(),

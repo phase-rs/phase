@@ -8003,7 +8003,11 @@ fn is_dies_return_with_counter_trigger(t: &TriggerDefinition, counter_type: &Cou
 ///      added counters from other sources, or -1/-1 counter annihilation).
 ///      The ability is marked `.optional()` per CR 603.5 — optional triggered
 ///      abilities go on the stack and the controller is prompted "you may"
-///      when the ability resolves.
+///      when the ability resolves. Its `ability_tag` is `AbilityTag::Modular`
+///      (CR 702.43a: only this triggered half is "a modular triggered
+///      ability"; the ETB replacement above stays untagged), so origin-gated
+///      counter replacements (Zabaz, the Glimmerwasp) can identify the
+///      placements it proposes.
 ///
 /// Build-for-the-class: any future "dies → transfer counters of one type to a
 /// target permanent of a fixed type/property class" keyword can lift this
@@ -8089,7 +8093,7 @@ pub fn synthesize_modular(face: &mut CardFace) {
         // snapshot captured by `apply_zone_exit_cleanup` — capturing any
         // counters added by Hardened Scales, removed by -1/-1 annihilation,
         // etc. before death.
-        let transfer = AbilityDefinition::new(
+        let mut transfer = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::PutCounter {
                 counter_type: CounterType::Plus1Plus1,
@@ -8110,6 +8114,8 @@ pub fn synthesize_modular(face: &mut CardFace) {
         // CR 603.5: "you may" — optional triggered abilities go on the stack
         // and the controller is prompted to skip the option during resolution.
         .optional();
+        // CR 702.43a: mark the dies-transfer triggered ability (not the ETB static half) as a modular triggered ability so origin-gated replacements (Zabaz, the Glimmerwasp) identify its counter placements.
+        transfer.ability_tag = Some(AbilityTag::Modular);
 
         let trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
             .origin(Zone::Battlefield)
@@ -22824,6 +22830,9 @@ mod modular_synthesis_tests {
         assert_eq!(counter_type, &CounterType::Plus1Plus1);
         assert!(matches!(target, TargetFilter::SelfRef));
         assert!(matches!(count, QuantityExpr::Fixed { value: 2 }));
+        // CR 702.43a: the "enters with N counters" half is a static ability,
+        // not "a modular triggered ability" — it carries no keyword origin.
+        assert_eq!(execute.ability_tag, None);
     }
 
     /// CR 702.43a clause 2: Dies-transfer trigger reads the source's LKI P1P1
@@ -22856,6 +22865,9 @@ mod modular_synthesis_tests {
             execute.optional,
             "modular dies-transfer must be optional per CR 702.43a 'you may'"
         );
+        // CR 702.43a: the dies-transfer half is "a modular triggered ability";
+        // its keyword origin rides to runtime via `ResolvedAbility.context`.
+        assert_eq!(execute.ability_tag, Some(AbilityTag::Modular));
 
         let Effect::PutCounter {
             counter_type,
@@ -22918,6 +22930,14 @@ mod modular_synthesis_tests {
             1,
             "dies-transfer trigger should be deduped"
         );
+        // The surviving dies trigger keeps its keyword origin after a re-run.
+        let dies = face
+            .triggers
+            .iter()
+            .find(|t| is_modular_dies_transfer_trigger(t))
+            .and_then(|t| t.execute.as_deref())
+            .expect("dies-transfer trigger execute");
+        assert_eq!(dies.ability_tag, Some(AbilityTag::Modular));
     }
 
     /// A face without `Keyword::Modular` is unaffected.
@@ -22986,6 +23006,15 @@ mod modular_synthesis_tests {
             triggers, 2,
             "each Modular instance independently emits its dies-transfer"
         );
+        // CR 702.43b: every instance's dies trigger is a modular triggered ability.
+        assert!(face
+            .triggers
+            .iter()
+            .filter(|t| is_modular_dies_transfer_trigger(t))
+            .all(|t| t
+                .execute
+                .as_deref()
+                .is_some_and(|e| e.ability_tag == Some(AbilityTag::Modular))));
     }
 
     /// Negative test: unrelated keywords do not synthesize Modular.
