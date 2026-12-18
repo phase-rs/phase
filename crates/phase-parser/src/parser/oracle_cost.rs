@@ -965,9 +965,9 @@ pub(crate) fn parse_fixed_blight(input: &str) -> OracleResult<'_, u32> {
     .parse(input)
 }
 
-/// CR 107.5 / CR 107.6: typed tap/untap direction head for the set-based
+/// CR 701.26a / CR 701.26b: typed tap/untap direction head for the set-based
 /// tap-state cost. `Tap` covers both printed verb spellings (`tap`/`tapped`);
-/// `Untap` is the CR 107.6 direction.
+/// `Untap` is the CR 701.26b direction.
 fn tap_state_cost_direction(input: &str) -> OracleResult<'_, TapStateChange> {
     alt((
         value(TapStateChange::Tap, alt((tag("tap "), tag("tapped ")))),
@@ -1642,7 +1642,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     // control") and CR 701.26b (untap: "Untap a tapped creature you control" /
     // "Untap two tapped creatures you control"). CR 118.3 + CR 601.2b + CR
     // 601.2h + CR 602.2b: these are cost resources the ability's controller
-    // must have available in full. CR 107.5 / CR 107.6: the tap/untap verb
+    // must have available in full. The tap/untap verb
     // selects the direction; the untap branch requires the `tapped` state.
     if let Some((direction, tap_rest)) = nom_on_lower(text, &lower, tap_state_cost_direction) {
         let tap_lower = tap_rest.to_lowercase();
