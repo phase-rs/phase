@@ -596,43 +596,51 @@ export function PlayerArea({
       middle.style.setProperty("--middle-row-fit", String(fit));
       // The width fit reads the lands after they have wrapped, so it cannot see
       // them stacking into a column too tall for the seat. Where that cuts the
-      // board off, first try shrinking the cards until lands and support share
-      // one line; when that fit is below the readable floor, keep the natural
-      // wrap and shrink the whole row until the seat's height fits. Below
-      // MIN_HEIGHT_FIT the remainder is clipped by design.
+      // board off, a rail-padded row first tries shrinking the cards until
+      // lands and support share one line; otherwise (or when that fit is below
+      // the readable floor), keep the natural wrap and shrink the whole row
+      // until the seat's height fits. Below MIN_HEIGHT_FIT the remainder is
+      // clipped by design.
       const scroller = middle.closest<HTMLElement>("[data-seat-rows-scroller]");
       const landCard = landCell.querySelector<HTMLElement>("[data-permanent-card]");
-      if (besideRail && scroller && landCard
+      const supportCard = supportCell.querySelector<HTMLElement>("[data-permanent-card]");
+      const landsWrapped = !!landCard && landCell.scrollHeight > landCard.offsetHeight * 1.5;
+      const supportWrapped = !!supportCard && supportCell.scrollHeight > supportCard.offsetHeight * 1.5;
+      if (mode === "full" && !isCompactHeight && scroller
         && scroller.scrollHeight > scroller.clientHeight + 1
-        && landCell.scrollHeight > landCard.offsetHeight * 1.5) {
-        const supportWidth = supportCell.style.minWidth;
-        landCell.style.minWidth = supportCell.style.minWidth = "max-content";
-        const oneLine = measureMiddleRowFit(middle.clientWidth, measureWidth);
-        if (oneLine >= MIN_ONE_LINE_FIT && measureWidth(oneLine) <= middle.clientWidth + 1) {
-          fit = oneLine;
-        } else {
-          landCell.style.minWidth = "";
-          supportCell.style.minWidth = supportWidth;
-          middle.style.setProperty("--middle-row-fit", String(fit));
-          if (scroller.scrollHeight > scroller.clientHeight + 1) {
-            const fitsHeight = (value: number) => {
-              middle.style.setProperty("--middle-row-fit", String(value));
-              return scroller.scrollHeight <= scroller.clientHeight + 1;
-            };
-            // Never grow past the width fit: it already bounds how wide the
-            // wrapped row may be. If even the floor overflows, stay at it and
-            // leave the remainder clipped by design.
-            let low = Math.min(fit, MIN_HEIGHT_FIT);
-            let high = fit;
-            if (fitsHeight(low)) {
-              for (let i = 0; i < 8; i++) {
-                const mid = (low + high) / 2;
-                if (fitsHeight(mid)) low = mid;
-                else high = mid;
-              }
-            }
-            fit = low;
+        && (landsWrapped || supportWrapped)) {
+        let appliedOneLine = false;
+        if (besideRail && landCard && landsWrapped) {
+          const supportWidth = supportCell.style.minWidth;
+          landCell.style.minWidth = supportCell.style.minWidth = "max-content";
+          const oneLine = measureMiddleRowFit(middle.clientWidth, measureWidth);
+          if (oneLine >= MIN_ONE_LINE_FIT && measureWidth(oneLine) <= middle.clientWidth + 1) {
+            fit = oneLine;
+            appliedOneLine = true;
+          } else {
+            landCell.style.minWidth = "";
+            supportCell.style.minWidth = supportWidth;
+            middle.style.setProperty("--middle-row-fit", String(fit));
           }
+        }
+        if (!appliedOneLine && scroller.scrollHeight > scroller.clientHeight + 1) {
+          const fitsHeight = (value: number) => {
+            middle.style.setProperty("--middle-row-fit", String(value));
+            return scroller.scrollHeight <= scroller.clientHeight + 1;
+          };
+          // Never grow past the width fit: it already bounds how wide the
+          // wrapped row may be. If even the floor overflows, stay at it and
+          // leave the remainder clipped by design.
+          let low = Math.min(fit, MIN_HEIGHT_FIT);
+          let high = fit;
+          if (fitsHeight(low)) {
+            for (let i = 0; i < 8; i++) {
+              const mid = (low + high) / 2;
+              if (fitsHeight(mid)) low = mid;
+              else high = mid;
+            }
+          }
+          fit = low;
         }
         middle.style.setProperty("--middle-row-fit", String(fit));
       }

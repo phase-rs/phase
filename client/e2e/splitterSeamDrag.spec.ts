@@ -204,7 +204,8 @@ for (const [width, height, touch] of sizes) {
         }));
         expect(cardHit).toBe(true);
 
-        const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.25;
+        // Far enough that the target stays past the store's even-split snap (0.04 of the row) whether or not the row re-pads for the rail while the grip moves.
+        const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.45;
         await page.mouse.move(before.x, pressY);
         await page.mouse.down();
         await page.mouse.move(targetX, pressY, { steps: 8 });
