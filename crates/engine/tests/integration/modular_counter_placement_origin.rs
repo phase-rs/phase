@@ -1,9 +1,9 @@
-//! CR 702.43a + CR 614.1a + CR 616.1 + CR 616.2 + CR 603.5: keyword-origin provenance on counter placements — the building block behind Zabaz, the Glimmerwasp's modular-gated replacement (line 2 attached by hand until the parser lands it).
+//! CR 702.43a + CR 614.1a + CR 616.1 + CR 616.2 + CR 603.5: keyword-origin provenance on counter placements — the building block behind Zabaz, the Glimmerwasp's modular-gated replacement.
 //!
-//! Every card is built from its verbatim Oracle text. Zabaz's second line does
-//! not parse into a replacement yet, so [`attach_zabaz_line2`] attaches the
-//! typed definition the parser is expected to produce, after asserting that no
-//! *different* parsed `AddCounter` replacement is already live on Zabaz.
+//! Every card is built from its verbatim Oracle text. The parser produces
+//! Zabaz's second-line replacement; [`assert_parsed_zabaz_line2`] asserts that
+//! the parsed definition is the expected origin-gated one, so these rows run
+//! against parser output with nothing attached by hand.
 
 use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::object_reads::Reader;
@@ -23,7 +23,6 @@ use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
-use std::sync::Arc;
 
 const ZABAZ: &str = "Modular 1\nIf a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.\n{R}: Destroy target artifact you control.\n{W}: Zabaz gains flying until end of turn.";
 const ZABAZ_LINE_2: &str = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.";
@@ -85,40 +84,20 @@ fn zabaz(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     zabaz
 }
 
-/// D8: attach Zabaz's line-2 replacement unless the parser already produced an
-/// equal one. Any parsed `AddCounter` replacement on Zabaz must equal the
-/// expected definition (ignoring `description`), so no different line-2
-/// artifact can be live alongside the attached one. Mirrors
-/// `CardBuilder::with_replacement_definition` (computed and base sets) so the
-/// attachment survives layer re-materialization.
-fn attach_zabaz_line2(runner: &mut GameRunner, zabaz: ObjectId) {
-    let expected = zabaz_line2_def();
+/// Assert that the parser produced Zabaz's line-2 replacement: exactly one
+/// `AddCounter` replacement on Zabaz, equal to the expected definition
+/// (ignoring `description`). Nothing is attached by hand.
+fn assert_parsed_zabaz_line2(runner: &GameRunner, zabaz: ObjectId) {
     let parsed = add_counter_defs(runner.state(), zabaz);
-    println!(
-        "Zabaz parsed AddCounter replacements before attachment: {}",
-        parsed.len()
-    );
-    for def in &parsed {
-        assert_eq!(
-            without_description(def),
-            without_description(&expected),
-            "a parsed AddCounter replacement on Zabaz must be the origin-gated line-2 shape"
-        );
-    }
-    assert!(
-        parsed.len() <= 1,
-        "at most one AddCounter replacement may be parsed from Zabaz"
-    );
-    if parsed.is_empty() {
-        let object = runner.state_mut().objects.get_mut(&zabaz).expect("Zabaz");
-        object.replacement_definitions.push(expected.clone());
-        Arc::make_mut(&mut object.base_replacement_definitions).push(expected.clone());
-    }
-    let live = add_counter_defs(runner.state(), zabaz);
-    assert_eq!(live.len(), 1, "exactly one AddCounter replacement on Zabaz");
     assert_eq!(
-        without_description(&live[0]),
-        without_description(&expected)
+        parsed.len(),
+        1,
+        "exactly one parsed AddCounter replacement on Zabaz"
+    );
+    assert_eq!(
+        without_description(&parsed[0]),
+        without_description(&zabaz_line2_def()),
+        "the parsed AddCounter replacement on Zabaz must be the origin-gated line-2 shape"
     );
 }
 
@@ -326,7 +305,7 @@ fn modular_trigger_placement_gets_one_more_under_zabaz() {
     let growth = battlegrowth(&mut scenario, P0);
     let bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
-    attach_zabaz_line2(&mut runner, zabaz);
+    assert_parsed_zabaz_line2(&runner, zabaz);
 
     // (a) Non-modular placement: Battlegrowth's resolving instant has no
     // keyword origin, so Zabaz does not apply.
@@ -378,7 +357,7 @@ fn modular_placement_keeps_origin_through_hardened_scales() {
         let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
         let bolt = bolt(&mut scenario, P0);
         let mut runner = scenario.build();
-        attach_zabaz_line2(&mut runner, zabaz);
+        assert_parsed_zabaz_line2(&runner, zabaz);
 
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(zabaz));
         let before = p1p1(runner.state(), thopter);
@@ -453,7 +432,7 @@ fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
         let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
         let bolt = bolt(&mut scenario, P0);
         let mut runner = scenario.build();
-        attach_zabaz_line2(&mut runner, zabaz);
+        assert_parsed_zabaz_line2(&runner, zabaz);
 
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(zabaz));
         let before = p1p1(runner.state(), thopter);
@@ -548,7 +527,7 @@ fn modular_entry_counters_are_not_boosted_by_zabaz() {
         .from_oracle_text_with_keywords(&["Modular"], ARCBOUND_WORKER)
         .id();
     let mut runner = scenario.build();
-    attach_zabaz_line2(&mut runner, zabaz);
+    assert_parsed_zabaz_line2(&runner, zabaz);
 
     let mut cast = runner.cast(worker).commit();
     cast.act(GameAction::PassPriority)
@@ -592,7 +571,7 @@ fn evolve_trigger_placement_is_not_boosted_by_zabaz() {
         .from_oracle_text_with_keywords(&["Haste", "Modular"], ARCBOUND_HYBRID)
         .id();
     let mut runner = scenario.build();
-    attach_zabaz_line2(&mut runner, zabaz);
+    assert_parsed_zabaz_line2(&runner, zabaz);
 
     let before = p1p1(runner.state(), experiment);
     let mut cast = runner.cast(hybrid).commit();
@@ -638,7 +617,7 @@ fn stack_reach_sees_zabaz_on_a_pending_modular_trigger() {
         let bolt = bolt(&mut scenario, P0);
         let mut runner = scenario.build();
         if let Some(zabaz) = zabaz {
-            attach_zabaz_line2(&mut runner, zabaz);
+            assert_parsed_zabaz_line2(&runner, zabaz);
         }
 
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(spare));
@@ -673,7 +652,7 @@ fn stack_reach_ignores_zabaz_for_an_untagged_counter_spell() {
     let thopter = ornithopter(&mut scenario, P0);
     let growth = battlegrowth(&mut scenario, P0);
     let mut runner = scenario.build();
-    attach_zabaz_line2(&mut runner, zabaz);
+    assert_parsed_zabaz_line2(&runner, zabaz);
 
     let cast = runner.cast(growth).target_object(thopter).commit();
     let acted_on = reach_of(cast.state(), growth);

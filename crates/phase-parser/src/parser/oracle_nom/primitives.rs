@@ -12,7 +12,7 @@ use nom::Parser;
 
 use super::error::{OracleError, OracleResult};
 use crate::parser::oracle_ir::ast::AnaphorNumber;
-use crate::types::ability::{AggregateFunction, ObjectProperty, PtValue};
+use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtValue};
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
 use crate::types::keywords::KeywordKind;
@@ -807,6 +807,17 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
     )))
 }
 
+/// CR 702.43a: keyword names whose keyword defines a triggered ability that
+/// carries an `AbilityTag` at synthesis, as printed in "a <keyword> triggered
+/// ability would …" (Zabaz, the Glimmerwasp). Only keywords a printed card
+/// names in that grammar are listed (charter D10; one today). The caller
+/// supplies the trailing word boundary (" triggered ability …"), as
+/// `oracle_static::cost_mod::parse_taggable_ability_tag` (the activated-keyword
+/// sibling) does.
+pub(crate) fn parse_triggered_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
+    value(AbilityTag::Modular, tag("modular")).parse(input)
+}
+
 /// Parse an alt-cost keyword name (lowercase Oracle text) into its `KeywordKind`
 /// discriminant. Used by rider parsers that refer to a named alt-cost keyword
 /// (e.g., "using its blitz ability", "using their sneak abilities"). Extend the
@@ -1522,6 +1533,25 @@ mod tests {
     use super::*;
     use crate::types::mana::ManaColor;
     use nom::bytes::complete::tag;
+
+    /// CR 702.43a: the triggered-keyword tag combinator recognises exactly the
+    /// keywords a printed card names in "a <keyword> triggered ability would …"
+    /// (Modular, Zabaz, the Glimmerwasp) and leaves the trailing word boundary
+    /// to the caller. Activated-keyword tags (Boast) and triggered keywords no
+    /// printed card names in that grammar (Backup, Evolve) are rejected.
+    #[test]
+    fn parse_triggered_ability_tag_accepts_only_printed_triggered_keywords() {
+        assert_eq!(
+            parse_triggered_ability_tag("modular triggered"),
+            Ok((" triggered", AbilityTag::Modular))
+        );
+        for rejected in ["boast", "backup", "evolve"] {
+            assert!(
+                parse_triggered_ability_tag(rejected).is_err(),
+                "{rejected} must not parse as a triggered-keyword tag"
+            );
+        }
+    }
 
     /// The total wrapper keeps `parse_period_sentence`'s contract (terminal '.'
     /// kept, leading whitespace excluded) and adds exactly one thing: the
