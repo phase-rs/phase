@@ -13268,7 +13268,6 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
         optional: false,
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-        face_down_in_exile: crate::types::ability::ExileConcealment::Public,
     }
 }
 
@@ -14312,65 +14311,7 @@ pub(super) fn parse_table_chosen_type_instruction(
     }
 }
 
-/// CR 406.3: Matches a trailing `"in a face-down pile"` / `"in another face-down pile"`
-/// concealment suffix on an exile instruction (Ghastly Conscription, Jeskai Infiltrator,
-/// Become Anonymous, Abstract Performance, Hostile Negotiations).
-fn parse_exile_face_down_pile_tail(input: &str) -> OracleResult<'_, ()> {
-    value(
-        (),
-        all_consuming((
-            alt((tag("in a face-down pile"), tag("in another face-down pile"))),
-            opt(one_of(".;")),
-        )),
-    )
-    .parse(input)
-}
-
-/// CR 406.3: Strip a trailing `"in a face-down pile"` / `"in another face-down pile"`
-/// concealment suffix from an exile clause's `(text, lower)` pair.
-fn strip_exile_face_down_pile_suffix<'a>(
-    text: &'a str,
-    lower: &'a str,
-) -> (&'a str, &'a str, crate::types::ability::ExileConcealment) {
-    if let Some((head_lower, _)) =
-        nom_primitives::scan_split_at_phrase(lower, parse_exile_face_down_pile_tail)
-    {
-        let suffix_len = lower.len() - head_lower.len();
-        let head_lower = head_lower.trim_end();
-        let head_text = text[..text.len() - suffix_len].trim_end();
-        return (
-            head_text,
-            head_lower,
-            crate::types::ability::ExileConcealment::FaceDown,
-        );
-    }
-    (text, lower, crate::types::ability::ExileConcealment::Public)
-}
-
 pub(super) fn parse_exile_ast(
-    text: &str,
-    lower: &str,
-    ctx: &mut ParseContext,
-) -> Option<ZoneCounterImperativeAst> {
-    let (text, lower, pile_concealment) = strip_exile_face_down_pile_suffix(text, lower);
-    let mut ast = parse_exile_ast_inner(text, lower, ctx)?;
-    if pile_concealment.is_face_down() {
-        match &mut ast {
-            ZoneCounterImperativeAst::Exile {
-                face_down_in_exile, ..
-            } => {
-                *face_down_in_exile = crate::types::ability::ExileConcealment::FaceDown;
-            }
-            ZoneCounterImperativeAst::ExileTop { face_down, .. } => {
-                *face_down = true;
-            }
-            _ => {}
-        }
-    }
-    Some(ast)
-}
-
-fn parse_exile_ast_inner(
     text: &str,
     lower: &str,
     ctx: &mut ParseContext,
@@ -14386,7 +14327,6 @@ fn parse_exile_ast_inner(
             all: true,
             enter_with_counters: vec![],
             multi_target: None,
-            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         });
     }
     if let Some((tail, ast)) = try_parse_exile_all_but_edge(lower, ctx) {
@@ -14546,7 +14486,6 @@ fn parse_exile_ast_inner(
                 all: true,
                 enter_with_counters: vec![],
                 multi_target: None,
-                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             });
         }
         // CR 115.6: "from up to <N> target <player's|opponent's> <zone>"
@@ -14577,7 +14516,6 @@ fn parse_exile_ast_inner(
                 all: true,
                 enter_with_counters: vec![],
                 multi_target: up_to_spec.clone(),
-                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             });
         }
         // CR 406.2 + CR 404.1 + CR 108.2 + CR 608.2f: "exile all <permanent
@@ -14597,7 +14535,6 @@ fn parse_exile_ast_inner(
                 all: true,
                 enter_with_counters: vec![],
                 multi_target: up_to_spec.clone(),
-                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             });
         }
         // CR 205.2a + CR 205.3a + CR 608.2c: parse the full target as a
@@ -14646,7 +14583,6 @@ fn parse_exile_ast_inner(
             all: true,
             enter_with_counters: vec![],
             multi_target: up_to_spec.clone(),
-            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         });
     }
 
@@ -14673,7 +14609,6 @@ fn parse_exile_ast_inner(
             all: true,
             enter_with_counters: vec![],
             multi_target: None,
-            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         });
     }
 
@@ -14684,7 +14619,6 @@ fn parse_exile_ast_inner(
             all: false,
             enter_with_counters: vec![],
             multi_target: None,
-            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         });
     }
 
@@ -14772,7 +14706,6 @@ fn parse_exile_ast_inner(
             all: true,
             enter_with_counters: vec![],
             multi_target: None,
-            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         });
     }
 
@@ -14818,7 +14751,6 @@ fn parse_exile_ast_inner(
                 all: false,
                 enter_with_counters,
                 multi_target: None,
-                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             });
         }
     }
@@ -14854,7 +14786,6 @@ fn parse_exile_ast_inner(
                 all: false,
                 enter_with_counters: vec![],
                 multi_target: None,
-                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             });
         }
     }
@@ -14905,7 +14836,6 @@ fn parse_exile_ast_inner(
                     all: false,
                     enter_with_counters: vec![],
                     multi_target: Some(MultiTargetSpec::exact(count)),
-                    face_down_in_exile: crate::types::ability::ExileConcealment::Public,
                 });
             }
         }
@@ -15024,7 +14954,6 @@ fn parse_exile_ast_inner(
         all,
         enter_with_counters,
         multi_target: None,
-        face_down_in_exile: crate::types::ability::ExileConcealment::Public,
     })
 }
 
@@ -15105,13 +15034,7 @@ fn parse_exile_card_from_top_for_each_suffix(after_lib: &str) -> QuantityExpr {
 
 fn strip_exile_top_face_down(after_lib: &str) -> (&str, bool) {
     let trimmed = after_lib.trim_start();
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("face down"),
-        tag("in a face-down pile"),
-        tag("in another face-down pile"),
-    ))
-    .parse(trimmed)
-    {
+    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("face down").parse(trimmed) {
         // Word-boundary check after the nom tag accepted: clause
         // terminators (EOF, '.', ',') or a separator (' ') keep us from
         // bleeding into a larger identifier. Not a parser dispatch — the
@@ -17163,7 +17086,6 @@ fn attached_set_mass_effect(verb: AttachedSetVerb, population: TargetFilter) -> 
             all: true,
             enter_with_counters: vec![],
             multi_target: None,
-            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         }),
         AttachedSetVerb::Return => lower_targeted_action_ast(TargetedImperativeAst::ReturnAll {
             target: population,
@@ -19811,15 +19733,12 @@ pub(crate) fn try_parse_reflexive_coin_flip_branch<'a>(
 }
 
 pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEffectClause {
-    // CR 607.2a + CR 406.3: clause-level attributes carried on imperative AST
-    // variants ("the exiled card(s)" return mark, face-down exile concealment)
-    // cannot ride a bare `Effect`; lift them onto the clause here, the one seam
-    // every imperative-family lowering passes through.
+    // CR 607.2a: a return's "the exiled card(s)" mark rides the AST variant, which
+    // `lower_targeted_action_ast` turns into a bare `Effect`; lift it onto the clause
+    // here, the one seam every imperative-family lowering passes through.
     let linked_exile_return = ast.linked_exile_return();
-    let face_down_in_exile = ast.face_down_in_exile();
     let mut clause = lower_imperative_family_clause(ast);
     clause.linked_exile_return = linked_exile_return;
-    clause.face_down_in_exile |= face_down_in_exile;
     clause
 }
 
@@ -21788,11 +21707,9 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
             all,
             enter_with_counters,
             // The count (for "exile N cards from your graveyard") rides the
-            // clause's `MultiTargetSpec`, and CR 406.3 concealment rides
-            // `ParsedEffectClause::face_down_in_exile`, both threaded by
-            // `lower_imperative_family_ast`; the bare-Effect lowering ignores them.
+            // clause's `MultiTargetSpec`, threaded by `lower_imperative_family_ast`
+            // (#5649); the bare-Effect lowering here ignores it.
             multi_target: _,
-            face_down_in_exile: _,
         } => {
             if all {
                 // `ChangeZoneAll` has no counter slot; mass exile never carries
@@ -24982,7 +24899,6 @@ mod tests {
             all: false,
             enter_with_counters,
             multi_target: _,
-            face_down_in_exile: _,
         }) = result
         else {
             panic!("{input}: expected hand-origin typed exile, got {result:?}");
@@ -25014,7 +24930,6 @@ mod tests {
             all: true,
             enter_with_counters,
             multi_target: _,
-            face_down_in_exile: _,
         }) = result
         else {
             panic!("{input}: expected mass exile type union, got {result:?}");
@@ -25041,7 +24956,6 @@ mod tests {
             all: true,
             enter_with_counters,
             multi_target: _,
-            face_down_in_exile: _,
         }) = result
         else {
             panic!("{input}: expected mass exile parity filter, got {result:?}");
@@ -25069,7 +24983,6 @@ mod tests {
                 all: false,
                 enter_with_counters: _,
                 multi_target: _,
-                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             }) = result
             else {
                 panic!("{input}: expected hand-origin typed exile, got {result:?}");
@@ -25100,7 +25013,6 @@ mod tests {
             all: false,
             enter_with_counters,
             multi_target: _,
-            face_down_in_exile: _,
         }) = result
         else {
             panic!("{input}: expected hand-origin typed exile, got {result:?}");
@@ -38024,124 +37936,5 @@ mod put_attach_host_lowering_tests {
         assert_eq!(bare.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
         assert!(bare.sub_ability.is_none());
         assert!(matches!(bare.effect, Effect::ChangeZone { .. }));
-    }
-
-    /// CR 406.3: exile clauses ending in `"in a face-down pile"` or
-    /// `"in another face-down pile"` carry `ExileConcealment::FaceDown` (or
-    /// `ExileTop { face_down: true }`), including shared-verb `ListSlot`
-    /// compounds (Ghastly Conscription, Jeskai Infiltrator, Become Anonymous,
-    /// Abstract Performance, Hostile Negotiations), while plain exiles remain
-    /// public.
-    #[test]
-    fn exile_in_face_down_pile_carries_concealment_across_class() {
-        use crate::parser::oracle_effect::parse_effect_chain;
-        use crate::types::ability::ExileConcealment;
-
-        // Ghastly Conscription: mass graveyard exile in a face-down pile.
-        let ghastly = parse_effect_chain(
-            "Exile all creature cards from target player's graveyard in a face-down pile, shuffle that pile, then manifest those cards.",
-            AbilityKind::Spell,
-        );
-        assert!(matches!(
-            ghastly.effect.as_ref(),
-            Effect::ChangeZoneAll {
-                origin: Some(Zone::Graveyard),
-                destination: Zone::Exile,
-                ..
-            }
-        ));
-        assert_eq!(
-            ghastly.face_down_in_exile,
-            ExileConcealment::FaceDown,
-            "Ghastly Conscription's mass exile must carry face-down concealment"
-        );
-
-        // Jeskai Infiltrator: compound list-slot exile (self + top of library)
-        // in a face-down pile — BOTH slots must conceal in exile.
-        let jeskai = parse_effect_chain(
-            "Exile it and the top card of your library in a face-down pile, shuffle that pile, then manifest those cards.",
-            AbilityKind::Spell,
-        );
-        assert!(matches!(
-            jeskai.effect.as_ref(),
-            Effect::ChangeZone {
-                destination: Zone::Exile,
-                ..
-            }
-        ));
-        assert_eq!(
-            jeskai.face_down_in_exile,
-            ExileConcealment::FaceDown,
-            "Jeskai Infiltrator's primary exile slot must inherit pile concealment"
-        );
-        let jeskai_top = jeskai
-            .sub_ability
-            .as_deref()
-            .expect("ExileTop list slot follows primary exile");
-        assert!(
-            matches!(
-                jeskai_top.effect.as_ref(),
-                Effect::ExileTop {
-                    face_down: true,
-                    ..
-                }
-            ),
-            "Jeskai Infiltrator's library slot must exile face down, got {:?}",
-            jeskai_top.effect
-        );
-
-        // Compound targeted creature + top two cards in a face-down pile.
-        let compound = parse_effect_chain(
-            "Exile target creature and the top two cards of your library in a face-down pile.",
-            AbilityKind::Spell,
-        );
-        assert_eq!(
-            compound.face_down_in_exile,
-            ExileConcealment::FaceDown,
-            "compound primary exile slot must inherit pile concealment"
-        );
-        let compound_top = compound
-            .sub_ability
-            .as_deref()
-            .expect("ExileTop list slot follows primary exile");
-        assert!(
-            matches!(
-                compound_top.effect.as_ref(),
-                Effect::ExileTop {
-                    face_down: true,
-                    ..
-                }
-            ),
-            "compound library slot must exile face down, got {:?}",
-            compound_top.effect
-        );
-
-        // Abstract Performance / Hostile Negotiations: top-of-library pile phrasing.
-        for text in [
-            "Exile the top four cards of your library in a face-down pile.",
-            "Exile the top three cards of your library in another face-down pile.",
-        ] {
-            let def = parse_effect_chain(text, AbilityKind::Spell);
-            assert!(
-                matches!(
-                    def.effect.as_ref(),
-                    Effect::ExileTop {
-                        face_down: true,
-                        ..
-                    }
-                ),
-                "{text}: expected face_down ExileTop, got {:?}",
-                def.effect
-            );
-        }
-
-        // Reach-guard negative: plain exiles without a face-down modifier stay public.
-        let plain_mass = parse_effect_chain(
-            "Exile all creature cards from target player's graveyard.",
-            AbilityKind::Spell,
-        );
-        assert_eq!(plain_mass.face_down_in_exile, ExileConcealment::Public);
-        let plain_single = parse_effect_chain("Exile target creature.", AbilityKind::Spell);
-        assert_eq!(plain_single.face_down_in_exile, ExileConcealment::Public);
     }
 }

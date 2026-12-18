@@ -6572,39 +6572,14 @@ impl BattlefieldEntrantProjection {
             None,
         );
         if let Some(prior) = prior_face_down {
-            // CR 400.2 + CR 406.3 + CR 708.3: match delivery's departure stamp
-            // using the pre-flag face captured by the shared preflight.
-            // CR 406.3: Exile is the one public zone whose contents may be
-            // face down without the live `face_down` flag carrying it — a
-            // tracked face-down pile (Ghastly Conscription) is shuffled and
-            // manifested as a set, so an Exile-origin entry cannot prove a
-            // face-up departure from the flag alone. Use the explicit exile
-            // concealment recorded on the object (`face_down_cause`) rather
-            // than a zone heuristic. A card exiled face down for manifest
-            // (CR 701.40a) carries `face_down_cause == Manifest`; the
-            // Ghastly Conscription pile is moved to the library as an
-            // implementation detail, where the card has `face_down = false`
-            // but `face_down_cause` still indicates it was from a manifest
-            // face-down pile.
-            let from_face_down_pile = origin == Zone::Library
-                && !prior
-                && scratch.objects.get(&entrant).is_some_and(|obj| {
-                    obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
-                });
-            let exiled_face_down = origin == Zone::Exile
-                && scratch.objects.get(&entrant).is_some_and(|obj| {
-                    obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
-                });
-            let departed_face_down = if prior || exiled_face_down || from_face_down_pile {
-                FaceState::FaceDown
-            } else {
-                FaceState::FaceUp
-            };
+            // CR 400.2 + CR 406.3 + CR 708.3: match delivery's departure stamp —
+            // the face the entrant had before the shared preflight turned it
+            // face down.
             crate::game::zones::stamp_departed_face_down(
                 &mut scratch,
                 &mut events,
                 entrant,
-                departed_face_down,
+                FaceState::from_face_down(prior),
             );
         }
         if scratch.objects.get(&entrant)?.zone != Zone::Battlefield {

@@ -105,13 +105,6 @@ pub(crate) struct ParsedEffectClause {
     /// `AbilityDefinition::entry_onset`.
     #[serde(skip_serializing_if = "ContinuousEffectOnset::is_when_followed")]
     pub(crate) entry_onset: ContinuousEffectOnset,
-    /// CR 406.3: whether an exile instruction conceals its moved cards face down
-    /// in exile ("in a face-down pile"). Copied onto `AbilityDefinition::face_down_in_exile`.
-    #[serde(
-        default,
-        skip_serializing_if = "crate::types::ability::ExileConcealment::is_public"
-    )]
-    pub(crate) face_down_in_exile: crate::types::ability::ExileConcealment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1320,24 +1313,6 @@ impl ImperativeFamilyAst {
     /// CR 607.2a: the "the exiled card(s)" mark a return carries to its lowered clause.
     /// Only a structured targeted return carries one; every other imperative family
     /// classifies to `None`.
-    /// CR 406.3: face-down exile concealment carried by an exile imperative AST.
-    pub(crate) fn face_down_in_exile(&self) -> crate::types::ability::ExileConcealment {
-        match self {
-            Self::ZoneCounter(ZoneCounterImperativeAst::Exile {
-                face_down_in_exile, ..
-            }) => *face_down_in_exile,
-            Self::Structured(ImperativeAst::Targeted(TargetedImperativeAst::ZoneCounterProxy(
-                box_ast,
-            ))) => match box_ast.as_ref() {
-                ZoneCounterImperativeAst::Exile {
-                    face_down_in_exile, ..
-                } => *face_down_in_exile,
-                _ => crate::types::ability::ExileConcealment::Public,
-            },
-            _ => crate::types::ability::ExileConcealment::Public,
-        }
-    }
-
     pub(crate) fn linked_exile_return(&self) -> Option<crate::types::ability::LinkedExileReturn> {
         match self {
             Self::Structured(ast) => ast.linked_exile_return(),
@@ -2535,9 +2510,6 @@ pub(crate) enum ZoneCounterImperativeAst {
         /// `lower_imperative_family_ast`. `None` for the ordinary single-object
         /// exile.
         multi_target: Option<MultiTargetSpec>,
-        /// CR 406.3: whether the exiled cards enter Exile face down (e.g. "in a
-        /// face-down pile" — Ghastly Conscription, Become Anonymous, Jeskai Infiltrator).
-        face_down_in_exile: crate::types::ability::ExileConcealment,
     },
     ExileTop {
         player: TargetFilter,
@@ -2759,7 +2731,6 @@ pub(crate) fn parsed_clause(effect: Effect) -> ParsedEffectClause {
         unlowered_guard: None,
         linked_exile_return: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-        face_down_in_exile: crate::types::ability::ExileConcealment::Public,
     }
 }
 

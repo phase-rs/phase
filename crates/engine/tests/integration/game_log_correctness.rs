@@ -18,8 +18,8 @@ use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
-    ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, GameState,
-    LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
+    GameState, LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
     StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
@@ -2968,10 +2968,89 @@ fn face_down_return_from_a_public_zone_stays_public() {
     );
 }
 
+/// Whether any published log row names `id` as `name`.
+fn log_names(entries: &[GameLogEntry], id: ObjectId, name: &str) -> bool {
+    entries.iter().any(|entry| {
+        entry.segments.iter().any(|segment| {
+            matches!(
+                segment,
+                LogSegment::CardName { object_id, name: logged } if *object_id == id && logged == name
+            )
+        })
+    })
+}
+
+/// The departure face the `from -> to` move of `id` recorded in `events`.
+fn departure_face(events: &[GameEvent], id: ObjectId, from: Zone, to: Zone) -> Option<FaceState> {
+    events.iter().find_map(|event| match event {
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(moved_from),
+            to: moved_to,
+            record,
+        } if *object_id == id && *moved_from == from && *moved_to == to => {
+            record.departed_face_down
+        }
+        _ => None,
+    })
+}
+
+/// CR 406.3 + CR 701.24a: a card that went through a shuffled face-down pile onto
+/// the battlefield face down left exile face down, and nothing the action published
+/// ties its printed name to that permanent. A face-up departure into the pile
+/// (`public_origin`, CR 400.2) keeps its row, with the name cleared; a hidden one
+/// (a library card) has no row at all.
+fn assert_pile_member_stays_anonymous(
+    result: &ActionResult,
+    state: &GameState,
+    id: ObjectId,
+    name: &str,
+    public_origin: Option<Zone>,
+) {
+    let entries = &result.log_entries;
+    assert_eq!(
+        state.objects[&id].zone,
+        Zone::Battlefield,
+        "reach guard: {name}"
+    );
+    assert!(
+        state.objects[&id].face_down,
+        "reach guard: {name} returned face down"
+    );
+    assert_eq!(
+        departure_face(&result.events, id, Zone::Exile, Zone::Battlefield),
+        Some(FaceState::FaceDown),
+        "{name} must have been exiled face down in the pile"
+    );
+    if let Some(origin) = public_origin {
+        assert!(
+            entries
+                .iter()
+                .any(|entry| is_move_line(entry, id, origin, Zone::Exile, Some(""))),
+            "{name}'s public departure into the pile keeps an unnamed row: {entries:?}"
+        );
+    }
+    assert!(
+        !log_names(entries, id, name),
+        "no published row may tie {name} to its face-down permanent: {entries:?}"
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| is_move_line(entry, id, Zone::Exile, Zone::Battlefield, None)),
+        "the face-down pile's Exile -> Battlefield move stays out of the log: {entries:?}"
+    );
+    assert!(
+        !viewer_named_moves(&result.events, state, P1, id, name)
+            .contains(&(Zone::Exile, Zone::Battlefield)),
+        "the opponent's events must not name {name} leaving the pile"
+    );
+}
+
 /// CR 400.2 + CR 406.3 + CR 701.40a: discriminating pair for
-/// `face_down_return_from_a_public_zone_stays_public` — cards manifested from
-/// Ghastly Conscription's shuffled face-down exile pile keep their identities
-/// out of the published Exile → Battlefield log rows and opponent event channel.
+/// `face_down_return_from_a_public_zone_stays_public` — Ghastly Conscription exiles
+/// the creature cards face down, shuffles that pile, and manifests them, so the
+/// published log cannot tie either printed card to its face-down permanent.
 #[test]
 fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
     let db = shared_card_db().expect("integration card fixture");
@@ -2998,48 +3077,14 @@ fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
         state.waiting_for
     );
     for (id, name) in [(bears, "Grizzly Bears"), (runeclaw, "Runeclaw Bear")] {
-        assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
-        assert!(
-            state.objects[&id].face_down,
-            "reach guard: {name} manifested face down"
-        );
-        // CR 404.2: departing the public graveyard into the pile is public.
-        assert!(
-            resolved.log_entries.iter().any(|entry| is_move_line(
-                entry,
-                id,
-                Zone::Graveyard,
-                Zone::Exile,
-                Some(name)
-            )),
-            "exiling {name} from the public graveyard must appear in published log: {:?}",
-            resolved.log_entries
-        );
-        // CR 406.3 + CR 701.40a: manifesting out of the shuffled face-down pile
-        // must NOT publish any Exile -> Battlefield row identifying the permanent.
-        assert!(
-            !resolved.log_entries.iter().any(|entry| is_move_line(
-                entry,
-                id,
-                Zone::Exile,
-                Zone::Battlefield,
-                None
-            )),
-            "manifest from a face-down exile pile must stay omitted from published log: {:?}",
-            resolved.log_entries
-        );
-        assert!(
-            !viewer_named_moves(&resolved.events, state, P1, id, name)
-                .contains(&(Zone::Exile, Zone::Battlefield)),
-            "manifest move for {name} must stay hidden from the opponent on the event channel"
-        );
+        assert_pile_member_stays_anonymous(&resolved, state, id, name, Some(Zone::Graveyard));
     }
 }
 
-/// CR 406.3 + CR 701.24a + CR 701.58a: Expose the Culprit mode 2 exiles chosen
+/// CR 406.3 + CR 701.24a + CR 701.58a: Expose the Culprit mode 2 exiles the chosen
 /// face-up creatures with disguise in a face-down pile, shuffles that pile, and
-/// cloaks them — the selection action's published log must not publish Exile →
-/// Battlefield rows that map either printed card to its cloaked permanent.
+/// cloaks them — the selection action's published log cannot tie either printed
+/// card to its cloaked permanent.
 #[test]
 fn expose_the_culprit_cloak_from_face_down_pile_stays_hidden_in_log() {
     let db = shared_card_db().expect("integration card fixture");
@@ -3063,7 +3108,7 @@ fn expose_the_culprit_cloak_from_face_down_pile_stays_hidden_in_log() {
             runner.state().waiting_for,
             WaitingFor::ChooseObjectsSelection { player, .. } if player == P0
         ),
-        "Expose the Culprit mode 2 must prompt P0 unconditionally, got {:?}",
+        "Expose the Culprit mode 2 must prompt P0, got {:?}",
         runner.state().waiting_for
     );
 
@@ -3086,49 +3131,15 @@ fn expose_the_culprit_cloak_from_face_down_pile_stays_hidden_in_log() {
         (dog_walker, "Dog Walker"),
         (granite_witness, "Granite Witness"),
     ] {
-        assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
-        assert!(
-            state.objects[&id].face_down,
-            "reach guard: {name} returned cloaked face down"
-        );
-        // CR 400.2: leaving the battlefield into the pile is public.
-        assert!(
-            selected.log_entries.iter().any(|entry| is_move_line(
-                entry,
-                id,
-                Zone::Battlefield,
-                Zone::Exile,
-                Some(name)
-            )),
-            "exiling {name} from the battlefield must appear in published log: {:?}",
-            selected.log_entries
-        );
-        // CR 406.3 + CR 701.58a: cloaking out of the shuffled face-down pile
-        // must NOT publish any Exile -> Battlefield row identifying the permanent.
-        assert!(
-            !selected.log_entries.iter().any(|entry| is_move_line(
-                entry,
-                id,
-                Zone::Exile,
-                Zone::Battlefield,
-                None
-            )),
-            "cloak from a face-down exile pile must stay omitted from published log: {:?}",
-            selected.log_entries
-        );
-        assert!(
-            !viewer_named_moves(&selected.events, state, P1, id, name)
-                .contains(&(Zone::Exile, Zone::Battlefield)),
-            "cloak move for {name} must stay hidden from the opponent on the event channel"
-        );
+        assert_pile_member_stays_anonymous(&selected, state, id, name, Some(Zone::Battlefield));
     }
 }
 
-/// CR 406.3 + CR 701.24a + CR 701.40a: sibling face-down pile path — Jeskai
-/// Infiltrator's compound `"exile it and the top card of your library in a
-/// face-down pile, shuffle that pile, then manifest those cards"` must conceal
-/// both cards in exile so the published manifest rows identify neither permanent
-/// and the hidden library card is never named on Library → Exile.
+/// CR 406.3 + CR 701.24a + CR 701.40a: Jeskai Infiltrator's compound "exile it and
+/// the top card of your library in a face-down pile, shuffle that pile, then
+/// manifest those cards" exiles both cards face down, so the published log ties
+/// neither printed card to its manifested permanent, and the hidden library card
+/// is never named.
 #[test]
 fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
     let db = shared_card_db().expect("integration card fixture");
@@ -3153,8 +3164,8 @@ fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
             bands: vec![],
         })
         .expect("Jeskai Infiltrator attacks P1");
-    // Advance through DeclareAttackers priority -> DeclareBlockers -> CombatDamage
-    // until Jeskai Infiltrator's triggered ability is on the stack, then resolve it.
+    // Pass through blocks and combat damage until the combat-damage trigger has
+    // resolved and both pile members are on the battlefield.
     let mut trigger_resolved = None;
     for _ in 0..16 {
         let step = match runner.state().waiting_for.clone() {
@@ -3178,47 +3189,17 @@ fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
     let state = runner.state();
     assert!(
         state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "expected empty stack and Priority after Jeskai Infiltrator trigger"
+        "expected empty stack and Priority after Jeskai Infiltrator's trigger"
     );
-    for (id, name) in [
-        (infiltrator, "Jeskai Infiltrator"),
-        (top_card, "Grizzly Bears"),
-    ] {
-        assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
-        assert!(
-            state.objects[&id].face_down,
-            "reach guard: {name} manifested face down"
-        );
-        assert!(
-            !resolved.log_entries.iter().any(|entry| is_move_line(
-                entry,
-                id,
-                Zone::Exile,
-                Zone::Battlefield,
-                None
-            )),
-            "manifest from Jeskai Infiltrator's face-down pile must stay omitted: {:?}",
-            resolved.log_entries
-        );
-        assert!(
-            !viewer_named_moves(&resolved.events, state, P1, id, name)
-                .contains(&(Zone::Exile, Zone::Battlefield)),
-            "manifest move for {name} must stay hidden from the opponent on the event channel"
-        );
-    }
-    // Positive reach guard: Jeskai Infiltrator leaving the battlefield is public.
-    assert!(
-        resolved.log_entries.iter().any(|entry| is_move_line(
-            entry,
-            infiltrator,
-            Zone::Battlefield,
-            Zone::Exile,
-            Some("Jeskai Infiltrator")
-        )),
-        "exiling Jeskai Infiltrator from the battlefield must appear in published log: {:?}",
-        resolved.log_entries
+    assert_pile_member_stays_anonymous(
+        &resolved,
+        state,
+        infiltrator,
+        "Jeskai Infiltrator",
+        Some(Zone::Battlefield),
     );
-    // CR 401.2 + CR 406.3: the top card of P0's library never entered a public zone face up.
+    // CR 401.2: the library card never showed its face, so it has no row at all.
+    assert_pile_member_stays_anonymous(&resolved, state, top_card, "Grizzly Bears", None);
     assert!(
         !resolved.log_entries.iter().any(|entry| is_move_line(
             entry,
@@ -3227,83 +3208,91 @@ fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
             Zone::Exile,
             None
         )),
-        "face-down Library -> Exile move must stay omitted from published log: {:?}",
+        "the face-down Library -> Exile move stays out of the log: {:?}",
         resolved.log_entries
     );
     assert!(
         !viewer_named_moves(&resolved.events, state, P1, top_card, "Grizzly Bears")
             .contains(&(Zone::Library, Zone::Exile)),
-        "face-down Library -> Exile move must stay hidden from the opponent on the event channel"
+        "the opponent's events must not name the library card exiled face down"
     );
 }
 
-/// CR 400.2 + CR 406.3 + CR 708.3: positive Exile-origin counterpart —
-/// Shorecrasher Elemental exiles itself FACE UP and returns face down. Because
-/// it left Exile face up (not from a face-down pile), the published Exile →
-/// Battlefield log row and opponent event channel MUST still name it.
+/// CR 400.2 + CR 406.3 + CR 708.3: the Exile-origin counterpart — Shorecrasher
+/// Elemental exiles itself FACE UP and returns face down, so each published Exile →
+/// Battlefield row and the opponent's events name it. A second activation after it
+/// was turned face up is public too: the departure is the face it had as it left,
+/// not anything left over from the earlier face-down return.
 #[test]
 fn shorecrasher_elemental_face_up_exile_return_stays_named_in_log() {
+    const NAME: &str = "Shorecrasher Elemental";
     let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    // {U} per activation, plus megamorph {4}{U} to turn it face up between them.
     scenario.with_mana_pool(
         P0,
-        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
     );
-    let elemental = scenario.add_real_card(P0, "Shorecrasher Elemental", Zone::Battlefield, db);
+    let elemental = scenario.add_real_card(P0, NAME, Zone::Battlefield, db);
     let mut runner = scenario.build();
 
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: elemental,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::default(),
-        })
-        .expect("activating Shorecrasher Elemental must succeed");
-    let resolved = pass_until_stack_empty_or_prompt(&mut runner);
-    let state = runner.state();
-    assert!(
-        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "expected empty stack and Priority after Shorecrasher Elemental ability"
-    );
-    assert_eq!(state.objects[&elemental].zone, Zone::Battlefield);
-    assert!(
-        state.objects[&elemental].face_down,
-        "reach guard: Shorecrasher Elemental returned face down"
-    );
-    assert!(
-        resolved.log_entries.iter().any(|entry| is_move_line(
-            entry,
-            elemental,
-            Zone::Battlefield,
-            Zone::Exile,
-            Some("Shorecrasher Elemental")
-        )),
-        "Battlefield -> Exile must be named in published log: {:?}",
-        resolved.log_entries
-    );
-    assert!(
-        resolved.log_entries.iter().any(|entry| is_move_line(
-            entry,
-            elemental,
-            Zone::Exile,
-            Zone::Battlefield,
-            Some("Shorecrasher Elemental")
-        )),
-        "face-up Exile -> face-down Battlefield return must be named in published log: {:?}",
-        resolved.log_entries
-    );
-    assert!(
-        viewer_named_moves(
-            &resolved.events,
-            state,
-            P1,
-            elemental,
-            "Shorecrasher Elemental"
-        )
-        .contains(&(Zone::Exile, Zone::Battlefield)),
-        "opponent event channel must retain the public face-up Exile -> Battlefield return"
-    );
+    for activation in 1..=2 {
+        if activation == 2 {
+            runner
+                .act(GameAction::TurnFaceUp {
+                    object_id: elemental,
+                    x: Some(0),
+                })
+                .expect("turn Shorecrasher Elemental face up for its megamorph cost");
+            assert!(
+                !runner.state().objects[&elemental].face_down,
+                "reach guard: Shorecrasher Elemental is face up before the second activation"
+            );
+        }
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: elemental,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::default(),
+            })
+            .expect("activating Shorecrasher Elemental must succeed");
+        let resolved = pass_until_stack_empty_or_prompt(&mut runner);
+        let state = runner.state();
+        assert!(
+            state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "activation {activation}: expected empty stack and Priority"
+        );
+        assert_eq!(state.objects[&elemental].zone, Zone::Battlefield);
+        assert!(
+            state.objects[&elemental].face_down,
+            "activation {activation}: Shorecrasher Elemental returned face down"
+        );
+        assert_eq!(
+            departure_face(&resolved.events, elemental, Zone::Exile, Zone::Battlefield),
+            Some(FaceState::FaceUp),
+            "activation {activation}: it left a face-up exile"
+        );
+        let entries = &resolved.log_entries;
+        for (from, to) in [
+            (Zone::Battlefield, Zone::Exile),
+            (Zone::Exile, Zone::Battlefield),
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| is_move_line(entry, elemental, from, to, Some(NAME))),
+                "activation {activation}: {from:?} -> {to:?} must be named: {entries:?}"
+            );
+        }
+        assert!(
+            viewer_named_moves(&resolved.events, state, P1, elemental, NAME)
+                .contains(&(Zone::Exile, Zone::Battlefield)),
+            "activation {activation}: the opponent's events keep the public face-up return"
+        );
+    }
 }
 
 /// Casts `spell` from P0's hand at P1 and drives it to completion, picking `found` first.

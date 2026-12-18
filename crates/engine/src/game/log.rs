@@ -77,14 +77,11 @@ pub fn resolve_log_entries(
                 let mut segments =
                     format_segments_inner(event, after, preserve_public_departure_name);
                 name_ability_entries_by_source(&mut segments, before, after);
-                // CR 400.2 + CR 406.3: a public face-up departure that arrived
-                // face down (Yedora, Ghastly Conscription's Graveyard -> Exile,
-                // Expose the Culprit's Battlefield -> Exile) already carries its
-                // exact departure name from `record.name`; a later concealed
-                // incarnation move in the same batch must not clear it.
-                if !preserve_public_departure_name {
-                    name_at_event_time(&mut segments, &batch, index + 1);
-                }
+                // CR 406.3 + CR 701.24a: a later face-down departure of the same
+                // object in this batch (a shuffled face-down pile manifested or
+                // cloaked) clears the name, so the public row cannot tie the card
+                // to the face-down permanent it became.
+                name_at_event_time(&mut segments, &batch, index + 1);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -4263,6 +4260,83 @@ mod tests {
                 })
             })
             .count()
+    }
+
+    /// The name the `from -> to` move line gives `id`, if the batch logged that move.
+    fn move_line_name(
+        entries: &[GameLogEntry],
+        id: ObjectId,
+        from: Zone,
+        to: Zone,
+    ) -> Option<String> {
+        entries.iter().find_map(|entry| match entry.segments.as_slice() {
+            [LogSegment::CardName { object_id, name }, LogSegment::Text(_), LogSegment::Zone(logged_from), LogSegment::Text(_), LogSegment::Zone(logged_to)]
+                if *object_id == id && *logged_from == from && *logged_to == to =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 701.24a: a card that leaves a public zone into a face-down pile
+    /// keeps its public row, but when the same batch takes it out of that pile face down (a
+    /// shuffled pile manifested), the row carries no name, so the log cannot tie the card to
+    /// the face-down permanent it became. The control leaves a face-up exile, and its rows stay
+    /// named.
+    #[test]
+    fn pile_entry_row_is_unnamed_when_the_card_leaves_the_pile_face_down() {
+        let mut state = GameState::new_two_player(42);
+        let pile = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Probe Pile".to_string(),
+            Zone::Graveyard,
+        );
+        let open = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Probe Open".to_string(),
+            Zone::Graveyard,
+        );
+        let into_pile = snapshot_move(&state, pile, Zone::Graveyard, Zone::Exile);
+        let into_exile = snapshot_move(&state, open, Zone::Graveyard, Zone::Exile);
+        // The pile card lies face down in exile; the control stays face up.
+        set_face_down(&mut state, pile, true);
+        let manifest = snapshot_move(&state, pile, Zone::Exile, Zone::Battlefield);
+        let mut returned = snapshot_move(&state, open, Zone::Exile, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut returned {
+            // Delivery's restored departure face for a face-up exile.
+            record.departed_face_down = Some(crate::types::game_state::FaceState::FaceUp);
+        }
+        for id in [pile, open] {
+            set_face_down(&mut state, id, true);
+            state.objects.get_mut(&id).unwrap().name.clear();
+        }
+
+        let entries =
+            resolve_log_entries(&[into_pile, into_exile, manifest, returned], &state, &state);
+        assert_eq!(
+            move_line_name(&entries, pile, Zone::Graveyard, Zone::Exile).as_deref(),
+            Some(""),
+            "{entries:?}"
+        );
+        assert!(
+            !has_move_line(&entries, pile, Zone::Exile, Zone::Battlefield),
+            "{entries:?}"
+        );
+        for (from, to) in [
+            (Zone::Graveyard, Zone::Exile),
+            (Zone::Exile, Zone::Battlefield),
+        ] {
+            assert_eq!(
+                move_line_name(&entries, open, from, to).as_deref(),
+                Some("Probe Open"),
+                "{entries:?}"
+            );
+        }
     }
 
     /// CR 406.3: a card exiled face down and moved on to a hidden zone in one batch never showed

@@ -3117,6 +3117,21 @@ impl ZoneChangeRecord {
         self.trigger_source_context.as_ref()
     }
 
+    /// CR 400.2 + CR 406.3 + CR 708.9: whether the card was face down as it left
+    /// its origin zone. The departure stamp captured before any arrival face-down
+    /// pre-flag (CR 708.3) wins over `trigger_source_context.face_down`, which
+    /// the pre-flag rewrote to the arrival face. Legacy records predating the
+    /// stamp fall back to the source context.
+    pub(crate) fn departed_face_down(&self) -> bool {
+        match self.departed_face_down {
+            Some(FaceState::FaceDown) => true,
+            Some(FaceState::FaceUp) => false,
+            None => self
+                .trigger_source_context()
+                .is_some_and(|context| context.face_down),
+        }
+    }
+
     /// CR 400.7j + CR 730.3c: The prior identity supplies the successor pin
     /// for an ordinary move or an absorbed component's originless arrival.
     pub(crate) fn recorded_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
@@ -3964,6 +3979,17 @@ pub enum FaceState {
     #[default]
     FaceUp,
     FaceDown,
+}
+
+impl FaceState {
+    /// The face state an object's live `face_down` flag describes.
+    pub fn from_face_down(face_down: bool) -> Self {
+        if face_down {
+            FaceState::FaceDown
+        } else {
+            FaceState::FaceUp
+        }
+    }
 }
 
 impl Serialize for FaceState {

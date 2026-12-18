@@ -3595,11 +3595,7 @@ impl GameObject {
             // departed source's intervening-if recheck ("isn't prepared")
             // reads the exit-time value through the LKI record.
             was_prepared: self.prepared.is_some(),
-            departed_face_down: Some(if self.face_down {
-                FaceState::FaceDown
-            } else {
-                FaceState::FaceUp
-            }),
+            departed_face_down: Some(FaceState::from_face_down(self.face_down)),
             // CR 800.4a: stamped by the player-leaves-game procedure, which owns
             // that fact; every other move is an ordinary move.
             departure: crate::types::game_state::ZoneDeparture::Moved,
