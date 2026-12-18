@@ -430,7 +430,7 @@ fn doubling_season(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
         .add_enchantment_from_oracle(player, "Doubling Season", DOUBLING_SEASON)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Green],
-            generic: 3,
+            generic: 4,
         })
         .id()
 }

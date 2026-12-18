@@ -408,7 +408,9 @@ pub enum CounterPlacement {
         cause: CounterCause,
         /// CR 614.1a + CR 702.43a: keyword origin of the resolving ability that
         /// proposes this placement ("a modular triggered ability", Zabaz). Stamped
-        /// only by the PutCounter resolver from `ResolvedAbility.context.ability_tag`;
+        /// only from `ResolvedAbility.context.ability_tag` by the PutCounter resolver
+        /// (`resolved_counter_additions`) and the probes that mirror it
+        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`);
         /// `None` for every other producer. Survives replacement modification
         /// (appliers move `placement` whole; `promote_counter_placement_cause`
         /// rewrites only `cause`).
