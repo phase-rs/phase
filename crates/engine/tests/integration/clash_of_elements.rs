@@ -184,7 +184,7 @@ fn clash_owner_accepting_top_move_damage_replaced_by_exiling_does_not_bottom_the
     assert_eq!(
         runner.state().players[P1.0 as usize].life,
         20,
-        "CR 615.13: Crumbling Sanctuary replaces the 2 damage, so its owner loses no life"
+        "CR 614.1a: Crumbling Sanctuary replaces the 2 damage, so the permanent's owner loses no life"
     );
     assert_eq!(
         runner.state().objects[&target].zone,

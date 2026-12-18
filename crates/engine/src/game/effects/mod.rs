@@ -40434,7 +40434,7 @@ fn evaluate_condition_for_reader(
         } => state
             .repeat_process_requested
             .is_some_and(|request| request.source_id == ability.source_id),
-        // CR 608.2c + CR 614.6: the immediately preceding PutAtLibraryPosition
+        // CR 608.2c + CR 614.6: the most recent PutAtLibraryPosition
         // instruction saved whether its own settled delivery put the card in a
         // library, independent of later instructions' zone changes.
         AbilityCondition::EffectOutcome {

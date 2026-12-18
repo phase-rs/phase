@@ -38839,7 +38839,7 @@ fn clash_of_elements_owner_may_choose_top_and_decline_puts_bottom() {
     assert_eq!(
         damage.condition,
         Some(AbilityCondition::effect_performed()),
-        "CR 608.2c: the damage is gated on the owner performing the optional move"
+        "CR 118.12: the damage is gated on the owner accepting the optional move"
     );
     assert!(
         matches!(

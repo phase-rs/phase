@@ -42713,7 +42713,7 @@ pub enum EffectOutcomeSignal {
     /// the loop head clears every pass; it is a loop predicate, never a
     /// reflexive or optional-decline gate.
     RepeatDirectiveReached,
-    /// CR 608.2c + CR 614.6: the immediately preceding
+    /// CR 608.2c + CR 614.6: the most recent
     /// `PutAtLibraryPosition` instruction actually placed its object(s) in a
     /// library after replacement effects settled ("put the card on top of
     /// their library"). Reads the instruction's own saved delivery result so a
