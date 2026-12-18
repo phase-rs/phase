@@ -17,12 +17,16 @@ export function useClickPointerType(onPointerDownCapture?: (event: PointerEvent<
   return {
     handlers: {
       onPointerDownCapture: (event: PointerEvent<HTMLElement>) => {
-        released.current = undefined;
         presses.current.set(event.pointerId, event.pointerType);
         onPointerDownCapture?.(event);
       },
       onPointerUpCapture: (event: PointerEvent<HTMLElement>) => {
         released.current = presses.current.get(event.pointerId);
+        presses.current.delete(event.pointerId);
+      },
+      // Observe surface exits without replacing consumers' long-press leave handlers.
+      onPointerOutCapture: (event: PointerEvent<HTMLElement>) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
         presses.current.delete(event.pointerId);
       },
       onPointerCancelCapture: (event: PointerEvent<HTMLElement>) => {

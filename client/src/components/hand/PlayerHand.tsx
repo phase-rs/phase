@@ -17,6 +17,7 @@ import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
@@ -619,9 +620,11 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
     draggingIndexMV.set(-1);
   }, [arrowOpacity, arrowRotateRaw, insertionSlotMV, draggingIndexMV]);
   const handleMouseEnter = useCallback((id: number) => {
+    if (useUiStore.getState().retainTouchPreview(hoverOwner(id))) return;
     inspectObject(id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
-  const handleMouseLeave = useCallback((id: number) => {
+  const handleMouseLeave = useCallback((id: number, relatedTarget: EventTarget | null) => {
+    if (useUiStore.getState().retainTouchPreview(hoverOwner(id), elementInCardPreview(relatedTarget))) return;
     leaveInspect(id);
   }, [leaveInspect]);
 
@@ -1029,7 +1032,7 @@ interface HandCardProps {
   onClick: (objectId: number, e: React.MouseEvent, pointerType?: string) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
-  onMouseLeave: (id: number) => void;
+  onMouseLeave: (id: number, relatedTarget: EventTarget | null) => void;
 }
 
 const HandCard = memo(function HandCard({
@@ -1157,7 +1160,7 @@ const HandCard = memo(function HandCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
+  }, slimBar ? { release: (target) => onMouseLeave(objectId, target), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
 
   // One gesture, owned here: the release decision comes from the pointer, the
@@ -1271,7 +1274,9 @@ const HandCard = memo(function HandCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={isMobile ? undefined : () => { if (!hover.holding.current) onMouseLeave(objectId); }}
+      onMouseLeave={isMobile ? undefined : (event) => {
+        if (!hover.holding.current) onMouseLeave(objectId, event.relatedTarget);
+      }}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
       className={`relative leading-[0] select-none ${
@@ -1389,7 +1394,7 @@ interface ZoneFanCardProps {
   onClick: (objectId: number, e: React.MouseEvent, pointerType?: string) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
-  onMouseLeave: (id: number) => void;
+  onMouseLeave: (id: number, relatedTarget: EventTarget | null) => void;
 }
 
 // A castable graveyard/exile card sitting in the hand fan's wing. It mirrors
@@ -1450,7 +1455,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
+  }, slimBar ? { release: (target) => onMouseLeave(objectId, target), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
   // No reorder branch: a wing card can only be flung up to cast, and a short or
   // sideways drag springs home sending nothing.
@@ -1530,7 +1535,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={() => { if (!hover.holding.current) onMouseLeave(objectId); }}
+      onMouseLeave={(event) => {
+        if (!hover.holding.current) onMouseLeave(objectId, event.relatedTarget);
+      }}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{
         marginLeft,

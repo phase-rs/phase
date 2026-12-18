@@ -3,6 +3,7 @@ import type React from "react";
 
 import { hoverOwner, useUiStore } from "../stores/uiStore.ts";
 import type { PreviewPlacement } from "../stores/uiStore.ts";
+import { elementInCardPreview } from "../utils/cardHoverProbe.ts";
 import { useLongPress } from "./useLongPress.ts";
 import type { ObjectId } from "../adapter/types.ts";
 
@@ -117,7 +118,7 @@ export function useInspectHoverProps(
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
         // The touch overlay can cover this surface under a stationary mouse.
-        if (retainTouchPreview(hoverOwner(surface), e.relatedTarget)) return;
+        if (retainTouchPreview(hoverOwner(surface), elementInCardPreview(e.relatedTarget))) return;
         leaveInspect(surface);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a

@@ -62,6 +62,17 @@ describe("useCardHover", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
+  it("keeps a drawer card's touch inspection when the mouse leaves into the preview", () => {
+    render(<><CardHoverHarness source="playerHand" /><div data-card-preview><button>Flip</button></div></>);
+    const card = screen.getByTestId("card");
+    fireEvent.pointerDown(card, { pointerId: 1, pointerType: "touch", button: 0, isPrimary: true });
+    act(() => vi.advanceTimersByTime(500));
+    fireEvent.pointerUp(card, { pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerLeave(card, { pointerType: "mouse", relatedTarget: screen.getByRole("button") });
+    act(() => vi.advanceTimersByTime(60));
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: OBJECT_ID, previewInput: "touch" });
+  });
+
   it.each(["touch", "mouse"])("records the %s input of a sticky long press", (pointerType) => {
     render(<CardHoverHarness />);
     const card = screen.getByTestId("card");

@@ -1,5 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover } from "../../utils/cardHoverProbe.ts";
+import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover, elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import {
   useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
@@ -273,7 +273,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (on === onSurface) return;
       onSurface = on;
       cancelPending();
-      if (useUiStore.getState().retainTouchPreview(previewOwner, on ? undefined : relatedTarget)) return;
+      if (useUiStore.getState().retainTouchPreview(previewOwner, on || elementInCardPreview(relatedTarget))) return;
       if (!on) {
         closeOwnPreview(true);
         return;
