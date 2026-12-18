@@ -1306,7 +1306,7 @@ pub fn ability_usage_key(
 pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
     use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
-    let mut value = serde_json::to_value((
+    let mut value = crate::types::display_only::rules_projection(&(
         &definition.cost,
         &definition.effect,
         &definition.ability_tag,
@@ -4919,6 +4919,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Grizzly Bears".to_string(),
                 core_types: vec![CoreType::Creature],
                 ..crate::types::game_state::ZoneChangeRecord::test_minimal(
@@ -5058,6 +5059,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Skeleton".to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Skeleton".to_string()],
@@ -5079,6 +5081,7 @@ mod tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Vampire".to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Vampire".to_string()],
@@ -5133,6 +5136,7 @@ mod tests {
             state
                 .zone_changes_this_turn
                 .push_back(crate::types::game_state::ZoneChangeRecord {
+                    departed_face_down: None,
                     name: format!("Card {}", i),
                     ..crate::types::game_state::ZoneChangeRecord::test_minimal(
                         ObjectId(100 + i),

@@ -216,11 +216,12 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,
         damage: current.damage + (preview?.damage ?? 0),
-        lifeLoss: current.lifeLoss + (preview?.life_loss ?? 0),
+        lifeLoss: current.lifeLoss + (lifeLoss ?? 0),
       });
     }
     return totals;

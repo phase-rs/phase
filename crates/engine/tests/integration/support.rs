@@ -537,3 +537,34 @@ pub fn strip_resolving_stack_metadata_as_v0137(
     serde_json::from_value(value)
         .expect("v0.137.0 payload without resolving_stack_metadata decodes")
 }
+
+/// Assert fallback only after the real producer has offered its candidates.
+pub fn assert_legacy_replacement(
+    state: &GameState,
+    expected: engine::types::game_state::ReplacementChoiceKind,
+) {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind,
+        candidates,
+        candidate_count,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("missing replacement at {:?}", state.waiting_for);
+    };
+    assert_eq!(*kind, expected);
+    assert!(!candidates.is_empty());
+    assert_eq!(candidates.len(), *candidate_count);
+    let viewer = engine::game::turn_control::authorized_submitter_for_player(state, *player);
+    let envelope = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+        state,
+        Some(viewer),
+    ))
+    .unwrap();
+    assert_eq!(
+        envelope["derived"]["unique_authorized_submitter"],
+        serde_json::json!(viewer)
+    );
+    assert!(envelope["derived"].get("choice_presentation").is_none());
+}

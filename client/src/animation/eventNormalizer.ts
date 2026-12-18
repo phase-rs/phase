@@ -177,16 +177,12 @@ function destructionOfMove(events: GameEvent[], index: number): { type: Destruct
 /**
  * Finds an existing step that this DamageDealt event is the bidirectional pair of
  * (i.e., source and Object target are swapped), indicating a single attacker↔blocker
- * engagement. Scans all steps because the engine emits all attacker assignments
- * before any blocker assignments, so pairs are never adjacent in the event stream.
- *
- * Returns the already-present effect that slams, so a merged return can copy its
- * band and duration and never move the shared impact frame.
+ * engagement. The two hits can arrive in either order with other events between.
  */
 function findCombatPairMatch(
   effect: StepEffect,
   steps: AnimationStep[],
-): { step: AnimationStep; slamming: StepEffect } | null {
+): { step: AnimationStep; previous: StepEffect } | null {
   if (effect.event.type !== "DamageDealt") return null;
   const { source_id, target } = effect.event.data;
   if (!("Object" in target)) return null;
@@ -200,7 +196,7 @@ function findCombatPairMatch(
         "Object" in prevTarget &&
         prevTarget.Object === source_id
       ) {
-        return { step, slamming: e };
+        return { step, previous: e };
       }
     }
   }
@@ -1171,16 +1167,26 @@ export function normalizeEvents(
       continue;
     }
 
-    // DamageDealt: pair attacker↔blocker into the same step regardless of position,
-    // since the engine emits all attacker assignments before all blocker assignments.
+    // Only one card swings. Put the declared attacker first in the visual pair
+    // even when the engine reports the blocker's damage first. Leave the engine
+    // stream and the relative order of life readings alone.
     const pair = findCombatPairMatch(effect, steps);
     if (pair) {
-      // Only the first direction slams. The return carries the slamming effect's
-      // band and duration so its own creature's power cannot move the impact frame.
-      if (pair.slamming.strikeBand) effect.strikeBand = pair.slamming.strikeBand;
-      else delete effect.strikeBand;
-      effect.duration = pair.slamming.duration;
-      pair.step.effects.push(effect);
+      const { previous, step } = pair;
+      const attackers = options?.preEventState?.combat?.attackers;
+      const first = previous.event;
+      // Redirected damage can pair two attackers. Keep report order in a tie.
+      const attackerSecond = event.type === "DamageDealt" && event.data.is_combat
+        && first.type === "DamageDealt" && first.data.is_combat
+        && attackers?.some((a) => a.object_id === event.data.source_id)
+        && !attackers.some((a) => a.object_id === first.data.source_id);
+      const lead = attackerSecond ? effect : previous;
+      const reply = attackerSecond ? previous : effect;
+      if (lead.strikeBand) reply.strikeBand = lead.strikeBand;
+      else delete reply.strikeBand;
+      reply.duration = lead.duration;
+      if (attackerSecond) step.effects.splice(step.effects.indexOf(previous), 0, effect);
+      else step.effects.push(effect);
       pair.step.duration = stepDuration(pair.step.effects);
       continue;
     }

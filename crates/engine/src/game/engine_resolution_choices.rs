@@ -12697,6 +12697,14 @@ pub(crate) fn run_batch_completion(
                 .expect("zone result completion publishes once into a live occurrence");
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
+        BatchCompletion::PublishPausedZoneResult {
+            publication,
+            settled_records,
+        } => {
+            let records = settled_records.expect("paused zone result completion must be settled");
+            effects::publish_paused_zone_change_outcome(state, publication, &records);
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
         BatchCompletion::MilledDeliveryComplete {
             player_id,
             cards,

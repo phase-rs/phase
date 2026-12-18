@@ -98,7 +98,6 @@ function PendingDeathImage({
 export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const activeStep = useAnimationStore((s) => s.activeStep);
   const activeGeneration = useAnimationStore((s) => s.activeGeneration);
-  const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const getPosition = useAnimationStore((s) => s.getPosition);
   const particleRef = useRef<ParticleCanvasHandle>(null);
   const cardVfxRef = useRef<CardVfxLayerHandle>(null);
@@ -257,13 +256,17 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     latestPresentation.current = { context, classicPresenter };
   }, [context, classicPresenter]);
 
-  // Explicit invalidation is independent of natural step promotion/drain.
+  // Explicit invalidation is independent of natural step promotion/drain. It
+  // also ends every live swing, so none outlives a skipped, abandoned or
+  // replaced presentation. A run that plays out leaves its swings to finish:
+  // at fast combat pacing a beat ends before the card is home.
   useLayoutEffect(() => {
     const cancel = () => {
       const step = useAnimationStore.getState().activeStep;
       if (step) stepLandings(step.effects).cancel();
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
+      cancelCardSlams();
     };
     const unsubscribeAnimation = useAnimationStore.subscribe((next, previous) => {
       if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration
@@ -282,19 +285,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, []);
 
   useEffect(() => director.attachPresenter(), []);
-
-  // The overlay owns every lifted swing for the life of its run. A cleared
-  // queue (skip/abandon), a replaced game session, or this overlay going away
-  // ends them here, so no copy outlives the presentation that started it.
-  // Layout timing runs these before the next paint (and so before the next
-  // animation frame), not a passive effect later.
-  useLayoutEffect(() => {
-    if (!activeStep) cancelCardSlams();
-  }, [activeStep]);
-  useLayoutEffect(() => {
-    cancelCardSlams();
-  }, [gameSessionGeneration]);
-  useLayoutEffect(() => cancelCardSlams, []);
 
   // Present the active step's effects, then start the Director's clock for it.
   // The cleanup only drops this step's own sub-step timers (impacts, flashes)

@@ -52,8 +52,9 @@ pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
     balanced_pile_partition, candidate_actions, candidate_actions_broad, candidate_actions_exact,
-    candidate_actions_with_probe, retarget_actions, ActionMetadata, CandidateAction, TacticalClass,
-    DISTINCT_NAME_CANDIDATE_CAP,
+    candidate_actions_with_probe, preview_announced_division_score, retarget_actions,
+    ActionMetadata, CandidateAction, TacticalClass, DISTINCT_NAME_CANDIDATE_CAP,
+    MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 pub use combat_withdrawal::{
     activation_may_yield_combat_withdrawal, combat_withdrawal_fact_for_current_target,

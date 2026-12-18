@@ -876,6 +876,7 @@
     "assignRemainingTo_other": "Die verbleibenden {{count}} Schaden {{target}} zuteilen"
   },
   "cardTextReference": {
+    "disclosure": "Offizielle Übersetzung",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1331,7 +1332,9 @@
         "commander": "deinen Kommandeur",
         "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
         "noAbilities": "Zaubersprüche ohne Fähigkeiten",
-        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten",
+        "noncreature": "Nicht-Kreatur-Zaubersprüche",
+        "kicked": "gekickte Zaubersprüche"
       },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",
@@ -2581,6 +2584,21 @@
   "choiceModal": {
     "holdForFullCard": "Gedrückt halten, um die ganze Karte zu sehen"
   },
+  "entryPayment": {
+    "payToEnter": "{{amount}} Lebenspunkte bezahlen, damit {{name}} ungetappt ins Spiel kommt?",
+    "payQuestion": "{{amount}} Lebenspunkte bezahlen?",
+    "discardToEnter": "Ein Land abwerfen, damit {{name}} ins Spiel kommt?",
+    "discardQuestion": "Ein Land für {{name}} abwerfen?",
+    "pay": "{{amount}} Lebenspunkte bezahlen",
+    "decline": "Nicht bezahlen",
+    "tapped": "{{action}} · kommt getappt ins Spiel",
+    "untapped": "{{action}} · kommt ungetappt ins Spiel",
+    "change": "Lebenspunkte: {{before}} → {{after}}",
+    "unchanged": "Lebenspunkte bleiben bei {{before}}",
+    "discard": "Ein Land abwerfen",
+    "graveyard": "{{name}} auf den Friedhof legen",
+    "keep": "Kein Land abwerfen"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
@@ -2983,7 +3001,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.",

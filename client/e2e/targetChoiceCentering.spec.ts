@@ -51,8 +51,7 @@ async function loadTargetChoice(page: Page, fixture: TargetSave = save, layout?:
 const placement = (page: Page) => page.evaluate(({ actionRow, bottomHud, choiceName }) => {
   const buttons = Array.from(document.querySelectorAll(`${actionRow} button`));
   const boxes = buttons.map((button) => button.getBoundingClientRect());
-  const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
-  const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
+  const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
   const plate = document.querySelector(bottomHud)!.getBoundingClientRect();
   const left = Math.min(...boxes.map((box) => box.left));
   const right = Math.max(...boxes.map((box) => box.right));
@@ -68,15 +67,15 @@ const placement = (page: Page) => page.evaluate(({ actionRow, bottomHud, choiceN
     abovePlate: bottom <= plate.top - 0.5,
     fullAndClickable: boxes.every((box, i) =>
       box.width > 0 && box.height > 0 && box.left >= board.left - 0.5 && box.right <= board.right + 0.5 &&
-      box.top >= column.top && box.bottom <= column.bottom &&
+      box.top >= board.top && box.bottom <= board.bottom &&
       buttons[i].contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))),
     choiceCount: new Set(buttons.map((button) => button.textContent?.trim()).filter((name) => name && choiceName.test(name))).size,
     height: boxes[0]?.height,
     plateTop: plate.top,
     plateHeight: plate.height,
     gap: plate.top - bottom,
-    boardWidth: column.width,
-    boardHeight: column.height,
+    boardWidth: board.width,
+    boardHeight: board.height,
   };
 }, { actionRow, bottomHud, choiceName });
 

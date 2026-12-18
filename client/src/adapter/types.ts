@@ -1302,7 +1302,9 @@ export type SpellProperty =
   | "Commander"
   | "NotOwnedByCaster"
   | "NoAbilities"
-  | "WithoutXInManaCost";
+  | "WithoutXInManaCost"
+  | "Noncreature"
+  | "Kicked";
 
 export type ManaRestriction =
   // "Spend this mana only to cast spells."
@@ -2723,12 +2725,18 @@ export type StackPaidFactView =
   | { type: "Convoked"; data: { count: number } };
 
 export type PlayerRef = { type: "You" } | { type: "Player"; id: PlayerId };
+type EntryTapState = "Tapped" | "Untapped" | "Unspecified" | null;
+type LifeEntry = { type: "PayLifeForEntry"; amount: number; entry: EntryTapState };
+type DiscardEntry = { type: "DiscardLandForEntry"; destination: Zone | null };
 export type ChoiceQuestion =
+  | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards"; player: PlayerRef; count: number }
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | (LifeEntry & { life: { before: number; after: number } | null })
+  | DiscardEntry
   | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards" | "AlwaysDraw"; player: PlayerRef; count: number }
   | { type: "KeepLibraryOrder" | "NeverShuffle" | "DontDraw" | "NeverDraw"
@@ -2748,7 +2756,14 @@ export interface ChoiceSourceView {
 export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
 export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
 
+export interface ChoiceRulesText {
+  before: string;
+  highlighted: string;
+  after: string;
+}
+
 export interface ChoicePresentation {
+  rules_text?: ChoiceRulesText;
   interaction_id?: InteractionId;
   source: ChoiceSourceView | null;
   trigger_events: TriggerContextDisplay[];
@@ -4540,6 +4555,18 @@ export interface ArchenemyView {
   scheme_deck_count: number;
   active_scheme_ids?: ObjectId[];
   hero_player_ids?: PlayerId[];
+  /** Every recorded set-in-motion, most recent first. Snapshotted by
+   *  the engine each time a scheme is set in motion, so it stays readable after
+   *  a non-ongoing scheme returns face down to the scheme deck. */
+  scheme_history?: SchemeHistoryEntry[];
+}
+
+/** Mirrors `engine::game::archenemy::SchemeHistoryEntry`. */
+export interface SchemeHistoryEntry {
+  name: string;
+  printed_ref?: PrintedCardRef | null;
+  printing?: CardPrinting | null;
+  turn_number: number;
 }
 
 /**
@@ -5228,6 +5255,12 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::room_half_identities`.
    */
   room_half_identities?: Record<string, RoomHalvesView>;
+  /** Preview text by object and live ability index. The engine supplies full text for
+   *  activations missing from the image and a compact Equip label when the image
+   *  matches but the object has no stored ability at that index.
+   *  Only legal ActivateAbility actions create rows in the preview.
+   *  Mirrors `engine::game::derived_views::DerivedViews::activation_preview_text`. */
+  activation_preview_text?: Record<string, Record<string, string>>;
   /**
    * Player-affecting continuous conditions (can't gain life, can't cast, etc.)
    * the HUD renders as status icons. Engine-aggregated from static abilities +
@@ -5401,8 +5434,7 @@ export interface CombatDamageSplit {
 export interface UnblockedAttackPreview {
   /** CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in. */
   damage: number;
-  /** CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect). */
-  life_loss: number;
+  life_loss_by_target: Record<string, number>;
 }
 
 /** Mirrors `engine::types::game_state::NextSpellModifier` (serde tag="type"). */

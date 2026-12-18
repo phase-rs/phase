@@ -876,6 +876,7 @@
     "assignRemainingTo_other": "Asignar los {{count}} de daño restantes a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traducción oficial",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1331,7 +1332,9 @@
         "commander": "tu comandante",
         "notOwnedByCaster": "hechizos que no posees",
         "noAbilities": "hechizos sin habilidades",
-        "withoutXInManaCost": "hechizos sin {X} en su coste de maná"
+        "withoutXInManaCost": "hechizos sin {X} en su coste de maná",
+        "noncreature": "hechizos que no son de criatura",
+        "kicked": "hechizos con patada"
       },
       "impossible": "Este maná no se puede gastar.",
       "convokePayment": "Solo para este pago de convocar.",
@@ -2581,6 +2584,21 @@
   "choiceModal": {
     "holdForFullCard": "Mantén pulsado para ver la carta completa"
   },
+  "entryPayment": {
+    "payToEnter": "¿Pagar {{amount}} vidas para que {{name}} entre enderezada?",
+    "payQuestion": "¿Pagar {{amount}} vidas?",
+    "discardToEnter": "¿Descartar una tierra para que {{name}} entre?",
+    "discardQuestion": "¿Descartar una tierra por {{name}}?",
+    "pay": "Pagar {{amount}} vidas",
+    "decline": "No pagar",
+    "tapped": "{{action}} · entra girada",
+    "untapped": "{{action}} · entra enderezada",
+    "change": "Vidas: {{before}} → {{after}}",
+    "unchanged": "Sigues con {{before}} vidas",
+    "discard": "Descartar una tierra",
+    "graveyard": "Poner {{name}} en el cementerio",
+    "keep": "No descartar una tierra"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Mirar {{count}} carta",
@@ -2983,7 +3001,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Este punto de restauración no pertenece a la partida en curso.",

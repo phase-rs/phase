@@ -221,6 +221,25 @@ pub fn resolve(
         };
         bind_death_return_to_arrival(&mut effect_def.effect);
         Some(pin)
+    } else if matches!(&condition, DelayedTriggerCondition::WheneverEvent { trigger, .. }
+        if trigger.mode == crate::types::triggers::TriggerMode::DamageDone
+            && trigger.valid_source == Some(TargetFilter::ParentTarget))
+    {
+        // CR 603.7c + CR 400.7: "that creature" watches the chosen
+        // incarnation even when the payload itself names only its source.
+        ability
+            .context
+            .forwarded_result_context
+            .as_deref()
+            .and_then(|result| {
+                match (
+                    ability.targets.as_slice(),
+                    result.object_incarnations.as_slice(),
+                ) {
+                    ([TargetRef::Object(id)], [pin]) if *id == pin.object_id => Some(*pin),
+                    _ => None,
+                }
+            })
     } else {
         None
     };

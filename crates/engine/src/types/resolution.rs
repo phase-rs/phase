@@ -8593,6 +8593,7 @@ impl ResolutionStateWire {
                 {
                     crate::game::turns::validate_cleanup_ownership(&wire.state)?;
                 }
+                crate::types::game_state::normalize_stale_kicker_stamps(&mut wire.state);
                 crate::types::game_state::validate_restored_event_context_pins(&wire.state)?;
                 Ok(wire)
             })
