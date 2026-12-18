@@ -2383,6 +2383,7 @@ fn has_enough_tap_creatures(
 /// requires tapped, filter-matching permanents whose untap isn't prevented
 /// (CR 701.26b + CR 614.17b) without imposing payer control beyond the filter.
 /// "You" in a cost is the cost's payer (CR 109.5).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn tap_creature_candidates<'a>(
     state: &'a GameState,
     player: PlayerId,

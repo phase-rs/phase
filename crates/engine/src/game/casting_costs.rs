@@ -9508,6 +9508,7 @@ pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectI
 /// (`tap_permanent_for_cost` vs `untap_permanent_for_cost`) and the matching
 /// diagnostic copy; validation runs first so a refused selection mutates nothing
 /// (CR 601.2h).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pay_tap_creatures_selection(
     state: &mut GameState,
     min_count: usize,

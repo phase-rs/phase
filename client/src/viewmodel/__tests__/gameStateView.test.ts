@@ -942,7 +942,10 @@ describe("getBoardChoiceView", () => {
     };
     expect(getBoardChoiceView(
       tapSibling,
-      buildObjectMap(buildGameObject({ id: 4, zone: "Battlefield" })),
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
     )?.intent).toBe("tap");
   });
 
