@@ -19,6 +19,7 @@ use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
@@ -32,6 +33,7 @@ const ORNITHOPTER: &str = "Flying";
 const BATTLEGROWTH: &str = "Put a +1/+1 counter on target creature.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+const DOUBLING_SEASON: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.";
 const EXPERIMENT_ONE: &str = "Evolve (Whenever a creature you control enters, if that creature has greater power or toughness than this creature, put a +1/+1 counter on this creature.)\nRemove two +1/+1 counters from this creature: Regenerate it. (The next time this creature would be destroyed this turn, instead tap it, remove it from combat, and heal all damage on it.)";
 
 /// CR 614.1a + CR 702.43a: the typed replacement Zabaz's second line denotes —
@@ -421,6 +423,113 @@ fn modular_placement_keeps_origin_through_hardened_scales() {
         scales_applied_first,
         "some fixture must apply Hardened Scales before Zabaz to exercise origin preservation"
     );
+}
+
+fn doubling_season(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_enchantment_from_oracle(player, "Doubling Season", DOUBLING_SEASON)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 3,
+        })
+        .id()
+}
+
+/// R-2c — CR 616.1 + CR 616.1e + CR 616.1f + CR 614.16 + CR 702.43a: Doubling
+/// Season and Zabaz do not commute on the modular placement, so P0 is asked to
+/// order them. The choice pauses the placement in `pending_replacement`; after
+/// the chosen effect applies, the remaining one is re-collected against the
+/// *modified* event, which must still carry the modular origin for Zabaz to
+/// apply. Choosing Doubling Season first gives 2 × 2 + 1 = 5; choosing Zabaz
+/// first gives (2 + 1) × 2 = 6. Had the origin been dropped, Zabaz would never
+/// be a candidate: no prompt, and a delta of 4.
+#[test]
+fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
+    for (choose_doubling_season, expected_delta) in [(true, 5), (false, 6)] {
+        let mut scenario = scenario();
+        let zabaz = zabaz(&mut scenario, P0);
+        let season = doubling_season(&mut scenario, P0);
+        let thopter = ornithopter(&mut scenario, P0);
+        let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
+        let bolt = bolt(&mut scenario, P0);
+        let mut runner = scenario.build();
+        attach_zabaz_line2(&mut runner, zabaz);
+
+        kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(zabaz));
+        let before = p1p1(runner.state(), thopter);
+        accept_modular(&mut runner);
+
+        // CR 616.1: the affected object's controller orders the two applicable
+        // replacements.
+        let WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "Doubling Season and Zabaz must raise a CR 616.1 ordering prompt, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        let sources: Vec<ObjectId> = candidates.iter().map(|c| c.source_id).collect();
+        assert_eq!(sources.len(), 2, "exactly two candidates: {sources:?}");
+        assert!(
+            sources.contains(&zabaz) && sources.contains(&season),
+            "both Zabaz and Doubling Season are offered: {sources:?}"
+        );
+        // The paused placement carries the modular origin.
+        let pending = runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .expect("the ordering choice parks the placement");
+        assert!(
+            matches!(
+                &pending.proposed,
+                ProposedEvent::AddCounter {
+                    placement: CounterPlacement::Object {
+                        object_id,
+                        ability_tag: Some(AbilityTag::Modular),
+                        ..
+                    },
+                    ..
+                } if *object_id == thopter
+            ),
+            "the parked placement keeps its modular origin: {:?}",
+            pending.proposed
+        );
+
+        let chosen = if choose_doubling_season {
+            season
+        } else {
+            zabaz
+        };
+        let index = sources
+            .iter()
+            .position(|source| *source == chosen)
+            .expect("chosen candidate offered");
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("answer the ordering prompt");
+        // CR 616.1f: the remaining replacement is the only one still
+        // applicable, so it applies without a second prompt.
+        assert!(
+            !matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ),
+            "one remaining replacement needs no prompt: {:?}",
+            runner.state().waiting_for
+        );
+        pass_until_prompt(&mut runner);
+        assert_complete(runner.state());
+        let delta = p1p1(runner.state(), thopter) - before;
+        println!("choose_doubling_season={choose_doubling_season}: Modular 2 delta {delta}");
+        assert_eq!(
+            delta, expected_delta,
+            "Doubling Season first: 2*2+1 = 5; Zabaz first: (2+1)*2 = 6"
+        );
+    }
 }
 
 /// R-3 — CR 702.43a + CR 122.6: the "enters with N counters" half of Modular is
