@@ -117,7 +117,7 @@ function startDrawCues(pace: number) {
 function flushDrawCues() {
   const count = drawCues.length + [...drawCueTimers.values()].reduce((sum, cards) => sum + cards, 0);
   cancelDrawCues();
-  audioManager.playDraws(count);
+  if (count > 0) audioManager.playDraws(count);
 }
 
 function isDocumentHidden(): boolean {
