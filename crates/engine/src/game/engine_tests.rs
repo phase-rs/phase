@@ -13513,8 +13513,8 @@ fn academy_loremaster_may_slot_is_withheld_when_the_announcer_is_not_the_propose
     }
 }
 
-/// CR 732.2a + CR 608.2h: a shortcut can describe the pending trigger's
-/// optional choice only once a creature is actually linked to Lazav.
+/// CR 732.2a + CR 608.2h: the pending entry publishes a may gate only when its
+/// linked pool on the probed board holds an eligible creature.
 #[test]
 fn lazav_clue_pending_entry_reads_later_link() {
     use crate::analysis::decision_template::{ChoicePoint, DecisionSlot};

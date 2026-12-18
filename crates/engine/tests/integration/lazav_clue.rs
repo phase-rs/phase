@@ -355,6 +355,40 @@ fn no_copy_when_the_linked_card_is_a_land() {
     draw(&mut r, clue, 3);
 }
 
+// CR 702.26b: a phased-out Lazav is treated as though it doesn't exist, so it
+// can't become the copy. Slip Out the Back keeps the same Lazav and the same
+// linked card, so only the phasing differs from the accepting control.
+#[test]
+fn no_copy_while_lazav_is_phased_out() {
+    let db = shared_card_db().unwrap();
+    let mut game = board(2);
+    game.add_basic_land(P0, ManaColor::Blue);
+    let lazav = game.add_real_card(P0, LAZAV, Zone::Battlefield, db);
+    let riddler = game.add_real_card(P1, RIDDLER, Zone::Graveyard, db);
+    let slip = game.add_real_card(P0, "Slip Out the Back", Zone::Hand, db);
+    let mut r = game.build();
+
+    let clue = attack(&mut r, &[lazav], P1, riddler);
+    activate(&mut r, lazav, clue);
+    let mut phased = GameRunner::from_state(r.state().clone());
+    let incarnation = phased.state().objects[&lazav].incarnation;
+    phased.cast(slip).target_object(lazav).commit();
+    phased.resolve_top();
+    assert_eq!(phased.state().objects[&slip].zone, Zone::Graveyard);
+    assert!(phased.state().objects[&lazav].is_phased_out());
+    assert_eq!(phased.state().objects[&lazav].incarnation, incarnation);
+    assert_eq!(phased.state().objects[&riddler].zone, Zone::Exile);
+    assert_eq!(phased.state().stack.len(), 2);
+    phased.resolve_top();
+    assert_eq!(phased.state().objects[&lazav].name, LAZAV);
+    draw(&mut phased, clue, 2);
+
+    r.resolve_top();
+    decide(&mut r, lazav, true);
+    assert_form(&r, lazav, RIDDLER);
+    draw(&mut r, clue, 3);
+}
+
 // CR 800.4a: the departing player's cards leave the game. A live chooser
 // gets the sole remaining option, or none if both cards left.
 #[test]
