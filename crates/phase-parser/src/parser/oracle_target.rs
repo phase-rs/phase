@@ -9842,8 +9842,10 @@ fn parse_cost_paid_mana_value_reference(
 }
 
 /// CR 608.2k: the object noun of a cost participle phrase ("the sacrificed
-/// creature", "the discarded card"). The single vocabulary shared by every
-/// reader of an object paid for an ability's cost.
+/// creature", "the discarded card") and of the sole-untap demonstrative cost
+/// reference ("that land"). The single vocabulary shared by every reader of an
+/// object paid for an ability's cost; only the demonstrative arm is gated by
+/// the enclosing ability's sole slot-binding cost kind.
 pub(crate) fn parse_cost_paid_object_noun(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -10779,6 +10781,23 @@ pub(crate) fn parse_cost_paid_object_reference<'a>(
                     not(tag("'")),
                 ),
             ),
+            // CR 608.2k + CR 701.26b: a demonstrative "that <noun>" names the
+            // object selected to pay a sole-slot-binding untap cost (Benthic
+            // Explorers: "Untap a tapped land an opponent controls: Add one mana
+            // of any type that land could produce"). Only that cost kind binds
+            // one untargeted object; any other or ambiguous cost context leaves
+            // the phrase unbound. The possessive guard keeps "that land's
+            // controller" on the later ParentTargetController arm.
+            |i| {
+                if ctx.sole_slot_binding_cost_kind() != Some(CostCategory::UntapsOtherPermanents) {
+                    return Err(oracle_err(i));
+                }
+                value(
+                    (),
+                    (tag("that "), parse_cost_paid_object_noun, not(tag("'"))),
+                )
+                .parse(i)
+            },
         )),
     )
     .parse(input)
@@ -20620,6 +20639,57 @@ mod tests {
     fn parse_cost_paid_object_reference() {
         let (filter, rest) = parse_target("the sacrificed creature");
         assert_eq!(filter, TargetFilter::CostPaidObject);
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+    }
+
+    #[test]
+    fn that_land_is_cost_paid_object_only_under_sole_untap_context() {
+        let untap_ctx = || ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            ..Default::default()
+        };
+
+        let mut ctx = untap_ctx();
+        let (filter, rest) = parse_target_with_ctx("that land", &mut ctx);
+        assert_eq!(
+            filter,
+            TargetFilter::CostPaidObject,
+            "CR 608.2k + CR 701.26b: sole Untap cost binds the demonstrative"
+        );
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+
+        let mut ctx = untap_ctx();
+        let (filter, rest) = parse_target_with_ctx("that land's controller", &mut ctx);
+        assert_eq!(
+            filter,
+            TargetFilter::ParentTargetController,
+            "possessive guard: \"that land's controller\" keeps its controller arm"
+        );
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+
+        let (default_filter, _) = parse_target("that land");
+        assert_ne!(
+            default_filter,
+            TargetFilter::CostPaidObject,
+            "default context leaves \"that land\" unbound"
+        );
+
+        let mut tap_ctx = ParseContext {
+            current_ability_cost_components: vec![vec![CostCategory::TapsOtherCreatures]],
+            ..Default::default()
+        };
+        let (tap_filter, _) = parse_target_with_ctx("that land", &mut tap_ctx);
+        assert_ne!(
+            tap_filter,
+            TargetFilter::CostPaidObject,
+            "Tap cost is not the sole Untap cost binding authority"
+        );
+
+        let (sacrificed, rest) = parse_target("the sacrificed creature");
+        assert_eq!(sacrificed, TargetFilter::CostPaidObject);
         assert!(rest.is_empty(), "remainder: {rest:?}");
     }
 

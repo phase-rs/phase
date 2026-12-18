@@ -173,6 +173,7 @@ mod behold_chosen_object_power_damage;
 mod belbe_thornbow_life_loss;
 mod belladonna_took;
 mod benthic_anomaly_summed_copy;
+mod benthic_explorers_that_land_mana;
 mod best_of_three_ceiling;
 mod bidirectional_declared_target_prevent_fails_closed;
 mod bilbo_fellow_conspirator_token_replacement;

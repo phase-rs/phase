@@ -5089,6 +5089,34 @@ fn capture_cost_paid_snapshots(
         .collect()
 }
 
+/// CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: Capture the
+/// single object a sole-slot-binding Untap cost selects, BEFORE the untap
+/// payment, so a demonstrative "that land could produce" referent reads the
+/// permanent's CR 106.7 produceable mana types (replacement-aware, costs and
+/// riders ignored) through the shared `could_produce` authority rather than a
+/// live rescan after payment. `direction` must be Untap (CR 701.26b) and
+/// `chosen` must name exactly one object; an untapped/prevented selection is
+/// already rejected by the caller's eligibility gate (CR 614.17b; an applied
+/// untap replacement like a stun counter, CR 122.1d, still leaves the object on
+/// the battlefield for this capture). Returns `None` for Tap direction or a
+/// non-singular selection, so multi-object untap costs never bind a singular
+/// cost-paid referent.
+pub(crate) fn capture_single_untap_cost_paid_object(
+    state: &GameState,
+    direction: TapStateChange,
+    chosen: &[ObjectId],
+) -> Option<CostPaidObjectSnapshot> {
+    if !direction.is_untap() {
+        return None;
+    }
+    let [object_id] = chosen else {
+        return None;
+    };
+    let object = state.objects.get(object_id)?;
+    let lki = mana_sources::snapshot_with_produceable_mana_types(state, object);
+    Some(CostPaidObjectSnapshot::capture(object, lki))
+}
+
 /// CR 608.2h + CR 601.2g + CR 400.7j: RE-CAPTURE the SPELL object's
 /// `cast_cost_paid_object` carrier from the live object, immediately before a
 /// DEFERRED sacrifice cost actually pays.
@@ -5139,9 +5167,6 @@ fn refresh_deferred_cast_cost_paid_object(
     pending: &PendingCast,
     selected: &[(ObjectId, AdditionalCostOrigin)],
 ) {
-    if pending.activation_ability_index.is_some() {
-        return;
-    }
     let Some(mut refreshed) = state
         .objects
         .get(&pending.object_id)
@@ -5155,9 +5180,47 @@ fn refresh_deferred_cast_cost_paid_object(
         return;
     };
     refreshed.refresh_capture_from_live(state);
-    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
-        stamp.cast_cost_paid_object = Some(refreshed);
-    });
+    stamp_refreshed_spell_cast_cost_paid_object(state, pending, refreshed);
+}
+
+/// CR 608.2h + CR 601.2g + CR 106.7: Refresh the deferred single-object untap
+/// cost's bound cost-paid snapshot from the selected object's live pre-untap
+/// state, keeping the `cost_origin` latched at selection. The CR 601.2g
+/// mana-ability window sits between selection and the payment commit, so the
+/// selected permanent's abilities can change before the untap; CR 608.2h
+/// entitles the resolving ability to the object's most recent information, and
+/// CR 106.7 keeps the reading replacement-aware and cost-insensitive. The
+/// recapture goes through `capture_single_untap_cost_paid_object` (which uses
+/// `snapshot_with_produceable_mana_types`) — never
+/// `CostPaidObjectSnapshot::refresh_capture_from_live`, whose
+/// `snapshot_for_mana_spent` recapture would erase `produceable_mana_types`.
+/// A no-op unless the singular bound snapshot names the same selected object
+/// and is current: an earlier printed binding on another object survives
+/// under `can_replace_cost_referent` precedence, and a multi-object untap
+/// selection never bound a singular snapshot.
+fn refresh_deferred_untap_cost_paid_object(
+    state: &mut GameState,
+    pending: &mut PendingCast,
+    direction: TapStateChange,
+    chosen: &[ObjectId],
+) {
+    let Some(mut fresh) = capture_single_untap_cost_paid_object(state, direction, chosen) else {
+        return;
+    };
+    let Some(latched_origin) = pending
+        .ability
+        .cost_paid_object
+        .as_ref()
+        .filter(|bound| bound.object_id == fresh.object_id && bound.is_current(state))
+        .map(|bound| bound.cost_origin)
+    else {
+        return;
+    };
+    fresh.cost_origin = latched_origin;
+    pending
+        .ability
+        .set_cost_paid_object_recursive(fresh.clone());
+    stamp_refreshed_spell_cast_cost_paid_object(state, pending, fresh);
 }
 
 fn bind_paid_cost_object(pending: &mut PendingCast, mut snapshot: CostPaidObjectSnapshot) {
@@ -5196,6 +5259,62 @@ fn stamp_spell_cast_cost_paid_object(
         if snapshot.can_replace_cost_referent(stamp.cast_cost_paid_object.as_ref()) {
             stamp.cast_cost_paid_object = Some(snapshot);
         }
+    });
+}
+
+/// CR 608.2k + CR 601.2h: Bind a selected single-object untap cost's snapshot
+/// onto the pending ability and, for a spell cast, publish it to the stack
+/// object's `cast_cost_paid_object` carrier. The caller supplies the explicit
+/// payment `origin` (the pending cast's current origin on the immediate path,
+/// or the declared additional-cost source at deferred selection) and it is
+/// normalized on the snapshot BEFORE both the recursive ability binding and
+/// `stamp_spell_cast_cost_paid_object`'s `can_replace_cost_referent` gate. This
+/// deliberately uses `set_cost_paid_object_recursive` directly instead of
+/// `bind_paid_cost_object`: the latter re-normalizes from mutable
+/// `pending.object_cost_origin`, which is reset to `Other` by
+/// `finish_pending_cost_or_cast` and cannot override the origin latched at
+/// deferred selection.
+fn bind_and_stamp_untap_cost_paid_object(
+    state: &mut GameState,
+    pending: &mut PendingCast,
+    mut snapshot: CostPaidObjectSnapshot,
+    origin: AdditionalCostOrigin,
+) {
+    snapshot.cost_origin = origin;
+    pending
+        .ability
+        .set_cost_paid_object_recursive(snapshot.clone());
+    stamp_spell_cast_cost_paid_object(state, pending, snapshot);
+}
+
+/// CR 608.2h + CR 608.2k: Restamp a spell cast's stack-object
+/// `cast_cost_paid_object` carrier with a freshly recaptured snapshot. Gated
+/// to SPELL CASTS ONLY and scoped to the carrier that names the same object
+/// and payment origin and is still the bound incarnation, so a deferred
+/// refresh can never overwrite a carrier belonging to another cost component.
+/// Shared by the deferred sacrifice refresh and the deferred untap refresh.
+fn stamp_refreshed_spell_cast_cost_paid_object(
+    state: &mut GameState,
+    pending: &PendingCast,
+    refreshed: CostPaidObjectSnapshot,
+) {
+    if pending.activation_ability_index.is_some() {
+        return;
+    }
+    let matches_carrier = state
+        .objects
+        .get(&pending.object_id)
+        .and_then(|spell_obj| spell_obj.cast_cost_paid_object.as_ref())
+        .is_some_and(|carrier| {
+            carrier.object_id == refreshed.object_id
+                && carrier.cost_origin == refreshed.cost_origin
+                && carrier.is_current(state)
+        });
+    if !matches_carrier {
+        return;
+    }
+    crate::game::zones::stamp_cast(state, pending.object_id, move |stamp| {
+        stamp.cast_cost_paid_object = Some(refreshed);
     });
 }
 
@@ -6831,6 +6950,19 @@ fn commit_deferred_spell_taps_and_energy(
             .all(|id| !super::restrictions::payment_tap_reserved(state, *id)),
         "the payment commit must not see its own reservation"
     );
+    // CR 608.2h + CR 601.2g + CR 106.7: recapture a deferred single-object
+    // untap cost's bound snapshot from the latest live pre-untap state while
+    // preserving the origin latched at selection (the pending's mutable origin
+    // was reset at finish). Tap-direction selections never bound a cost-paid
+    // referent and keep their behavior unchanged.
+    for tap in &selected {
+        let Some((_, _, direction)) = super::casting::find_tap_creatures_cost(&tap.cost) else {
+            continue;
+        };
+        if direction.is_untap() {
+            refresh_deferred_untap_cost_paid_object(state, pending, direction, &tap.object_ids);
+        }
+    }
     for tap in selected {
         let direction = super::casting::find_tap_creatures_cost(&tap.cost)
             .map_or(TapStateChange::Tap, |(_, _, direction)| direction);
@@ -9553,11 +9685,11 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
         ));
     }
     if defers_spell_tap_cost(&pending) {
-        let cost = paid_cost
-            .map(|payment| payment.cost.clone())
-            .ok_or_else(|| {
-                EngineError::InvalidAction("A deferred tap cost must name its cost".to_string())
-            })?;
+        let payment = paid_cost.ok_or_else(|| {
+            EngineError::InvalidAction("A deferred tap cost must name its cost".to_string())
+        })?;
+        let cost = payment.cost.clone();
+        let origin = payment.source.additional_cost_origin();
         validate_tap_creatures_selection(
             state,
             min_count,
@@ -9582,6 +9714,14 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
                 )?;
             }
         }
+        // CR 608.2k + CR 601.2h: latch the declared additional-cost origin and
+        // bind the selected single object's snapshot at selection. The deferred
+        // commit later resets `pending.object_cost_origin` to `Other`, so this
+        // origin must come from the explicit payment source and live on the
+        // snapshot; `DeferredSpellTap` keeps its serialized shape unchanged.
+        if let Some(snapshot) = capture_single_untap_cost_paid_object(state, direction, chosen) {
+            bind_and_stamp_untap_cost_paid_object(state, &mut pending, snapshot, origin);
+        }
         let replicate_ordinal = queued_replicate_ordinal(&pending, &cost);
         pending
             .deferred_tapped_permanents
@@ -9591,6 +9731,13 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
                 replicate_ordinal,
             });
     } else {
+        // CR 608.2k + CR 601.2h: capture the sole untap-selected object's
+        // produceable mana types before the payment untaps it, normalizing to
+        // the pending cast's explicit payment origin.
+        if let Some(snapshot) = capture_single_untap_cost_paid_object(state, direction, chosen) {
+            let origin = pending.object_cost_origin;
+            bind_and_stamp_untap_cost_paid_object(state, &mut pending, snapshot, origin);
+        }
         pay_tap_creatures_selection(
             state,
             min_count,
@@ -42243,6 +42390,640 @@ its replicate cost was paid.)\nDraw a card.";
                     "the unbarred control drains the pool"
                 );
             }
+        }
+    }
+
+    mod untap_cost_paid_object_seam_tests {
+        use super::super::SpellCostPayment;
+        use super::*;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::{
+            AbilityCost, AbilityDefinition, AdditionalCostOrigin, CostPaidObjectSnapshot,
+            TapCreaturesSelectionMode, TapStateChange,
+        };
+        use crate::types::game_state::{
+            CastPaymentMode, CastingVariant, GameState, PendingCast, SpellCostSource, WaitingFor,
+        };
+        use crate::types::identifiers::ObjectId;
+        use crate::types::mana::{ManaColor, ManaCost, ManaType};
+        use crate::types::phase::Phase;
+
+        const BENTHIC_ORACLE: &str = "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+        const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+        const SPRINGLEAF_DRUM_ORACLE: &str =
+            "{T}, Tap an untapped creature you control: Add one mana of any color.";
+        const WASTES_ORACLE: &str = "{T}: Add {C}.";
+        const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
+
+        fn benthic_ability_definition() -> AbilityDefinition {
+            crate::parser::oracle::parse_oracle_text(
+                BENTHIC_ORACLE,
+                "Benthic Explorers",
+                &[],
+                &["Creature".to_string()],
+                &["Merfolk".to_string(), "Scout".to_string()],
+            )
+            .abilities
+            .into_iter()
+            .next()
+            .expect("Benthic Explorers parses")
+        }
+
+        fn benthic_cost() -> AbilityCost {
+            benthic_ability_definition()
+                .cost
+                .expect("Benthic Explorers cost parses")
+        }
+
+        fn halo_two_untap_cost() -> AbilityCost {
+            crate::parser::oracle::parse_oracle_text(
+                HALO_ORACLE,
+                "Halo Fountain",
+                &[],
+                &["Artifact".to_string()],
+                &[],
+            )
+            .abilities[1]
+                .cost
+                .clone()
+                .expect("Halo Fountain's second ability cost parses")
+        }
+
+        fn springleaf_definition() -> AbilityDefinition {
+            crate::parser::oracle::parse_oracle_text(
+                SPRINGLEAF_DRUM_ORACLE,
+                "Springleaf Drum",
+                &[],
+                &["Artifact".to_string()],
+                &[],
+            )
+            .abilities
+            .into_iter()
+            .next()
+            .expect("Springleaf Drum parses")
+        }
+
+        fn add_provisional_spell(scenario: &mut GameScenario) -> ObjectId {
+            scenario
+                .add_spell_to_hand(P0, "Seam Spell", false)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![],
+                    generic: 1,
+                })
+                .id()
+        }
+
+        fn spell_on_stack(
+            scenario: GameScenario,
+            spell: ObjectId,
+        ) -> (GameState, crate::types::identifiers::CardId) {
+            let runner = scenario.build();
+            let mut state = runner.state().clone();
+            let card_id = state.objects[&spell].card_id;
+            let mut events = Vec::new();
+            crate::game::stack::push_to_stack(
+                &mut state,
+                crate::types::game_state::StackEntry {
+                    id: spell,
+                    source_id: spell,
+                    controller: P0,
+                    kind: crate::types::game_state::StackEntryKind::Spell {
+                        card_id,
+                        ability: None,
+                        casting_variant: CastingVariant::Normal,
+                        actual_mana_spent: 0,
+                    },
+                },
+                &mut events,
+            );
+            (state, card_id)
+        }
+
+        fn pending_for_spell(
+            spell: ObjectId,
+            card_id: crate::types::identifiers::CardId,
+            ability_def: &AbilityDefinition,
+            deferred: bool,
+            origin: AdditionalCostOrigin,
+        ) -> PendingCast {
+            let ability =
+                crate::game::ability_utils::build_resolved_from_def(ability_def, spell, P0);
+            let cost = ManaCost::Cost {
+                shards: vec![],
+                generic: 1,
+            };
+            let mut pending = PendingCast::new(spell, card_id, ability, cost.clone());
+            pending.base_cost = Some(cost);
+            pending.payment_mode = CastPaymentMode::Manual;
+            pending.deferred_target_selection = deferred;
+            pending.object_cost_origin = origin;
+            pending
+        }
+
+        /// CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: the
+        /// production immediate path binds a single untap-selected object's
+        /// produceable snapshot before untapping, and the activation-only stamp
+        /// gate keeps the source permanent's `cast_cost_paid_object` untouched.
+        #[test]
+        fn untap_cost_selection_binds_produceable_snapshot_before_untap() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario
+                .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+                .id();
+            let forest = scenario.add_basic_land(P1, ManaColor::Green);
+            let mut runner = scenario.build();
+            runner.state_mut().objects.get_mut(&forest).unwrap().tapped = true;
+            let definition = runner.state().objects[&source].abilities[0].clone();
+            let ability =
+                crate::game::ability_utils::build_resolved_from_def(&definition, source, P0);
+            let pending = PendingCast::for_activation(
+                source,
+                ability,
+                ManaCost::zero(),
+                0,
+                None,
+                CastPaymentMode::Manual,
+            );
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                runner.state_mut(),
+                P0,
+                pending,
+                1,
+                1,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Untap,
+                &[forest],
+                &[forest],
+                None,
+                &mut events,
+            )
+            .expect("activation untap selection succeeds");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            assert!(
+                !runner.state().objects[&forest].tapped,
+                "CR 701.26b: the selected land untapped as the cost"
+            );
+            let pending = runner
+                .state()
+                .pending_cast
+                .as_ref()
+                .expect("pending activation parked at payment");
+            let snapshot = pending
+                .ability
+                .cost_paid_object
+                .as_ref()
+                .expect("untap selection bound the cost-paid snapshot");
+            assert_eq!(snapshot.object_id, forest);
+            assert_eq!(
+                snapshot.lki.produceable_mana_types,
+                vec![ManaType::Green],
+                "CR 106.7: snapshot captured before untap carries Forest's Green"
+            );
+            assert!(
+                runner.state().objects[&source]
+                    .cast_cost_paid_object
+                    .is_none(),
+                "activation stamp gate keeps the source permanent's cast carrier unset"
+            );
+        }
+
+        /// CR 608.2k + CR 601.2h: a non-activation spell cast normalizes the
+        /// captured single-object untap snapshot to the cast's explicit payment
+        /// origin and stamps the stack spell's `cast_cost_paid_object` carrier.
+        #[test]
+        fn spell_cast_untap_cost_binds_and_stamps_normalized_origin() {
+            for origin in [
+                AdditionalCostOrigin::Printed,
+                AdditionalCostOrigin::Conspire,
+            ] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                let spell = add_provisional_spell(&mut scenario);
+                let forest = scenario.add_basic_land(P1, ManaColor::Green);
+                let (mut state, card_id) = spell_on_stack(scenario, spell);
+                state.objects.get_mut(&forest).unwrap().tapped = true;
+                let definition = benthic_ability_definition();
+                let cost = benthic_cost();
+                let pending = pending_for_spell(spell, card_id, &definition, false, origin);
+                let mut events = Vec::new();
+                let waiting = handle_tap_creatures_for_spell_cost(
+                    &mut state,
+                    P0,
+                    pending,
+                    1,
+                    1,
+                    TapCreaturesSelectionMode::Fixed,
+                    TapStateChange::Untap,
+                    &[forest],
+                    &[forest],
+                    Some(SpellCostPayment {
+                        cost: &cost,
+                        source: SpellCostSource::Additional(origin),
+                    }),
+                    &mut events,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("immediate spell untap selection succeeds ({origin:?}): {error:?}")
+                });
+                assert!(
+                    matches!(waiting, WaitingFor::ManaPayment { .. }),
+                    "{origin:?}: expected manual payment step, got {waiting:?}"
+                );
+                assert!(!state.objects[&forest].tapped);
+                let pending = state
+                    .pending_cast
+                    .as_ref()
+                    .expect("pending cast parked at manual payment");
+                assert_eq!(
+                    pending.object_cost_origin,
+                    AdditionalCostOrigin::Other,
+                    "finish_pending_cost_or_cast resets the mutable origin after binding"
+                );
+                let bound = pending
+                    .ability
+                    .cost_paid_object
+                    .as_ref()
+                    .expect("immediate selection bound the cost-paid snapshot");
+                assert_eq!(bound.cost_origin, origin, "explicit origin normalized");
+                assert_eq!(bound.object_id, forest);
+                assert_eq!(bound.lki.produceable_mana_types, vec![ManaType::Green]);
+                let stamped = state.objects[&spell]
+                    .cast_cost_paid_object
+                    .as_ref()
+                    .expect("stack spell's cast carrier is stamped");
+                assert_eq!(
+                    stamped, bound,
+                    "{origin:?}: stamped carrier equals the bound snapshot"
+                );
+                assert_eq!(stamped.cost_origin, origin);
+            }
+        }
+
+        /// CR 608.2h + CR 601.2g + CR 608.2k + CR 601.2h + CR 106.7 + CR 701.26b:
+        /// a deferred single-object untap cost latches the declared origin at
+        /// selection, survives `finish_pending_cost_or_cast`'s reset to Other,
+        /// and at commit recaptures latest pre-untap produceable LKI while
+        /// preserving the latched origin on both the ability snapshot and the
+        /// spell's gated cast carrier.
+        #[test]
+        fn deferred_spell_tap_commit_binds_and_stamps_normalized_origin() {
+            for origin in [
+                AdditionalCostOrigin::Printed,
+                AdditionalCostOrigin::Conspire,
+            ] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                let spell = add_provisional_spell(&mut scenario);
+                let wastes = scenario.add_land_from_oracle(P1, "Wastes", WASTES_ORACLE);
+                let (mut state, card_id) = spell_on_stack(scenario, spell);
+                state.objects.get_mut(&wastes).unwrap().tapped = true;
+                let definition = benthic_ability_definition();
+                let cost = benthic_cost();
+                let pending = pending_for_spell(spell, card_id, &definition, true, origin);
+                let mut events = Vec::new();
+                let waiting = handle_tap_creatures_for_spell_cost(
+                    &mut state,
+                    P0,
+                    pending,
+                    1,
+                    1,
+                    TapCreaturesSelectionMode::Fixed,
+                    TapStateChange::Untap,
+                    &[wastes],
+                    &[wastes],
+                    Some(SpellCostPayment {
+                        cost: &cost,
+                        source: SpellCostSource::Additional(origin),
+                    }),
+                    &mut events,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("deferred selection parks at payment ({origin:?}): {error:?}")
+                });
+                assert!(
+                    matches!(waiting, WaitingFor::ManaPayment { .. }),
+                    "{origin:?}: expected manual payment step, got {waiting:?}"
+                );
+                assert!(
+                    state.objects[&wastes].tapped,
+                    "selection defers the untap payment to the commit"
+                );
+                let mut pending = *state
+                    .pending_cast
+                    .take()
+                    .expect("pending cast parked at manual payment");
+                assert_eq!(
+                    pending.object_cost_origin,
+                    AdditionalCostOrigin::Other,
+                    "finish_pending_cost_or_cast reset the mutable origin"
+                );
+                let selected = pending
+                    .ability
+                    .cost_paid_object
+                    .as_ref()
+                    .expect("deferred selection bound the selected snapshot")
+                    .clone();
+                assert_eq!(selected.object_id, wastes);
+                assert_eq!(selected.cost_origin, origin);
+                assert_eq!(
+                    selected.lki.produceable_mana_types,
+                    vec![ManaType::Colorless]
+                );
+                assert_eq!(
+                    state.objects[&spell].cast_cost_paid_object.as_ref(),
+                    Some(&selected)
+                );
+
+                // CR 601.2g: the mana-ability window lets the selected land
+                // gain a Green mana ability before the deferred commit.
+                let llanowar = crate::parser::oracle::parse_oracle_text(
+                    LLANOWAR_ELVES_ORACLE,
+                    "Llanowar Elves",
+                    &[],
+                    &["Creature".to_string()],
+                    &["Elf".to_string(), "Druid".to_string()],
+                )
+                .abilities
+                .into_iter()
+                .next()
+                .expect("Llanowar Elves parses");
+                {
+                    let object = state.objects.get_mut(&wastes).unwrap();
+                    std::sync::Arc::make_mut(&mut object.abilities).push(llanowar);
+                }
+                let mut events = Vec::new();
+                commit_deferred_spell_taps_and_energy(&mut state, P0, &mut pending, &mut events)
+                    .expect("deferred untap commit succeeds");
+                assert!(
+                    !state.objects[&wastes].tapped,
+                    "CR 701.26b: the selected land untapped at commit"
+                );
+                let refreshed = pending
+                    .ability
+                    .cost_paid_object
+                    .as_ref()
+                    .expect("ability snapshot survives commit");
+                assert_eq!(refreshed.object_id, wastes);
+                assert_eq!(
+                    refreshed.cost_origin, origin,
+                    "commit preserves the origin latched at selection"
+                );
+                assert_eq!(
+                    refreshed.lki.produceable_mana_types,
+                    vec![ManaType::Green, ManaType::Colorless],
+                    "commit recaptures the latest pre-untap produceable LKI"
+                );
+                let stamped = state.objects[&spell]
+                    .cast_cost_paid_object
+                    .as_ref()
+                    .expect("spell cast carrier survives commit");
+                assert_eq!(stamped, refreshed, "commit restamps the cast carrier");
+                assert_eq!(stamped.cost_origin, origin);
+            }
+        }
+
+        /// CR 608.2k + CR 601.2h: an earlier Printed binding on a different
+        /// object blocks supplemental replacement under `can_replace_cost_referent`;
+        /// the deferred untap selection and commit leave that object/origin
+        /// untouched in both carriers while the selected Wastes still untaps.
+        #[test]
+        fn deferred_spell_tap_preserves_earlier_printed_cost_referent() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_provisional_spell(&mut scenario);
+            let earlier = scenario.add_basic_land(P1, ManaColor::Blue);
+            let wastes = scenario.add_land_from_oracle(P1, "Wastes", WASTES_ORACLE);
+            let (mut state, card_id) = spell_on_stack(scenario, spell);
+            state.objects.get_mut(&wastes).unwrap().tapped = true;
+
+            let earlier_lki = crate::game::mana_sources::snapshot_with_produceable_mana_types(
+                &state,
+                &state.objects[&earlier],
+            );
+            let mut earlier_snapshot =
+                CostPaidObjectSnapshot::capture(&state.objects[&earlier], earlier_lki);
+            earlier_snapshot.cost_origin = AdditionalCostOrigin::Printed;
+
+            let definition = benthic_ability_definition();
+            let cost = benthic_cost();
+            let mut pending = pending_for_spell(
+                spell,
+                card_id,
+                &definition,
+                true,
+                AdditionalCostOrigin::Conspire,
+            );
+            pending
+                .ability
+                .set_cost_paid_object_recursive(earlier_snapshot.clone());
+            crate::game::zones::stamp_cast(&mut state, spell, |stamp| {
+                stamp.cast_cost_paid_object = Some(earlier_snapshot.clone());
+            });
+
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                &mut state,
+                P0,
+                pending,
+                1,
+                1,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Untap,
+                &[wastes],
+                &[wastes],
+                Some(SpellCostPayment {
+                    cost: &cost,
+                    source: SpellCostSource::Additional(AdditionalCostOrigin::Conspire),
+                }),
+                &mut events,
+            )
+            .expect("deferred supplemental untap selection parks at payment");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            let mut pending = *state
+                .pending_cast
+                .take()
+                .expect("pending cast parked at manual payment");
+            assert_eq!(
+                pending.ability.cost_paid_object.as_ref(),
+                Some(&earlier_snapshot),
+                "earlier Printed binding survives the supplemental selection"
+            );
+            assert_eq!(
+                state.objects[&spell].cast_cost_paid_object.as_ref(),
+                Some(&earlier_snapshot)
+            );
+            assert!(pending
+                .deferred_tapped_permanents
+                .iter()
+                .flat_map(|tap| &tap.object_ids)
+                .any(|id| *id == wastes));
+
+            let llanowar = crate::parser::oracle::parse_oracle_text(
+                LLANOWAR_ELVES_ORACLE,
+                "Llanowar Elves",
+                &[],
+                &["Creature".to_string()],
+                &["Elf".to_string(), "Druid".to_string()],
+            )
+            .abilities
+            .into_iter()
+            .next()
+            .expect("Llanowar Elves parses");
+            {
+                let object = state.objects.get_mut(&wastes).unwrap();
+                std::sync::Arc::make_mut(&mut object.abilities).push(llanowar);
+            }
+            let mut events = Vec::new();
+            commit_deferred_spell_taps_and_energy(&mut state, P0, &mut pending, &mut events)
+                .expect("deferred untap commit succeeds with an earlier printed binding");
+            assert!(
+                !state.objects[&wastes].tapped,
+                "the selected Wastes still untaps"
+            );
+            assert_eq!(
+                pending.ability.cost_paid_object.as_ref(),
+                Some(&earlier_snapshot),
+                "commit refresh is a no-op for a different bound object"
+            );
+            let carrier = state.objects[&spell]
+                .cast_cost_paid_object
+                .as_ref()
+                .expect("earlier cast carrier survives commit");
+            assert_eq!(carrier, &earlier_snapshot);
+            assert_ne!(
+                carrier.object_id, wastes,
+                "carrier still names the earlier object"
+            );
+            assert_eq!(carrier.cost_origin, AdditionalCostOrigin::Printed);
+        }
+
+        /// CR 608.2k + CR 118.3: a two-object Untap selection (parsed Halo
+        /// Fountain's second ability cost shape) never binds or refreshes a
+        /// singular cost-paid snapshot, and still untaps both creatures.
+        #[test]
+        fn deferred_spell_tap_multi_object_untap_selection_does_not_bind_or_refresh() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_provisional_spell(&mut scenario);
+            let first = scenario.add_creature(P0, "Creature A", 1, 1).id();
+            let second = scenario.add_creature(P0, "Creature B", 1, 1).id();
+            let (mut state, card_id) = spell_on_stack(scenario, spell);
+            for id in [first, second] {
+                state.objects.get_mut(&id).unwrap().tapped = true;
+            }
+            let halo = crate::parser::oracle::parse_oracle_text(
+                HALO_ORACLE,
+                "Halo Fountain",
+                &[],
+                &["Artifact".to_string()],
+                &[],
+            );
+            let halo_definition = halo.abilities[1].clone();
+            let cost = halo_two_untap_cost();
+            let pending = pending_for_spell(
+                spell,
+                card_id,
+                &halo_definition,
+                true,
+                AdditionalCostOrigin::Printed,
+            );
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                &mut state,
+                P0,
+                pending,
+                2,
+                2,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Untap,
+                &[first, second],
+                &[first, second],
+                Some(SpellCostPayment {
+                    cost: &cost,
+                    source: SpellCostSource::Additional(AdditionalCostOrigin::Printed),
+                }),
+                &mut events,
+            )
+            .expect("deferred two-object untap selection parks at payment");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            let mut pending = *state
+                .pending_cast
+                .take()
+                .expect("pending cast parked at manual payment");
+            assert!(
+                pending.ability.cost_paid_object.is_none(),
+                "multi-object untap selection binds no singular snapshot"
+            );
+            assert!(
+                state.objects[&spell].cast_cost_paid_object.is_none(),
+                "multi-object untap selection stamps no cast carrier"
+            );
+            assert!(state.objects[&first].tapped && state.objects[&second].tapped);
+
+            let mut events = Vec::new();
+            commit_deferred_spell_taps_and_energy(&mut state, P0, &mut pending, &mut events)
+                .expect("deferred two-object untap commit succeeds");
+            assert!(
+                !state.objects[&first].tapped && !state.objects[&second].tapped,
+                "both selected creatures untap at commit"
+            );
+            assert!(pending.ability.cost_paid_object.is_none());
+            assert!(state.objects[&spell].cast_cost_paid_object.is_none());
+        }
+
+        /// CR 608.2k + CR 118.3: the paired Tap-direction negative (verbatim
+        /// Springleaf Drum cost) binds no cost-paid snapshot and stamps no cast
+        /// carrier, while its immediate payment still taps the selected creature.
+        #[test]
+        fn tap_direction_selection_does_not_bind_cost_referent() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_provisional_spell(&mut scenario);
+            let creature = scenario.add_creature(P0, "Bear", 2, 2).id();
+            let (mut state, card_id) = spell_on_stack(scenario, spell);
+            let definition = springleaf_definition();
+            let cost = definition
+                .cost
+                .clone()
+                .expect("Springleaf Drum cost parses");
+            let pending = pending_for_spell(
+                spell,
+                card_id,
+                &definition,
+                false,
+                AdditionalCostOrigin::Other,
+            );
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                &mut state,
+                P0,
+                pending,
+                1,
+                1,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Tap,
+                &[creature],
+                &[creature],
+                Some(SpellCostPayment {
+                    cost: &cost,
+                    source: SpellCostSource::Other,
+                }),
+                &mut events,
+            )
+            .expect("Tap-direction immediate selection succeeds");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            assert!(
+                state.objects[&creature].tapped,
+                "reach-guard: the Tap-direction selection still tapped the creature"
+            );
+            let pending = state
+                .pending_cast
+                .as_ref()
+                .expect("pending cast parked at manual payment");
+            assert!(pending.ability.cost_paid_object.is_none());
+            assert!(state.objects[&spell].cast_cost_paid_object.is_none());
         }
     }
 }

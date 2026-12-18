@@ -2284,6 +2284,16 @@ pub fn handle_tap_creatures_for_mana_ability(
         chosen,
     )?;
     let mut updated = pending.clone();
+    // CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: capture a
+    // sole untap-selected object's public characteristics and produceable mana
+    // types before the untap payment, so "that land could produce" reads the
+    // frozen snapshot through the existing cost-paid-object channel. Tap
+    // direction and multi-object selections bind nothing.
+    if let Some(snapshot) =
+        super::casting_costs::capture_single_untap_cost_paid_object(state, direction, chosen)
+    {
+        updated.cost_paid_object = Some(snapshot);
+    }
     updated.chosen_tappers = Some(chosen.to_vec());
     continue_mana_ability_activation(state, updated, events)
 }
@@ -7093,10 +7103,14 @@ pub(crate) fn cost_requires_object_choice(
             .is_some()
 }
 
-/// CR 118.3 + CR 608.2h: The objects a mana ability's exile or sacrifice cost
-/// could be paid with, as its own choice prompts offer them: the candidates for
-/// the cost-paid object its yield may read. `None` when the cost chooses no
-/// such object.
+/// CR 118.3 + CR 608.2k + CR 608.2h + CR 106.7: The objects a mana ability's
+/// object-referencing cost could be paid with, as its own choice prompts offer
+/// them: the candidates for the cost-paid object its yield may read. Exile,
+/// sacrifice, and untap-direction `TapCreatures` selections are the unified
+/// candidate authority; `None` when the cost chooses no such object. Only
+/// untap direction creates a cost-paid candidate (a Tap-direction cost binds no
+/// referent), and a single-object `PendingManaAbility` still consumes only the
+/// selected snapshot at resolution.
 pub(crate) fn cost_paid_object_candidates(
     state: &GameState,
     player: PlayerId,
@@ -7108,6 +7122,17 @@ pub(crate) fn cost_paid_object_candidates(
         .or_else(|| {
             sacrifice_cost_choice(state, player, source_id, ability)
                 .map(|(_, permanents)| permanents)
+        })
+        .or_else(|| {
+            let (_, _, creatures, _, direction) = tap_creature_cost_choice(
+                state,
+                player,
+                source_id,
+                ability.granting_object,
+                &ability.cost,
+                &[],
+            )?;
+            direction.is_untap().then_some(creatures)
         })
 }
 
@@ -19541,8 +19566,9 @@ mod tests {
     /// authority — a tapped opponent land is eligible, an untapped opponent
     /// land and an own tapped land are not — and its payment untaps through the
     /// shared untap action. Benthic Explorers' cost shape is parsed verbatim
-    /// at the parser layer; its effect lowering is DEFERRED(phase 2), so this
-    /// unit pins only the cost transport/payment authority.
+    /// at the parser layer; its full effect lowering is covered by the
+    /// integration suite, so this unit pins only the cost transport/payment
+    /// authority.
     #[test]
     fn mana_ability_untap_cost_choice_selects_tapped_opponent_land_and_untaps() {
         use crate::types::ability::{
@@ -19634,10 +19660,10 @@ mod untap_mana_ability_cost_tests {
     const JASPERA_SENTINEL_ORACLE: &str =
         "Reach\n{T}, Tap an untapped creature you control: Add one mana of any color.";
 
-    /// The verbatim-parsed Benthic Explorers cost. Only the effect is a minimal
-    /// mana fixture: Benthic's "that land could produce" lowering is
-    /// DEFERRED(phase 2), while its cost and Phase-1 direction transport are
-    /// what this unit pins.
+    /// The verbatim-parsed Benthic Explorers cost. The effect here is a minimal
+    /// mana fixture so this unit pins the cost/direction transport and payment
+    /// path; Benthic's real "that land could produce" lowering is covered by
+    /// the integration suite.
     fn benthic_cost() -> AbilityCost {
         let parsed = crate::parser::parse_oracle_text(
             BENTHIC_ORACLE,
@@ -19797,9 +19823,10 @@ mod untap_mana_ability_cost_tests {
     }
 
     /// R10: drive the production prompt/payment path for the parsed verbatim
-    /// Benthic cost with the minimal mana effect fixture, asserting the emitted
-    /// `WaitingFor::PayCost { kind: TapCreatures { direction: Untap, .. } }`
-    /// prompt and the untap payment result.
+    /// Benthic cost with a minimal fixed-mana effect fixture, asserting the
+    /// emitted `WaitingFor::PayCost { kind: TapCreatures { direction: Untap, .. } }`
+    /// prompt and the untap payment result. Benthic's real referent/mana
+    /// production behavior is covered end-to-end in the integration suite.
     #[test]
     fn mana_ability_untap_cost_prompt_and_payment_untap_land() {
         let mut scenario = GameScenario::new();
@@ -20076,5 +20103,84 @@ mod untap_mana_ability_cost_tests {
             message.contains("Source cannot satisfy both untap costs"),
             "CR 107.6 + CR 118.3: source commitment guard must reject, got {message:?}"
         );
+    }
+
+    /// CR 608.2k + CR 106.7 + CR 118.3 + CR 614.17b: the unified cost-paid
+    /// candidate authority includes a sole untap cost's tapped opponent land
+    /// choices while excluding own, untapped, and prevented lands; the
+    /// sacrifice branch still returns only the payer's own legal sacrifices.
+    #[test]
+    fn cost_paid_object_candidates_include_single_tapped_opponent_land() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario
+            .add_creature(P0, "Benthic Explorers", 2, 4)
+            .with_ability_definition(benthic_mana_ability_fixture())
+            .id();
+        let opp_tapped = scenario.add_basic_land(P1, ManaColor::Blue);
+        let opp_untapped = scenario.add_basic_land(P1, ManaColor::Red);
+        let own_tapped = scenario.add_basic_land(P0, ManaColor::Green);
+        let prevented = scenario
+            .add_creature(P1, "Dryad Arbor", 1, 1)
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .id();
+        let aura = scenario
+            .add_enchantment_from_oracle(P0, "Blossombind", BLOSSOMBIND_ORACLE)
+            .id();
+        let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            let object = state.objects.get_mut(&prevented).unwrap();
+            object
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+            object
+                .base_card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+        }
+        for id in [opp_tapped, own_tapped, prevented] {
+            set_tapped(&mut runner, id, true);
+        }
+        attach_aura(&mut runner, aura, prevented);
+
+        let ability = runner.state().objects[&source]
+            .abilities
+            .first()
+            .expect("Benthic fixture ability exists")
+            .clone();
+        let candidates = cost_paid_object_candidates(runner.state(), P0, source, &ability)
+            .expect("a sole untap mana cost has cost-paid candidates");
+        assert!(
+            candidates.contains(&opp_tapped),
+            "the opponent's tapped land is a legal untap candidate, got {candidates:?}"
+        );
+        assert!(!candidates.contains(&opp_untapped), "untapped excluded");
+        assert!(!candidates.contains(&own_tapped), "own land excluded");
+        assert!(
+            !candidates.contains(&prevented),
+            "CR 614.17b: prevented untap excluded"
+        );
+
+        // Paired sacrifice branch: the same authority still returns only the
+        // payer's own legal sacrifice lands (never the opponent's tapped land).
+        let squandered = crate::parser::parse_oracle_text(
+            "Sacrifice a land: Add one mana of any type the sacrificed land could produce.",
+            "Squandered Resources",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        let squandered_ability = squandered
+            .abilities
+            .first()
+            .expect("Squandered Resources parses")
+            .clone();
+        let sacrificed =
+            cost_paid_object_candidates(runner.state(), P0, source, &squandered_ability)
+                .expect("sacrifice cost still has cost-paid candidates");
+        assert!(sacrificed.contains(&own_tapped));
+        assert!(!sacrificed.contains(&opp_tapped));
     }
 }

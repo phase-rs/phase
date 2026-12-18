@@ -1,0 +1,640 @@
+//! CR 608.2k + CR 106.7 + CR 106.5: Benthic Explorers' "that land" refers to
+//! the sole opponent-controlled tapped land chosen to pay its untap cost
+//! (CR 701.26b, CR 118.3), and the ability adds one mana of any type that land
+//! could produce — replacement-aware, costs and riders ignored, colorless
+//! included. The ability is a non-targeted mana ability (CR 605.1a/605.3b).
+//!
+//! Every row drives the real activation pipeline (`ActivateAbility` →
+//! `WaitingFor::PayCost { kind: TapCreatures { direction: Untap, .. } }` →
+//! `SelectCards` → optional `ChooseManaColor`) and asserts the untap really
+//! happened before checking the mana, plus paired negatives/positives.
+
+use engine::ai_support::legal_actions;
+use engine::game::casting::can_cast_object_now;
+use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::TapStateChange;
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{
+    CastPaymentMode, GameState, ManaChoice, ManaChoicePrompt, PayCostKind, WaitingFor,
+};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+// Verbatim Oracle text (MTGJSON AtomicCards 5.3.0+20261216 / Scryfall SNC).
+const BENTHIC_ORACLE: &str =
+    "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+const VIVID_CRAG_ORACLE: &str = "This land enters tapped with two charge counters on it.\n{T}: Add {R}.\n{T}, Remove a charge counter from this land: Add one mana of any color.";
+const ANCIENT_ZIGGURAT_ORACLE: &str =
+    "{T}: Add one mana of any color. Spend this mana only to cast a creature spell.";
+const MANA_CONFLUENCE_ORACLE: &str = "{T}, Pay 1 life: Add one mana of any color.";
+const CITY_OF_BRASS_ORACLE: &str =
+    "Whenever this land becomes tapped, it deals 1 damage to you.\n{T}: Add one mana of any color.";
+const CONTAMINATION_ORACLE: &str = "At the beginning of your upkeep, sacrifice this enchantment unless you sacrifice a creature.\nIf a land is tapped for mana, it produces {B} instead of any other type and amount.";
+const WASTES_ORACLE: &str = "{T}: Add {C}.";
+const EVOLVING_WILDS_ORACLE: &str = "{T}, Sacrifice this land: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.";
+const BLOSSOMBIND_ORACLE: &str = "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature can't become untapped and can't have counters put on it.";
+const DRYAD_ARBOR_ORACLE: &str =
+    "(This land isn't a spell, it's affected by summoning sickness, and it has \"{T}: Add {G}.\")";
+const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
+
+const FIVE_COLORS: [ManaType; 5] = [
+    ManaType::White,
+    ManaType::Blue,
+    ManaType::Black,
+    ManaType::Red,
+    ManaType::Green,
+];
+
+/// What one Benthic activation surfaced before it finished.
+struct Activation {
+    /// The `ChooseManaColor` options, when the activation paused for a choice.
+    /// `None` means the mana arrived without a prompt (or produced nothing).
+    prompt_options: Option<Vec<ManaType>>,
+}
+
+fn new_scenario() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn add_benthic_from_oracle(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+        .id()
+}
+
+fn tap(runner: &mut GameRunner, object_id: ObjectId) {
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&object_id)
+        .expect("the object exists")
+        .tapped = true;
+}
+
+fn tapped(runner: &GameRunner, object_id: ObjectId) -> bool {
+    runner.state().objects[&object_id].tapped
+}
+
+fn pool(runner: &GameRunner, player: PlayerId) -> Vec<ManaType> {
+    runner.state().players[player.0 as usize]
+        .mana_pool
+        .units()
+        .map(|unit| unit.color)
+        .collect()
+}
+
+fn offers(runner: &GameRunner, source: ObjectId, ability_index: usize) -> bool {
+    legal_actions(runner.state()).iter().any(|action| {
+        matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                ..
+            } if *source_id == source && *ability_index == ability_index
+        )
+    })
+}
+
+fn cast_is_offered(state: &GameState, spell: ObjectId) -> bool {
+    legal_actions(state).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
+    )
+}
+
+/// Activates Benthic Explorers and selects `land` to pay the Untap cost. Stops
+/// at the colour prompt (returning its options) or once the ability resolves or
+/// returns to an enclosing spell payment step. No `PassPriority` arm: a
+/// non-empty stack hits the panic arm, proving the ability resolved as a mana
+/// ability without using the stack (CR 605.3b).
+fn activate_benthic_and_choose_land(
+    runner: &mut GameRunner,
+    benthic: ObjectId,
+    land: ObjectId,
+) -> Activation {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: benthic,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("reach-guard: Benthic Explorers must be activatable");
+
+    let mut saw_untap_prompt = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::TapCreatures {
+                        direction: TapStateChange::Untap,
+                        ..
+                    },
+                choices,
+                ..
+            } => {
+                assert!(
+                    choices.contains(&land),
+                    "reach-guard: the selected land must be offered to the Untap cost, got {choices:?}"
+                );
+                saw_untap_prompt = true;
+                runner
+                    .act(GameAction::SelectCards { cards: vec![land] })
+                    .expect("untapping the chosen land must succeed");
+            }
+            WaitingFor::ChooseManaColor {
+                choice: ManaChoicePrompt::SingleColor { options },
+                ..
+            } => {
+                assert!(
+                    saw_untap_prompt,
+                    "the colour prompt follows the untap cost payment"
+                );
+                return Activation {
+                    prompt_options: Some(options),
+                };
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::ManaPayment { .. } => break,
+            other => panic!("unexpected state while activating Benthic Explorers: {other:?}"),
+        }
+    }
+
+    assert!(
+        saw_untap_prompt,
+        "reach-guard: the Untap cost prompt must have been surfaced"
+    );
+    Activation {
+        prompt_options: None,
+    }
+}
+
+fn choose(runner: &mut GameRunner, mana_type: ManaType) {
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(mana_type),
+            count: 1,
+        })
+        .expect("a type from the prompt must be accepted");
+}
+
+fn attach_aura(runner: &mut GameRunner, aura: ObjectId, host: ObjectId) {
+    {
+        let state = runner.state_mut();
+        state.objects.get_mut(&host).unwrap().attachments.push(aura);
+        state.objects.get_mut(&aura).unwrap().attached_to = Some(host.into());
+    }
+    flush_layers(runner.state_mut());
+}
+
+fn add_green_creature_in_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Test Green Creature", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        })
+        .id()
+}
+
+/// R2: the core Benthic activation untaps the opponent's tapped Forest, taps
+/// Benthic, and adds exactly one Green mana with no colour prompt and no stack.
+#[test]
+fn benthic_explorers_untaps_opponent_land_and_produces_its_mana_types() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let mut runner = scenario.build();
+    tap(&mut runner, forest);
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+
+    assert!(
+        !tapped(&runner, forest),
+        "CR 701.26b: the opponent's tapped Forest untapped as the cost"
+    );
+    assert!(
+        tapped(&runner, benthic),
+        "the {{T}} source paid its own cost"
+    );
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
+    assert!(runner.state().stack.is_empty());
+}
+
+/// R2: the referent is the selected land, not a union of all candidate lands.
+/// Selecting Forest adds only Green; selecting Island adds only Blue.
+#[test]
+fn benthic_explorers_produces_only_selected_land_type() {
+    for (selected_color, expected, other_color, unexpected) in [
+        (
+            ManaColor::Green,
+            ManaType::Green,
+            ManaColor::Blue,
+            ManaType::Blue,
+        ),
+        (
+            ManaColor::Blue,
+            ManaType::Blue,
+            ManaColor::Green,
+            ManaType::Green,
+        ),
+    ] {
+        let mut scenario = new_scenario();
+        let benthic = add_benthic_from_oracle(&mut scenario);
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let island = scenario.add_basic_land(P1, ManaColor::Blue);
+        let selected = if selected_color == ManaColor::Green {
+            forest
+        } else {
+            island
+        };
+        let other = if selected == forest { island } else { forest };
+        let mut runner = scenario.build();
+        tap(&mut runner, forest);
+        tap(&mut runner, island);
+
+        let activation = activate_benthic_and_choose_land(&mut runner, benthic, selected);
+
+        assert_eq!(activation.prompt_options, None);
+        assert_eq!(pool(&runner, P0), vec![expected]);
+        assert!(
+            !pool(&runner, P0).contains(&unexpected),
+            "the unselected {other_color:?} land must not contribute"
+        );
+        assert!(!tapped(&runner, selected));
+        assert!(
+            tapped(&runner, other),
+            "the unselected candidate land stays tapped"
+        );
+    }
+}
+
+/// R2: CR 106.7 ignores mana-ability costs and riders/restrictions. Vivid Crag
+/// with zero charge counters, Ancient Ziggurat's spend restriction, Mana
+/// Confluence's life cost, and City of Brass's tap trigger all yield the full
+/// five color options without copying costs/restrictions/riders.
+#[test]
+fn benthic_explorers_any_color_land_ignores_costs_and_restrictions() {
+    let cases: [(&str, &str, ManaType); 4] = [
+        ("Vivid Crag", VIVID_CRAG_ORACLE, ManaType::Red),
+        ("Ancient Ziggurat", ANCIENT_ZIGGURAT_ORACLE, ManaType::White),
+        ("Mana Confluence", MANA_CONFLUENCE_ORACLE, ManaType::Green),
+        ("City of Brass", CITY_OF_BRASS_ORACLE, ManaType::Blue),
+    ];
+    for (name, oracle, chosen) in cases {
+        let mut scenario = new_scenario();
+        let benthic = add_benthic_from_oracle(&mut scenario);
+        let land = scenario.add_land_from_oracle(P1, name, oracle).id();
+        let mut runner = scenario.build();
+        {
+            let object = runner.state_mut().objects.get_mut(&land).unwrap();
+            object.tapped = true;
+            if name == "Vivid Crag" {
+                object.counters_mut(Reader::Outside).clear();
+                assert!(
+                    object.counters_mut(Reader::Outside).is_empty(),
+                    "CR 106.7: Vivid Crag has zero charge counters on it"
+                );
+            }
+        }
+
+        let activation = activate_benthic_and_choose_land(&mut runner, benthic, land);
+
+        assert_eq!(
+            activation.prompt_options,
+            Some(FIVE_COLORS.to_vec()),
+            "{name}: CR 106.7 ignores its costs/restrictions and offers all five colors"
+        );
+        choose(&mut runner, chosen);
+        assert_eq!(
+            pool(&runner, P0),
+            vec![chosen],
+            "{name}: chosen color arrives"
+        );
+        let unit = runner.state().players[P0.0 as usize]
+            .mana_pool
+            .units()
+            .next()
+            .expect("one mana unit produced");
+        assert!(
+            unit.restrictions.is_empty(),
+            "{name}: Benthic's mana copies no spend restriction from the land"
+        );
+        assert!(!tapped(&runner, land));
+        assert_eq!(
+            runner.state().players[P0.0 as usize].life,
+            20,
+            "{name}: no land trigger or life cost is copied"
+        );
+        assert_eq!(
+            runner.state().players[P1.0 as usize].life,
+            20,
+            "{name}: the land's own controller pays no copied cost"
+        );
+    }
+}
+
+/// R2: CR 106.1b + CR 106.7 where Types includes colorless; Wastes adds {C}.
+#[test]
+fn benthic_explorers_produces_colorless_from_wastes() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let wastes = scenario
+        .add_land_from_oracle(P1, "Wastes", WASTES_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    tap(&mut runner, wastes);
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, wastes);
+
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Colorless]);
+    assert!(!tapped(&runner, wastes));
+}
+
+/// R2: CR 106.7 replacement-aware could-produce reading; Contamination changes
+/// an opponent Forest's snapshot to Black only, paired with Green without it.
+#[test]
+fn benthic_explorers_replacement_aware_snapshot() {
+    let mut scenario = new_scenario();
+    scenario.add_enchantment_from_oracle(P0, "Contamination", CONTAMINATION_ORACLE);
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let mut runner = scenario.build();
+    flush_layers(runner.state_mut());
+    tap(&mut runner, forest);
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+
+    assert_eq!(
+        activation.prompt_options,
+        Some(vec![ManaType::Black]),
+        "Contamination replaces the Forest's could-produce set with {{B}} only"
+    );
+    choose(&mut runner, ManaType::Black);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Black]);
+    assert!(!tapped(&runner, forest));
+
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let mut runner = scenario.build();
+    tap(&mut runner, forest);
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(
+        pool(&runner, P0),
+        vec![ManaType::Green],
+        "paired no-Contamination board produces Green"
+    );
+}
+
+/// R2: CR 614.17b excludes an opponent's tapped land whose untap is prevented
+/// by Blossombind; a paired eligible land remains selectable and the prevented
+/// land is not offered as an activation at all.
+#[test]
+fn benthic_explorers_prevented_untap_excluded_and_not_offered() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let dryad_arbor = scenario
+        .add_creature_from_oracle(P1, "Dryad Arbor", 1, 1, DRYAD_ARBOR_ORACLE)
+        .with_subtypes(vec!["Forest", "Dryad"])
+        .id();
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let aura = scenario
+        .add_enchantment_from_oracle(P0, "Blossombind", BLOSSOMBIND_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&dryad_arbor).unwrap();
+        object.card_types.core_types.push(CoreType::Land);
+        object.base_card_types.core_types.push(CoreType::Land);
+    }
+    tap(&mut runner, dryad_arbor);
+    tap(&mut runner, forest);
+    attach_aura(&mut runner, aura, dryad_arbor);
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
+    assert!(!tapped(&runner, forest));
+    assert!(
+        tapped(&runner, dryad_arbor),
+        "CR 614.17b: the prevented land stayed tapped"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    // With only a prevented land, the ability is not offered and a direct
+    // activation action is rejected (CR 118.3).
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let dryad_arbor = scenario
+        .add_creature_from_oracle(P1, "Dryad Arbor", 1, 1, DRYAD_ARBOR_ORACLE)
+        .with_subtypes(vec!["Forest", "Dryad"])
+        .id();
+    let aura = scenario
+        .add_enchantment_from_oracle(P0, "Blossombind", BLOSSOMBIND_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&dryad_arbor).unwrap();
+        object.card_types.core_types.push(CoreType::Land);
+        object.base_card_types.core_types.push(CoreType::Land);
+    }
+    tap(&mut runner, dryad_arbor);
+    attach_aura(&mut runner, aura, dryad_arbor);
+    assert!(!offers(&runner, benthic, 0));
+    assert!(runner
+        .act(GameAction::ActivateAbility {
+            source_id: benthic,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .is_err());
+}
+
+/// R2: a Benthic ability with no eligible opponent tapped land (own tapped
+/// land, opponent untapped land) is not in `legal_actions` and direct
+/// activation is rejected; the paired opponent tapped land offers it.
+#[test]
+fn benthic_explorers_no_opponent_tapped_land_not_offered() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let own_tapped = scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let mut runner = scenario.build();
+    tap(&mut runner, own_tapped);
+    assert!(!offers(&runner, benthic, 0));
+    assert!(runner
+        .act(GameAction::ActivateAbility {
+            source_id: benthic,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .is_err());
+
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let opp_tapped = scenario.add_basic_land(P1, ManaColor::Blue);
+    let mut runner = scenario.build();
+    tap(&mut runner, opp_tapped);
+    assert!(
+        offers(&runner, benthic, 0),
+        "positive pair: an opponent tapped land makes the ability legal"
+    );
+}
+
+/// R2: Evolving Wilds has no mana ability, so CR 106.7/106.5 gives an empty
+/// could-produce set: Benthic still pays the untap cost but adds no mana and
+/// offers no colour prompt; castability credits nothing (paired Forest credit).
+#[test]
+fn benthic_explorers_no_mana_land_untaps_without_mana() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let wilds = scenario
+        .add_land_from_oracle(P1, "Evolving Wilds", EVOLVING_WILDS_ORACLE)
+        .id();
+    let spell = add_green_creature_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    tap(&mut runner, wilds);
+
+    assert!(offers(&runner, benthic, 0));
+    assert!(
+        !can_cast_object_now(runner.state(), P0, spell),
+        "CR 106.5: a land that could produce nothing credits no mana"
+    );
+    assert!(!cast_is_offered(runner.state(), spell));
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, wilds);
+    assert_eq!(activation.prompt_options, None);
+    assert!(!tapped(&runner, wilds), "the untap cost is still paid");
+    assert!(
+        pool(&runner, P0).is_empty(),
+        "no mana type can be defined, so no mana is added"
+    );
+
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let spell = add_green_creature_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    tap(&mut runner, forest);
+    assert!(
+        can_cast_object_now(runner.state(), P0, spell),
+        "positive pair: an opponent tapped Forest credits Green"
+    );
+    assert!(cast_is_offered(runner.state(), spell));
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
+}
+
+/// R2: CR 109.5 controller authority — a P1-owned Forest controlled by P0 is
+/// excluded ("an opponent controls"), while a P0-owned Island controlled by P1
+/// is eligible and its controller determines the could-produce reading.
+#[test]
+fn benthic_explorers_owner_vs_controller_filter() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let p1_owned_forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let p0_owned_island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        let forest = state.objects.get_mut(&p1_owned_forest).unwrap();
+        forest.base_controller = Some(P0);
+        forest.controller = P0;
+        let island = state.objects.get_mut(&p0_owned_island).unwrap();
+        island.base_controller = Some(P1);
+        island.controller = P1;
+    }
+    tap(&mut runner, p1_owned_forest);
+    tap(&mut runner, p0_owned_island);
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, p0_owned_island);
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(
+        pool(&runner, P0),
+        vec![ManaType::Blue],
+        "the P1-controlled Island produces Blue"
+    );
+    assert!(!tapped(&runner, p0_owned_island));
+    assert!(
+        tapped(&runner, p1_owned_forest),
+        "the P0-controlled Forest is not eligible for \"an opponent controls\""
+    );
+}
+
+/// R2 + R4: with only Benthic and an opponent tapped Forest, a real Llanowar
+/// Elves card in hand costing {G} is offered and can be paid by activating
+/// Benthic during the spell's mana window; with an untapped Forest it is not.
+#[test]
+fn benthic_mana_ability_is_offered_for_green_spell() {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let elves = scenario
+        .add_creature_to_hand_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ELVES_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    tap(&mut runner, forest);
+    assert!(can_cast_object_now(runner.state(), P0, elves));
+    assert!(cast_is_offered(runner.state(), elves));
+
+    let card_id = runner.state().objects[&elves].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: elves,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual cast opens the mana payment step");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finishing mana payment casts Llanowar Elves");
+    assert!(result.events.iter().any(
+        |event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == elves)
+    ));
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Stack);
+
+    let mut scenario = new_scenario();
+    add_benthic_from_oracle(&mut scenario);
+    scenario.add_basic_land(P1, ManaColor::Green); // untapped
+    let elves = scenario
+        .add_creature_to_hand_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ELVES_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        })
+        .id();
+    let runner = scenario.build();
+    assert!(
+        !can_cast_object_now(runner.state(), P0, elves),
+        "negative pair: no eligible opponent tapped land credits no mana"
+    );
+    assert!(!cast_is_offered(runner.state(), elves));
+}

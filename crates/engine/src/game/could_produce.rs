@@ -110,7 +110,7 @@ use super::game_object::GameObject;
 use super::ledger::record_ability_activation;
 use super::mana_abilities::{
     ability_from_mana_production, apply_condition_instead_mana_swap, condition_instead_mana_branch,
-    inline_preamble_outcomes, instruction_outcomes, is_mana_ability, sacrifice_cost_choice,
+    cost_paid_object_candidates, inline_preamble_outcomes, instruction_outcomes, is_mana_ability,
 };
 use super::mana_sources::{has_tap_component, mana_options_from_production};
 use super::replacement::{hypothetical_produced_mana_types, produced_mana_may_be_replaced};
@@ -150,10 +150,12 @@ pub(crate) enum CouldProducePopulation<'a> {
         controller: PlayerId,
         source: ObjectId,
     },
-    /// CR 608.2k + CR 602.2b + CR 601.2h: a not-yet-paid cost referent ("the
-    /// sacrificed land") ranges over the cost's legal choices —
-    /// `mana_abilities::sacrifice_cost_choice`, the same candidate authority the
-    /// activation surfaces.
+    /// CR 608.2k + CR 602.2b + CR 601.2h + CR 118.3 + CR 106.7: a not-yet-paid
+    /// cost referent ("the sacrificed land", "that land" for a sole untap cost)
+    /// ranges over the cost's legal choices — the unified
+    /// `mana_abilities::cost_paid_object_candidates` authority (exile, sacrifice,
+    /// and untap-direction TapCreatures selections), the same candidate
+    /// authority the activation surfaces.
     CostCandidates {
         controller: PlayerId,
         source: ObjectId,
@@ -296,9 +298,7 @@ fn population_members(state: &GameState, population: CouldProducePopulation<'_>)
             controller,
             source,
             ability,
-        } => sacrifice_cost_choice(state, controller, source, ability)
-            .map(|(_, candidates)| candidates)
-            .unwrap_or_default(),
+        } => cost_paid_object_candidates(state, controller, source, ability).unwrap_or_default(),
     }
 }
 
@@ -2644,6 +2644,118 @@ mod tests {
                 &[ManaCostShard::Green],
             ),
             (false, 0)
+        );
+    }
+
+    const BENTHIC_ORACLE: &str =
+        "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+
+    /// CR 608.2k + CR 106.7 + CR 118.3: the CostCandidates population delegates
+    /// to the unified `cost_paid_object_candidates` authority, so Benthic's sole
+    /// untap cost ranges over its tapped opponent land choices and the census
+    /// is their union (own and untapped lands excluded).
+    #[test]
+    fn untap_referent_census_uses_shared_candidate_authority() {
+        let mut scenario = scenario();
+        let benthic = scenario
+            .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+            .id();
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let island = scenario.add_basic_land(P1, ManaColor::Blue);
+        let opponent_untapped = scenario.add_basic_land(P1, ManaColor::Red);
+        let own_tapped = scenario.add_basic_land(P0, ManaColor::White);
+        let mut runner = scenario.build();
+        for tapped in [forest, island, own_tapped] {
+            runner.state_mut().objects.get_mut(&tapped).unwrap().tapped = true;
+        }
+        let state = runner.state();
+        let ability = state.objects[&benthic].abilities[0].clone();
+        let members = population_members(
+            state,
+            CouldProducePopulation::CostCandidates {
+                controller: P0,
+                source: benthic,
+                ability: &ability,
+            },
+        );
+        assert!(
+            members.contains(&forest) && members.contains(&island),
+            "opponent tapped lands are cost candidates, got {members:?}"
+        );
+        assert!(!members.contains(&opponent_untapped));
+        assert!(!members.contains(&own_tapped));
+        assert_eq!(
+            census(
+                state,
+                CouldProducePopulation::CostCandidates {
+                    controller: P0,
+                    source: benthic,
+                    ability: &ability,
+                },
+                CouldProduceMeasure::Types,
+            ),
+            vec![ManaType::Blue, ManaType::Green],
+            "census over CostCandidates unions the eligible opponent lands"
+        );
+    }
+
+    /// CR 106.5 + CR 608.2h + CR 608.2k: an unbound CostPaidObject referent
+    /// yields no options, while a bound snapshot reads its frozen LKI types even
+    /// after the live land loses the ability that produced them.
+    #[test]
+    fn unbound_cost_referent_has_no_options_and_bound_snapshot_reads_frozen_types() {
+        use crate::game::mana_sources::snapshot_with_produceable_mana_types;
+        use crate::types::ability::CostPaidObjectSnapshot;
+
+        let mut scenario = scenario();
+        let source = scenario.add_creature(P0, "Source", 1, 1).id();
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let mut runner = scenario.build();
+
+        let lki =
+            snapshot_with_produceable_mana_types(runner.state(), &runner.state().objects[&forest]);
+        let snapshot = CostPaidObjectSnapshot::capture(&runner.state().objects[&forest], lki);
+        let mut bound = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, P0);
+        bound.set_cost_paid_object_recursive(snapshot);
+        let unbound = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, P0);
+        let options = |state: &GameState, ability: Option<&ResolvedAbility>| {
+            options_for_clause(
+                state,
+                CouldProduceMeasure::Types,
+                &TargetFilter::CostPaidObject,
+                P0,
+                source,
+                ability,
+            )
+        };
+
+        assert!(
+            options(runner.state(), None).is_empty(),
+            "no resolving ability => no referent options"
+        );
+        assert!(
+            options(runner.state(), Some(&unbound)).is_empty(),
+            "ability without a cost-paid snapshot => CR 106.5 no options"
+        );
+        assert_eq!(
+            options(runner.state(), Some(&bound)),
+            vec![ManaType::Green],
+            "bound snapshot positive reach-guard"
+        );
+
+        {
+            let object = runner.state_mut().objects.get_mut(&forest).unwrap();
+            Arc::make_mut(&mut object.abilities).clear();
+            Arc::make_mut(&mut object.base_abilities).clear();
+        }
+        assert!(
+            could_produce(runner.state(), forest).is_empty(),
+            "reach-guard: the live land no longer produces anything"
+        );
+        assert_eq!(
+            options(runner.state(), Some(&bound)),
+            vec![ManaType::Green],
+            "CR 608.2h + CR 608.2k: frozen snapshot survives the live ability change"
         );
     }
 

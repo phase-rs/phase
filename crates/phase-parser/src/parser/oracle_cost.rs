@@ -7649,8 +7649,10 @@ mod tests {
 mod untap_cost_class_tests {
     use super::*;
     use crate::parser::oracle::parse_oracle_text;
-    use crate::types::ability::{AbilityDefinition, Effect};
-    use crate::types::mana::ManaColor;
+    use crate::types::ability::{
+        is_mana_ability, AbilityDefinition, Effect, ManaProduction, QuantityExpr, TargetFilter,
+    };
+    use crate::types::mana::{CouldProduceMeasure, ManaColor};
 
     const HALO_FOUNTAIN_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
     const CRACKLEBURR_ORACLE: &str = "{U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature deals 3 damage to any target.\n{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return target creature to its owner's hand.";
@@ -7695,25 +7697,6 @@ mod untap_cost_class_tests {
             AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
                 costs.iter().any(cost_has_untap_symbol)
             }
-            _ => false,
-        }
-    }
-
-    fn effect_has_unimplemented(effect: &Effect) -> bool {
-        match effect {
-            Effect::Unimplemented { .. } => true,
-            Effect::GenericEffect {
-                static_abilities, ..
-            } => static_abilities.iter().any(|def| {
-                def.modifications
-                    .iter()
-                    .any(|modification| match modification {
-                        crate::types::ability::ContinuousModification::GrantAbility {
-                            definition,
-                        } => effect_has_unimplemented(definition.effect.as_ref()),
-                        _ => false,
-                    })
-            }),
             _ => false,
         }
     }
@@ -7870,7 +7853,7 @@ mod untap_cost_class_tests {
     }
 
     #[test]
-    fn benthic_effect_stays_strict_failure_and_cost_typed() {
+    fn benthic_effect_lowers_and_cost_stays_typed() {
         let parsed = parse_oracle_text(
             BENTHIC_EXPLORERS_ORACLE,
             "Benthic Explorers",
@@ -7880,17 +7863,34 @@ mod untap_cost_class_tests {
         );
         let ability = &parsed.abilities[0];
         let legs = legs_of(ability);
-        assert_eq!(legs.len(), 1, "Benthic cost must be typed in Phase 1");
+        assert_eq!(legs.len(), 1, "Benthic cost must stay typed");
         assert_eq!(legs[0].2, TapStateChange::Untap);
+        assert_eq!(legs[0].0.fixed_count(), Some(1));
         assert!(
-            !matches!(ability.effect.as_ref(), Effect::Mana { .. }),
-            "Phase 1 must not lower Benthic's 'that land could produce' effect"
+            matches!(
+                legs[0].1,
+                TargetFilter::Typed(typed)
+                    if typed.type_filters.contains(&TypeFilter::Land)
+                        && typed.controller == Some(ControllerRef::Opponent)
+            ),
+            "Benthic cost filters a land an opponent controls"
         );
-        assert!(
-            effect_has_unimplemented(ability.effect.as_ref()),
-            "Benthic's effect must remain an honest strict-failure marker, got {:?}",
-            ability.effect
+        assert_eq!(
+            ability.effect.as_ref(),
+            &Effect::Mana {
+                produced: ManaProduction::AnyProduceableBy {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    measure: CouldProduceMeasure::Types,
+                    land_filter: TargetFilter::CostPaidObject,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+            "Benthic's 'that land could produce' must lower to the supported mana effect"
         );
+        assert!(is_mana_ability(ability));
     }
 }
 

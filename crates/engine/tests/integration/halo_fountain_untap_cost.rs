@@ -1149,10 +1149,11 @@ fn crackleburr_q_targeted_auto_pays_mana_before_untap_prompt() {
 
 #[test]
 fn benthic_cost_eligibility_is_opponent_land_only() {
-    // R4 building-block coverage of the opponent-land filter. Benthic's
-    // effect is intentionally unsupported in Phase 1 (DEFERRED(phase 2)), so
-    // this exercises the shared cost/candidate authority directly on the
-    // verbatim-parsed typed Benthic cost rather than a synthetic filter.
+    // R4 building-block coverage of the opponent-land filter. This exercises
+    // the shared cost/candidate authority directly on the verbatim-parsed typed
+    // Benthic cost rather than a synthetic filter; Benthic's effect lowering
+    // and runtime referent behavior are covered by
+    // `benthic_explorers_that_land_mana`.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let benthic = scenario
