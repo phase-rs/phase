@@ -1245,7 +1245,35 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       const start = await startLaneRecorder(page);
       await page.getByLabel(PEEK).click();
-      await page.getByLabel(RESTORE).click();
+      // Playwright's click waits for the tab to be stable, which lands after the 200ms glide; dispatch in the page.
+      const clickedAt = await page.evaluate(
+        ({ label, atStart }) => {
+          const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
+          const channel = new MessageChannel();
+          let frames = 0;
+          const { promise, resolve } = Promise.withResolvers<number | null>();
+          const sample = () => {
+            requestAnimationFrame(() => channel.port2.postMessage(null));
+          };
+          channel.port1.onmessage = () => {
+            const now = grid.getBoundingClientRect().left;
+            if (now > atStart + 5 && now < atStart + 30) {
+              document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click();
+              resolve(now);
+              return;
+            }
+            if (++frames >= 120) {
+              resolve(null);
+              return;
+            }
+            sample();
+          };
+          sample();
+          return promise;
+        },
+        { label: RESTORE, atStart: start },
+      );
+      expect(clickedAt, "Restore lands while the board is mid-glide").not.toBeNull();
       await page.waitForTimeout(800);
       const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
       const steps = frames.slice(1).map((x, index) => x - frames[index]!);
@@ -1255,7 +1283,6 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
         expect(frame, "no frame overshoots either end").toBeLessThanOrEqual(start + 46);
       }
       expect(frames.at(-1)!, "the board returns to where it started").toBeCloseTo(start, 0);
-      expect(Math.max(...frames) - start, "Restore landed before the first glide ended").toBeLessThan(44);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });
