@@ -2203,7 +2203,6 @@ face = [
   { key = "theoretical duplication", class = "wrong_duration", clauses = ["Whenever a nontoken creature an opponent controls enters this turn, create a token that's a copy of that creature."] },
   { key = "thick-skinned goblin", class = "missing_effect", clauses = ["You may pay {0} rather than pay the echo cost for permanents you control."] },
   { key = "thieving amalgam", class = "wrong_zone", clauses = ["At the beginning of each opponent's upkeep, you manifest the top card of that player's library."] },
-  { key = "thieving skydiver", class = "wrong_object", clauses = ["X can't be 0.", "If that artifact is an Equipment, attach it to this creature."] },
   { key = "thieving sprite", class = "wrong_zone", clauses = ["You choose one of those cards.", "That player discards that card."] },
   { key = "thorn mammoth", class = "target_wrong", clauses = ["Whenever this creature or another creature you control enters, this creature fights up to one target creature you don't control."] },
   { key = "thornmantle striker", class = "wrong_count", clauses = ["Remove X counters from target permanent, where X is the number of Elves you control."] },

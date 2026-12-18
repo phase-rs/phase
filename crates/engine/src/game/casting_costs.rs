@@ -15081,7 +15081,8 @@ fn pay_additional_cost_with_source(
             } else {
                 cost_max
             };
-            let min = pending.ability.min_x_value;
+            // CR 601.2b: the announced X's floor has one authority (ability and object floors).
+            let min = super::casting::announced_x_floor(state, &pending);
             if min > max {
                 super::casting::handle_cancel_cast(state, &pending, events);
                 return Err(EngineError::ActionNotAllowed(format!(
@@ -23679,7 +23680,8 @@ pub fn enter_payment_step(
                 pending.activation_ability_index.is_some() || pending.base_cost.is_some(),
                 "spell-cast PendingCast reached X announcement without a captured base_cost",
             );
-            let min = pending.ability.min_x_value;
+            // CR 601.2b: the announced X's floor has one authority (ability and object floors).
+            let min = super::casting::announced_x_floor(state, pending);
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
