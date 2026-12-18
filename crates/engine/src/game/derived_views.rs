@@ -1470,14 +1470,13 @@ pub struct DerivedViews {
     pub back_face_spell_costs: HashMap<ObjectId, ManaCost>,
 
     /// CR 202.3: nonzero results of `GameObject::effective_mana_value`, keyed by
-    /// object ID, so a client never adds up a `mana_cost` itself: a split card
-    /// with both halves loaded counts both off the stack (CR 202.3d), a
-    /// transformed permanent uses its front face's cost (CR 202.3b), and an {X}
-    /// spell on the stack counts the chosen X (CR 202.3e). An object marked face
-    /// down in the supplied state has no entry (CR 708.2a: no mana cost;
-    /// CR 406.3a: a card exiled face down has no characteristics), nor does one
-    /// whose mana value is 0. This map hides nothing itself: what a viewer may
-    /// see is decided by the projection the caller supplies (CR 400.2).
+    /// object ID, so a client never adds up a `mana_cost` itself. A split card
+    /// with both halves loaded counts both off the stack, except a battlefield
+    /// Room (CR 202.3d + CR 709.5). A transformed permanent uses its front face's
+    /// cost (CR 202.3b). A finalized {X} spell on the stack uses its recorded X
+    /// (CR 202.3e). The map omits objects marked face down in the supplied state
+    /// and results of zero. It hides nothing itself: what a viewer may see is
+    /// decided by the projection the caller supplies (CR 400.2).
     ///
     /// It inherits the gaps of `effective_mana_value`: the door costs of a
     /// battlefield Room, melded permanents, spells cast with disturb while on the

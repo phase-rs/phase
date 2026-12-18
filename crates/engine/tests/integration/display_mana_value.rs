@@ -1,7 +1,8 @@
 //! `DerivedViews::mana_values` carries the engine-reported mana values (CR 202.3) that the client
-//! sorts by and collects evidence with, so it never adds up a mana cost itself. Every row reads
-//! the served wire, `ClientGameStateRef::wrap`, the envelope engine-wasm, the server and P2P
-//! serialize. Cards are real, loaded from the committed card fixture; verbatim Oracle text:
+//! sorts by and collects evidence with, so it never adds up a mana cost itself. Every row
+//! serializes `ClientGameStateRef::wrap` and checks its `derived` field; the server uses the same
+//! derived-view builder in its own message envelope. Cards are real, loaded from the committed
+//! card fixture; verbatim Oracle text:
 //!
 //! | Card | Mana cost | Oracle text |
 //! |---|---|---|
@@ -189,7 +190,8 @@ fn manifested_split_card_publishes_no_mana_value() {
     assert_eq!(published(&runner, Some(P1), split), None);
 }
 
-/// CR 202.3e: X is 0 in hand and the chosen value on the stack, then 0 again in the graveyard.
+/// CR 202.3e: X counts as 0 in hand and graveyard, and as the chosen value once the cast is
+/// finalized on the stack.
 #[test]
 fn x_spell_publishes_its_chosen_x_only_on_the_stack() {
     let db = shared_card_db().expect("card fixture");
