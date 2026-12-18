@@ -27,7 +27,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-// Verbatim Oracle text (MTGJSON AtomicCards 5.3.0+20261216 / Scryfall SNC).
+// Verbatim Oracle text (MTGJSON AtomicCards 5.3.0+20261216; cross-checked with Scryfall per card; Halo Fountain is Scryfall SNC 15).
 const BENTHIC_ORACLE: &str =
     "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
 const VIVID_CRAG_ORACLE: &str = "This land enters tapped with two charge counters on it.\n{T}: Add {R}.\n{T}, Remove a charge counter from this land: Add one mana of any color.";
@@ -57,6 +57,10 @@ struct Activation {
     /// The `ChooseManaColor` options, when the activation paused for a choice.
     /// `None` means the mana arrived without a prompt (or produced nothing).
     prompt_options: Option<Vec<ManaType>>,
+    /// The objects offered by the Untap cost's `PayCost` prompt.
+    untap_choices: Vec<ObjectId>,
+    /// Events emitted while `SelectCards` paid the Untap cost.
+    untap_events: Vec<GameEvent>,
 }
 
 fn new_scenario() -> GameScenario {
@@ -130,6 +134,8 @@ fn activate_benthic_and_choose_land(
         .expect("reach-guard: Benthic Explorers must be activatable");
 
     let mut saw_untap_prompt = false;
+    let mut untap_choices = Vec::new();
+    let mut untap_events = Vec::new();
     for _ in 0..8 {
         match runner.state().waiting_for.clone() {
             WaitingFor::PayCost {
@@ -145,10 +151,12 @@ fn activate_benthic_and_choose_land(
                     choices.contains(&land),
                     "reach-guard: the selected land must be offered to the Untap cost, got {choices:?}"
                 );
+                untap_choices = choices.clone();
                 saw_untap_prompt = true;
-                runner
+                let result = runner
                     .act(GameAction::SelectCards { cards: vec![land] })
                     .expect("untapping the chosen land must succeed");
+                untap_events.extend(result.events);
             }
             WaitingFor::ChooseManaColor {
                 choice: ManaChoicePrompt::SingleColor { options },
@@ -160,6 +168,8 @@ fn activate_benthic_and_choose_land(
                 );
                 return Activation {
                     prompt_options: Some(options),
+                    untap_choices,
+                    untap_events,
                 };
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
@@ -174,6 +184,8 @@ fn activate_benthic_and_choose_land(
     );
     Activation {
         prompt_options: None,
+        untap_choices,
+        untap_events,
     }
 }
 
@@ -220,6 +232,13 @@ fn benthic_explorers_untaps_opponent_land_and_produces_its_mana_types() {
     assert!(
         !tapped(&runner, forest),
         "CR 701.26b: the opponent's tapped Forest untapped as the cost"
+    );
+    assert!(
+        activation.untap_events.iter().any(
+            |e| matches!(e, GameEvent::PermanentUntapped { object_id } if *object_id == forest)
+        ),
+        "untapping the cost-selected Forest emits PermanentUntapped, got {:?}",
+        activation.untap_events
     );
     assert!(
         tapped(&runner, benthic),
@@ -376,11 +395,9 @@ fn benthic_explorers_replacement_aware_snapshot() {
     let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
 
     assert_eq!(
-        activation.prompt_options,
-        Some(vec![ManaType::Black]),
-        "Contamination replaces the Forest's could-produce set with {{B}} only"
+        activation.prompt_options, None,
+        "Contamination replaces the Forest's could-produce set with {{B}} only; a single option auto-produces without a prompt"
     );
-    choose(&mut runner, ManaType::Black);
     assert_eq!(pool(&runner, P0), vec![ManaType::Black]);
     assert!(!tapped(&runner, forest));
 
@@ -565,6 +582,16 @@ fn benthic_explorers_owner_vs_controller_filter() {
 
     let activation = activate_benthic_and_choose_land(&mut runner, benthic, p0_owned_island);
     assert_eq!(activation.prompt_options, None);
+    assert!(
+        activation.untap_choices.contains(&p0_owned_island),
+        "CR 109.5: the P1-controlled Island is offered, got {:?}",
+        activation.untap_choices
+    );
+    assert!(
+        !activation.untap_choices.contains(&p1_owned_forest),
+        "CR 109.5: the P0-controlled Forest is not an opponent-controlled land, got {:?}",
+        activation.untap_choices
+    );
     assert_eq!(
         pool(&runner, P0),
         vec![ManaType::Blue],

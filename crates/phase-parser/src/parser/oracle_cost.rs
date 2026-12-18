@@ -7651,6 +7651,7 @@ mod untap_cost_class_tests {
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{
         is_mana_ability, AbilityDefinition, Effect, ManaProduction, QuantityExpr, TargetFilter,
+        TypeFilter,
     };
     use crate::types::mana::{CouldProduceMeasure, ManaColor};
 

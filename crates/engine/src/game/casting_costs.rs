@@ -42393,6 +42393,7 @@ its replicate cost was paid.)\nDraw a card.";
         }
     }
 
+    /// Seam-only coverage for the spell-cast cost-paid-object binding. No printed non-mana card exhibits a spell with an Untap additional cost; the nearest printed card is Benthic Explorers — "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce." (CR 608.2k, CR 106.7, CR 601.2h). Halo Fountain supplies the printed two-object Untap cost shape used by the multi-object no-op row.
     mod untap_cost_paid_object_seam_tests {
         use super::super::SpellCostPayment;
         use super::*;
