@@ -37,6 +37,7 @@ import {
   type CardLunge,
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
@@ -570,6 +571,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
   const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback((pointerType: string) => {
@@ -605,8 +607,10 @@ export const PermanentCard = memo(function PermanentCard({
   useEffect(() => (reportsTouch ? retainTouchTracking() : undefined), [reportsTouch]);
   const handlePointerEnter = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (isMobile || event.pointerType === "touch") return;
-    hoverObject(objectId); inspectObject(objectId);
-  }, [hoverObject, inspectObject, isMobile, objectId]);
+    hoverObject(objectId);
+    if (retainTouchPreview(hoverOwner(objectId))) return;
+    inspectObject(objectId);
+  }, [hoverObject, inspectObject, isMobile, objectId, retainTouchPreview]);
 
   // Composes with useLongPress's own `onPointerLeave` instead of replacing it —
   // this handler wins the key collision in the spread below, so dropping the
@@ -618,11 +622,13 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
+    // The touch overlay can cover this card under a stationary mouse.
+    if (retainTouchPreview(hoverOwner(objectId), elementInCardPreview(event.relatedTarget))) return;
     // Moving straight onto a neighbour still ends this card's own request: during a
     // refusal the neighbour's hover is dropped, so nothing else would close it.
     leaveInspect(objectId);
     if (nextObjectId != null) inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId]);
+  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
