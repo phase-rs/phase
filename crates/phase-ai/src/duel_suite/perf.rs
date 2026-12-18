@@ -197,6 +197,7 @@ impl PerfCounters {
             block_declaration_subset_choices_built,
             block_lookahead_constraint_builds,
             block_completion_search_exhaustions,
+            block_team_maximum_unproven,
             activation_verdict_passes,
             activation_block_display_abilities_examined,
             activation_verdict_flush_clones,
@@ -355,6 +356,10 @@ impl PerfCounters {
         map.insert(
             "block_completion_search_exhaustions".to_string(),
             block_completion_search_exhaustions,
+        );
+        map.insert(
+            "block_team_maximum_unproven".to_string(),
+            block_team_maximum_unproven,
         );
         map.insert(
             "activation_verdict_passes".to_string(),
@@ -1242,6 +1247,7 @@ mod tests {
             block_declaration_subset_choices_built: 46,
             block_lookahead_constraint_builds: 47,
             block_completion_search_exhaustions: 48,
+            block_team_maximum_unproven: 49,
         };
         let counters = PerfCounters::from_snapshot(&snapshot);
 

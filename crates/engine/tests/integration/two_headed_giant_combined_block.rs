@@ -4067,12 +4067,10 @@ fn stacked_lure_split_preserves_effect_identity_in_team_maximum() {
 
 /// Unexplored team maximum is not zero (CodeRabbit round-4 Q4): Tiger
 /// (max 1) attacks P3; P2 holds one Bear and P3 holds twelve, one
-/// mandated by Courtly Provocateur. The joint space (2^13) trips the
-/// choice-product guard, so the fresh search reports unexplored — but
-/// a greedy feasible witness (the mandated Bear on Tiger) lower-bounds
-/// it at one, and P2 spending Tiger's only slot drops the proven
-/// after-maximum to zero. P2's block is rejected instead of accepted
-/// on an unexplored zero.
+/// mandated by Courtly Provocateur. The solver proves the fresh team
+/// maximum is one (the mandated Bear on Tiger), and P2 spending Tiger's
+/// only slot drops the proven after-maximum to zero. P2's block is
+/// rejected instead of accepted on an unexplored zero.
 #[test]
 fn optional_block_cannot_spend_mandated_slot_past_guard() {
     let mut sc = team_board();
@@ -6068,16 +6066,13 @@ fn completion_lookahead_small_shape_grants_through_search() {
     }
 }
 
-/// CR 509.1c + CR 805.10d (F2 R6): a team-maximum guard trip still fails
-/// open — and is now counted. Same board as
-/// `optional_block_cannot_spend_mandated_slot_past_guard`: Tiger attacking
-/// P3, P2 holding one Bear, P3 holding twelve Bears with one
-/// Courtly-mandated. The joint space (2^13) trips the fresh guard, the
-/// greedy witness floors the fresh maximum at one, and P2's decline grants
-/// against it. The trip records an exhaustion; without the F2 site-(c)
-/// record the counter stays zero.
+/// CR 509.1c + CR 805.10d: on the board that used to trip the removed
+/// joint-space guard, the block requirement solver now proves the fresh team
+/// maximum (the mandated Bear's slot) without exhausting, and P2's decline
+/// grants against it. Tiger attacking P3, P2 holding one Bear, P3 holding
+/// twelve Bears with one Courtly-mandated.
 #[test]
-fn guard_tripped_decline_grants_and_records_exhaustion() {
+fn wide_board_decline_grants_without_exhaustion() {
     let mut sc = team_board();
     let tiger = sc
         .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
@@ -6105,10 +6100,11 @@ fn guard_tripped_decline_grants_and_records_exhaustion() {
     drive_to_declare_blockers(&mut runner);
 
     perf_counters::reset();
-    declare_blockers_as(&mut runner, P2, &[]).expect("the decline grants past the tripped guard");
-    assert!(
-        perf_counters::snapshot().block_completion_search_exhaustions >= 1,
-        "the guard trip is counted as an exhaustion"
+    declare_blockers_as(&mut runner, P2, &[]).expect("the decline grants on the proved maximum");
+    assert_eq!(
+        perf_counters::snapshot().block_completion_search_exhaustions,
+        0,
+        "the solver proves this board without exhausting"
     );
     declare_blockers_as(&mut runner, P3, &[(p3_bears[0], tiger)])
         .expect("the mandated Bear takes Tiger's only slot");

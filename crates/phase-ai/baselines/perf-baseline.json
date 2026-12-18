@@ -21,6 +21,7 @@
     "block_completion_search_exhaustions": 0,
     "block_declaration_subset_choices_built": 0,
     "block_lookahead_constraint_builds": 0,
+    "block_team_maximum_unproven": 0,
     "cached_auto_tap_source_rejects": 0,
     "cached_auto_tap_source_reuses": 43,
     "combat_shadow_block_scans": 0,

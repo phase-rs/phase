@@ -232,6 +232,12 @@ pub struct PerfCounterSnapshot {
     /// budget and on team-maximum guard/budget trips, which fail open, so
     /// every unexplored-space verdict is counted.
     pub block_completion_search_exhaustions: u64,
+    /// CR 509.1c + CR 805.10d: a team-maximum check accepted a declaration it
+    /// could not prove keeps the team's maximum: the fresh search ran out of
+    /// solver steps, or the after-search ran out short of the fresh lower
+    /// bound. A legal block is never refused on unproven value, so each such
+    /// acceptance is counted instead of silent.
+    pub block_team_maximum_unproven: u64,
 }
 
 /// Work at the copy-entry view seam, separate from AI baseline counters.
@@ -898,6 +904,7 @@ thread_local! {
         block_declaration_subset_choices_built: 0,
         block_lookahead_constraint_builds: 0,
         block_completion_search_exhaustions: 0,
+        block_team_maximum_unproven: 0,
     }) };
     #[cfg(feature = "test-support")]
     static HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS: Cell<HomogeneousTargetWalkCacheCounters> = const {
@@ -1158,6 +1165,14 @@ pub(crate) fn record_block_lookahead_constraint_build() {
 #[cfg(feature = "test-support")]
 pub(crate) fn record_block_completion_search_exhaustion() {
     with_mut(|s| s.block_completion_search_exhaustions += 1);
+}
+
+/// CR 509.1c + CR 805.10d: one declaration was accepted without proof that it
+/// keeps the team's requirement maximum. See the `block_team_maximum_unproven`
+/// snapshot field.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_team_maximum_unproven() {
+    with_mut(|s| s.block_team_maximum_unproven += 1);
 }
 
 #[cfg(feature = "test-support")]

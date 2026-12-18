@@ -382,6 +382,58 @@ fn shared_team_counts_the_one_floor_a_teammate_can_finish() {
     }
 }
 
+/// CR 805.10d + CR 509.1c + CR 702.111b: four menace Taunting Elves attack the
+/// team. P2's Palace Guard and two Bears, joining P3's two Bears, can put the
+/// Guard and a Bear on every Elf, so P2 may neither decline to block nor block
+/// with only the Guard: P2's own Bears are lured as well.
+#[test]
+fn shared_team_first_declaration_cannot_ignore_its_own_lured_creatures() {
+    let mut sc = at_main(FormatConfig::two_headed_giant(), 4);
+    sc.add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS);
+    let elves: Vec<ObjectId> = (0..4).map(|_| taunting_elf(&mut sc)).collect();
+    let guard = palace_guard(&mut sc, P2);
+    let own = [bear(&mut sc, P2), bear(&mut sc, P2)];
+    let teammate = [bear(&mut sc, P3), bear(&mut sc, P3)];
+    let mut runner = attack(sc, &all_at(&elves, P2));
+
+    declare(&runner, P2, &[]).expect_err("P2 can block the Elves");
+    declare(&runner, P2, &blocks(guard, &elves)).expect_err("P2's two Bears can still block");
+
+    let mut first = blocks(guard, &elves);
+    first.push((own[0], elves[0]));
+    first.push((own[1], elves[1]));
+    let second = [(teammate[0], elves[2]), (teammate[1], elves[3])];
+    for (player, assignments) in [(P2, first), (P3, second.to_vec())] {
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::DeclareBlockers { assignments },
+        )
+        .expect("the team's combined block is legal");
+    }
+    let combat = runner.state().combat.as_ref().expect("combat continues");
+    for elf in &elves {
+        assert_eq!(combat.blocker_assignments[elf].len(), 2);
+    }
+}
+
+/// CR 805.10d + CR 509.1c + CR 702.111b: the same lure still binds P2 even when
+/// P3 also has a Palace Guard that could cover every Elf.
+#[test]
+fn shared_team_first_declaration_cannot_ignore_its_own_lured_creatures_teammate_guard() {
+    let mut sc = at_main(FormatConfig::two_headed_giant(), 4);
+    sc.add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS);
+    let elves: Vec<ObjectId> = (0..4).map(|_| taunting_elf(&mut sc)).collect();
+    let guard = palace_guard(&mut sc, P2);
+    let _own = [bear(&mut sc, P2), bear(&mut sc, P2)];
+    let _teammate_guard = palace_guard(&mut sc, P3);
+    let _teammate = [bear(&mut sc, P3), bear(&mut sc, P3)];
+    let runner = attack(sc, &all_at(&elves, P2));
+
+    declare(&runner, P2, &[]).expect_err("P2 can block the Elves");
+    declare(&runner, P2, &blocks(guard, &elves)).expect_err("P2's two Bears can still block");
+}
+
 /// CR 509.1b + CR 509.1c: with room for two blockers, the two creatures that must
 /// block are worth more than any Bear, however many Bears could take their place.
 #[test]
