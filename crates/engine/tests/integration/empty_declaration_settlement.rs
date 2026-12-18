@@ -1127,6 +1127,55 @@ fn exiled_card_returns_before_the_damage_steps_target_prompt() {
     assert_eq!(trigger_sources(&runner), vec![demon, visionary]);
 }
 
+/// CR 610.3 + CR 603.3b: the card a dying Banisher Priest returns enters under its
+/// owner's control, and that player orders its enters trigger in the same batch as
+/// the damage step's other trigger they control. Before the fix the returned trigger
+/// stayed in the deferred queue, so Demon's target prompt opened without it.
+#[test]
+fn returned_cards_enters_trigger_is_ordered_with_the_damage_steps_triggers() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let (priest, visionary) = add_priest_holding_visionary(&mut scenario, 0);
+    let demon = add_extractor_demon(&mut scenario, P1);
+    let blocker = scenario.add_vanilla(P1, 2, 5);
+    let mut runner = scenario.build();
+    link_exile(&mut runner, priest, visionary);
+    attack(&mut runner, &[(priest, P1)]);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(blocker, priest)],
+        })
+        .expect("P1 blocks");
+    pass_until(&mut runner, |wait| {
+        matches!(wait, WaitingFor::OrderTriggers { .. })
+    });
+
+    assert_eq!(runner.state().objects[&priest].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&visionary].zone, Zone::Battlefield);
+    let WaitingFor::OrderTriggers { player, triggers } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected P1's ordering prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P1);
+    assert_eq!(triggers.len(), 2, "{triggers:?}");
+    assert!(triggers
+        .iter()
+        .any(|trigger| trigger.source_id == visionary));
+    assert!(triggers.iter().any(|trigger| trigger.source_id == demon));
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P1 orders the two triggers");
+    choose_player_target(&mut runner, P0);
+    assert_active_player_priority(&runner);
+    let sources = trigger_sources(&runner);
+    assert!(
+        sources.len() == 2 && sources.contains(&visionary) && sources.contains(&demon),
+        "expected both triggers on the stack, got {sources:?}"
+    );
+}
+
 /// CR 603.7 + CR 610.3: a delayed trigger made earlier in the turn sees the exiled card
 /// return, once, whether Banisher Priest dies as it attacks or to combat damage.
 #[test]

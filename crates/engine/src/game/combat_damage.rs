@@ -232,9 +232,10 @@ pub(super) fn check_state_based_actions_before_combat_batch(
 }
 
 /// CR 610.3 + CR 603.3b: return the cards exiled until something in
-/// `all_events[ended_from..]` happened. `pending` waits in the queue meanwhile, where
-/// a waiting "until" ability also learns of that event (CR 610.3b), and what the
-/// returns trigger joins it.
+/// `all_events[ended_from..]` happened. The batch waits in the queue meanwhile only
+/// when a waiting "until" ability needs to learn of that event (CR 610.3b); what the
+/// return queues, the returned card's enters trigger, joins the batch in both cases
+/// (CR 603.3b).
 fn return_exiled_before_combat_batch(
     state: &mut GameState,
     pending: &mut Vec<triggers::PendingTriggerContext>,
@@ -255,17 +256,19 @@ fn return_exiled_before_combat_batch(
         return;
     }
     let returns_before = all_events.len();
-    // Only an ability with such a duration needs to wait in the queue to learn of it.
-    if pending
+    let parks = pending
         .iter()
-        .any(|context| super::engine::holds_latchable_duration(&context.pending.ability))
-    {
-        let first_pending = state.deferred_triggers.len();
+        .any(|context| super::engine::holds_latchable_duration(&context.pending.ability));
+    let first_queued = state.deferred_triggers.len();
+    if parks {
         triggers::defer_pending(state, std::mem::take(pending));
-        super::engine::check_exile_returns(state, all_events);
-        *pending = triggers::withdraw_deferred(state, |index, _| index >= first_pending);
+    }
+    super::engine::check_exile_returns(state, all_events);
+    let queued = triggers::withdraw_deferred(state, |index, _| index >= first_queued);
+    if parks {
+        *pending = queued;
     } else {
-        super::engine::check_exile_returns(state, all_events);
+        pending.extend(queued);
     }
     if all_events.len() == returns_before {
         return;
