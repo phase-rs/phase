@@ -31207,9 +31207,10 @@ mod tests {
         assert!(checked > 50, "boards exercised: {checked}");
     }
 
-    /// CR 509.1c + CR 805.10d fixture: an attacker (not a printed card) ("can't be
-    /// blocked unless all creatures defending player controls block it") that
-    /// must be blocked, P2 holding two able blockers and P3 one. With
+    /// CR 509.1c + CR 805.10d fixture: an attacker that must be blocked and "can't
+    /// be blocked unless all creatures defending player controls block it", P2
+    /// holding two able blockers and P3 one. No printed card has both; the nearest
+    /// is Tromokratis, which has the restriction without the requirement. With
     /// `second_attacker`, a vanilla attacker that must also be blocked adds a
     /// second outstanding requirement.
     fn all_or_none_team_block_board(
