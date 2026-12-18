@@ -2696,7 +2696,8 @@ fn replacement_order_choice_player(
 
 /// CR 614.12: facts established for this specific entry proposal, before delivery.
 pub(super) enum EntryPayment {
-    /// CR 119.4: the cost and the resulting loss need not be the same.
+    /// CR 119.4 + CR 118.11: paying life loses that much, but an effect can change
+    /// the loss, so the cost and the totals are separate.
     Life {
         amount: i32,
         totals: Option<(i32, i32)>,
