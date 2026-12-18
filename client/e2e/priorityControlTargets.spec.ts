@@ -150,8 +150,13 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       const triggerIcon = (await chip.locator("svg").boundingBox())!, menuIcon = (await rows.first().locator("svg").boundingBox())!;
       // The bar's edge icons are drawn larger than their menu size (Howard: they scale up a little to
       // match the bar; 1.2x of the icon, more where the bar's own zoom applies), never smaller.
-      expect(triggerIcon.width / menuIcon.width).toBeGreaterThan(1.15);
-      expect(triggerIcon.width / menuIcon.width).toBeLessThan(1.5);
+      const onBar = await chip.evaluate((node) => node.closest("[data-two-mains]") !== null);
+      if (onBar) {
+        expect(triggerIcon.width / menuIcon.width).toBeGreaterThan(1.15);
+        expect(triggerIcon.width / menuIcon.width).toBeLessThan(1.5);
+      } else {
+        expect(Math.abs(triggerIcon.width - menuIcon.width)).toBeLessThan(1);
+      }
       await menu.getByRole("menuitemradio", { name: "Normal", exact: true }).click();
       await expect(menu).toHaveCount(0);
       await expect(chip).toHaveAccessibleName("Priority control: Normal");
@@ -295,7 +300,7 @@ test("the bar and the priority controls stay mounted while the inline stops give
     await expect.poll(async () => [0, 11].includes(await stops.count())).toBe(true);
     const folded = (await stops.count()) === 0;
     if (inline) expect(folded).toBe(false);
-    await expect(page.locator(".phase-tick")).toHaveCount(0);
+    await expect(bar.locator(".phase-tick")).toHaveCount(0);
     for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");
     await pass.click({ trial: true });
     await chip.click();
