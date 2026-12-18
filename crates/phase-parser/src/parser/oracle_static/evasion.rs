@@ -2273,7 +2273,7 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     )
 }
 
-/// CR 510.1a + CR 107.1b + CR 613.11: Parse the self-referential combat-damage
+/// CR 510.1a + CR 101.1 + CR 613.11: Parse the self-referential combat-damage
 /// assignment rule "~ assigns combat damage as though <poss> power were
 /// positive" and its conditional printed form "If ~'s power is negative, <nom>
 /// assigns combat damage as though <poss> power were positive" (Zimone the

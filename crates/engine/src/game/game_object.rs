@@ -1880,7 +1880,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub assigns_damage_from_toughness: bool,
 
-    /// CR 510.1a + CR 107.1b: This creature assigns combat damage equal to the
+    /// CR 510.1a + CR 101.1: This creature assigns combat damage equal to the
     /// positive magnitude of its power when its power is negative (Loot, the
     /// Anomaly; Zimone the Calculating). Set after object-characteristic layers.
     #[serde(default, skip_serializing_if = "is_false")]

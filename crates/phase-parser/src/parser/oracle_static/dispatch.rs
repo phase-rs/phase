@@ -1153,7 +1153,7 @@ pub(crate) fn parse_static_line_inner(
     if let Some(def) = parse_damage_not_removed_during_cleanup(&tp, &text) {
         return Some(def);
     }
-    // CR 510.1a + CR 107.1b: "If ~'s power is negative, <pronoun> assigns
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns
     // combat damage as though <poss> power were positive" / "~ assigns combat
     // damage as though <poss> power were positive" (Loot, the Anomaly; Zimone
     // the Calculating). Runs before the generic leading-if continuous parser so

@@ -49574,7 +49574,7 @@ pub enum ContinuousModification {
     /// CR 510.1c: This creature assigns combat damage equal to its toughness
     /// rather than its power.
     AssignDamageFromToughness,
-    /// CR 510.1a + CR 107.1b: This creature assigns combat damage equal to the
+    /// CR 510.1a + CR 101.1: This creature assigns combat damage equal to the
     /// positive magnitude of its power when its power is negative (Loot, the
     /// Anomaly; Zimone the Calculating). Does not change its power.
     AssignDamageFromPositivePower,

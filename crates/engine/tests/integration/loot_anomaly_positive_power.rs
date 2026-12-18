@@ -16,8 +16,9 @@
 //! > Doran, the Siege Tower: Each creature assigns combat damage equal to its
 //! > toughness rather than its power.
 //!
-//! CR 510.1a makes a creature assign combat damage equal to its power; CR 107.1b
-//! uses 0 when a calculation yields a negative amount. These cards change only
+//! CR 510.1a makes a creature assign combat damage equal to its power, and a
+//! creature that would assign 0 or less assigns none. These cards' own text
+//! overrides that rule (CR 101.1). They change only
 //! the amount of combat damage assigned while power is negative: Loot (-2/4)
 //! assigns 2 and Zimone (-1/4) assigns 1, without changing their power. Per the
 //! 2026-08-21 Loot ruling, toughness-based assignment takes precedence when
@@ -37,7 +38,7 @@ Whenever one or more cards are put into your graveyard from your library, Zimone
 const DORAN_ORACLE: &str =
     "Each creature assigns combat damage equal to its toughness rather than its power.";
 
-/// CR 510.1a + CR 107.1b: negative power assigned as though positive uses its
+/// CR 510.1a + CR 101.1: negative power assigned as though positive uses its
 /// magnitude (Loot 2 + Zimone 1 = 3) and does not modify the printed power.
 #[test]
 fn negative_power_assigns_positive_magnitude_in_combat() {
@@ -78,7 +79,7 @@ fn negative_power_assigns_positive_magnitude_in_combat() {
     );
 }
 
-/// CR 510.1a + CR 107.1b: a toughness-assignment effect (Doran) takes
+/// CR 510.1a + CR 101.1: a toughness-assignment effect (Doran) takes
 /// precedence over positive-power assignment, matching Loot's printed ruling.
 #[test]
 fn toughness_assignment_takes_precedence_over_positive_power() {

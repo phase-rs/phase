@@ -2693,7 +2693,10 @@ mod tests {
             }
         }
 
-        // Combat-assignment rule modifications.
+        // Combat-assignment rule modifications. No printed card pairs one with a
+        // keyword grant to a graveyard card; the nearest printed cards are Doran,
+        // the Siege Tower and Loot, the Anomaly. Every variant is listed because
+        // `ContinuousModification::layer()` panics on all of them.
         let combat_assignment = || {
             vec![
                 ContinuousModification::AssignDamageFromToughness,

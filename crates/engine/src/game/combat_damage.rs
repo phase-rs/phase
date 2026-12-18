@@ -33,12 +33,12 @@ use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent, ReplacementId};
 use std::collections::VecDeque;
 
-/// CR 510.1a + CR 107.1b + CR 613.11: Returns the amount of combat damage a
+/// CR 510.1a + CR 101.1 + CR 613.11: Returns the amount of combat damage a
 /// creature assigns. Normally equal to power, but if
 /// `assigns_damage_from_toughness` is set (e.g. Doran), uses toughness instead.
 /// If `assigns_damage_from_positive_power` is set (Loot, the Anomaly; Zimone
 /// the Calculating), a negative power assigns its positive magnitude without
-/// changing the creature's actual power (CR 107.1b). If
+/// changing the creature's actual power (CR 101.1). If
 /// `assigns_no_combat_damage` is set, returns 0.
 fn combat_damage_amount(obj: &GameObject) -> u32 {
     // CR 510.1a: "~ assigns no combat damage" — creature deals 0 combat damage.
@@ -50,8 +50,9 @@ fn combat_damage_amount(obj: &GameObject) -> u32 {
         obj.toughness(Reader::Rule).unwrap_or(0).max(0) as u32
     } else {
         let power = obj.power(Reader::Rule).unwrap_or(0);
-        // CR 510.1a: Assign combat damage equal to power. CR 107.1b: a negative
-        // value uses 0 unless an effect says to use its positive magnitude.
+        // CR 510.1a: Assign combat damage equal to power; a creature that would
+        // assign 0 or less assigns none. CR 101.1: Loot's and Zimone's own text
+        // overrides that, using the positive magnitude of a negative power.
         if obj.assigns_damage_from_positive_power {
             power.unsigned_abs()
         } else {
@@ -9042,7 +9043,7 @@ mod tests {
         assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(3));
     }
 
-    /// CR 510.1a + CR 107.1b: a creature with negative power that assigns damage
+    /// CR 510.1a + CR 101.1: a creature with negative power that assigns damage
     /// as though its power were positive uses the positive magnitude, while an
     /// ordinary negative-power creature still assigns nothing. Toughness-based
     /// assignment takes precedence (Loot, the Anomaly ruling 2026-08-21).

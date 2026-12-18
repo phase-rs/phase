@@ -26474,7 +26474,7 @@ fn static_assigns_damage_from_toughness_self() {
 
 #[test]
 fn static_assigns_damage_as_though_positive_power_conditional() {
-    // CR 510.1a + CR 107.1b: Loot, the Anomaly.
+    // CR 510.1a + CR 101.1: Loot, the Anomaly.
     let def = parse_static_line(
         "If ~'s power is negative, he assigns combat damage as though his power were positive.",
     )
@@ -26489,7 +26489,7 @@ fn static_assigns_damage_as_though_positive_power_conditional() {
 
 #[test]
 fn static_assigns_damage_as_though_positive_power_self() {
-    // CR 510.1a + CR 107.1b: Zimone the Calculating.
+    // CR 510.1a + CR 101.1: Zimone the Calculating.
     let def = parse_static_line("~ assigns combat damage as though her power were positive.")
         .expect("positive-power assignment must parse");
     assert_eq!(def.mode, StaticMode::Continuous);
