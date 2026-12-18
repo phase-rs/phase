@@ -2275,9 +2275,8 @@ describe("PermanentCard", () => {
     vi.useFakeTimers();
     const { container } = renderPermanent();
     const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
-    const overlay = document.createElement("div");
-    overlay.setAttribute("data-card-preview", "");
-    document.body.append(overlay);
+    // React reports a leave's destination only for an element it rendered.
+    const overlay = render(<div data-card-preview data-testid="overlay" />).getByTestId("overlay");
 
     fireEvent.pointerEnter(host, { pointerType: "mouse" });
     fireEvent.pointerDown(host, {
@@ -2295,14 +2294,17 @@ describe("PermanentCard", () => {
     act(() => vi.advanceTimersByTime(100));
     expect(useUiStore.getState().inspectedObjectId).toBe(1);
 
+    // Coming back onto the card must not turn the touch preview into a hover one.
     fireEvent.pointerEnter(host, { pointerType: "mouse" });
-    expect(useUiStore.getState().previewSticky).toBe(true);
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: overlay });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBe(1);
 
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
     fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: document.body });
     act(() => vi.advanceTimersByTime(100));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
 
-    overlay.remove();
     vi.useRealTimers();
   });
 
