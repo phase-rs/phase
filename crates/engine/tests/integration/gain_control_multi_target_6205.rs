@@ -1000,36 +1000,173 @@ fn reverend_mother_jessica_uses_attack_incarnation_after_blink() {
     );
 }
 
-// NOTE — why there is no `GiveControl` RUNTIME witness here.
-//
-// `GiveControl`'s count is pinned at parse level (`give_control_keeps_up_to_three`)
-// but cannot be pinned at runtime yet, and the reason is NOT this PR's defect: the
-// RECIPIENT slot is missing. `ability_needs_companion_target_player_slot` defers to
-// `effect_references_target_player`, which inspects only the effect's target FILTER
-// (`effect_bound_filter_matches`) and never `GiveControl`'s separate `recipient`
-// field. So "target player gains control of …" surfaces its creature slots but no
-// player slot, the recipient never resolves, and `gain_control::resolve_give`
-// installs no `ChangeController` effect at all.
-//
-// Measured, not assumed. Building the target slots for the same ability with and
-// without `multi_target` gives 3 creature slots vs 1 creature slot — and NO player
-// slot in either case. That proves two things: the missing recipient slot is
-// pre-existing rather than introduced here, and the count this PR restores does
-// reach real slot generation. A runtime witness fails identically with and without
-// the "nonattacking" clause, which rules out the target filter as the cause.
-//
-// (Separately: "nonattacking" parses to `Subtype("Attacking")` — no such creature
-// subtype exists, so Domineering Will has a second, independent filter gap on top
-// of the recipient one. Also out of scope here.)
-//
-// It is deliberately not fixed here. `GiveControl`'s `recipient` is not always a
-// chosen target — "an opponent gains control of that creature" and the
-// `ScopedPlayer` / `SpecificPlayer` recipients resolve at resolution time via
-// `unique_recipient_from_filter`. So teaching the companion-slot check to fire on
-// any `GiveControl` would manufacture a spurious player slot for that whole
-// non-targeted class, which is the same hazard the `Sacrifice`,
-// `Bounce { AtResolution }` and `UnattachAll` carve-outs in
-// `extract_target_filter_from_effect` exist to prevent. Doing it correctly means
-// discriminating a TARGETED recipient from a resolution-time one — a separate
-// design change, tracked as follow-up work rather than smuggled into a parser
-// count fix.
+/// CR 508.1k + CR 601.2c + CR 608.2b + CR 613.1b: `"nonattacking"` lowers to
+/// `FilterProp::Not(Attacking)` rather than `Non(Subtype("Attacking"))`.
+/// During combat, `Domineering Will` must reject attacking creatures at target
+/// announcement while handing off and untapping nonattacking creatures; and on
+/// stack revalidation (`Alarum`), a creature that becomes an attacker before
+/// resolution fizzles cleanly (`CR 608.2b`).
+#[test]
+fn domineering_will_rejects_attacking_creatures_and_hands_off_nonattackers() {
+    const DOMINEERING_WILL: &str = "Target player gains control of up to three target nonattacking creatures until end of turn. Untap those creatures. They block this turn if able.";
+    const ALARUM: &str = "Untap target nonattacking creature. It gets +1/+3 until end of turn.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Attacking Bear", 2, 2).id();
+    let nonattacker = scenario.add_creature(P0, "Ready Bear", 2, 2).id();
+    let will = scenario
+        .add_spell_to_hand_from_oracle(P0, "Domineering Will", true, DOMINEERING_WILL)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    // Tap `nonattacker` beforehand so Domineering Will's untap clause is observed too.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&nonattacker)
+        .unwrap()
+        .tapped = true;
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("declare Attacking Bear against P1");
+
+    let will_card_id = runner.state().objects[&will].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: will,
+            card_id: will_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Domineering Will during DeclareAttackers priority");
+
+    // Slot 0: target player -> P1.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "expected recipient TargetSelection, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("choose P1 as recipient");
+
+    // Slot 1: up to three target nonattacking creatures — `attacker` must be excluded & rejected.
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected creature TargetSelection, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let legal = &target_slots[selection.current_slot].legal_targets;
+    assert!(
+        legal.contains(&TargetRef::Object(nonattacker)),
+        "nonattacking creature must be legal: {legal:?}"
+    );
+    assert!(
+        !legal.contains(&TargetRef::Object(attacker)),
+        "CR 508.1k / CR 601.2c: attacking creature must NOT be legal for nonattacking: {legal:?}"
+    );
+    assert!(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(attacker)),
+            })
+            .is_err(),
+        "CR 601.2c: choosing an attacking creature for nonattacking must fail"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(nonattacker)),
+        })
+        .expect("choose nonattacking creature");
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget { target: None })
+            .expect("skip remaining optional nonattacking slots");
+    }
+
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        controller_of(&runner, nonattacker),
+        P1,
+        "CR 613.1b: nonattacking creature changes controller to P1"
+    );
+    assert!(
+        !runner.state().objects[&nonattacker].tapped,
+        "Domineering Will untaps the handed nonattacking creature"
+    );
+    assert_eq!(
+        controller_of(&runner, attacker),
+        P0,
+        "attacking creature was never targeted and stays with P0"
+    );
+
+    // Hostile CR 608.2b revalidation case: Alarum targets a tapped nonattacking creature,
+    // which is marked attacking before resolution -> Alarum must fizzle (remains tapped, 2/2).
+    // Paired positive reach-guard: without becoming an attacker, Alarum untaps and pumps to 3/5.
+    for becomes_attacker in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let ally = s.add_creature(P0, "Vigilant Recruit", 2, 2).id();
+        let alarum = s
+            .add_spell_to_hand_from_oracle(P0, "Alarum", true, ALARUM)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut r = s.build();
+        r.advance_to_combat();
+        r.declare_attackers(&[]).expect("enter combat priority");
+        r.state_mut().objects.get_mut(&ally).unwrap().tapped = true;
+        let alarum_cid = r.state().objects[&alarum].card_id;
+        r.act(GameAction::CastSpell {
+            object_id: alarum,
+            card_id: alarum_cid,
+            targets: vec![ally],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Alarum targeting nonattacking creature");
+        if becomes_attacker {
+            let combat = r.state_mut().combat.get_or_insert_with(Default::default);
+            combat
+                .attackers
+                .push(engine::game::combat::AttackerInfo::new(
+                    ally,
+                    AttackTarget::Player(P1),
+                    P1,
+                ));
+        }
+        r.advance_until_stack_empty();
+        if becomes_attacker {
+            assert!(
+                r.state().objects[&ally].tapped,
+                "CR 608.2b: Alarum must fizzle when target becomes an attacker before resolution"
+            );
+            assert_eq!(r.state().objects[&ally].power(Reader::Outside), Some(2));
+            assert_eq!(r.state().objects[&ally].toughness(Reader::Outside), Some(2));
+        } else {
+            assert!(
+                !r.state().objects[&ally].tapped,
+                "reach guard: legal Alarum untaps the nonattacking creature"
+            );
+            assert_eq!(r.state().objects[&ally].power(Reader::Outside), Some(3));
+            assert_eq!(r.state().objects[&ally].toughness(Reader::Outside), Some(5));
+        }
+    }
+}
