@@ -2586,6 +2586,21 @@
   "choiceModal": {
     "holdForFullCard": "Maintenez appuyé pour voir la carte en entier"
   },
+  "entryPayment": {
+    "payToEnter": "Payer {{amount}} points de vie pour que {{name}} arrive dégagé ?",
+    "payQuestion": "Payer {{amount}} points de vie ?",
+    "discardToEnter": "Se défausser d’un terrain pour que {{name}} arrive ?",
+    "discardQuestion": "Se défausser d’un terrain pour {{name}} ?",
+    "pay": "Payer {{amount}} points de vie",
+    "decline": "Ne pas payer",
+    "tapped": "{{action}} · arrive engagé",
+    "untapped": "{{action}} · arrive dégagé",
+    "change": "Points de vie : {{before}} → {{after}}",
+    "unchanged": "Vous restez à {{before}} points de vie",
+    "discard": "Se défausser d’un terrain",
+    "graveyard": "Mettre {{name}} au cimetière",
+    "keep": "Ne pas se défausser d’un terrain"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",

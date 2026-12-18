@@ -357,6 +357,12 @@ fn process_declaration_triggers_with_delayed_phase(
     trigger_events: &[GameEvent],
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    // CR 117.5 + CR 508.2 + CR 509.2: the declaration is over and the active player
+    // would receive priority, so its prompt no longer stands while state-based
+    // actions are checked and the batch is placed.
+    state.set_waiting_for(WaitingFor::Priority {
+        player: super::engine::living_priority_seat(state),
+    });
     let waiting_before = state.waiting_for.clone();
     let mut batch_events = vec![GameEvent::PhaseChanged { phase: state.phase }];
     batch_events.extend_from_slice(trigger_events);
@@ -434,8 +440,9 @@ pub(super) fn finish_declare_attackers(
         Ok(turns::advance_after_empty_attackers(state, events))
     } else {
         priority::reset_priority(state);
+        // CR 800.4j: the state-based check may have removed the active player.
         Ok(WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         })
     }
 }
@@ -1489,9 +1496,10 @@ pub(super) fn next_blocker_or_finish_declaration(
     // CR 117.1c: The active player receives priority during the declare blockers step,
     // even when no blockers were declared. Required for instants and Ninjutsu-family
     // activations (CR 702.49) — notably Sneak, which is restricted to this step.
+    // CR 800.4j: the next player in turn order does when the active player has left.
     priority::reset_priority(state);
     Ok(WaitingFor::Priority {
-        player: state.active_player,
+        player: super::engine::living_priority_seat(state),
     })
 }
 

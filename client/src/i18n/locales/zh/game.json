@@ -2312,6 +2312,21 @@
   "choiceModal": {
     "holdForFullCard": "长按查看整张牌"
   },
+  "entryPayment": {
+    "payToEnter": "支付{{amount}}点生命，让{{name}}以未横置状态进场？",
+    "payQuestion": "支付{{amount}}点生命？",
+    "discardToEnter": "弃一张地牌，让{{name}}进场？",
+    "discardQuestion": "为{{name}}弃一张地牌？",
+    "pay": "支付{{amount}}点生命",
+    "decline": "不支付",
+    "tapped": "{{action}} · 横置进场",
+    "untapped": "{{action}} · 未横置进场",
+    "change": "生命：{{before}} → {{after}}",
+    "unchanged": "生命保持为{{before}}",
+    "discard": "弃一张地牌",
+    "graveyard": "将{{name}}置入坟墓场",
+    "keep": "不弃地牌"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "检视牌库顶的{{count}}张牌",
