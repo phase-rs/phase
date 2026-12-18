@@ -15,17 +15,22 @@
 use crate::game::object_reads::Reader;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 
 use crate::analysis::resource::ResourceAxis;
+use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
+use crate::game::casting::activated_ability_definitions;
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
 };
+use crate::game::effects::become_copy::definition_retains_activated_this_ability;
 use crate::game::effects::deal_damage::CombatDamageForecast;
+use crate::game::effects::token::materialize_catalog_token_payload;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
@@ -33,11 +38,14 @@ use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
+use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction,
-    KeywordAction, ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
+    ActivationRestriction, CharacteristicSetRef, ContinuousModification, CounterCostSelection,
+    Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity, RestrictionPlayerScope,
+    TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -55,7 +63,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{InteractionId, InteractionSubmission};
-use crate::types::keywords::Keyword;
+use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
@@ -1594,6 +1602,13 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub room_half_identities: HashMap<ObjectId, crate::types::ability::RoomCopiableHalves>,
 
+    /// Preview text by object and live ability index. Supply full text for
+    /// activations missing from the image and a compact Equip label when
+    /// the image matches but the object has no stored ability at that index.
+    /// Only legal ActivateAbility actions create rows in the preview.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub activation_preview_text: HashMap<ObjectId, BTreeMap<usize, String>>,
+
     /// Player-affecting continuous conditions (CR 104.2b / 119.7 / 119.8 /
     /// 118.3 / 101.2 / 702.50b) the HUD renders as status icons. Aggregates
     /// the statics-scanned `player_has_*` authorities and the stored
@@ -2612,6 +2627,125 @@ fn turn_view(state: &GameState) -> Option<TurnView> {
     Some(TurnView { owner })
 }
 
+fn activation_preview_text(
+    state: &GameState,
+    obj: &GameObject,
+    db: Option<&CardDbHandle>,
+) -> BTreeMap<usize, String> {
+    fn ordinary_equip_label(definition: &AbilityDefinition) -> Option<String> {
+        // CR 702.6a: render ordinary Equip identically for printed, granted
+        // and synthesized instances. The lookup already resolved the cost.
+        // CR 702.6c + CR 702.6e: preserve the text of other target restrictions.
+        if let (
+            Some(AbilityTag::Equip),
+            Some(AbilityCost::Mana {
+                cost: ManaCost::Cost { shards, generic },
+            }),
+            Effect::Attach { target, .. },
+        ) = (
+            definition.ability_tag,
+            &definition.cost,
+            definition.effect.as_ref(),
+        ) {
+            if *target == TargetFilter::equip_target()
+                && definition.activation_restrictions == [ActivationRestriction::AsSorcery]
+                && definition.cost_reduction.is_none()
+            {
+                // CR 107.4d: a zero cost still needs its {0} symbol.
+                let generic = (*generic > 0 || shards.is_empty()).then(|| format!("{{{generic}}}"));
+                let symbols = shards.iter().map(|shard| format!("{{{}}}", shard.symbol()));
+                let cost = generic.into_iter().chain(symbols).collect::<String>();
+                return Some(format!("Equip {cost}"));
+            }
+        }
+        None
+    }
+
+    fn activated_text(definition: &AbilityDefinition) -> Option<Cow<'_, str>> {
+        if definition.kind != AbilityKind::Activated {
+            return None;
+        }
+        if let Some(mut label) = ordinary_equip_label(definition) {
+            // CR 702.6a: include the target and timing when comparing the entire activation.
+            label
+                .push_str(": Attach ~ to target creature you control. Activate only as a sorcery.");
+            return Some(Cow::Owned(label));
+        }
+        definition
+            .description
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .map(Cow::Borrowed)
+    }
+
+    // Quoted grants can omit the final period of a standalone ability.
+    fn comparable(text: &str) -> &str {
+        let text = text.trim();
+        text.strip_suffix('.').unwrap_or(text)
+    }
+
+    // Resolve art only for objects with a description to compare. A known
+    // textless image is distinct from an image we could not look up.
+    let image = LazyCell::new(|| {
+        // CR 708.5: compare the underlying card only when the viewer may see it.
+        if obj.face_down && !obj.display_visible_to_viewer {
+            return None;
+        }
+        let identity = obj.display_identity();
+        match identity.display_source {
+            DisplaySource::Card => db?
+                .get_face_by_printed_ref(identity.printed_ref.as_ref()?)
+                .map(|face| Cow::Borrowed(face.abilities.as_slice())),
+            DisplaySource::Token => known_token_preset_by_id(&identity.token_image_ref?.preset_id)
+                .map(|preset| Cow::Owned(materialize_catalog_token_payload(preset).abilities)),
+        }
+    });
+
+    let mut text = BTreeMap::new();
+    let mut record = |index, definition: &AbilityDefinition| {
+        let Some(description) = activated_text(definition) else {
+            return;
+        };
+        // CR 602.1: compare the entire activation, including its effect and instructions.
+        // CR 707.9a: a retained activation can be characteristic yet absent from the image.
+        let missing = match image.as_deref() {
+            Some(abilities) => !abilities
+                .iter()
+                .filter_map(activated_text)
+                .any(|printed| comparable(&printed) == comparable(&description)),
+            None => match obj.activated_ability_provenance(index) {
+                AbilityProvenance::Granted => true,
+                AbilityProvenance::Characteristic(CharacteristicSetRef::Own) => false,
+                AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(_)) => {
+                    // CR 708.10 + CR 613.1f: face-down status masks copies, not later grants.
+                    !obj.face_down && definition_retains_activated_this_ability(definition)
+                }
+            },
+        };
+        if missing {
+            text.insert(index, description.into_owned());
+        } else if obj.abilities.get(index).is_none() {
+            // The preview has no stored ability to label this appended slot.
+            if let Some(label) = ordinary_equip_label(definition) {
+                text.insert(index, label);
+            }
+        }
+    };
+    // CR 702.6d: use the activation lookup's indices for all instances,
+    // including the ones appended after the stored list. Only Equip can
+    // append battlefield slots, so other permanents need no definition clones.
+    if obj.has_keyword_kind(KeywordKind::Equip) {
+        for (index, definition) in activated_ability_definitions(state, obj.id) {
+            record(index, &definition);
+        }
+    } else {
+        for (index, definition) in obj.abilities.iter().enumerate() {
+            record(index, definition);
+        }
+    }
+    text
+}
+
 /// Compute all engine-authored projections over `state`. Runs in O(objects + `∞`
 /// targets + damage entries) per call; the JIT short-circuit for non-Commander
 /// formats (where `commander_damage_threshold` is `None`) still keeps the
@@ -2746,6 +2880,10 @@ fn derive_views_with_authority(
         }
         if let Some(source_id) = temporary_cant_be_blocked_source(state, obj_id) {
             views.temporary_cant_be_blocked.insert(obj_id, source_id);
+        }
+        let text = activation_preview_text(state, obj, authority.card_db.as_ref());
+        if !text.is_empty() {
+            views.activation_preview_text.insert(obj_id, text);
         }
         // CR 709.5b + CR 708.2a: publish a Room's two halves for the unlock
         // offer. Room-ness is this caller's gate — `effective_room_halves` is a
