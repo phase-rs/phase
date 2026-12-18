@@ -1865,7 +1865,6 @@ face = [
   { key = "shipwreck sifters", class = "trigger_wrong", clauses = ["Whenever you discard a Spirit card or a card with disturb, put a +1/+1 counter on this creature."] },
   { key = "shorecrasher elemental", class = "extra_effect", clauses = ["{U}: Exile this creature, then return it to the battlefield face down under its owner's control."] },
   { key = "shorecrasher mimic", class = "dropped_qualifier", clauses = ["Whenever you cast a spell that's both green and blue, this creature has base power and toughness 5/3 until end of turn and gains trample until end of turn."] },
-  { key = "shoreline looter", class = "condition_wrong", clauses = ["Threshold — Whenever this creature deals combat damage to a player, draw a card.", "Then discard a card unless there are seven or more cards in your graveyard."] },
   { key = "shoreline scout", class = "condition_wrong", clauses = ["As long as another Merfolk or an Island entered the battlefield under your control this turn, Shoreline Scout gets +1/+0."] },
   { key = "shove aside", class = "missing_effect", clauses = ["If you aren't the starting player, you may cast Shove Aside as though it had flash."] },
   { key = "showdown of the skalds", class = "wrong_duration", clauses = ["II, III — Whenever you cast a spell this turn, put a +1/+1 counter on target creature you control."] },
