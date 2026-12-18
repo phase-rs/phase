@@ -2740,6 +2740,7 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> Option<P
     let ReplacementResult::Execute(
         event @ ProposedEvent::ZoneChange {
             object_id,
+            to,
             enter_as_copy: None,
             face_down_profile: None,
             enter_transformed: false,
@@ -2759,6 +2760,10 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> Option<P
         || super::effects::life::ingress_window_has_failed(&probe)
         || !find_applicable_replacements(&probe, &event, replacement_registry()).is_empty()
     {
+        return None;
+    }
+    // CR 614.17d: Finishing replacements does not guarantee admission.
+    if to == Zone::Battlefield && !super::zones::can_enter_battlefield(&probe, object_id, false) {
         return None;
     }
     Some(event)

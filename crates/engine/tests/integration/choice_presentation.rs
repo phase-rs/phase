@@ -2487,6 +2487,86 @@ mod entry_payment {
     }
 
     #[test]
+    fn reclamation_discard_entry_respects_weathered_runestone() {
+        for (blocker, destination, final_zone) in [
+            (Some("Weathered Runestone"), Value::Null, Zone::Graveyard),
+            (None, json!("Battlefield"), Zone::Battlefield),
+        ] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            mana(&mut s, ManaType::White, 3);
+            let spell = card(&mut s, P0, "Sevinne's Reclamation", Zone::Hand);
+            let land = card(&mut s, P0, "Island", Zone::Hand);
+            let mox = card(&mut s, P0, "Mox Diamond", Zone::Graveyard);
+            if let Some(name) = blocker {
+                card(&mut s, P1, name, Zone::Battlefield);
+            }
+            let mut r = build(s);
+            r.cast(spell).target_object(mox).resolve();
+            let v = prompt(&mut r, mox);
+            assert_eq!(v["question"]["type"], "DiscardLandForEntry");
+            assert_eq!(v["question"]["destination"], destination);
+            assert_eq!(
+                v["outcomes"][0]["label"],
+                json!({"type":"DiscardLandForEntry","destination":destination})
+            );
+            r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+            complete(&r);
+            assert_eq!(r.state().objects[&mox].zone, final_zone);
+            assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+            // The blocked board still takes the discard; that offer predates this
+            // presentation and is left unpinned here.
+            if blocker.is_none() {
+                assert_eq!(r.state().objects[&land].zone, Zone::Graveyard);
+            }
+        }
+    }
+
+    #[test]
+    fn reclamation_life_payment_respects_soulless_jailer() {
+        for blocked in [true, false] {
+            for index in [0, 1] {
+                let mut s = GameScenario::new();
+                s.at_phase(Phase::PreCombatMain);
+                mana(&mut s, ManaType::White, 3);
+                let spell = card(&mut s, P0, "Sevinne's Reclamation", Zone::Hand);
+                let land = card(&mut s, P0, "Steam Vents", Zone::Graveyard);
+                if blocked {
+                    s.add_creature_from_oracle(
+                        P1,
+                        "Soulless Jailer",
+                        0,
+                        4,
+                        "Permanent cards in graveyards can't enter the battlefield.\nPlayers can't cast noncreature spells from graveyards or exile.",
+                    )
+                    .as_artifact_creature()
+                    .with_subtypes(vec!["Phyrexian", "Golem"]);
+                }
+                let mut r = build(s);
+                r.cast(spell).target_object(land).resolve();
+                let v = prompt(&mut r, land);
+                let paid = (!blocked).then_some("Untapped");
+                let declined = (!blocked).then_some("Tapped");
+                assert_eq!(v["question"]["type"], "PayLifeForEntry");
+                assert_eq!(v["question"]["entry"], json!(paid));
+                assert_eq!(v["outcomes"][0]["label"]["entry"], json!(paid));
+                assert_eq!(v["outcomes"][1]["label"]["entry"], json!(declined));
+                r.act(GameAction::ChooseReplacement { index }).unwrap();
+                complete(&r);
+                if blocked {
+                    // The offer itself predates this presentation; only the
+                    // refused entry is pinned.
+                    assert_eq!(r.state().objects[&land].zone, Zone::Graveyard);
+                } else {
+                    assert_eq!(r.life(P0), if index == 0 { 18 } else { 20 });
+                    assert_eq!(r.state().objects[&land].zone, Zone::Battlefield);
+                    assert_eq!(r.state().objects[&land].tapped, index == 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn no_discardable_land_never_offers_payment() {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
