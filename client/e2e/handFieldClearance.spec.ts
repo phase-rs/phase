@@ -167,11 +167,6 @@ function handState(seats: number, crowdedViewer = false) {
 
 /** How far past a card's box its playable outline is drawn. */
 const OUTLINE_PX = 3;
-/** A portrait tablet with the game log docked leaves the board 190-240px for two seats, on main as well
- *  as here. These legs are expected to fail until the follow-up branch caps the docked log and floats the
- *  rail hint (ledger row X-portrait-docked-log-squeezes-board); test.fail makes them fail loudly the day
- *  they start passing, so the marker cannot rot. */
-const PORTRAIT_LOG_KNOWN_FAILING = "portrait docked log squeezes the board (X-portrait-docked-log-squeezes-board)";
 const SIZES = [[768, 1024, true], [1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1366, 768, false], [1180, 820, true], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false]] as const;
 
 async function open(page: Page, seats: number, cards: number, log: boolean,
@@ -259,7 +254,6 @@ for (const [width, height, touch] of SIZES) {
       for (const cards of [7, 12]) {
         for (const log of [true, false]) {
           test(`${seats} seats, ${cards} in hand, log ${log ? "open" : "closed"}: the resting hand leaves the battlefield clear`, async ({ page }) => {
-            test.fail(width === 768 && log, PORTRAIT_LOG_KNOWN_FAILING);
             await open(page, seats, cards, log);
             // The layout settles once the fan has published its own measurements.
             await expect(async () => {
@@ -279,7 +273,6 @@ for (const [width, height, touch] of SIZES) {
 for (const [width, height] of [[1024, 768], [820, 1180]] as const) test.describe(`${width}x${height} crowded viewer board`, () => {
   test.use({ viewport: { width, height }, hasTouch: true });
   test(`a crowded viewer board shows nothing cut off at ${width}x${height}`, async ({ page }) => {
-    test.fail(width === 820, PORTRAIT_LOG_KNOWN_FAILING);
     for (const log of [false, true]) {
       await open(page, 2, 7, log, undefined, true);
       const row = page.getByTestId("player-area-0").locator("[data-middle-row-fit]");
@@ -377,7 +370,6 @@ for (const [width, height] of [[820, 1180], [768, 1024]] as const) {
     test.use({ viewport: { width, height }, hasTouch: true });
     for (const log of [false, true]) {
       test(`the hint leaves the battlefield clear, log ${log ? "open" : "closed"}`, async ({ page }) => {
-        test.fail(log, PORTRAIT_LOG_KNOWN_FAILING);
         await open(page, 2, 7, log, undefined, false, true);
         await expect(page.getByText("Learn Flow", { exact: true })).toBeVisible();
         await expect(async () => {
@@ -387,5 +379,28 @@ for (const [width, height] of [[820, 1180], [768, 1024]] as const) {
         }).toPass({ timeout: 10_000 });
       });
     }
+  });
+}
+
+// The docked log takes at most 32% of an upright phone or tablet's height so the board keeps room
+// for two seats; every other layout keeps the log height it had.
+for (const [width, height, touch, expected] of [
+  [820, 1180, true, 0.32 * 1180],
+  [768, 1024, true, 0.32 * 1024],
+  [1000, 500, true, 0.5 * 500],
+  [1366, 768, false, null],
+] as const) {
+  test.describe(`${width}x${height} game log size`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch });
+    test("the log keeps its intended height", async ({ page }) => {
+      await open(page, 2, 7, true);
+      const box = await page.getByRole("region", { name: "Game log panel", exact: true }).boundingBox();
+      if (expected === null) {
+        // Desktop docks the log beside the board at full height, as before.
+        expect(Math.abs(box!.height - height)).toBeLessThanOrEqual(1);
+      } else {
+        expect(Math.abs(box!.height - expected)).toBeLessThanOrEqual(1);
+      }
+    });
   });
 }
