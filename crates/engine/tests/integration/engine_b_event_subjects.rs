@@ -779,7 +779,7 @@ fn greenhouse_grant(r: &Read) -> bool {
     r.admitted("Greenhouse@Battlefield", Slot::AnyGranted)
 }
 
-/// CR 709.5c: Greenhouse's "Lands you control have "{T}: Add one mana of any color."" functions
+/// CR 709.5 + CR 709.5c: Greenhouse's "Lands you control have "{T}: Add one mana of any color."" functions
 /// only while its door is unlocked.
 #[test]
 fn rm_an_unlocked_greenhouse_grants_and_a_locked_one_does_not() {

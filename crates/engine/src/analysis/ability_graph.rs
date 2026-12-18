@@ -2010,7 +2010,7 @@ struct SourceHere {
     mana_cost: ManaCost,
     keywords: Vec<Keyword>,
     colors: Vec<ManaColor>,
-    /// CR 113.6 + CR 709.5c: per printed static, the zones it functions from on this object, as
+    /// CR 113.6 + CR 709.5 + CR 709.5c: per printed static, the zones it functions from on this object, as
     /// `static_functions_from_zone` answers (a Room's door state included).
     static_zones: Vec<BTreeSet<Zone>>,
 }
