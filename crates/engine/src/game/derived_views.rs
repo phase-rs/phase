@@ -1491,7 +1491,9 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub room_half_identities: HashMap<ObjectId, crate::types::ability::RoomCopiableHalves>,
 
-    /// Full text missing from the displayed face, keyed by live ability index.
+    /// Preview text by object and live ability index. Supply full text for
+    /// activations missing from the image and a compact Equip label when
+    /// the image matches but the object has no stored ability at that index.
     /// Only legal ActivateAbility actions create rows in the preview.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub activation_preview_text: HashMap<ObjectId, BTreeMap<usize, String>>,
@@ -2518,10 +2520,7 @@ fn activation_preview_text(
     obj: &GameObject,
     db: Option<&CardDbHandle>,
 ) -> BTreeMap<usize, String> {
-    fn activated_text(definition: &AbilityDefinition) -> Option<Cow<'_, str>> {
-        if definition.kind != AbilityKind::Activated {
-            return None;
-        }
+    fn ordinary_equip_label(definition: &AbilityDefinition) -> Option<String> {
         // CR 702.6a: render ordinary Equip identically for printed, granted
         // and synthesized instances. The lookup already resolved the cost.
         // CR 702.6c + CR 702.6e: preserve the text of other target restrictions.
@@ -2544,10 +2543,21 @@ fn activation_preview_text(
                 let generic = (*generic > 0 || shards.is_empty()).then(|| format!("{{{generic}}}"));
                 let symbols = shards.iter().map(|shard| format!("{{{}}}", shard.symbol()));
                 let cost = generic.into_iter().chain(symbols).collect::<String>();
-                return Some(Cow::Owned(format!(
-                    "Equip {cost}: Attach ~ to target creature you control. Activate only as a sorcery."
-                )));
+                return Some(format!("Equip {cost}"));
             }
+        }
+        None
+    }
+
+    fn activated_text(definition: &AbilityDefinition) -> Option<Cow<'_, str>> {
+        if definition.kind != AbilityKind::Activated {
+            return None;
+        }
+        if let Some(mut label) = ordinary_equip_label(definition) {
+            // CR 702.6a: include the target and timing when comparing the entire activation.
+            label
+                .push_str(": Attach ~ to target creature you control. Activate only as a sorcery.");
+            return Some(Cow::Owned(label));
         }
         definition
             .description
@@ -2602,6 +2612,11 @@ fn activation_preview_text(
         };
         if missing {
             text.insert(index, description.into_owned());
+        } else if obj.abilities.get(index).is_none() {
+            // The preview has no stored ability to label this appended slot.
+            if let Some(label) = ordinary_equip_label(definition) {
+                text.insert(index, label);
+            }
         }
     };
     // CR 702.6d: use the activation lookup's indices for all instances,

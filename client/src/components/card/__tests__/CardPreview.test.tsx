@@ -900,6 +900,30 @@ describe("CardPreview activate labels", () => {
     expect(screen.getByAltText("T")).toBeInTheDocument();
   });
 
+  // This checks rendering with the supplied projection. The engine regression proves it supplies slot 1.
+  it("shows Bonesplitter’s compact Equip alongside the Treasure ability only while offered", () => {
+    const treasure = "{T}, Sacrifice ~: Add one mana of any color";
+    const axe = gameObjectFactory.onBattlefield().named("Bonesplitter").build({
+      abilities: [{ kind: "Activated", is_mana_ability: true, description: treasure }],
+    });
+    const { container } = inspect(axe, [0, 1], { 0: treasure, 1: "Equip {1}" });
+
+    expect(screen.getAllByText(/Activate/)).toHaveLength(2);
+    expect(screen.getByText(/Equip/)).toContainElement(screen.getByAltText("1"));
+    expect(screen.getByText(/Sacrifice Bonesplitter: Add one mana of any color/)).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/Attach|only as a sorcery/);
+
+    setGameStoreForTest({
+      gameState: useGameStore.getState().gameState!,
+      legalActionsByObject: {
+        [axe.id]: [{ type: "ActivateAbility", data: { source_id: axe.id, ability_index: 0 } }],
+      },
+    });
+    expect(screen.getByText(/Activate/)).toHaveTextContent("Sacrifice Bonesplitter: Add one mana of any color");
+    expect(screen.queryByText(/Equip/)).not.toBeInTheDocument();
+    expect(screen.queryByAltText("1")).not.toBeInTheDocument();
+  });
+
   it("shows Likeness Looter's retained activation including its timing on Grizzly Bears", () => {
     const description = "{X}: ~ becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.";
     const bears = gameObjectFactory.onBattlefield().named("Grizzly Bears").build({

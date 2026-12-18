@@ -1,7 +1,7 @@
 use engine::ai_support::legal_actions_for_viewer;
 use engine::game::ability_utils::{declared_targets_in_chain, validate_targets_in_chain};
 use engine::game::derived_views::ClientGameStateRef;
-use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
+use engine::game::game_object::{AttachTarget, GameObject, ObjectIncarnationRefExt};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::token_presets::known_token_preset_by_id;
@@ -538,6 +538,80 @@ fn mana_preview(state: &GameState, id: ObjectId) -> serde_json::Value {
     );
     let wire = serde_json::to_value(ClientGameStateRef::wrap(state, Some(P0))).unwrap();
     wire["derived"]["activation_preview_text"][id.0.to_string()].clone()
+}
+
+#[test]
+fn activation_preview_kitesail_bonesplitter_shows_granted_equip_matching_print() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        std::iter::repeat_n(ManaType::Colorless, 6)
+            .chain([ManaType::Blue, ManaType::Red])
+            .map(|kind| ManaUnit::new(kind, ObjectId(9900), false, vec![]))
+            .collect(),
+    );
+    let axe = printed(&mut scenario, P0, "Bonesplitter", Zone::Hand);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let brawl = printed(&mut scenario, P0, "Bludgeon Brawl", Zone::Hand);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces = ["Bonesplitter", KITESAIL, "Bludgeon Brawl"]
+        .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+    let image = runner.state().objects[&axe].printed_ref.clone().unwrap();
+
+    runner.cast(axe).resolve();
+    resolve_kitesail(&mut runner, kitesail, &[axe], axe);
+    assert_eq!(
+        mana_preview(runner.state(), axe),
+        serde_json::json!({"0": TREASURE_TEXT})
+    );
+    assert!(!legal_actions_for_viewer(runner.state(), P0).2[&axe]
+        .iter()
+        .any(|action| {
+            matches!(
+                action,
+                GameAction::ActivateAbility {
+                    ability_index: 1,
+                    ..
+                }
+            )
+        }));
+
+    // CR 613.1f + CR 613.7: Brawl grants Equip after Kitesail removed the printed ability.
+    runner.cast(brawl).resolve();
+    let state = runner.state();
+    assert_eq!(state.players[0].mana_pool.total(), 1);
+    let view = ClientGameStateRef::wrap(state, Some(P0));
+    let visible = &view.state().objects[&axe];
+    assert!(visible.display_visible_to_viewer);
+    assert_eq!(visible.printed_ref.as_ref(), Some(&image));
+    assert_eq!(visible.abilities.len(), 1);
+    assert!(
+        legal_actions_for_viewer(state, P0).2[&axe].contains(&GameAction::ActivateAbility {
+            source_id: axe,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+    );
+    // CR 202.3 + CR 702.6a: the new Equip costs the same {1} shown on the image.
+    assert_eq!(
+        mana_preview(state, axe),
+        serde_json::json!({"0": TREASURE_TEXT, "1": "Equip {1}"})
+    );
+
+    runner.activate(axe, 1).target_object(kitesail).resolve();
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    assert_eq!(
+        runner.state().objects[&axe].attached_to,
+        Some(AttachTarget::Object(kitesail))
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }
 
 #[test]
