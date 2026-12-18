@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { InteractionChoiceId, ViewerInteraction } from "../../adapter/generated/interaction";
-import type { ReplacementCandidateSummary } from "../../adapter/types.ts";
+import type { AutoMayChoice, ChoicePresentation, ReplacementCandidateSummary } from "../../adapter/types.ts";
 import { dispatchInteraction } from "../../game/dispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { RichLabel } from "../mana/RichLabel.tsx";
+import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { ChoiceModal } from "./ChoiceModal.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { DamageDestination, DamageRowLabel } from "./DistributeAmongModal.tsx";
 import { ReorderRow, ReorderRowList } from "./reorder/ReorderRowList";
@@ -52,6 +55,17 @@ function damageBatchChoices(viewer: ViewerInteraction | null) {
  * explicit applied-first/applied-last framing instead.
  */
 export function ReplacementModal() {
+  const derived = useGameStore((s) => s.gameState?.derived);
+  const presentation = derived?.choice_presentation;
+  const opportunity = useGameStore((s) => s.viewerInteraction?.opportunities[0]?.interactionId);
+  const occurrence = presentation?.interaction_id ?? opportunity ?? derived?.waiting_for_identity;
+  return <ReplacementDecision key={occurrence} presentation={presentation} />;
+}
+
+const replacementIndex = { Accept: 0, Decline: 1 } satisfies Record<AutoMayChoice["type"], number>;
+
+function ReplacementDecision({ presentation }: { presentation?: ChoicePresentation }) {
+  const landscape = useMediaQuery(SHORT_LANDSCAPE_QUERY);
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
   const viewer = useGameStore((s) => s.viewerInteraction);
@@ -133,6 +147,56 @@ export function ReplacementModal() {
   ) : null;
 
   if (!isReplacementChoice || candidateCount === 0) return null;
+
+  const question = presentation?.question;
+  const source = presentation?.source;
+  if (kindType === "OptionalBranch" && presentation && source &&
+      (question?.type === "PayLifeForEntry" || question?.type === "DiscardLandForEntry") &&
+      presentation.outcomes.every(({ label }) => label.type === question.type)) {
+    const name = source.name;
+    const title = question.type === "PayLifeForEntry"
+      ? question.entry === "Untapped"
+        ? t("entryPayment.payToEnter", { name, amount: question.amount })
+        : t("entryPayment.payQuestion", { amount: question.amount })
+      : question.destination === "Battlefield"
+        ? t("entryPayment.discardToEnter", { name })
+        : t("entryPayment.discardQuestion", { name });
+    return (
+      <ChoiceModal
+        title={title}
+        header={{ sourceName: name }}
+        suppressHeldKeyRepeat
+        previewCardName={source.object_id == null ? undefined : name}
+        previewObjectId={source.object_id ?? undefined}
+        layout={landscape ? "columns" : "stacked"}
+        defaultOptionId={presentation.default_answer?.type}
+        trapFocus={presentation.default_answer != null}
+        options={presentation.outcomes.map(({ answer, label, tone }) => {
+          const id = answer.type;
+          if (label.type === "PayLifeForEntry") {
+            const action = id === "Accept"
+              ? t("entryPayment.pay", { amount: label.amount })
+              : t("entryPayment.decline");
+            const text = label.entry === "Tapped" ? t("entryPayment.tapped", { action })
+              : label.entry === "Untapped" ? t("entryPayment.untapped", { action }) : action;
+            const description = label.life == null ? undefined
+              : id === "Accept" ? t("entryPayment.change", label.life)
+              : t("entryPayment.unchanged", { before: label.life.before });
+            return { id, label: text, description, tone };
+          }
+          return {
+            id, tone,
+            label: id === "Accept" ? t("entryPayment.discard")
+              : label.type === "DiscardLandForEntry" && label.destination === "Graveyard"
+                ? t("entryPayment.graveyard", { name }) : t("entryPayment.keep"),
+          };
+        })}
+        onChoose={(id) => {
+          if (id === "Accept" || id === "Decline") handleChoose(replacementIndex[id]);
+        }}
+      />
+    );
+  }
 
   const indices = Array.from({ length: candidateCount }, (_, i) => i);
   const labelFor = (index: number) => {

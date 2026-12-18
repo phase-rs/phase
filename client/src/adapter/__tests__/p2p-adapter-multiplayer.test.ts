@@ -40,6 +40,7 @@ import { submitDeckList, type SubmissionDeck } from "../../services/deckSubmissi
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
@@ -6529,7 +6530,11 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it.each([
     { normalTotal: 0, chooser: 1 },
     { normalTotal: 2, chooser: 0 },
-  ])("wire protocol round-trips legal projections on every send site (normal total=$normalTotal, chooser=$chooser)", async ({ normalTotal, chooser }) => {
+    { normalTotal: 0, chooser: 1, payment: true },
+    { normalTotal: 2, chooser: 0, payment: true },
+  ])("wire protocol round-trips legal projections on every send site (normal total=$normalTotal, chooser=$chooser, payment=$payment)", async ({ normalTotal, chooser, payment }) => {
+    const deriveChoice = payment ? paymentDerived : ponderDerived;
+    const expectChoice = payment ? expectPaymentView : expectPonderView;
     // Seed the mocked engine's legal-actions response with non-empty
     // per-object grouping and spell costs. The host adapter is expected to
     // forward these verbatim to every guest via game_setup, state_update,
@@ -6566,7 +6571,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           combat_damage_normal_total: normalTotal,
           copied_permanents: copiedPermanents,
           legend_candidate_identities: legendCandidateIdentities,
-          ...ponderDerived(pid, chooser),
+          ...deriveChoice(pid, chooser),
         },
       },
       actions: [
@@ -6612,7 +6617,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(setup!.spellCosts).toEqual(spellCosts);
     expect(setup!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
     expect(setup!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
-    expectPonderView(setup!.state, chooser === 1);
+    expectChoice(setup!.state, chooser === 1);
     expect(setup!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(setup!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
     const playerToken = setup!.playerToken;
@@ -6642,7 +6647,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.spellCosts).toEqual(spellCosts);
     expect(stateUpdate!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
     expect(stateUpdate!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
-    expectPonderView(stateUpdate!.state, chooser === 1);
+    expectChoice(stateUpdate!.state, chooser === 1);
     expect(stateUpdate!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(stateUpdate!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
 
@@ -6678,7 +6683,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(ack!.spellCosts).toEqual(spellCosts);
     expect(ack!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
     expect(ack!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
-    expectPonderView(ack!.state, chooser === 1);
+    expectChoice(ack!.state, chooser === 1);
     expect(ack!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(ack!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
   });
