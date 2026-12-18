@@ -6,6 +6,10 @@
 //! list and performs all assembly operations (continuation patching, condition lifting,
 //! delayed-trigger wrapping, sub_ability chain wiring).
 
+use nom::branch::alt;
+use nom::bytes::complete::tag;
+use nom::combinator::{all_consuming, opt, value};
+use nom::Parser;
 use serde::Serialize;
 
 use super::ast::{with_clause_chain_duration, ClauseBoundary, ContinuationAst, ParsedEffectClause};
@@ -13,16 +17,17 @@ use super::context::PlayerAntecedents;
 use super::doc::{OracleDocBuilder, OracleSourceSpan, OracleUnitSource};
 use crate::parser::oracle_effect::lower::strip_trailing_duration;
 use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector;
+use crate::parser::oracle_nom::error::OracleResult;
 use crate::parser::oracle_nom::filter::ChosenColorGrantReference;
 use crate::parser::oracle_nom::primitives::scan_at_word_boundaries;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationManaPaymentRestriction, ActivationRestriction, ChoiceType, ChosenGroupId,
-    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, InstructionJoin,
-    InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode, TurnOrderAnchor,
-    UnlessPayModifier,
+    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, ExileConcealment,
+    InstructionJoin, InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope,
+    PlayerFilter, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode,
+    TurnOrderAnchor, UnlessPayModifier,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
@@ -1109,6 +1114,14 @@ pub(crate) struct ClauseIr {
     /// nothing to distribute, including for a clause whose window is trailing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_window: Option<Duration>,
+    /// CR 406.3 + CR 701.24a: whether this clause's head exile moves its cards into
+    /// a face-down pile ("exile all creature cards from target player's graveyard in
+    /// a face-down pile"). Derived once at [`ClauseDraft::push`] from the clause's
+    /// printed text (`conceal_face_down_exile_pile`), which also conceals the
+    /// instruction's further list slots on `parsed.sub_ability`; assembly stamps it
+    /// onto the head definition's `face_down_in_exile`.
+    #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
+    pub(crate) exile_concealment: ExileConcealment,
     /// Construction seal: a private field forces all construction through
     /// [`ClauseIrBuilder`], so no call site can mint a clause without identity,
     /// source, disposition, and provenance (Plan 01 §5 construction gate).
@@ -1222,6 +1235,7 @@ impl ClauseIr {
             chosen_color_grant,
             placement,
             head_window,
+            exile_concealment,
             _sealed: _,
         } = self;
         *declares_chosen_clause = None;
@@ -1263,6 +1277,7 @@ impl ClauseIr {
         *chosen_color_grant = None;
         *placement = ClausePlacement::Sibling;
         *head_window = None;
+        *exile_concealment = ExileConcealment::Public;
     }
 }
 
@@ -2180,6 +2195,7 @@ impl ClauseDraft<'_> {
         }
         self.builder.next_clause_id += 1;
         let token_creation_result = self.declare_token_creation_result();
+        let exile_concealment = conceal_face_down_exile_pile(&self.source_text, &mut self.parsed);
         let (repeat_for, repeat_timing) = RepeatCount::into_parts(self.repeat_for);
         self.builder.clauses.push(ClauseIr {
             id,
@@ -2220,8 +2236,77 @@ impl ClauseDraft<'_> {
             declared_player_group: self.declared_player_group,
             placement: self.placement,
             head_window: self.head_window,
+            exile_concealment,
             _sealed: (),
         });
+    }
+}
+
+/// CR 406.3: the trailing "in a face-down pile" / "in another face-down pile"
+/// modifier of an exile instruction, anchored at the end of the clause.
+fn parse_face_down_pile_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("in "),
+            alt((tag("a "), tag("another "))),
+            tag("face-down pile"),
+            opt(tag(".")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 406.3 + CR 608.2c: a clause printing "exile … in a face-down pile" exiles
+/// every card its instruction names face down — the head and each further list
+/// slot of the same instruction ("exile it and the top card of your library in a
+/// face-down pile", Jeskai Infiltrator). Conceals the list slots on
+/// `parsed.sub_ability` in place and returns the head exile's concealment, which
+/// assembly stamps onto the head definition. A clause whose head is not an exile
+/// is left untouched, so a pile phrase on another verb never conceals a move.
+fn conceal_face_down_exile_pile(
+    source_text: &str,
+    parsed: &mut ParsedEffectClause,
+) -> ExileConcealment {
+    let lower = source_text.trim().to_ascii_lowercase();
+    if scan_at_word_boundaries(&lower, parse_face_down_pile_tail).is_none() {
+        return ExileConcealment::Public;
+    }
+    let Some(head) = conceal_exile_slot(&mut parsed.effect) else {
+        return ExileConcealment::Public;
+    };
+    let mut slot = parsed.sub_ability.as_deref_mut();
+    while let Some(def) = slot {
+        if def.instruction_join != InstructionJoin::ListSlot {
+            break;
+        }
+        if let Some(concealment) = conceal_exile_slot(&mut def.effect) {
+            def.face_down_in_exile = concealment;
+        }
+        slot = def.sub_ability.as_deref_mut();
+    }
+    head
+}
+
+/// CR 406.3: conceal one exile slot. A top-of-library exile carries the face-down
+/// mark on its own effect; a `ChangeZone`/`ChangeZoneAll` into exile carries it on
+/// its definition, so the returned concealment is what that definition takes.
+/// `None` when the effect is not an exile.
+fn conceal_exile_slot(effect: &mut Effect) -> Option<ExileConcealment> {
+    match effect {
+        Effect::ExileTop { face_down, .. } => {
+            *face_down = true;
+            Some(ExileConcealment::Public)
+        }
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            ..
+        }
+        | Effect::ChangeZoneAll {
+            destination: Zone::Exile,
+            ..
+        } => Some(ExileConcealment::FaceDown),
+        _ => None,
     }
 }
 

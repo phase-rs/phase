@@ -6250,8 +6250,11 @@ fn instead_replaces_optional_payment_continuation(root: &AbilityDefinition) -> b
 /// CR 607.2a: every site that builds a clause's own definition carries its "the exiled
 /// card(s)" mark, so `parser::oracle::bind_linked_exile_returns` decides the return's
 /// binding wherever the definition finally lands.
+/// CR 406.3: the same sites carry the clause's printed face-down pile concealment onto
+/// its head exile (`ClauseIr::exile_concealment`).
 fn carry_linked_exile_return(def: &mut AbilityDefinition, clause_ir: &ClauseIr) {
     def.linked_exile_return = clause_ir.parsed.linked_exile_return;
+    def.face_down_in_exile = clause_ir.exile_concealment;
 }
 
 // CR 608.2h: every consumer in the clause owns a read of the same occurrence.
