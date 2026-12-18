@@ -334,8 +334,8 @@ fn modular_trigger_placement_gets_one_more_under_zabaz() {
 }
 
 /// R-2 — CR 616.1 + CR 616.1f + CR 616.2 + CR 614.5: Hardened Scales and
-/// Zabaz both apply to the modular placement, each exactly once, giving 2 + 1
-/// + 1. Two `Plus` modifiers commute, so the engine applies them without an
+/// Zabaz both apply to the modular placement, each exactly once, giving
+/// 2 + 1 + 1. Two `Plus` modifiers commute, so the engine applies them without an
 /// ordering prompt (`replacement_ordering_is_material`); the board is built in
 /// both timestamp orders and the applied order is read from the emitted
 /// `ReplacementApplied` events. The fixture where Hardened Scales applies
