@@ -134,6 +134,7 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaType, ManaTypeSet};
 use crate::types::player::PlayerId;
+use crate::types::zones::Zone;
 
 /// Which permanents a could-produce clause surveys. Resolved to concrete ids
 /// once per solve: membership never depends on what anything could produce, so
@@ -242,15 +243,23 @@ pub(crate) fn options_for_clause(
         TargetFilter::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
             .map(|snapshot| {
+                // CR 608.2h + CR 106.7: a cost-paid referent that is still the
+                // same object in the public zone it was expected to be in (a
+                // land untapped for Benthic Explorers) is read with its current
+                // information. The frozen capture is the LKI fallback for a
+                // referent that has left the battlefield (CR 400.7).
+                let live_on_battlefield = snapshot.is_current(state)
+                    && state
+                        .objects
+                        .get(&snapshot.object_id)
+                        .is_some_and(|object| object.zone == Zone::Battlefield);
+                let types = if live_on_battlefield {
+                    could_produce(state, snapshot.object_id)
+                } else {
+                    snapshot.lki.produceable_mana_types.clone()
+                };
                 measure
-                    .project(
-                        snapshot
-                            .lki
-                            .produceable_mana_types
-                            .iter()
-                            .copied()
-                            .collect(),
-                    )
+                    .project(types.into_iter().collect())
                     .iter()
                     .collect()
             })
@@ -2700,10 +2709,10 @@ mod tests {
     }
 
     /// CR 106.5 + CR 608.2h + CR 608.2k: an unbound CostPaidObject referent
-    /// yields no options, while a bound snapshot reads its frozen LKI types even
-    /// after the live land loses the ability that produced them.
+    /// yields no options; a live bound referent reads current battlefield
+    /// information; a departed referent falls back to its frozen LKI types.
     #[test]
-    fn unbound_cost_referent_has_no_options_and_bound_snapshot_reads_frozen_types() {
+    fn unbound_cost_referent_has_no_options_live_uses_current_and_departed_uses_frozen_types() {
         use crate::game::mana_sources::snapshot_with_produceable_mana_types;
         use crate::types::ability::CostPaidObjectSnapshot;
 
@@ -2752,10 +2761,19 @@ mod tests {
             could_produce(runner.state(), forest).is_empty(),
             "reach-guard: the live land no longer produces anything"
         );
+        assert!(
+            options(runner.state(), Some(&bound)).is_empty(),
+            "CR 608.2h: a referent still on the battlefield uses its current information"
+        );
+        {
+            let object = runner.state_mut().objects.get_mut(&forest).unwrap();
+            object.zone = Zone::Graveyard;
+            object.incarnation = object.incarnation.wrapping_add(1);
+        }
         assert_eq!(
             options(runner.state(), Some(&bound)),
             vec![ManaType::Green],
-            "CR 608.2h + CR 608.2k: frozen snapshot survives the live ability change"
+            "CR 608.2h + CR 608.2k: departed referent falls back to frozen LKI"
         );
     }
 

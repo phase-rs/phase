@@ -1173,7 +1173,7 @@ pub(super) fn activation_tap_selection_leaves_joint_payment(
     }
     for (leaf, count, filter, direction) in tap_legs {
         let exclude_source =
-            super::casting::tap_creatures_cost_excludes_source(residual, direction);
+            super::casting::tap_creatures_cost_excludes_source(state, source, residual, direction);
         legs.push(ObjectCostLeg {
             leaf,
             demand: ObjectLegDemand::Exactly(count),
@@ -1509,8 +1509,11 @@ impl AbilityCostPayability for AbilityCost {
                         requirement,
                         filter,
                         *direction,
-                        super::casting::tap_creatures_cost_excludes_source(self, *direction),
+                        super::casting::tap_creatures_cost_excludes_source(
+                            state, source, self, *direction,
+                        ),
                         purpose,
+                        false,
                     ),
                     other => other.is_payable_for_mana_ability(
                         state,
@@ -1596,8 +1599,11 @@ impl AbilityCostPayability for AbilityCost {
                         requirement,
                         filter,
                         *direction,
-                        super::casting::tap_creatures_cost_excludes_source(self, *direction),
+                        super::casting::tap_creatures_cost_excludes_source(
+                            state, source, self, *direction,
+                        ),
                         ManaActivationPurpose::Planning,
+                        false,
                     ),
                     other => other.is_payable_for_replacement(state, player, source),
                 }) && object_cost_legs_jointly_payable(
@@ -1906,6 +1912,7 @@ impl AbilityCostLegPayability for AbilityCost {
                 *direction,
                 false,
                 purpose,
+                false,
             ),
             // CR 601.2b: RemoveCounter requires counters on the implied target.
             // If `target` is None, the source must have the required counters.
@@ -2114,17 +2121,33 @@ impl AbilityCostLegPayability for AbilityCost {
                         requirement,
                         filter,
                         direction,
-                    } => has_enough_tap_creatures(
-                        state,
-                        player,
-                        source,
-                        granting_object,
-                        requirement,
-                        filter,
-                        *direction,
-                        super::casting::tap_creatures_cost_excludes_source(self, *direction),
-                        purpose,
-                    ),
+                    } => {
+                        let exclude_source = super::casting::tap_creatures_cost_excludes_source(
+                            state, source, self, *direction,
+                        );
+                        let project_source = *direction == TapStateChange::Untap
+                            && !exclude_source
+                            && super::casting::cost_has_direct_source_tap_leg(self)
+                            && source_projects_tapped_into_untap_leg(
+                                state,
+                                player,
+                                source,
+                                granting_object,
+                                filter,
+                            );
+                        has_enough_tap_creatures(
+                            state,
+                            player,
+                            source,
+                            granting_object,
+                            requirement,
+                            filter,
+                            *direction,
+                            exclude_source,
+                            purpose,
+                            project_source,
+                        )
+                    }
                     other => other.is_payable_in(
                         state,
                         player,
@@ -2325,6 +2348,29 @@ pub(crate) fn reveal_cost_has_legal_selection(
     largest_shared_quality_group(state, eligible, quality) >= count
 }
 
+/// CR 601.2h + CR 701.26b: whether the cost's own written `{T}` symbol makes
+/// the source available to a later Untap-direction `TapCreatures` leg. The
+/// source must be an untapped, payer-controlled permanent that can be tapped,
+/// match the untap filter, and be able to become untapped once tapped.
+fn source_projects_tapped_into_untap_leg(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    filter: &TargetFilter,
+) -> bool {
+    let ctx = FilterContext::from_source_with_controller(source, player)
+        .with_granting_object(granting_object);
+    state.objects.get(&source).is_some_and(|object| {
+        object.zone == Zone::Battlefield
+            && object.controller == player
+            && !object.tapped
+            && !super::restrictions::object_cant_tap(state, source)
+            && !super::replacement::untap_would_be_prevented(state, source)
+            && matches_target_filter(state, source, filter, &ctx)
+    })
+}
+
 /// CR 601.2b: A `TapCreatures` cost is payable iff the untapped, filter-matching
 /// creatures the player controls satisfy its `requirement`: at least `count` of
 /// them for `Count`, or aggregate total positive power meeting the comparator
@@ -2342,8 +2388,9 @@ fn has_enough_tap_creatures(
     direction: TapStateChange,
     exclude_source: bool,
     purpose: ManaActivationPurpose,
+    project_source_after_own_tap: bool,
 ) -> bool {
-    let eligible = tap_creature_candidates(
+    let mut eligible: Vec<ObjectId> = tap_creature_candidates(
         state,
         player,
         source,
@@ -2352,9 +2399,13 @@ fn has_enough_tap_creatures(
         direction,
         exclude_source,
         purpose,
-    );
+    )
+    .collect();
+    if project_source_after_own_tap && !eligible.contains(&source) {
+        eligible.push(source);
+    }
     match requirement {
-        TapCreaturesRequirement::Count { count } => eligible.count() >= *count as usize,
+        TapCreaturesRequirement::Count { count } => eligible.len() >= *count as usize,
         // CR 107.3a + CR 601.2b: the offer precedes the announcement.
         TapCreaturesRequirement::AnnouncedX => true,
         TapCreaturesRequirement::ResolutionX => false,
@@ -2368,6 +2419,7 @@ fn has_enough_tap_creatures(
         } => {
             let total_positive_power = crate::game::arithmetic::sum_saturating_i32(
                 eligible
+                    .into_iter()
                     .filter_map(|id| state.objects.get(&id))
                     .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
                     .filter(|&p| p > 0),
@@ -4490,6 +4542,7 @@ mod untap_direction_payability_tests {
             TapStateChange::Untap,
             false,
             ManaActivationPurpose::Planning,
+            false,
         ));
         assert!(!has_enough_tap_creatures(
             runner.state(),
@@ -4501,6 +4554,7 @@ mod untap_direction_payability_tests {
             TapStateChange::Untap,
             false,
             ManaActivationPurpose::Planning,
+            false,
         ));
 
         // CR 614.17b: a tapped creature that can't become untapped is not a

@@ -29853,17 +29853,83 @@ pub(super) fn activation_cost_source_rotation_payable(
     tap_source_payable && untap_source_payable
 }
 
-/// CR 107.5 / CR 107.6: whether the cost's source is already committed to the
-/// source's own `{T}` (Tap direction) or `{Q}` (Untap direction) symbol leg and
-/// so must be excluded from a `TapCreatures` leg of that direction.
+/// CR 107.5 / CR 107.6 + CR 122.1d + CR 118.11: whether the cost's source is
+/// already committed to the source's own `{T}` (Tap direction) or `{Q}` (Untap
+/// direction) symbol leg and so must be excluded from a `TapCreatures` leg of
+/// that direction. A tapped source with a stun counter is NOT committed to
+/// `{Q}` making it untapped: paying `{Q}` removes a stun counter and leaves it
+/// tapped (CR 122.1d), so it may also be one of the creatures the cost untaps.
 pub(super) fn tap_creatures_cost_excludes_source(
+    state: &GameState,
+    source: ObjectId,
     cost: &AbilityCost,
     direction: TapStateChange,
 ) -> bool {
     match direction {
         TapStateChange::Tap => requires_untapped(cost),
-        TapStateChange::Untap => requires_untap_symbol(cost),
+        TapStateChange::Untap => {
+            requires_untap_symbol(cost)
+                && state.objects.get(&source).is_some_and(|object| {
+                    object.zone == Zone::Battlefield
+                        && object.tapped
+                        && !super::replacement::untap_would_be_prevented(state, source)
+                        && !object
+                            .counters(Reader::Outside)
+                            .get(&CounterType::Stun)
+                            .is_some_and(|count| *count > 0)
+                })
+        }
     }
+}
+
+/// CR 601.2h: whether a composite activation cost contains a direct leaf for
+/// the source's own written `{T}` symbol (not merely a `OneOf` branch choice).
+/// Such a cost may tap the source before an Untap-direction `TapCreatures` leg,
+/// making the freshly tapped source itself part of that leg's population.
+pub(super) fn cost_has_direct_source_tap_leg(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Tap => true,
+        AbilityCost::Composite { costs } => costs.iter().any(cost_has_direct_source_tap_leg),
+        AbilityCost::OneOf { .. } => false,
+        _ => false,
+    }
+}
+
+/// CR 601.2h + CR 701.26b: Extract the source's direct written rotation symbol
+/// legs (`{T}` / `{Q}`) from an activation cost so they can be paid before an
+/// Untap-direction `TapCreatures` prompt. Payment order is the player's choice;
+/// paying these deterministic legs first makes the source's post-payment tap
+/// state visible to the subsequent untap selection (CR 122.1d included).
+/// Returns the residual cost (None when empty) and the rotation legs in printed
+/// order. A `OneOf` branch is never torn out before election.
+pub(super) fn take_direct_source_rotation_legs(
+    cost: &AbilityCost,
+) -> (Option<AbilityCost>, Vec<AbilityCost>) {
+    fn split(cost: &AbilityCost, removed: &mut Vec<AbilityCost>) -> Option<AbilityCost> {
+        match cost {
+            AbilityCost::Tap | AbilityCost::Untap => {
+                removed.push(cost.clone());
+                None
+            }
+            AbilityCost::Composite { costs } => {
+                let mut remaining = Vec::new();
+                for child in costs {
+                    if let Some(child) = split(child, removed) {
+                        remaining.push(child);
+                    }
+                }
+                match remaining.len() {
+                    0 => None,
+                    1 => remaining.pop(),
+                    _ => Some(AbilityCost::Composite { costs: remaining }),
+                }
+            }
+            other => Some(other.clone()),
+        }
+    }
+    let mut removed = Vec::new();
+    let remaining = split(cost, &mut removed);
+    (remaining, removed)
 }
 
 pub(super) fn ability_mana_payment_excluded_sources(
@@ -33393,7 +33459,7 @@ pub(super) fn tap_creature_cost_candidates(
     // activated ability).
     let ctx = super::filter::FilterContext::from_source_with_controller(source, player)
         .with_granting_object(granting_object);
-    let exclude_source = tap_creatures_cost_excludes_source(cost, direction);
+    let exclude_source = tap_creatures_cost_excludes_source(state, source, cost, direction);
     state
         .battlefield
         .iter()
@@ -35044,6 +35110,94 @@ fn untap_leg_eligible_count(
     .len()
 }
 
+/// CR 601.2g + CR 701.26b: per-snapshot work budget and memo shared by every
+/// untap-cost mana-window witness query in one legal-action computation. The
+/// offer loop, early affordability gate, and Manual verdict ask the same
+/// question repeatedly; without a shared budget each Halo Fountain ability
+/// could run its own whole-state-clone BFS on every refresh. One unit charges
+/// a bounded slice of expansion/successor/settle/probe work; the allowance is
+/// sized so a full 15-target witness (2048 expansions against 15 mana sources)
+/// can still complete, while the cheap precheck keeps ordinary boards at zero.
+const MAX_UNTAP_WITNESS_SCOPE_WORK: usize = 2048 * 128;
+
+type UntapWitnessMemoKey = (u64, usize, PlayerId, ObjectId, Option<usize>, u64);
+
+#[derive(Default)]
+struct UntapWitnessSearchContext {
+    depth: u32,
+    remaining_work: usize,
+    memo: HashMap<UntapWitnessMemoKey, bool>,
+}
+
+std::thread_local! {
+    static UNTAP_WITNESS_SEARCH: RefCell<UntapWitnessSearchContext> =
+        RefCell::new(UntapWitnessSearchContext::default());
+}
+
+/// CR 601.2g: install one shared witness budget/memo scope around a snapshot's
+/// legal-action computation. Nested scopes reuse the outer budget; the first
+/// entry clears stale results and restores a fresh bounded allowance.
+pub(crate) fn with_untap_witness_search_scope<R>(action: impl FnOnce() -> R) -> R {
+    struct ScopeGuard;
+    impl Drop for ScopeGuard {
+        fn drop(&mut self) {
+            UNTAP_WITNESS_SEARCH.with(|context| {
+                let mut context = context.borrow_mut();
+                context.depth = context.depth.saturating_sub(1);
+                if context.depth == 0 {
+                    context.memo.clear();
+                    context.remaining_work = 0;
+                }
+            });
+        }
+    }
+    UNTAP_WITNESS_SEARCH.with(|context| {
+        let mut context = context.borrow_mut();
+        if context.depth == 0 {
+            context.memo.clear();
+            context.remaining_work = MAX_UNTAP_WITNESS_SCOPE_WORK;
+        }
+        context.depth += 1;
+    });
+    let _guard = ScopeGuard;
+    action()
+}
+
+fn witness_scope_charge(work: usize) -> bool {
+    UNTAP_WITNESS_SEARCH.with(|context| {
+        let mut context = context.borrow_mut();
+        if context.depth == 0 {
+            return true;
+        }
+        if context.remaining_work < work {
+            context.remaining_work = 0;
+            return false;
+        }
+        context.remaining_work -= work;
+        true
+    })
+}
+
+fn untap_witness_memo_key(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+) -> UntapWitnessMemoKey {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    format!("{cost:?}").hash(&mut hasher);
+    (
+        state.state_revision,
+        state as *const GameState as usize,
+        player,
+        source_id,
+        ability_index,
+        hasher.finish(),
+    )
+}
+
 /// CR 601.2g + CR 701.26b: build a witness board on which enough currently
 /// untapped permanents matching an Untap-direction `TapCreatures` leg's filter
 /// become tapped through legal controlled mana abilities' costs during the
@@ -35054,6 +35208,34 @@ fn untap_leg_eligible_count(
 /// Only used when the current board already cannot cover the leg's count, so
 /// a pure mana shortfall keeps its normal verdict.
 fn manual_activation_untap_window_witness(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+) -> Option<GameState> {
+    let key = untap_witness_memo_key(state, player, source_id, ability_index, cost);
+    let cached = UNTAP_WITNESS_SEARCH.with(|context| {
+        let context = context.borrow();
+        (context.depth > 0)
+            .then(|| context.memo.get(&key).copied())
+            .flatten()
+    });
+    if let Some(hit) = cached {
+        return hit.then(|| state.clone());
+    }
+    let result =
+        manual_activation_untap_window_witness_inner(state, player, source_id, ability_index, cost);
+    UNTAP_WITNESS_SEARCH.with(|context| {
+        let mut context = context.borrow_mut();
+        if context.depth > 0 {
+            context.memo.insert(key, result.is_some());
+        }
+    });
+    result
+}
+
+fn manual_activation_untap_window_witness_inner(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -35071,21 +35253,59 @@ fn manual_activation_untap_window_witness(
     // (30 transitions) plus color/mana setup, while bounding worst-case cost.
     const MAX_WITNESS_STATE_EXPANSIONS: usize = 2048;
 
-    let (requirement, filter, direction) = find_tap_creatures_cost(cost)?;
-    if !direction.is_untap() {
-        return None;
-    }
-    let count = requirement.fixed_count()? as usize;
     let mana_cost = activation_mana_component(cost);
-    if count == 0 || mana_cost.is_without_paying_mana() {
+    if mana_cost.is_without_paying_mana() {
         return None;
     }
-    if untap_leg_eligible_count(state, player, source_id, ability_index, cost, filter) >= count {
-        // The shortfall is not tap-state; do not bypass the normal window verdict.
+    // CR 601.2g + CR 701.26b: a witness query is needed either for an
+    // Untap-direction `TapCreatures` leg whose tapped population can be grown
+    // in the mana window, or for a rotation-only `{Q}` source that the window
+    // can tap before `{Q}` is paid (Order of Whiteclay + Springleaf Drum class).
+    let untap_leg: Option<(usize, &TargetFilter)> = match find_tap_creatures_cost(cost) {
+        Some((requirement, filter, direction)) if direction.is_untap() => {
+            let count = requirement.fixed_count()? as usize;
+            (count > 0).then_some((count, filter))
+        }
+        Some(_) => return None,
+        None if requires_untap_symbol(cost) => None,
+        None => return None,
+    };
+    if requires_untap_symbol(cost)
+        && state.objects.get(&source_id).is_none_or(|object| {
+            object.zone != Zone::Battlefield
+                || object.controller != player
+                || super::replacement::untap_would_be_prevented(state, source_id)
+        })
+    {
         return None;
+    }
+    let rotation_payable_now =
+        activation_cost_source_rotation_payable(state, player, source_id, cost);
+    match untap_leg {
+        Some((count, filter)) => {
+            if untap_leg_eligible_count(state, player, source_id, ability_index, cost, filter)
+                >= count
+                && rotation_payable_now
+            {
+                // The shortfall is not tap-state or rotation-symbol payability;
+                // do not bypass the normal window verdict. An untapped `{Q}`
+                // source that the mana window can tap (Crackleburr + Springleaf
+                // Drum) still needs the search below.
+                return None;
+            }
+        }
+        None if rotation_payable_now => return None,
+        None => {}
     }
     let reached = |witness: &GameState| {
-        untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter) >= count
+        if !witness_scope_charge(1) {
+            return false;
+        }
+        let untap_ready = untap_leg.is_none_or(|(count, filter)| {
+            untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter)
+                >= count
+        });
+        untap_ready
             && activation_cost_source_rotation_payable(witness, player, source_id, cost)
             && cost.is_payable_for_activation(witness, player, source_id, ability_index)
             && witness_mana_payment_possible(
@@ -35100,6 +35320,15 @@ fn manual_activation_untap_window_witness(
     if reached(state) {
         return Some(state.clone());
     }
+    if !witness_mana_window_can_create_target(
+        state,
+        player,
+        source_id,
+        cost,
+        untap_leg.map(|(_, filter)| filter),
+    ) {
+        return None;
+    }
     let mut frontier = vec![state.clone()];
     let mut seen = HashSet::new();
     seen.insert(witness_state_signature(state, player));
@@ -35112,17 +35341,25 @@ fn manual_activation_untap_window_witness(
                 break;
             }
             expansions += 1;
+            if !witness_scope_charge(1) {
+                return None;
+            }
             if reached(witness) {
                 return Some(witness.clone());
             }
+            let successor_cap = MAX_WITNESS_CANDIDATES;
             for successor in manual_activation_untap_witness_successors(
                 witness,
                 player,
                 source_id,
                 ability_index,
-                filter,
+                untap_leg.map(|(_, filter)| filter),
                 &mana_cost,
+                successor_cap,
             ) {
+                if !witness_scope_charge(1) {
+                    return None;
+                }
                 if reached(&successor) {
                     return Some(successor);
                 }
@@ -35142,8 +35379,22 @@ fn manual_activation_untap_window_witness(
         // Prefer states that have already tapped more matching permanents and
         // produced more mana, so the bounded frontier keeps the promising routes.
         next_frontier.sort_by_key(|witness| {
-            let tapped =
-                untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter);
+            let tapped = match untap_leg {
+                Some((_, filter)) => untap_leg_eligible_count(
+                    witness,
+                    player,
+                    source_id,
+                    ability_index,
+                    cost,
+                    filter,
+                ),
+                None => usize::from(
+                    witness
+                        .objects
+                        .get(&source_id)
+                        .is_some_and(|object| object.tapped),
+                ),
+            };
             let mana = witness
                 .players
                 .get(player.0 as usize)
@@ -35187,66 +35438,173 @@ fn witness_mana_payment_possible(
 /// CR 601.2g + CR 701.26b: one legal-continuation step of the witness search:
 /// activate a controlled mana ability through the real mana-ability authority,
 /// settle its tap-selection and color prompts, and return resulting boards.
+/// CR 602.2 + CR 108.4a + CR 113.6b + CR 605.3a: Enumerate every controlled
+/// mana ability whose source currently sits in the zone the ability functions
+/// from — the same zone/controller rules the payment window's activation
+/// authority accepts (`begin_mana_ability_activation`), including hand-zone
+/// mana abilities such as Elvish Spirit Guide. Readiness is intentionally not
+/// filtered here: a bound cost like Apprentice Wizard's `{U}` may become
+/// payable after an earlier witness step produces the mana.
+fn witness_mana_ability_candidates(
+    state: &GameState,
+    player: PlayerId,
+) -> Vec<(ObjectId, usize, AbilityDefinition)> {
+    let mut object_ids: Vec<ObjectId> = state.battlefield.iter().copied().collect();
+    object_ids.extend(
+        state
+            .players
+            .get(player.0 as usize)
+            .into_iter()
+            .flat_map(|seat| seat.hand.iter().copied()),
+    );
+    object_ids.extend(state.graveyard_of(player).iter().copied());
+    object_ids.extend(state.exile.iter().copied());
+    object_ids.extend(state.command_zone.iter().copied());
+    object_ids.sort_unstable_by_key(|id| id.0);
+    object_ids.dedup();
+    let mut candidates = Vec::new();
+    for src in object_ids {
+        let Some(obj) = state.objects.get(&src) else {
+            continue;
+        };
+        if obj.controller_or_owner() != player {
+            continue;
+        }
+        let abilities = obj.abilities.clone();
+        for (index, def) in abilities.iter().enumerate() {
+            if def.kind != AbilityKind::Activated
+                || !super::mana_abilities::is_mana_ability(def)
+                || def.cost.is_none()
+            {
+                continue;
+            }
+            let required_zone = def.activation_zone.unwrap_or(Zone::Battlefield);
+            if obj.zone != required_zone {
+                continue;
+            }
+            candidates.push((src, index, def.clone()));
+        }
+    }
+    candidates
+}
+
+/// CR 601.2g + CR 701.26b: cheap precheck before the bounded BFS. If no
+/// controlled mana ability can possibly tap a permanent matching the outer
+/// untap filter — or tap the `{Q}` source when only the rotation symbol is
+/// unmet (including a rotation-only `{Q}` cost with no untap-set leg) — then
+/// no mana-window route can create a new untap-eligible tapped permanent, so
+/// return early without cloning any state. A mana ability whose cost carries a
+/// Tap-direction `TapCreatures` leg is conservatively admitted because
+/// deciding which creature it may tap is the BFS's job.
+fn witness_mana_window_can_create_target(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    _cost: &AbilityCost,
+    filter: Option<&TargetFilter>,
+) -> bool {
+    let outer_ctx = super::filter::FilterContext::from_source_with_controller(source_id, player);
+    let is_outer_target = |id: ObjectId| {
+        id == source_id
+            || state.objects.get(&id).is_some_and(|obj| {
+                obj.zone == Zone::Battlefield
+                    && filter.is_some_and(|filter| {
+                        super::filter::matches_target_filter(state, id, filter, &outer_ctx)
+                    })
+            })
+    };
+    for (src, _index, def) in witness_mana_ability_candidates(state, player) {
+        let Some(cost) = def.cost.as_ref() else {
+            continue;
+        };
+        let mut has_own_tap = false;
+        let mut has_tap_creatures = false;
+        cost.for_each_cost_node(&mut |node| match node {
+            AbilityCost::Tap => has_own_tap = true,
+            AbilityCost::TapCreatures {
+                direction: TapStateChange::Tap,
+                ..
+            } => has_tap_creatures = true,
+            _ => {}
+        });
+        if has_tap_creatures {
+            return true;
+        }
+        if has_own_tap
+            && state.objects.get(&src).is_some_and(|obj| {
+                obj.zone == Zone::Battlefield && obj.controller == player && !obj.tapped
+            })
+            && is_outer_target(src)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 fn manual_activation_untap_witness_successors(
     witness: &GameState,
     player: PlayerId,
     outer_source: ObjectId,
     outer_ability_index: Option<usize>,
-    outer_filter: &TargetFilter,
+    outer_filter: Option<&TargetFilter>,
     mana_cost: &ManaCost,
+    max_successors: usize,
 ) -> Vec<GameState> {
     let mut successors = Vec::new();
-    for &src in &witness.battlefield {
-        let Some(obj) = witness.objects.get(&src) else {
-            continue;
-        };
-        if obj.controller != player || obj.zone != Zone::Battlefield {
+    let gates = super::mana_abilities::ManaActivationGates::compute_for(
+        witness,
+        super::mana_abilities::ManaActivationPurpose::Explicit,
+    );
+    for (src, index, def) in witness_mana_ability_candidates(witness, player) {
+        if successors.len() >= max_successors {
+            break;
+        }
+        if !super::mana_abilities::can_activate_mana_ability_now_gated(
+            witness, player, src, index, &def, &gates,
+        ) {
             continue;
         }
-        let abilities = obj.abilities.clone();
-        for (index, def) in abilities.iter().enumerate() {
-            if !super::mana_abilities::is_mana_ability(def) {
-                continue;
+        if !super::mana_sources::activation_condition_satisfied(witness, player, src, index, &def) {
+            continue;
+        }
+        if !witness_scope_charge(2) {
+            break;
+        }
+        crate::game::perf_counters::record_state_clone_for_legality();
+        let mut next = witness.clone();
+        let mut events = Vec::new();
+        let Ok(waiting) = super::mana_abilities::activate_mana_ability(
+            &mut next,
+            src,
+            player,
+            index,
+            &def,
+            &mut events,
+            ManaAbilityResume::Priority,
+            None,
+        ) else {
+            continue;
+        };
+        let mut settled = Vec::new();
+        settle_witness_mana_ability(
+            next,
+            waiting,
+            player,
+            outer_source,
+            outer_ability_index,
+            outer_filter,
+            mana_cost,
+            4,
+            &mut settled,
+        );
+        for mut state in settled {
+            if successors.len() >= max_successors {
+                break;
             }
-            if def.cost.is_none() {
-                continue;
-            }
-            if !super::mana_abilities::can_activate_mana_ability_now(
-                witness, player, src, index, def,
-            ) {
-                continue;
-            }
-            crate::game::perf_counters::record_state_clone_for_legality();
-            let mut next = witness.clone();
-            let mut events = Vec::new();
-            let Ok(waiting) = super::mana_abilities::activate_mana_ability(
-                &mut next,
-                src,
-                player,
-                index,
-                def,
-                &mut events,
-                ManaAbilityResume::Priority,
-                None,
-            ) else {
-                continue;
-            };
-            let mut settled = Vec::new();
-            settle_witness_mana_ability(
-                next,
-                waiting,
-                player,
-                outer_source,
-                outer_ability_index,
-                outer_filter,
-                mana_cost,
-                4,
-                &mut settled,
-            );
-            for mut state in settled {
-                state.set_waiting_for(witness.waiting_for.clone());
-                successors.push(state);
-            }
+            state.set_waiting_for(witness.waiting_for.clone());
+            successors.push(state);
         }
     }
     successors
@@ -35276,12 +35634,12 @@ fn settle_witness_mana_ability(
     player: PlayerId,
     outer_source: ObjectId,
     outer_ability_index: Option<usize>,
-    outer_filter: &TargetFilter,
+    outer_filter: Option<&TargetFilter>,
     mana_cost: &ManaCost,
     depth: u8,
     out: &mut Vec<GameState>,
 ) {
-    if depth == 0 {
+    if depth == 0 || !witness_scope_charge(1) {
         return;
     }
     match waiting {
@@ -35312,12 +35670,12 @@ fn settle_witness_mana_ability(
                         state.objects.get(&id).is_none_or(|object| {
                             let joins_untap_filter = !object.tapped
                                 && !super::replacement::untap_would_be_prevented(&state, id)
-                                && super::filter::matches_target_filter(
-                                    &state,
-                                    id,
-                                    outer_filter,
-                                    &ctx,
-                                );
+                                && match outer_filter {
+                                    Some(filter) => super::filter::matches_target_filter(
+                                        &state, id, filter, &ctx,
+                                    ),
+                                    None => id == outer_source,
+                                };
                             !joins_untap_filter
                         })
                     });
@@ -35328,14 +35686,12 @@ fn settle_witness_mana_ability(
                     // activation's currently eligible untap targets.
                     ranked.sort_by_key(|&id| {
                         state.objects.get(&id).is_none_or(|object| {
+                            let matches_outer = outer_filter.is_some_and(|filter| {
+                                super::filter::matches_target_filter(&state, id, filter, &ctx)
+                            });
                             object.tapped
                                 && !super::replacement::untap_would_be_prevented(&state, id)
-                                && super::filter::matches_target_filter(
-                                    &state,
-                                    id,
-                                    outer_filter,
-                                    &ctx,
-                                )
+                                && matches_outer
                         })
                     });
                 }
@@ -35406,7 +35762,9 @@ fn settle_witness_mana_ability(
                                 )
                         });
                     let is_untap_target = !super::replacement::untap_would_be_prevented(&state, id)
-                        && super::filter::matches_target_filter(&state, id, outer_filter, &ctx);
+                        && outer_filter.is_some_and(|filter| {
+                            super::filter::matches_target_filter(&state, id, filter, &ctx)
+                        });
                     (has_activatable_mana_ability, is_untap_target, object.tapped)
                 })
             });
@@ -35913,7 +36271,9 @@ fn witness_state_signature(state: &GameState, player: PlayerId) -> (Vec<(u64, bo
 
 /// CR 601.2g + CR 701.26b: whether a manual activation's verdict can defer to
 /// its CR 601.2g mana-ability window because that window can tap enough
-/// matching permanents to pay an Untap-direction `TapCreatures` leg.
+/// matching permanents to pay an Untap-direction `TapCreatures` leg, or can
+/// tap the source itself before paying a `{Q}` rotation symbol even when the
+/// cost has no untap-set leg (Order of Whiteclay + Springleaf Drum class).
 fn manual_activation_untap_retry_for_cost(
     state: &GameState,
     player: PlayerId,
@@ -35926,8 +36286,8 @@ fn manual_activation_untap_retry_for_cost(
 
 /// Public helper shared by the offer fallback and the activation gates:
 /// whether the manual verdict can differ from the automatic one through the
-/// Untap-direction tap-state deferral (a legal CR 601.2g mana-ability window
-/// route can tap enough matching permanents).
+/// CR 601.2g window's tap-state route — enough matching permanents for an
+/// Untap-direction `TapCreatures` leg, or tapping the `{Q}` source itself.
 fn manual_activation_untap_window_retry_possible(
     state: &GameState,
     player: PlayerId,
@@ -38088,11 +38448,24 @@ fn activate_with_cost_carrier(
                 "Cannot activate tap ability: permanent is tapped".to_string(),
             ));
         }
-        // CR 107.6 + CR 614.17b + CR 118.3: `{Q}` requires a tapped source, and
-        // a source whose untap is prevented can't pay the cost either. Mirror the
-        // `{T}` early gate above so each rotation symbol rejects its unpayable state.
+        // CR 107.6 + CR 614.17b + CR 118.3 + CR 601.2g: `{Q}` requires a tapped
+        // source, and a source whose untap is prevented can't pay the cost
+        // either. A Manual payment may tap an untapped source during its
+        // CR 601.2g mana-ability window before paying `{Q}` — but only when a
+        // real window route exists, so a board with no way to tap the source
+        // still refuses.
         if requires_untap_symbol(cost)
             && (!obj.tapped || super::replacement::untap_would_be_prevented(state, source_id))
+            && !(payment_mode_pays_mana_manually(payment_mode)
+                && !obj.tapped
+                && !super::replacement::untap_would_be_prevented(state, source_id)
+                && manual_activation_untap_retry_for_cost(
+                    state,
+                    player,
+                    source_id,
+                    Some(ability_index),
+                    cost,
+                ))
         {
             return Err(EngineError::ActionNotAllowed(
                 "Cannot activate untap ability: permanent is already untapped or can't become untapped"
@@ -38317,11 +38690,26 @@ fn activate_with_cost_carrier(
                 ));
             }
         }
-        // CR 107.6 + CR 614.17b + CR 118.3: mirror the non-modal `{Q}` early gate
-        // so modal paths reject an untapped or untap-prevented source before modes.
-        if ability_def.cost.as_ref().is_some_and(requires_untap_symbol) {
+        // CR 107.6 + CR 614.17b + CR 118.3 + CR 601.2g: mirror the non-modal
+        // `{Q}` early gate, including the Manual mana-window route.
+        if let Some(cost) = ability_def
+            .cost
+            .as_ref()
+            .filter(|cost| requires_untap_symbol(cost))
+        {
             let obj = state.objects.get(&source_id).unwrap();
-            if !obj.tapped || super::replacement::untap_would_be_prevented(state, source_id) {
+            if (!obj.tapped || super::replacement::untap_would_be_prevented(state, source_id))
+                && !(payment_mode_pays_mana_manually(payment_mode)
+                    && !obj.tapped
+                    && !super::replacement::untap_would_be_prevented(state, source_id)
+                    && manual_activation_untap_retry_for_cost(
+                        state,
+                        player,
+                        source_id,
+                        Some(ability_index),
+                        cost,
+                    ))
+            {
                 return Err(EngineError::ActionNotAllowed(
                     "Cannot activate untap ability: permanent is already untapped or can't become untapped"
                         .to_string(),
@@ -41708,10 +42096,13 @@ pub enum ActivationCostGuardSite {
     /// `surface_next_interactive_activation_cost_leg`'s first-tier settle,
     /// paid before a library-to-public aggregate exile prompt (CR 601.2h).
     LibraryAggregateTierOne = 10,
+    /// `surface_next_interactive_activation_cost_leg`'s direct source rotation
+    /// symbol legs (`{T}`/`{Q}`), paid before an Untap TapCreatures prompt.
+    RotationSymbolBeforeUntap = 11,
 }
 
 impl ActivationCostGuardSite {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 }
 
 /// CR 601.2f + CR 601.2h: an activation's cost is paid only after its total is

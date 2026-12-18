@@ -1551,9 +1551,21 @@ mod tests {
     #[test]
     fn untap_cost_prefers_lower_value_opponent_permanent() {
         let mut state = GameState::new_two_player(42);
-        let opponent_land = make_land(&mut state, "Opponent Land", Zone::Battlefield);
-        let opponent_creature = make_creature(&mut state, "Opponent Large", Zone::Battlefield, 8);
-        for id in [opponent_land, opponent_creature] {
+        // Both choices are opponent-controlled lands, as Benthic Explorers'
+        // "Untap a tapped land an opponent controls" actually offers. One is a
+        // plain land; the other is a land creature (Dryad Arbor-shaped), whose
+        // board value is higher because losing it loses a body too (CR 300.2).
+        let opponent_plain_land = make_land(&mut state, "Opponent Land", Zone::Battlefield);
+        let opponent_creature_land =
+            make_creature(&mut state, "Opponent Creature Land", Zone::Battlefield, 8);
+        state
+            .objects
+            .get_mut(&opponent_creature_land)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        for id in [opponent_plain_land, opponent_creature_land] {
             let object = state.objects.get_mut(&id).unwrap();
             object.controller = PlayerId(1);
             object.tapped = true;
@@ -1564,17 +1576,17 @@ mod tests {
                 mode: TapCreaturesSelectionMode::Fixed,
                 direction: TapStateChange::Untap,
             },
-            choices: vec![opponent_land, opponent_creature],
+            choices: vec![opponent_plain_land, opponent_creature_land],
             count: 1,
             min_count: 1,
             resume: CostResume::Resolution,
         };
 
-        let untap_land = score_for(&state, waiting_for.clone(), vec![opponent_land]);
-        let untap_creature = score_for(&state, waiting_for, vec![opponent_creature]);
+        let untap_plain_land = score_for(&state, waiting_for.clone(), vec![opponent_plain_land]);
+        let untap_creature_land = score_for(&state, waiting_for, vec![opponent_creature_land]);
         assert!(
-            untap_land > untap_creature,
-            "untapping an opponent's low-value permanent is preferred: land={untap_land} creature={untap_creature}"
+            untap_plain_land > untap_creature_land,
+            "untapping an opponent's lower-value land is preferred: plain_land={untap_plain_land} creature_land={untap_creature_land}"
         );
     }
 }

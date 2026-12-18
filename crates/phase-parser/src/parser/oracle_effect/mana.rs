@@ -3,7 +3,9 @@ use crate::parser::oracle_nom::error::{oracle_err, OracleError};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::{anychar, char};
-use nom::combinator::{all_consuming, map, map_opt, not, opt, peek, recognize, rest as nom_rest, value};
+use nom::combinator::{
+    all_consuming, map, map_opt, not, opt, peek, recognize, rest as nom_rest, value,
+};
 use nom::multi::many1;
 use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;

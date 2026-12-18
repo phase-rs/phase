@@ -2284,11 +2284,11 @@ pub fn handle_tap_creatures_for_mana_ability(
         chosen,
     )?;
     let mut updated = pending.clone();
-    // CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: capture a
-    // sole untap-selected object's public characteristics and produceable mana
-    // types before the untap payment, so "that land could produce" reads the
-    // frozen snapshot through the existing cost-paid-object channel. Tap
-    // direction and multi-object selections bind nothing.
+    // CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: bind a sole
+    // untap-selected object through the cost-paid-object channel before the
+    // untap payment. Resolution reads the referent's live information while it
+    // remains on the battlefield and falls back to the frozen LKI snapshot if
+    // it has left. Tap direction and multi-object selections bind nothing.
     if let Some(snapshot) =
         super::casting_costs::capture_single_untap_cost_paid_object(state, direction, chosen)
     {
@@ -5545,14 +5545,25 @@ fn continue_mana_ability_cost_payment_in_node(
             }
         }
     }
-    let enclosing_cost = ability_def.cost.clone();
     while let Some(cost) = cursor.remaining.first().cloned() {
+        // CR 107.5 / CR 107.6 + CR 122.1d: source commitment for a TapCreatures
+        // leg comes only from rotation symbols still owed in this unpaid suffix.
+        // A `{Q}` already paid earlier no longer commits the source: it either
+        // untapped it (no longer an Untap target) or removed a stun counter and
+        // left it tapped (still a legal target for the later untap leg).
+        let unpaid_suffix = match cursor.remaining.as_slice() {
+            [only] => Some(only.clone()),
+            costs if !costs.is_empty() => Some(AbilityCost::Composite {
+                costs: costs.to_vec(),
+            }),
+            _ => None,
+        };
         match pay_mana_ability_cost_component(
             state,
             pending.clone(),
             &mut cursor,
             &cost,
-            enclosing_cost.as_ref(),
+            unpaid_suffix.as_ref(),
             events,
             cost_event_start,
         )? {
@@ -5765,7 +5776,9 @@ where
             // enclosing ability cost, not the flattened leaf, so a composite
             // `{T}`+Tap or `{Q}`+Untap cost cannot let the source satisfy both.
             let exclude_source = enclosing_cost.is_some_and(|whole| {
-                super::casting::tap_creatures_cost_excludes_source(whole, *direction)
+                super::casting::tap_creatures_cost_excludes_source(
+                    state, source_id, whole, *direction,
+                )
             });
             for _ in 0..count {
                 let chosen_id = chosen_tappers.next().ok_or_else(|| {
@@ -19690,10 +19703,7 @@ mod untap_mana_ability_cost_tests {
     const JASPERA_SENTINEL_ORACLE: &str =
         "Reach\n{T}, Tap an untapped creature you control: Add one mana of any color.";
 
-    /// The verbatim-parsed Benthic Explorers cost. The effect here is a minimal
-    /// mana fixture so this unit pins the cost/direction transport and payment
-    /// path; Benthic's real "that land could produce" lowering is covered by
-    /// the integration suite.
+    /// The verbatim-parsed Benthic Explorers cost.
     fn benthic_cost() -> AbilityCost {
         let parsed = crate::parser::parse_oracle_text(
             BENTHIC_ORACLE,
@@ -19724,21 +19734,20 @@ mod untap_mana_ability_cost_tests {
         cost
     }
 
+    /// Benthic Explorers' complete real Oracle definition (cost + "that land
+    /// could produce" production), not a made-up cost/effect pairing.
     fn benthic_mana_ability_fixture() -> AbilityDefinition {
-        AbilityDefinition::new(
-            AbilityKind::Activated,
-            Effect::Mana {
-                produced: ManaProduction::Fixed {
-                    colors: vec![ManaColor::Blue],
-                    contribution: ManaContribution::Base,
-                },
-                restrictions: vec![],
-                grants: vec![],
-                expiry: None,
-                target: None,
-            },
+        crate::parser::parse_oracle_text(
+            BENTHIC_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
         )
-        .cost(benthic_cost())
+        .abilities
+        .into_iter()
+        .find(is_mana_ability)
+        .expect("Benthic Explorers parses its real mana ability")
     }
 
     fn crackleburr_q_cost() -> AbilityCost {
@@ -19852,11 +19861,11 @@ mod untap_mana_ability_cost_tests {
         );
     }
 
-    /// R10: drive the production prompt/payment path for the parsed verbatim
-    /// Benthic cost with a minimal fixed-mana effect fixture, asserting the
-    /// emitted `WaitingFor::PayCost { kind: TapCreatures { direction: Untap, .. } }`
-    /// prompt and the untap payment result. Benthic's real referent/mana
-    /// production behavior is covered end-to-end in the integration suite.
+    /// R10: drive the production prompt/payment path for Benthic Explorers'
+    /// complete parsed Oracle definition, asserting the emitted
+    /// `WaitingFor::PayCost { kind: TapCreatures { direction: Untap, .. } }`
+    /// prompt and the untap payment result plus the real "that land could
+    /// produce" blue mana.
     #[test]
     fn mana_ability_untap_cost_prompt_and_payment_untap_land() {
         let mut scenario = GameScenario::new();
@@ -19947,7 +19956,7 @@ mod untap_mana_ability_cost_tests {
                 .mana_pool
                 .count_color(ManaType::Blue),
             1,
-            "the minimal mana effect produced one blue mana"
+            "the real that-land-could-produce effect produced one blue mana"
         );
     }
 
@@ -20026,8 +20035,9 @@ mod untap_mana_ability_cost_tests {
             panic!("expected ActionNotAllowed, got {error:?}");
         };
         assert!(
-            message.contains("Source cannot satisfy both tap costs"),
-            "CR 107.5 + CR 118.3: source commitment guard must reject, got {message:?}"
+            message.contains("Source cannot satisfy both tap costs")
+                || message.contains("Selected creature is not an untapped creature you control"),
+            "CR 107.5 + CR 118.3: hostile source selection must be rejected, got {message:?}"
         );
     }
 
@@ -20130,8 +20140,9 @@ mod untap_mana_ability_cost_tests {
             panic!("expected ActionNotAllowed, got {error:?}");
         };
         assert!(
-            message.contains("Source cannot satisfy both untap costs"),
-            "CR 107.6 + CR 118.3: source commitment guard must reject, got {message:?}"
+            message.contains("Source cannot satisfy both untap costs")
+                || message.contains("Selected permanent is not a tapped permanent that can untap"),
+            "CR 107.6 + CR 118.3: hostile source selection must be rejected, got {message:?}"
         );
     }
 

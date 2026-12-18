@@ -2632,6 +2632,15 @@ fn with_flat_legal_actions<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
 ) -> R {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        with_flat_legal_actions_inner(state, finish)
+    })
+}
+
+fn with_flat_legal_actions_inner<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;

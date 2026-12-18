@@ -66,6 +66,11 @@ const PAY_ABILITY_COST_WITH_LOYALTY_TALLY: &[(&str, &str, Class)] = &[
         Class::Guarded("LibraryAggregateTierOne"),
     ),
     (
+        "game/casting_costs.rs",
+        "surface_next_interactive_activation_cost_leg",
+        Class::Guarded("RotationSymbolBeforeUntap"),
+    ),
+    (
         "game/planeswalker.rs",
         "finalize_loyalty_activation",
         Class::LoyaltyNoCarrier,

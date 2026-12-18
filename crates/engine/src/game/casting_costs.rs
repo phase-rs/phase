@@ -5219,15 +5219,16 @@ fn capture_cost_paid_snapshots(
 
 /// CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: Capture the
 /// single object a sole-slot-binding Untap cost selects, BEFORE the untap
-/// payment, so a demonstrative "that land could produce" referent reads the
-/// permanent's CR 106.7 produceable mana types (replacement-aware, costs and
-/// riders ignored) through the shared `could_produce` authority rather than a
-/// live rescan after payment. `direction` must be Untap (CR 701.26b) and
-/// `chosen` must name exactly one object; an untapped/prevented selection is
-/// already rejected by the caller's eligibility gate (CR 614.17b; an applied
-/// untap replacement like a stun counter, CR 122.1d, still leaves the object on
-/// the battlefield for this capture). Returns `None` for Tap direction or a
-/// non-singular selection, so multi-object untap costs never bind a singular
+/// payment, binding its identity and a fallback capture of its CR 106.7
+/// produceable mana types. Resolution reads current battlefield information
+/// while the same incarnation remains on the battlefield and uses the frozen
+/// snapshot only after the referent departs. `direction` must be Untap
+/// (CR 701.26b) and `chosen` must name exactly one object; an
+/// untapped/prevented selection is already rejected by the caller's eligibility
+/// gate (CR 614.17b; an applied untap replacement like a stun counter,
+/// CR 122.1d, still leaves the object on the battlefield for this capture).
+/// Returns `None` for Tap direction or a non-singular selection, so multi-object
+/// untap costs never bind a singular
 /// cost-paid referent.
 pub(crate) fn capture_single_untap_cost_paid_object(
     state: &GameState,
@@ -11313,7 +11314,50 @@ fn surface_next_interactive_activation_cost_leg(
         }));
     }
 
-    if let Some((requirement, filter, direction)) = super::casting::find_tap_creatures_cost(cost) {
+    let tap_leg_cost = cost.clone();
+    if let Some((requirement, filter, direction)) =
+        super::casting::find_tap_creatures_cost(&tap_leg_cost)
+    {
+        // CR 601.2h + CR 701.26b: a composite activation cost's deterministic
+        // own `{T}`/`{Q}` symbol leg may be paid before its Untap-direction
+        // `TapCreatures` selection. Pay it now so the source's post-rotation
+        // tap state (including a stun counter replacing `{Q}`'s untap) is what
+        // the untap prompt sees and validates (CR 122.1d).
+        if direction.is_untap() && pending.activation_ability_index.is_some() {
+            let (remaining, rotation_legs) = super::casting::take_direct_source_rotation_legs(cost);
+            if !rotation_legs.is_empty() {
+                super::casting::require_locked_activation_cost(
+                    pending.activation_cost_snapshot.as_deref(),
+                    super::casting::ActivationCostGuardSite::RotationSymbolBeforeUntap,
+                )?;
+                let ability_index = pending.activation_ability_index.expect("checked above");
+                for rotation_leg in rotation_legs {
+                    match super::costs::pay_ability_cost_for_activation_with_loyalty_tally(
+                        state,
+                        player,
+                        source_id,
+                        &rotation_leg,
+                        Some(ability_index),
+                        &mut pending.ability.context,
+                        events,
+                    )? {
+                        super::casting::PaymentOutcome::Paid => {}
+                        super::casting::PaymentOutcome::Paused { .. } => {
+                            return Err(EngineError::ActionNotAllowed(
+                                "A rotation symbol cost cannot pause payment".to_string(),
+                            ))
+                        }
+                        super::casting::PaymentOutcome::Failed { reason } => {
+                            return Err(EngineError::ActionNotAllowed(reason.reason))
+                        }
+                    }
+                }
+                pending.activation_cost = remaining;
+                return surface_next_interactive_activation_cost_leg(
+                    state, player, pending, events,
+                );
+            }
+        }
         let mode = TapCreaturesSelectionMode::Fixed;
         let count = requirement.fixed_count().ok_or_else(|| {
             EngineError::ActionNotAllowed("Activation tap cost must have a bound count".into())
@@ -11339,7 +11383,7 @@ fn surface_next_interactive_activation_cost_leg(
             player,
             source_id,
             granting_object,
-            cost,
+            &tap_leg_cost,
             filter,
             direction,
         );
@@ -16536,7 +16580,8 @@ pub(super) fn activation_tap_x_max(
     let filter_context = super::filter::FilterContext::from_source_with_controller(source, player)
         .with_granting_object(granting_object);
     bound(cost, &|filter, direction| {
-        let exclude_source = super::casting::tap_creatures_cost_excludes_source(cost, direction);
+        let exclude_source =
+            super::casting::tap_creatures_cost_excludes_source(state, source, cost, direction);
         state
             .battlefield
             .iter()

@@ -43,6 +43,11 @@ const BLOSSOMBIND_ORACLE: &str = "Enchant creature\nWhen this Aura enters, tap e
 const DRYAD_ARBOR_ORACLE: &str =
     "(This land isn't a spell, it's affected by summoning sickness, and it has \"{T}: Add {G}.\")";
 const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
+const DAMPENING_PULSE_ORACLE: &str = "Creatures your opponents control get -1/-0.";
+const ASHAYA_ORACLE: &str = "Ashaya's power and toughness are each equal to the number of lands you control.\nNontoken creatures you control are Forest lands in addition to their other types. (They're still affected by summoning sickness.)";
+const AUGUSTA_ORACLE: &str = "Other tapped creatures you control get +1/+0.\nOther untapped creatures you control get +0/+1.\nWhenever you attack, untap each creature you control, then tap any number of creatures you control.";
+const SELVALA_ORACLE: &str = "Whenever another creature enters, its controller may draw a card if its power is greater than each other creature's power.\n{G}, {T}: Add X mana in any combination of colors, where X is the greatest power among creatures you control.";
+const DIMINISH_ORACLE: &str = "Target creature has base power and toughness 1/1 until end of turn.";
 
 const FIVE_COLORS: [ManaType; 5] = [
     ManaType::White,
@@ -383,6 +388,44 @@ fn benthic_explorers_produces_colorless_from_wastes() {
     assert!(!tapped(&runner, wastes));
 }
 
+/// CR 608.2h + CR 106.7: Benthic read the land's mana types when the ability
+/// resolves, after the untap that changes them. The board is the review's
+/// explicit board: two Dampening Pulses, Ashaya (made 1/1 by Diminish),
+/// Augusta and Selvala; Selvala is tapped so Augusta gives it +1/+0, making its
+/// own "{G}, {T}: Add X ..." ability produce one mana of any color before the
+/// untap, while after the untap it has 0 power and only Ashaya's Forest land
+/// type produces {G}.
+#[test]
+fn benthic_explorers_reads_land_mana_types_after_untap_when_still_on_battlefield() {
+    let mut scenario = new_scenario();
+    scenario.add_enchantment_from_oracle(P0, "Dampening Pulse", DAMPENING_PULSE_ORACLE);
+    scenario.add_enchantment_from_oracle(P0, "Dampening Pulse", DAMPENING_PULSE_ORACLE);
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    let ashaya = scenario
+        .add_creature_from_oracle(P1, "Ashaya, Soul of the Wild", 0, 0, ASHAYA_ORACLE)
+        .id();
+    scenario.add_creature_from_oracle(P1, "Augusta, Dean of Order", 1, 3, AUGUSTA_ORACLE);
+    let selvala = scenario
+        .add_creature_from_oracle(P1, "Selvala, Heart of the Wilds", 2, 3, SELVALA_ORACLE)
+        .id();
+    let diminish = scenario
+        .add_spell_to_hand_from_oracle(P0, "Diminish", true, DIMINISH_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(diminish).target_object(ashaya).resolve();
+    tap(&mut runner, selvala);
+    flush_layers(runner.state_mut());
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, selvala);
+
+    assert_eq!(
+        activation.prompt_options, None,
+        "after the untap Selvala has 0 power so its own ability adds nothing; Ashaya's Forest type is the only remaining type ({{G}}), auto-chosen"
+    );
+    assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
+    assert!(!tapped(&runner, selvala));
+}
+
 /// R2: CR 106.7 replacement-aware could-produce reading; Contamination changes
 /// an opponent Forest's snapshot to Black only, paired with Green without it.
 #[test]
@@ -444,6 +487,16 @@ fn benthic_explorers_prevented_untap_excluded_and_not_offered() {
     attach_aura(&mut runner, aura, dryad_arbor);
 
     let activation = activate_benthic_and_choose_land(&mut runner, benthic, forest);
+    assert!(
+        activation.untap_choices.contains(&forest),
+        "the eligible Forest is offered in the Untap prompt, got {:?}",
+        activation.untap_choices
+    );
+    assert!(
+        !activation.untap_choices.contains(&dryad_arbor),
+        "CR 614.17b: the enchanted, untap-prevented Dryad Arbor is excluded from the prompt, got {:?}",
+        activation.untap_choices
+    );
     assert_eq!(activation.prompt_options, None);
     assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
     assert!(!tapped(&runner, forest));

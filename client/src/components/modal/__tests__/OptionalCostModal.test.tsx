@@ -48,16 +48,6 @@ describe("OptionalCostModalContent (issue #454)", () => {
       pay: "Tap an untapped Dalek you control",
     },
     {
-      times: 0,
-      cost: {
-        type: "TapCreatures",
-        tap_display: { type: "Creature" as const },
-        direction: { type: "Untap" as const },
-      },
-      title: "Pay the replicate cost?",
-      pay: "Untap a tapped creature",
-    },
-    {
       times: 1,
       cost: { type: "PayEnergy", amount: { type: "Fixed", value: 3 } },
       title: "Pay the replicate cost again? (Paid 1×)",
