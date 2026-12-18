@@ -12024,6 +12024,18 @@ Whenever this creature attacks while you have the most life or are tied for most
                 !assignments.is_empty(),
                 "the gate must fall back to the non-empty last-resort offer"
             );
+            // The gate must also check the matching offer itself: given the
+            // offer, it returns it unchanged and records nothing.
+            let regated = gate_blocker_declaration(&state, GATE_P2, action.clone());
+            assert_eq!(
+                regated, action,
+                "the gate returns the matching last-resort offer unchanged"
+            );
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                0,
+                "checking the matching offer through the gate records nothing"
+            );
             assert!(
                 contract.contains_action(&state, &action),
                 "the AI decision contract must accept the last-resort offer"
@@ -12031,7 +12043,7 @@ Whenever this creature attacks while you have the most life or are tied for most
             assert_eq!(
                 engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
                 0,
-                "checking the offer through the gate and the contract records nothing"
+                "checking the offer through the contract records nothing"
             );
             engine::game::engine::apply(&mut state, GATE_P2, action)
                 .expect("apply accepts the last-resort offer");

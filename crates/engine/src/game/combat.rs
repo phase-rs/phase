@@ -31903,5 +31903,63 @@ mod tests {
             saw_team_maximum_only,
             "cases must include a TeamMaximumOnly refusal"
         );
+
+        // CR 509.1c + CR 805.10d: a shortfall no teammate can make up is a hard
+        // rule. P0 attacks P2 with Gaea's Protector ("This creature must be
+        // blocked if able."); P2 has one Grizzly Bears and P3 has no creatures.
+        // P2 declining leaves the requirement unmet and P3 cannot block, so the
+        // refusal is HardRule. With Oppressive Rays on the Bears ("Enchanted
+        // creature can't attack or block unless its controller pays {3}.") the
+        // block costs mana, nothing is obtainable for free, and declining is
+        // legal.
+        let lone_defender_board = |rays: bool| {
+            let mut board = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            board.turn_number = 2;
+            board.active_player = PlayerId(0);
+            board.phase = Phase::DeclareBlockers;
+            let protector = create_creature(&mut board, PlayerId(0), "Gaea's Protector", 4, 2);
+            add_must_be_blocked(&mut board, protector);
+            let bears = create_creature(&mut board, PlayerId(2), "Grizzly Bears", 2, 2);
+            if rays {
+                let aura = create_creature(&mut board, PlayerId(0), "Oppressive Rays", 0, 0);
+                let tax = parse_static_line(
+                    "Enchanted creature can't attack or block unless its controller pays {3}.",
+                )
+                .expect("Oppressive Rays' block tax should parse");
+                let aura_obj = board.objects.get_mut(&aura).unwrap();
+                aura_obj.card_types.core_types = vec![CoreType::Enchantment];
+                aura_obj.attached_to = Some(bears.into());
+                aura_obj.static_definitions.push(tax);
+            }
+            board.combat = Some(CombatState {
+                attackers: vec![AttackerInfo::attacking_player(protector, PlayerId(2))],
+                ..Default::default()
+            });
+            board
+        };
+        let untaxed = lone_defender_board(false);
+        assert!(
+            matches!(
+                validate_blockers_for_player_classified(
+                    &untaxed,
+                    PlayerId(2),
+                    &[],
+                    TeamMaximumCheck::Enforce,
+                ),
+                Err(BlockRefusal::HardRule(_))
+            ),
+            "declining with no teammate able to block the Protector is a hard-rule refusal"
+        );
+        let taxed_by_rays = lone_defender_board(true);
+        assert!(
+            validate_blockers_for_player_classified(
+                &taxed_by_rays,
+                PlayerId(2),
+                &[],
+                TeamMaximumCheck::Enforce,
+            )
+            .is_ok(),
+            "with Oppressive Rays on the Bears no block is free, so declining is legal"
+        );
     }
 }
