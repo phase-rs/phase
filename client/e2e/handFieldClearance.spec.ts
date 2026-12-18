@@ -382,11 +382,11 @@ for (const [width, height] of [[820, 1180], [768, 1024]] as const) {
   });
 }
 
-// The docked log takes at most 32% of an upright phone or tablet's height so the board keeps room
+// The docked log takes at most 30% of an upright phone or tablet's height so the board keeps room
 // for two seats; every other layout keeps the log height it had.
 for (const [width, height, touch, expected] of [
-  [820, 1180, true, 0.32 * 1180],
-  [768, 1024, true, 0.32 * 1024],
+  [820, 1180, true, 0.30 * 1180],
+  [768, 1024, true, 0.30 * 1024],
   [1000, 500, true, 0.5 * 500],
   [1366, 768, false, null],
 ] as const) {
