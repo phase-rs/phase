@@ -27074,14 +27074,14 @@ impl PreparedPersistedGameState {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
         // CR 400.7 + CR 603.4: an id-keyed tap count the saved facts do not
-        // attribute is refused only when the game reads the tap history, and
-        // the callback can introduce a first-tap reader that the saved
-        // definitions did not yet contain, so it is decided here, on both
-        // boards, before anything finalizes them (including outside-game
-        // cards' current faces, looked up in the live database for both
-        // boards). CR 400.11b: the checkpoint's own card database, booster
-        // shelf and conjure registry are rebuilt only when the restore
-        // finishes, so both boards read the live game's.
+        // attribute is refused only when the scan finds a possible first-tap
+        // reader (which may never read it this turn), and the callback can
+        // introduce a reader that the saved definitions did not yet contain,
+        // so it is decided here, on both boards, before anything finalizes
+        // them (including outside-game cards' current faces, looked up in the
+        // live database for both boards). CR 400.11b: the checkpoint's own
+        // card database, booster shelf and conjure registry are rebuilt only
+        // when the restore finishes, so both boards read the live game's.
         let card_db = state.card_db.clone();
         let shelf = Arc::clone(&state.booster_shelf);
         let registry = Arc::clone(&state.card_face_registry);
@@ -75594,7 +75594,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
     }
 
-    /// CR 400.11b + CR 603.4: a card the checkpoint can bring in from outside
+    /// CR 400.11b + CR 603.2e: a card the checkpoint can bring in from outside
     /// the game is read through the live database, since the checkpoint has
     /// none of its own until the restore finishes. The checkpoint's sideboard
     /// holds Tale of Katara and Toph as the released writer saved it (no
@@ -75654,7 +75654,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
     }
 
-    /// CR 400.11b + CR 603.4: Booster Tutor can open a pack from the live
+    /// CR 400.11b + CR 603.2e: Booster Tutor can open a pack from the live
     /// game's shelf, stocked at rehydration from the game's Cube source. The
     /// checkpoint's own shelf is empty until the restore finishes, so its
     /// ambiguous count is decided against the live shelf: Tale of Katara and

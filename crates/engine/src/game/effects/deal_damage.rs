@@ -1896,7 +1896,8 @@ fn for_each_outside_card_face(
             visit(face);
         }
     };
-    // CR 400.11a: the sideboard and companion lists a Wish can take from.
+    // CR 400.11a: cards in a sideboard are outside the game, where a Wish
+    // searches. The companion list is read as well, so the scan is conservative.
     for entry in state.deck_pools.iter().flat_map(|pool| {
         pool.current_sideboard
             .iter()

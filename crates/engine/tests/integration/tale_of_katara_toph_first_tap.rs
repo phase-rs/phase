@@ -2486,7 +2486,7 @@ fn released_save_after_a_mana_undo_under_an_ended_land_grant_restores_without_a_
 }
 
 // ---------------------------------------------------------------------------
-// CR 400.11b + CR 603.4: a first-tap reader the game can bring in from outside
+// CR 400.11b + CR 603.2e: a first-tap reader the game can bring in from outside
 // it. Cards outside the game keep the face they were saved with, and card
 // database rehydration refreshes only objects, so the restore reads their
 // current faces in the installed database.
@@ -2613,11 +2613,13 @@ fn tale_is_in_the_game(state: &GameState) -> bool {
         .any(|object| object.name == TALE_OF_KATARA_AND_TOPH)
 }
 
-/// CR 400.11b + CR 603.4: Devoted Druid is tapped for mana and untapped by
+/// CR 400.11b + CR 603.2e: Devoted Druid is tapped for mana and untapped by
 /// its own ability, and Tale of Katara and Toph is only in P0's sideboard (or
-/// companion list), saved with the released parse (no first-tap condition). A
-/// Wish can bring Tale in this turn, and its current face reads the Druid's
-/// count, which the save cannot establish, so the restore is refused. Booster
+/// companion list), saved with the released parse (no first-tap condition).
+/// From the sideboard, a Wish can bring Tale in this turn, and its current
+/// face reads the Druid's count, which the save cannot establish, so the
+/// restore is refused. The companion-list arm only shows that the scan visits
+/// that list: a Wish searches the sideboard, not the companion list. Booster
 /// Tutor sits before Tale in the list, so a scan that reads only the first
 /// entry misses it. With the saved faces alone (no database at the restore)
 /// nothing reads the count and it is dropped. The same game with only Booster
@@ -2682,7 +2684,7 @@ fn released_save_with_a_reader_only_outside_the_game_is_refused() {
     }
 }
 
-/// CR 400.11b + CR 603.4: Booster Tutor ("Open a sealed Magic booster pack,
+/// CR 400.11b + CR 603.2e: Booster Tutor ("Open a sealed Magic booster pack,
 /// reveal the cards, and put one of them into your hand.") is in P0's hand
 /// and the game's Cube holds Tale of Katara and Toph, so the shelf stocked at
 /// rehydration can bring Tale in this turn: the Druid's unestablished count
