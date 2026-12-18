@@ -396,9 +396,25 @@ export function SandboxLifeCorrection() {
     return () => cancelAnimationFrame(frame);
   }, [isEligible, blockingOverlayActive, open, submitting, currentFeedback?.status]);
 
-  if (!isEligible || blockingOverlayActive || !gameState) {
-    return null;
-  }
+  if (!isEligible || !gameState) return null;
+  const triggerSlot = (
+    <span
+      ref={triggerSlotRef}
+      data-sandbox-life-correction-anchor=""
+      aria-hidden="true"
+      className="inline-flex"
+    >
+      <button
+        type="button"
+        tabIndex={-1}
+        className="invisible pointer-events-none min-h-11 touch-manipulation rounded-full bg-gray-800/80 px-3 text-[10px] font-medium text-amber-200"
+      >
+        {t("sandboxLifeCorrection.open")}
+      </button>
+    </span>
+  );
+  // A dialog hides the control, not its place: closing it moves nothing.
+  if (blockingOverlayActive) return triggerSlot;
 
   const playerIdentity = (playerId: PlayerId) => {
     const name = playerId === localPlayerId
@@ -537,20 +553,7 @@ export function SandboxLifeCorrection() {
 
   return (
     <>
-      <span
-        ref={triggerSlotRef}
-        data-sandbox-life-correction-anchor=""
-        aria-hidden="true"
-        className="inline-flex"
-      >
-        <button
-          type="button"
-          tabIndex={-1}
-          className="invisible pointer-events-none min-h-11 touch-manipulation rounded-full bg-gray-800/80 px-3 text-[10px] font-medium text-amber-200"
-        >
-          {t("sandboxLifeCorrection.open")}
-        </button>
-      </span>
+      {triggerSlot}
       {createPortal(
         <>
           <button

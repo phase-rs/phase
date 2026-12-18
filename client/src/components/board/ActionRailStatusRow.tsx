@@ -18,6 +18,8 @@ const HUD_CLEARANCE_GAP_PX = 6;
 interface ActionRailStatusRowProps {
   /** The local player's HUD root (`PlayerHud`'s `ref`), or null until it mounts. */
   playerHud: HTMLElement | null;
+  /** Host for the slim bar's side controls, so they share this status line. */
+  sideControlsHost?: (node: HTMLDivElement | null) => void;
 }
 
 /**
@@ -31,7 +33,7 @@ interface ActionRailStatusRowProps {
  * the HUD are both draggable Flex Layout widgets, so the bound is measured from
  * where they are on screen, not from their docked homes.
  */
-export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
+export function ActionRailStatusRow({ playerHud, sideControlsHost }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
@@ -47,8 +49,11 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       data-testid="action-rail-status-row"
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
-      // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
+      // hold a chip wraps it upward rather than squeezing it. With the slim bar's
+      // side controls in it the line can outgrow the rail's width (a day/night or
+      // yield chip beside Undo), so it wraps at the rail's edge instead of
+      // running out over the board.
+      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${sideControlsHost ? "flex-wrap justify-end" : ""} ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
@@ -68,6 +73,16 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       )}
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
+      {/* The slim bar's side controls share the status line, so they never add
+          a line to the rail (a new line grows the rail upward into the local
+          commander's corner). */}
+      {sideControlsHost && (
+        <div
+          ref={sideControlsHost}
+          data-player-hud-side-host=""
+          className="pointer-events-none flex shrink-0 items-center empty:hidden"
+        />
+      )}
       <HandBadge compact={compact} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the

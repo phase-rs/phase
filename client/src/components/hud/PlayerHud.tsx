@@ -36,80 +36,35 @@ interface PlayerHudProps {
    *  `data-player-hud-side-controls` column, to keep its status row clear of
    *  the plate and Undo on short landscape screens. */
   ref?: Ref<HTMLDivElement>;
-  /** Narrow slim-bar slots borrow the top of the bottom-anchored action rail. */
+  /** The slim bar's host inside the action rail's status line. The side controls
+   *  sit there between the turn status and the hand badge, so they never add a
+   *  line to the rail and never move the local commander. Absent on the stacked
+   *  plate, where they stay beside the plate. */
   sideControlsHost?: HTMLDivElement | null;
-  /** The cap on the rail's drawn scale, which the docked buttons counter. */
-  railMaxScale?: number;
-}
-
-/** The narrowest slot, in HUD px, whose widest bar leaves the side buttons their
- *  room beside it. Anything narrower puts them at the top of the action rail.
- *  The rule reads the slot alone, so neither the bar's content nor Undo coming
- *  and going can move anything. */
-const SIDE_CONTROLS_BESIDE_BAR_PX = 1100;
-
-/** The tallest the docked buttons stand, in HUD px: Undo and a second button
- *  with their touch spacing. A rail moved higher than this has no room above it,
- *  so the buttons stay beside the bar. */
-const SIDE_CONTROLS_STACK_PX = 96;
-
-function useSideControlsDock(
-  anchor: HTMLDivElement | null,
-  host: HTMLDivElement | null | undefined,
-) {
-  const [docked, setDocked] = useState(false);
-  // A Flex Layout drag moves the rail without resizing anything.
-  const railOffset = usePreferencesStore((s) => s.flexLayout.widgets?.actionRail);
-  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
-  useLayoutEffect(() => {
-    const slot = anchor?.closest<HTMLElement>("[data-player-bar-slot]");
-    const hud = anchor?.closest<HTMLElement>("[data-player-hud]");
-    if (!slot || !hud || !host || typeof ResizeObserver === "undefined") return;
-    const publish = () => {
-      const style = getComputedStyle(slot);
-      const available = slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      const scale = hud.offsetHeight ? hud.getBoundingClientRect().height / hud.offsetHeight : 1;
-      // Where the rest of the rail starts, whether or not the buttons are in it.
-      const column = host.parentElement?.getBoundingClientRect();
-      const roomAbove = column && column.height > 0 ? column.top + host.getBoundingClientRect().height : Infinity;
-      setDocked(available < SIDE_CONTROLS_BESIDE_BAR_PX * scale && roomAbove >= SIDE_CONTROLS_STACK_PX * scale);
-    };
-    const observer = new ResizeObserver(publish);
-    observer.observe(slot);
-    observer.observe(hud);
-    if (host.parentElement) observer.observe(host.parentElement);
-    window.addEventListener("resize", publish);
-    publish();
-    // The rail's new transform is painted a frame after the preference changes.
-    const frame = requestAnimationFrame(publish);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", publish);
-      observer.disconnect();
-    };
-  }, [anchor, host, railOffset, railScale]);
-  return !!host && docked;
 }
 
 /** One DOM node for the side buttons, moved between the HUD and the rail. React
  *  renders into it throughout, so an open life editor and its draft survive the
  *  move, and so does focus. */
-function useMovableNode(target: HTMLElement | null | undefined) {
+function useSideControlsNode() {
   const [node] = useState(() => {
     const element = document.createElement("div");
     element.style.display = "contents";
     return element;
   });
+  return node;
+}
+
+function useMovableNode(node: HTMLDivElement, target: HTMLElement | null | undefined) {
   useLayoutEffect(() => {
     if (!target || node.parentElement === target) return;
     const focused = node.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     target.append(node);
     focused?.focus();
   }, [node, target]);
-  return node;
 }
 
-export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: PlayerHudProps) {
+export function PlayerHud({ ref, sideControlsHost }: PlayerHudProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   // CR 805.4a: the engine's turn owner, resolved by the one display model, so a
@@ -171,12 +126,21 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   // Only the normal-height desktop gets the docked slim bar.
   const slimBar = !compact;
   const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
-  const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsHost);
-  const sideControlsNode = useMovableNode(
-    sideControlsDocked ? sideControlsHost : sideControlsAnchor,
-  );
+  const sideControlsNode = useSideControlsNode();
+  // The side controls ride in the rail's status line on the slim bar, so they
+  // are always on screen with it: a host means "rail", and without one (the
+  // stacked plate) they stay beside the plate.
+  const sidePlacement = slimBar && sideControlsHost ? "rail" : "side";
+  const sideControlsDocked = sidePlacement === "rail";
+  // The placement only changes with the screen (load, a resize across the slim bar's
+  // limit), where the layout snaps: the controls move without motion.
+  useMovableNode(sideControlsNode, sideControlsDocked ? sideControlsHost : sideControlsAnchor);
   const savedRailScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
-  const railScale = Math.min(savedRailScale, railMaxScale);
+  // In the rail's status line the buttons grow with an enlarged rail, as the chips beside them do,
+  // and only a rail shrunk below its base size is countered, so their touch area never shrinks.
+  // The measured cap never goes below 1, so this never reads it: the cap is measured from this
+  // very line, and a size that followed the cap would keep moving the cap.
+  const railShrink = Math.min(savedRailScale, 1);
   const label = getPlayerDisplayName(playerId, playerId);
   const targetClick = isValidTarget ? handleTargetClick : undefined;
   // The turn-owner line is the only part of the bar that can be empty before a
@@ -242,22 +206,24 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
     </>
   );
   const nextUp = <NextUpBadge playerId={playerId} compact={compact} />;
-  // Over the slim bar the column is bottom-anchored and drawn upward, so Undo
-  // arriving above moves nothing that was already there.
+  // Undo's place is held in the rail's status line, so Undo arriving moves nothing.
   // The rail copy stays in normal DOM/tab order, before its status/hand chips.
   // Counter the rail's box scale so shrinking it cannot shrink the 44px touch
-  // extensions. Padding contains both extensions, including above a hint.
+  // extensions. In the status line the extension stays inside the button, which is
+  // already wider than 44px, so the slot measures the button and the row keeps its
+  // gaps; beside the plate the padding contains the extension.
   const sideControls = (
     <div
       data-player-hud-side-controls=""
       data-placement={sideControlsDocked ? "rail" : "side"}
-      style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
-      className={`pointer-events-none z-20 flex w-max ${slimBar ? "flex-col-reverse" : "flex-col"} gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
-        sideControlsDocked ? "relative items-end touch-tablet:py-[11px]" : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
+      style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / (var(--corner-zoom) * ${railShrink}))` } : undefined}
+      className={`pointer-events-none z-20 flex w-max ${sideControlsDocked ? "flex-row-reverse items-center" : slimBar ? "flex-col-reverse" : "flex-col"} gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 ${sideControlsDocked ? "touch-tablet:[&>button]:after:right-0" : "touch-tablet:pr-2 touch-tablet:[&>button]:after:-right-2"} touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
+        sideControlsDocked ? "relative"
+          : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
       }`}
     >
       <SandboxLifeCorrection />
-      <UndoButton />
+      <UndoButton holdPlace={sideControlsDocked} />
     </div>
   );
 

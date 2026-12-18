@@ -754,3 +754,35 @@ test("a melded creature's extra width is counted in the one-line size beside the
   await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
   await context.close();
 });
+
+// Undo's place is held in the rail's status line, so the rail never grows into
+// the commander's corner: the commander has nowhere to jump when Undo appears.
+for (const [width, height, log] of [
+  [1121, 768, "closed"],
+  [1024, 768, "closed"],
+  [1366, 768, "closed"],
+  [1920, 1080, "closed"],
+  [1920, 1080, "open"],
+  [1119, 768, "closed"],
+  [1046, 768, "closed"],
+] as const) {
+  const size = `${width}x${height} log ${log}`;
+  test(`${size}: the local commander never moves when Undo appears`, async ({ page }) => {
+    const commander = page.locator("[data-command-dock='player'] [data-object-id]").first();
+    const read = () => commander.evaluate(card => {
+      const box = card.getBoundingClientRect();
+      return { right: innerWidth - box.right, top: box.top, width: box.width, height: box.height };
+    });
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 2, "art_crop");
+    await expect(commander).toBeVisible();
+    if (log === "open") await openLog(page);
+    await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+    const before = await read();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await expect(page.locator("[data-undo-button]")).toBeVisible();
+    await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+    expect(await read(), `commander moves when Undo appears at ${size}`).toEqual(before);
+    await expect(page.locator("[data-player-hud-side-controls]")).toHaveAttribute("data-placement", "rail");
+  });
+}

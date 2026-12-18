@@ -1748,6 +1748,12 @@ export async function capturePlayableCheckpoint(adapter: EngineAdapter): Promise
   }
 }
 
+/** Whether this kind of game ever offers Undo, with or without a step to take
+ * back right now. The layout keeps the button's place from the start. */
+export function offersUndo(store: Pick<GameStore, "adapter" | "gameMode">): boolean {
+  return !isAuthorityRemote(store.gameMode) && store.adapter?.undoToCheckpoint !== undefined;
+}
+
 /**
  * Whether this client holds a checkpoint it may restore: it owns the engine
  * state, the ring is non-empty, and the game is unfinished. Once the game has
@@ -1760,8 +1766,7 @@ export function hasUndoableHistory(
 ): boolean {
   const checkpoint = store.stateHistory[store.stateHistory.length - 1];
   return (
-    !isAuthorityRemote(store.gameMode)
-    && store.adapter?.undoToCheckpoint !== undefined
+    offersUndo(store)
     && !!checkpoint?.scope
     && checkpoint.scope === store.localPosition?.scope
   );

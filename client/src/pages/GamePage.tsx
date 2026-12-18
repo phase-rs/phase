@@ -1464,8 +1464,8 @@ function GamePageContent({
   // would no longer hold its controls; the saved scale is left alone.
   const [railMaxScale, setRailMaxScale] = useState(Infinity);
   const playerHud = useMemo(
-    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} railMaxScale={railMaxScale} />,
-    [sideControlsHost, railMaxScale],
+    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} />,
+    [sideControlsHost],
   );
 
   useAudioContext("battlefield");
@@ -2386,19 +2386,6 @@ function GamePageContent({
           transformOrigin: "bottom right",
         }}
       >
-        {slimBar && !isSpectatorMode && (
-          // First, and outside data-mobile-action-right: growing upward from
-          // the fixed bottom moves no existing chip, action or first-run hint,
-          // nor does it change the hint's independently measured footprint.
-          // Empty means display:none, so there is no unused row or flex gap.
-          // Zero width keeps control labels out of the rail/hand width reserve.
-          // Portaled controls follow the rail's drag/scale, not the HUD's drag.
-          <div
-            ref={setSideControlsHost}
-            data-player-hud-side-host=""
-            className="pointer-events-none flex w-0 flex-col items-end empty:hidden"
-          />
-        )}
         {!isSpectatorMode && (
           <div
             data-mobile-action-left
@@ -2447,7 +2434,10 @@ function GamePageContent({
               <div data-tap-through className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
-              <ActionRailStatusRow playerHud={playerHudElement} />
+              <ActionRailStatusRow
+                playerHud={playerHudElement}
+                sideControlsHost={slimBar ? setSideControlsHost : undefined}
+              />
               <div
                 data-testid="action-column"
                 data-tap-through

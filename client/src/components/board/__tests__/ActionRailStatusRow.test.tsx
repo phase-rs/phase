@@ -404,4 +404,26 @@ describe("ActionRailStatusRow", () => {
     expect(screen.getByRole("button", { name: /Current phase/ })).toHaveTextContent("Main Phase 1");
     expect(screen.getByRole("button", { name: "View full hand (5 cards)" })).toHaveTextContent("Hand 5");
   });
+
+  it("puts the side-controls host between the turn status and the hand badge only when given", () => {
+    const setHost = vi.fn();
+    const view = render(<ActionRailStatusRow playerHud={null} sideControlsHost={setHost} />);
+    const row = screen.getByTestId("action-rail-status-row");
+    const host = row.querySelector<HTMLDivElement>(":scope > [data-player-hud-side-host]");
+    expect(host).not.toBeNull();
+    expect(setHost).toHaveBeenCalledWith(host);
+    const turnStatus = screen.getByRole("status");
+    const handBadge = screen.getByRole("button", { name: "View full hand (5 cards)" });
+    const children = Array.from(row.children);
+    expect(turnStatus.parentElement).toBe(row);
+    expect(handBadge.parentElement).toBe(row);
+    expect(children.indexOf(host!)).toBeGreaterThan(children.indexOf(turnStatus));
+    expect(children.indexOf(host!)).toBeLessThan(children.indexOf(handBadge));
+    // With the side controls in it the line wraps at the rail's edge, never out over the board.
+    expect(row).toHaveClass("flex-wrap", "justify-end");
+
+    view.rerender(<ActionRailStatusRow playerHud={null} />);
+    expect(screen.getByTestId("action-rail-status-row").querySelector("[data-player-hud-side-host]")).toBeNull();
+    expect(screen.getByTestId("action-rail-status-row")).not.toHaveClass("flex-wrap");
+  });
 });
