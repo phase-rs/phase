@@ -194,6 +194,7 @@ import { ResolutionProgressOverlay } from "../components/board/ResolutionProgres
 import { LobbyProgress } from "../components/multiplayer/LobbyProgress.tsx";
 import { DisconnectChoiceDialog } from "../components/hud/DisconnectChoiceDialog.tsx";
 import { PlayerEnchantmentsDialog } from "../components/hud/PlayerEnchantmentsDialog.tsx";
+import { SchemesDialog } from "../components/board/SchemesDialog.tsx";
 import { AttachmentFan } from "../components/board/AttachmentFan.tsx";
 import { PausedBanner } from "../components/chrome/PausedBanner.tsx";
 import { P2PHostAdapter, type P2PAdapterEvent } from "../adapter/p2p-adapter.ts";
@@ -2671,6 +2672,9 @@ function GamePageContent({
                 instead of HudPlate's transform-CB bounding box. */}
             <PlayerEnchantmentsDialog />
 
+            {/* Archenemy scheme viewer, opened from ArchenemyPanel. */}
+            <SchemesDialog />
+
             {/* Permanent-attachment fan (Equipment / Aura / Fortification on a
                 battlefield object): a centered spread of the host + attachments,
                 each with its live selection affordance. Opened by clicking a
@@ -4177,6 +4181,8 @@ export function manaRestrictionLabel(
         notOwnedByCaster: "gamePage.manaRestrictions.spellProperty.notOwnedByCaster",
         noAbilities: "gamePage.manaRestrictions.spellProperty.noAbilities",
         withoutXInManaCost: "gamePage.manaRestrictions.spellProperty.withoutXInManaCost",
+        noncreature: "gamePage.manaRestrictions.spellProperty.noncreature",
+        kicked: "gamePage.manaRestrictions.spellProperty.kicked",
       } as const satisfies Record<InteractionManaSpellProperty, ParseKeys<"game">>;
       return t("gamePage.manaRestrictions.onlyForSpellProperty", {
         property: t(propertyKeys[restriction.data.property]),

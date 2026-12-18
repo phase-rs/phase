@@ -1332,7 +1332,9 @@
         "commander": "il tuo comandante",
         "notOwnedByCaster": "le magie che non possiedi",
         "noAbilities": "le magie senza abilità",
-        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana"
+        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana",
+        "noncreature": "le magie non creatura",
+        "kicked": "le magie con kicker"
       },
       "impossible": "Questo mana non può essere speso.",
       "convokePayment": "Solo per questo pagamento di convocazione.",
@@ -2582,6 +2584,21 @@
   "choiceModal": {
     "holdForFullCard": "Tieni premuto per vedere la carta intera"
   },
+  "entryPayment": {
+    "payToEnter": "Pagare {{amount}} punti vita perché {{name}} entri STAPpata?",
+    "payQuestion": "Pagare {{amount}} punti vita?",
+    "discardToEnter": "Scartare una terra perché {{name}} entri?",
+    "discardQuestion": "Scartare una terra per {{name}}?",
+    "pay": "Paga {{amount}} punti vita",
+    "decline": "Non pagare",
+    "tapped": "{{action}} · entra TAPpata",
+    "untapped": "{{action}} · entra STAPpata",
+    "change": "Punti vita: {{before}} → {{after}}",
+    "unchanged": "Resti a {{before}} punti vita",
+    "discard": "Scarta una terra",
+    "graveyard": "Metti {{name}} nel cimitero",
+    "keep": "Non scartare una terra"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
@@ -2984,7 +3001,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",

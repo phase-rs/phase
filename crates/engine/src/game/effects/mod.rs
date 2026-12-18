@@ -8399,6 +8399,7 @@ fn batch_completion_matches(
                 )
         }
         BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -17472,11 +17473,14 @@ fn collect_effect_quantity_exprs<'a>(effect: &'a Effect, out: &mut Vec<&'a Quant
             out.push(count);
             out.push(life_payment);
         }
-        Effect::PreventDamage { amount_dynamic, .. }
-        | Effect::RevealHand {
-            count: amount_dynamic,
+        Effect::RevealHand {
+            count,
+            choice_count,
             ..
+        } => {
+            out.extend(count.iter().chain(choice_count));
         }
+        Effect::PreventDamage { amount_dynamic, .. }
         | Effect::BounceAll {
             count: amount_dynamic,
             ..
@@ -19952,11 +19956,11 @@ pub(crate) fn this_way_cause_for_effect(effect: &Effect) -> Option<ThisWayCause>
     }
 }
 
-/// The destination a destination-bearing effect declares. `BounceAll` is the
-/// one arm whose AST destination is optional, and an absent one is the AST's
-/// own mass-bounce convention for the owner's hand — not a rule, so it carries
-/// no number — resolved HERE, where the declared destination is read. That
-/// keeps the convention in one place and leaves `None` at
+/// The destination a destination-bearing effect declares. `Bounce` and
+/// `BounceAll` are the arms whose AST destination is optional, and an absent
+/// one is the AST's own bounce convention for the owner's hand — not a rule, so
+/// it carries no number — resolved HERE, where the declared destination is
+/// read. That keeps the convention in one place and leaves `None` at
 /// [`this_way_cause_for_action`] meaning only "no destination", which is what a
 /// completion seam holding no destination hands it.
 fn declared_this_way_destination(effect: &Effect) -> Option<Zone> {
@@ -19964,7 +19968,9 @@ fn declared_this_way_destination(effect: &Effect) -> Option<Zone> {
         Effect::Mill { destination, .. }
         | Effect::ChangeZone { destination, .. }
         | Effect::ChangeZoneAll { destination, .. } => Some(*destination),
-        Effect::BounceAll { destination, .. } => Some(destination.unwrap_or(Zone::Hand)),
+        Effect::Bounce { destination, .. } | Effect::BounceAll { destination, .. } => {
+            Some(destination.unwrap_or(Zone::Hand))
+        }
         _ => None,
     }
 }
@@ -19997,9 +20003,10 @@ pub(crate) fn this_way_cause_for_action(
         // No destination convention lives here: an absent `destination` means
         // the caller holds none (see [`declared_this_way_destination`], which
         // resolves the mass-bounce one), so these arms name no action.
-        EffectKind::ChangeZone | EffectKind::ChangeZoneAll | EffectKind::BounceAll => {
-            destination.and_then(this_way_cause_for_zone)
-        }
+        EffectKind::ChangeZone
+        | EffectKind::ChangeZoneAll
+        | EffectKind::Bounce
+        | EffectKind::BounceAll => destination.and_then(this_way_cause_for_zone),
         EffectKind::ExileTop | EffectKind::ExileFromTopUntil => Some(ThisWayCause::Exiled),
         // CR 608.2c: a coercion (mass MustAttack) names no "<verb>ed this way" set —
         // "those creatures" is a bare frozen population, so its members carry no
@@ -20624,10 +20631,12 @@ fn affected_objects_from_events(
                 Effect::Discard { .. } | Effect::DiscardCard { .. } => {
                     Some(crate::types::zones::Zone::Graveyard)
                 }
-                // CR 400.7: Mass-bounce destination defaults to
-                // Hand; downstream "those creatures" / "for each of those
-                // permanents" tracking must filter by the actual landing zone.
-                Effect::BounceAll { destination, .. } => {
+                // The AST bounce convention defaults the destination to Hand
+                // (not a rule); downstream "those creatures" / "for each of
+                // those permanents" / "returned this way" tracking must filter
+                // by the actual landing zone (CR 614.6: a commander redirected
+                // to the command zone did not arrive in hand).
+                Effect::Bounce { destination, .. } | Effect::BounceAll { destination, .. } => {
                     Some(destination.unwrap_or(crate::types::zones::Zone::Hand))
                 }
                 _ => None,
@@ -21430,6 +21439,45 @@ pub(crate) fn publish_tracked_set_with_causes(
     let ids: Vec<ObjectId> = affected.iter().map(|(id, _)| *id).collect();
     let stamps = member_stamps(state, affected);
     publish_chain_tracked_set(state, ids, Some(stamps), |_| {});
+}
+
+/// CR 608.2c + CR 614.6: Publish the terminal "this way" outcome of a
+/// replacement-paused zone-change instruction once its whole batch has settled.
+/// Both the zone-change ledger and (when consumed) the chain tracked set name
+/// only members that actually arrived in the declared destination, so a
+/// redirected move — a commander sent to the command zone instead of the hand —
+/// is not "returned this way". The un-paused publication applies that
+/// destination filter to the tracked set only; its ledger keeps every move.
+pub(crate) fn publish_paused_zone_change_outcome(
+    state: &mut GameState,
+    publication: crate::types::game_state::PausedZonePublication,
+    records: &[ZoneChangeRecord],
+) {
+    use crate::types::game_state::PausedZonePublication;
+    let (destination, tracked_effect_kind) = match publication {
+        PausedZonePublication::LedgerOnly { destination } => (destination, None),
+        PausedZonePublication::TrackedSet {
+            effect_kind,
+            destination,
+        } => (destination, Some(effect_kind)),
+    };
+    let arrivals: Vec<ObjectId> = records
+        .iter()
+        .filter(|record| {
+            state
+                .objects
+                .get(&record.object_id)
+                .is_some_and(|object| object.zone == destination)
+        })
+        .map(|record| record.object_id)
+        .collect();
+    state.last_zone_changed_ids = arrivals.clone();
+    state.supersede_discard_zone_change_ledger();
+    let Some(effect_kind) = tracked_effect_kind else {
+        return;
+    };
+    let cause = this_way_cause_for_action(effect_kind, Some(destination));
+    publish_tracked_set_with_causes(state, arrivals.into_iter().map(|id| (id, cause)).collect());
 }
 
 /// CR 608.2c: stamp each member's producer action into the published row so an
@@ -46468,7 +46516,7 @@ mod tests {
             declined_search_test_search().effect,
             serde_json::from_value(serde_json::json!({"type":"ChooseFromZone", "zone":"Hand"})).unwrap(),
             Effect::RevealTop { player: TargetFilter::ParentTarget, count: 1 },
-            Effect::RevealHand { target: TargetFilter::ParentTarget, card_filter: TargetFilter::Any, count: Some(QuantityExpr::Fixed { value: 1 }), selection: Default::default(), choice_optional: false, reveal: true, cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE },
+            Effect::RevealHand { target: TargetFilter::ParentTarget, card_filter: TargetFilter::Any, count: Some(QuantityExpr::Fixed { value: 1 }), selection: Default::default(), choice_optional: false, reveal: true, cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE, choice_count: None },
             Effect::ExileFromTopUntil { player: TargetFilter::ParentTarget, until: UntilCondition::NextMatches { filter: TargetFilter::Any, count: QuantityExpr::Fixed { value: 1 } } },
             Effect::Reveal { target: TargetFilter::SpecificObject { id: ObjectId(7) } },
             serde_json::from_value(serde_json::json!({"type":"Token", "name":"Independent token", "power":{"type":"Fixed","value":1}, "toughness":{"type":"Fixed","value":1}})).unwrap(),
@@ -50143,6 +50191,10 @@ mod tests {
         // Both legs are the live controls, in this same row: a table answering
         // `Some` for everything, or `None` for everything, fails one of them.
         assert_eq!(
+            this_way_cause_for_action(EffectKind::Bounce, Some(Zone::Hand)),
+            Some(ThisWayCause::Bounced)
+        );
+        assert_eq!(
             this_way_cause_for_action(EffectKind::BounceAll, Some(Zone::Hand)),
             Some(ThisWayCause::Bounced)
         );
@@ -50153,17 +50205,31 @@ mod tests {
     }
 
     /// CR 608.2c: the `&Effect` entry projects each arm's destination, resolving
-    /// the AST's mass-bounce convention for an absent one so the table never
-    /// has to. Reds when `declared_this_way_destination` stops supplying that
-    /// destination: a mass bounce declaring none would then answer no action at
-    /// all.
+    /// the AST's bounce convention for an absent one so the table never has to.
+    /// Reds when `declared_this_way_destination` stops supplying that
+    /// destination: a bounce declaring none would then answer no action at all.
     #[test]
     fn this_way_cause_for_effect_projects_the_declared_destination() {
+        let bounce = |destination| Effect::Bounce {
+            target: TargetFilter::Any,
+            destination,
+            selection: BounceSelection::AtResolution,
+        };
         let bounce_all = |destination| Effect::BounceAll {
             target: TargetFilter::Any,
             destination,
             count: None,
         };
+        assert_eq!(
+            this_way_cause_for_effect(&bounce(Some(Zone::Library))),
+            None,
+            "a declared library return must not read as the hand default"
+        );
+        assert_eq!(
+            this_way_cause_for_effect(&bounce(None)),
+            Some(ThisWayCause::Bounced),
+            "a targeted bounce declaring no destination still names the hand"
+        );
         assert_eq!(
             this_way_cause_for_effect(&bounce_all(Some(Zone::Library))),
             None,
@@ -66782,6 +66848,7 @@ mod tests {
         let make_chain = |card_filter: TargetFilter| {
             let mut reveal = ResolvedAbility::new(
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Controller,
                     card_filter,
                     count: None,
@@ -70234,6 +70301,7 @@ mod tests {
             choice_optional: false,
             reveal,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            choice_count: None,
         };
         let mut reveal_pass = ResolvedAbility::new(
             reveal_hand(TargetFilter::None, true),
@@ -70324,6 +70392,7 @@ mod tests {
         let reveal = || {
             ResolvedAbility::new(
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Player,
                     card_filter: TargetFilter::Typed(TypedFilter::creature()),
                     count: None,

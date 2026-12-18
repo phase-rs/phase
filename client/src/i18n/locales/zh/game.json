@@ -179,7 +179,15 @@
     "deckCount": "牌库中{{count}}张",
     "heroCount": "{{count}}名英雄",
     "noScheme": "无阴谋",
-    "none": "无"
+    "none": "无",
+    "openScheme": "查看{{name}}",
+    "viewSchemes": "查看阴谋（{{count}}）",
+    "dialogEyebrow": "魔王",
+    "dialogTitle": "阴谋",
+    "activeSchemes": "当前阴谋",
+    "history": "已记录的阴谋（最新在前）",
+    "noHistory": "没有已记录的阴谋。",
+    "turnLabel": "第{{turn}}回合"
   },
   "assist": {
     "choose": {
@@ -1695,7 +1703,9 @@
         "commander": "你的指挥官",
         "notOwnedByCaster": "你不拥有的咒语",
         "noAbilities": "没有异能的咒语",
-        "withoutXInManaCost": "魔法力费用中没有{X}的咒语"
+        "withoutXInManaCost": "魔法力费用中没有{X}的咒语",
+        "noncreature": "非生物咒语",
+        "kicked": "已增幅的咒语"
       },
       "onlyForSpell": "仅可用于咒语。",
       "onlyForSpellColor": "仅可用于{{color}}色的咒语。",
@@ -2299,6 +2309,21 @@
   },
   "choiceModal": {
     "holdForFullCard": "长按查看整张牌"
+  },
+  "entryPayment": {
+    "payToEnter": "支付{{amount}}点生命，让{{name}}以未横置状态进场？",
+    "payQuestion": "支付{{amount}}点生命？",
+    "discardToEnter": "弃一张地牌，让{{name}}进场？",
+    "discardQuestion": "为{{name}}弃一张地牌？",
+    "pay": "支付{{amount}}点生命",
+    "decline": "不支付",
+    "tapped": "{{action}} · 横置进场",
+    "untapped": "{{action}} · 未横置进场",
+    "change": "生命：{{before}} → {{after}}",
+    "unchanged": "生命保持为{{before}}",
+    "discard": "弃一张地牌",
+    "graveyard": "将{{name}}置入坟墓场",
+    "keep": "不弃地牌"
   },
   "choicePrompt": {
     "step": {

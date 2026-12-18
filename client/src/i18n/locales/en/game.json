@@ -1368,7 +1368,9 @@
         "commander": "your commander",
         "notOwnedByCaster": "spells you don't own",
         "noAbilities": "spells with no abilities",
-        "withoutXInManaCost": "spells without {X} in their mana cost"
+        "withoutXInManaCost": "spells without {X} in their mana cost",
+        "noncreature": "noncreature spells",
+        "kicked": "kicked spells"
       },
       "impossible": "This mana can't be spent.",
       "convokePayment": "Only for this convoke payment.",
@@ -2623,6 +2625,21 @@
   "choiceModal": {
     "holdForFullCard": "Hold to see the full card"
   },
+  "entryPayment": {
+    "payToEnter": "Pay {{amount}} life so {{name}} enters untapped?",
+    "payQuestion": "Pay {{amount}} life?",
+    "discardToEnter": "Discard a land so {{name}} enters?",
+    "discardQuestion": "Discard a land for {{name}}?",
+    "pay": "Pay {{amount}} life",
+    "decline": "Don't pay",
+    "tapped": "{{action}} · enters tapped",
+    "untapped": "{{action}} · enters untapped",
+    "change": "Life: {{before}} → {{after}}",
+    "unchanged": "Life stays {{before}}",
+    "discard": "Discard a land",
+    "graveyard": "Put {{name}} into the graveyard",
+    "keep": "Don't discard a land"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Look at {{count}}",
@@ -2984,7 +3001,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "This checkpoint is outside the active game",

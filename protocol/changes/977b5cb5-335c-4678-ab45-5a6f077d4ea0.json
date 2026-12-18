@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Publish full activation preview text for abilities missing from the displayed face"
+}

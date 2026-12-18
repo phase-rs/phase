@@ -443,6 +443,7 @@ mod tests {
 
         let private_hand_look = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::None,
                 count: None,
