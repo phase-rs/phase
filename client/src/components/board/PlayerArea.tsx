@@ -639,8 +639,12 @@ export function PlayerArea({
             return scroller.scrollHeight <= scroller.clientHeight + 1;
           };
           // Never grow past the width fit: it already bounds how wide the
-          // wrapped row may be. If even the floor overflows, keep the width fit
-          // so the board scrolls as before instead of pinning it at the floor.
+          // wrapped row may be.
+          const overflowAt = (value: number) => {
+            middle.style.setProperty("--middle-row-fit", String(value));
+            return scroller.scrollHeight - scroller.clientHeight;
+          };
+          const overflowAtFit = overflowAt(fit);
           let low = Math.min(fit, MIN_HEIGHT_FIT);
           let high = fit;
           if (fitsHeight(low)) {
@@ -649,6 +653,12 @@ export function PlayerArea({
               if (fitsHeight(mid)) low = mid;
               else high = mid;
             }
+            fit = low;
+          } else if (overflowAt(low) <= overflowAtFit / 2) {
+            // Even the floor leaves some overflow, but it removes most of it: the
+            // rest of the board (creature rows) is what is tall. Take the floor
+            // rather than leave the lands cut off by the full overflow. A board
+            // where shrinking the middle row barely helps keeps its width fit.
             fit = low;
           }
         }
