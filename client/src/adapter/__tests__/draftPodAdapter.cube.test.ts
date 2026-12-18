@@ -30,6 +30,7 @@ function makeTestInstallation(): DraftPodHostInstallation {
     enter: async () => () => {},
     prepare: () => ({ locator: null, commit: () => () => {} }),
     isPublishedCurrent: () => true,
+    beginCommit: () => {},
     block: () => {},
   };
 }
@@ -75,6 +76,9 @@ vi.mock("../../services/draftPersistence", () => ({
     save: vi.fn(async () => {}),
     assertReady: () => {},
     commit: () => ({}),
+    promote: async (beforeLand: () => void) => {
+      beforeLand();
+    },
     prepareRollback: async () => ({ commit: () => null, block: () => {} }),
   })),
   releaseDraftHostSession: vi.fn(),

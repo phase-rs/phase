@@ -367,8 +367,9 @@ import { DraftAdapter, drainDraftEngineOperations, withDraftEngineOperation, typ
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
 import { Draft27IncompatibilityError, classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
-import { inspectActiveDraftPod, saveActiveDraftPod } from "../../services/draftPersistence";
+import { inspectActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 
 const realImportSession = DraftAdapter.prototype.importSession;
 
@@ -523,15 +524,18 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     const saving = new Promise<void>((resolve) => { markSaving = resolve; });
     let releaseStaleSave!: () => void;
     let heldOnce = false;
-    idbState.setHook = async (key, _value, fallback) => {
-      if (!heldOnce && key === "phase-draft-host:shared-recovery") {
+    // Held at the read of the record promotion, which is the third read of the
+    // key: the preflight, the transfer's checkpoint, then the promotion's.
+    let hostReads = 0;
+    idbState.getHook = async (key, fallback) => {
+      if (!heldOnce && key === "phase-draft-host:shared-recovery" && ++hostReads === 3) {
         heldOnce = true;
         markSaving();
         await new Promise<void>((resolve) => {
           releaseStaleSave = resolve;
         });
       }
-      await fallback();
+      return fallback();
     };
 
     const hostInitSpy = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation");
@@ -562,8 +566,8 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
       expect(oldSettled).toBe(false);
       expect(useMultiplayerDraftStore.getState().phase).toBe("connecting");
-      expect(inspectActiveDraftPod()).toEqual({ type: "absent" });
-      expect(oldResult.onGuestConnected).not.toHaveBeenCalled();
+      // The held write is the promotion's: no record has been committed yet.
+      expect(idbState.store.has("phase-draft-host:shared-recovery")).toBe(false);
 
       let markClosed!: () => void;
       const closed = new Promise<void>((resolve) => { markClosed = resolve; });
@@ -578,7 +582,6 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       await closed;
       await expect(oldHost.startDraft()).rejects.toThrow("Draft host is closed");
       expect(oldResult.destroy).toHaveBeenCalledOnce();
-      expect(oldResult.onGuestConnected).not.toHaveBeenCalled();
 
       const replacement = useMultiplayerDraftStore.getState().hostDraft({
         ...config,
@@ -599,7 +602,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         meta: expect.objectContaining({ hostDisplayName: "Replacement" }),
       });
     } finally {
-      idbState.setHook = null;
+      idbState.getHook = null;
       releaseStaleSave?.();
       hostInitSpy.mockRestore();
     }
@@ -1405,7 +1408,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
       let installedDuringPrepare: boolean | null = null;
       const realPrepare = P2PDraftHost.prototype.prepareInstallation;
-      vi.spyOn(P2PDraftHost.prototype, "prepareInstallation").mockImplementationOnce(
+      const prepareSpy = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation").mockImplementationOnce(
         async function (this: P2PDraftHost, lease, transfer, session) {
           installedDuringPrepare = useMultiplayerDraftStore.getState().phase === "lobby";
           const result = await realPrepare.call(this, lease, transfer, session);
@@ -1443,6 +1446,8 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       const afterRace = inspectActiveDraftPod();
       expect(afterRace).toMatchObject({ type: "present", capture: expect.objectContaining({ id: "external-race" }) });
       expect(previousCapture).not.toBeNull();
+      // The declined attempt left no provisional record behind.
+      expect(idbState.store.has("phase-draft-host:host-txn-pod")).toBe(false);
 
       // Paired positive leg: when publication is current, hostDraft commits atomically and owns storage.
       const opened = await useMultiplayerDraftStore.getState().hostDraft({
@@ -1469,7 +1474,16 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           hostDisplayName: "Committed Host",
         }),
       });
-      expect(idbState.store.has("phase-draft-host:host-txn-pod")).toBe(true);
+      expect(idbState.store.get("phase-draft-host:host-txn-pod")).toMatchObject({ generation: 1 });
+
+      // The installed owner holds the promoted record's stamp: its next write lands.
+      const committedHost = prepareSpy.mock.contexts.at(-1) as P2PDraftHost;
+      const owner = committedHost.installedStorageOwner!;
+      await saveOwnedDraftHostSession(owner, { ...recoveredHost, persistenceId: "host-txn-pod", draftCode: "after-install" });
+      expect(idbState.store.get("phase-draft-host:host-txn-pod")).toMatchObject({
+        draftCode: "after-install",
+        generation: 2,
+      });
     });
 
     it("keeps a committed recovery installed and disposes its predecessor even when a post-commit subscriber throws", async () => {
@@ -2023,22 +2037,15 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         idbState.store.clear();
         idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
         wasmState.sessionJson = null;
-        idbState.setHook = async (key, _value, fallback) => {
-          if (key === "phase-draft-host:recovered-b" && idbState.writes.some((w) => w.key === key)) {
-            throw new Error("rollback write failed");
-          }
-          await fallback();
-        };
+        // The failure is injected where compensation can still fail: the
+        // locator is written and then throws, and its restore cannot remove it.
+        const originalSetItem = localStorage.setItem.bind(localStorage);
+        const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
+          originalSetItem(key, value);
+          if (key === ACTIVE_DRAFT_POD_KEY) throw new Error("locator quota after write");
+        });
+        const keepLocator = vi.spyOn(localStorage, "removeItem").mockImplementation(() => {});
         idbState.writes.length = 0;
-        hostRoom.mockImplementationOnce(async () => ({
-          roomCode: "BBBBB",
-          peerId: "host-BBBBB-ownerless",
-          peer: { destroy: vi.fn() } as never,
-          onGuestConnected: vi.fn(() => {
-            throw new Error("subscribe failed ownerless");
-          }),
-          destroy: vi.fn(),
-        }));
         const ownerlessOutcome = await ownerlessStore.getState().resumeHostedDraft({
           config: {
             poolInput: recoveredHost.poolInput,
@@ -2060,6 +2067,8 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         expect(ownerlessStore.getState().pickInteractionLocked).toBe(false);
         ownerlessStore.getState().reset();
         expect(ownerlessStore.getState().pickInteractionLocked).toBe(false);
+        keepLocator.mockRestore();
+        publishThrows.mockRestore();
       } finally {
         idbState.setHook = null;
         wasmState.importHook = null;
@@ -2204,5 +2213,166 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       await expect(useMultiplayerDraftStore.getState().submitPick("card-0", "deck"))
         .resolves.toEqual({ status: "rejected", reason: "adapter" });
     });
+  });
+
+  describe("a recovery past its decision to install", () => {
+    const hostKey = "phase-draft-host:recovered-b";
+
+    beforeEach(() => {
+      idbState.store.set(hostKey, structuredClone(recoveredHost));
+      installImportSpy();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** Holds the promotion's write, which is the first write to the record. */
+    function holdPromotionWrite() {
+      let reached!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => { reached = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key === hostKey) {
+          reached();
+          await gate;
+        }
+        await fallback();
+      };
+      return { entered, release };
+    }
+
+    function recoverWith(options: {
+      attempt?: AbortController;
+      route?: AbortController;
+      onCommitted?: () => void;
+      isCurrent?: () => boolean;
+    }) {
+      const attempt = options.attempt ?? new AbortController();
+      const route = options.route ?? new AbortController();
+      const outcome = useMultiplayerDraftStore.getState().resumeHostedDraft({
+        config: {
+          poolInput: recoveredHost.poolInput,
+          kind: recoveredHost.kind,
+          podSize: recoveredHost.podSize,
+          hostDisplayName: recoveredHost.hostDisplayName,
+          tournamentFormat: recoveredHost.tournamentFormat,
+          podPolicy: recoveredHost.podPolicy,
+          persistenceId: recoveredHost.persistenceId,
+          preferredRoomCode: recoveredHost.roomCode,
+          signal: attempt.signal,
+          recovery: { session: recoveredHost },
+        },
+        // As the pod store's: the attempt is current only until the recovery's
+        // own locator has been published.
+        isCurrent: options.isCurrent ?? (() => inspectActiveDraftPod().type === "absent"),
+        routeSignal: route.signal,
+        ...(options.onCommitted ? { onCommitted: options.onCommitted } : {}),
+      });
+      return { outcome, attempt, route };
+    }
+
+    const roomResult = async (index = 0) => (await hostRoom.mock.results[index]!.value) as { destroy: ReturnType<typeof vi.fn> };
+    const idleState = { role: null, phase: "idle" } as const;
+
+    it("resumes and leaves the host running when nothing arrives in the gap", async () => {
+      const { entered, release } = holdPromotionWrite();
+      const { outcome } = recoverWith({});
+      await entered;
+      release();
+      await expect(outcome).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+      expect(idbState.store.get(hostKey)).toMatchObject({ generation: 1 });
+    });
+
+    it.each([
+      ["route abort", "aborted"],
+      ["attempt abort", "aborted"],
+      ["leave", "superseded"],
+    ] as const)("ends the host it installs when a %s arrives after the decision and before the handover", async (trigger, expected) => {
+      const adapterDispose = vi.spyOn(DraftPodHostAdapter.prototype, "dispose");
+      const { entered, release } = holdPromotionWrite();
+      const { outcome, attempt, route } = recoverWith({});
+      await entered;
+      // Nothing has torn the provisional host down in the gap.
+      let leaving: Promise<void> | null = null;
+      if (trigger === "route abort") route.abort();
+      else if (trigger === "attempt abort") attempt.abort();
+      else leaving = useMultiplayerDraftStore.getState().leave(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+      expect(adapterDispose).not.toHaveBeenCalled();
+
+      release();
+      await expect(outcome).resolves.toBe(expected);
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+      // The host was committed, so the record is the promoted one and the host is ended once.
+      expect(idbState.store.get(hostKey)).toMatchObject({ generation: 1 });
+      await vi.waitFor(async () => {
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("leaves a committed recovered host running when its attempt aborts after the handover", async () => {
+      const attempt = new AbortController();
+      const route = new AbortController();
+      const { outcome } = recoverWith({ attempt, route });
+      await expect(outcome).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+
+      attempt.abort();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+
+      // Reach: the route's end still ends the committed host.
+      route.abort();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+      await vi.waitFor(async () => {
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("keeps a committed recovered host when its attempt aborts from the committed notification", async () => {
+      const attempt = new AbortController();
+      const { outcome } = recoverWith({ attempt, onCommitted: () => attempt.abort() });
+      await expect(outcome).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+    });
+
+    it.each(["attempt", "route"] as const)(
+      "declines a recovery whose %s ends before the decision and leaves the record as it was",
+      async (which) => {
+        const before = structuredClone(idbState.store.get(hostKey));
+        let hostReads = 0;
+        let reached!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>((resolve) => { reached = resolve; });
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        // The second read of the record is the promotion's own (the first is the checkpoint).
+        idbState.getHook = async (key, fallback) => {
+          if (key === hostKey && ++hostReads === 2) {
+            reached();
+            await gate;
+          }
+          return fallback();
+        };
+        const { outcome, attempt, route } = recoverWith({});
+        await entered;
+        (which === "attempt" ? attempt : route).abort();
+        release();
+        await expect(outcome).resolves.toBe("aborted");
+        expect(idbState.store.get(hostKey)).toEqual(before);
+        expect(idbState.writes.filter((write) => write.key === hostKey)).toHaveLength(0);
+        expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 });

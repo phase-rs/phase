@@ -2989,6 +2989,18 @@ type DraftOwnerInstall =
   };
 
 /**
+ * Ends `owner`'s lifetime: aborts its controller and, when it is still the
+ * installed owner, retires it and resets the session. One body for the route's
+ * end and for an owner that is ended right after it was installed.
+ */
+function endInstalledDraftOwner(set: SetFn, owner: InstalledDraftOwner): void {
+  owner.lifetime.controller.abort();
+  if (installedDraftOwner !== owner) return;
+  retireInstalledDraftOwner();
+  set(initialState);
+}
+
+/**
  * The one step that installs the tab's draft owner, for a host start, a
  * recovery's commit and a guest join alike. The caller has already advanced
  * `draftAdapterEpoch` and detached the previous owner. It begins the owner's
@@ -3013,12 +3025,7 @@ function installDraftOwner(
 
   // The route's end ends this owner, and is not a successor: a leave still
   // waiting for it keeps waiting.
-  const abortOwner = () => {
-    controller.abort();
-    if (installedDraftOwner !== owner) return;
-    retireInstalledDraftOwner();
-    set(initialState);
-  };
+  const abortOwner = () => endInstalledDraftOwner(set, owner);
   const route = routeSignal ? { signal: routeSignal, listener: abortOwner } : null;
 
   let owner: InstalledDraftOwner;
@@ -3150,13 +3157,20 @@ async function installP2PHostThroughTransaction(input: {
   let phase: "preparing" | "publication-attempted" | "published" | "committed" | "compensating" = "preparing";
   const commitState: {
     committed: boolean;
+    ended: boolean;
     owner: InstalledDraftOwner | null;
     publication: DraftPodHostPublication | null;
   } = {
     committed: false,
+    ended: false,
     owner: null,
     publication: null,
   };
+  // Set by the adapter's point of no return: from then on the attempt will
+  // commit, so a trigger that would tear the provisional host down is recorded
+  // and applied to the owner this installation installs instead.
+  let committing = false;
+  let abandonDeferred = false;
   let initialPublication = true;
   let expectedLocator: string | null = null;
   let abandoned = false;
@@ -3168,6 +3182,10 @@ async function installP2PHostThroughTransaction(input: {
   };
   const abandonProvisional = () => {
     if (abandoned || commitState.committed) return;
+    if (committing) {
+      abandonDeferred = true;
+      return;
+    }
     abandoned = true;
     stopAbandonListeners();
     stopBuffering();
@@ -3318,6 +3336,11 @@ async function installP2PHostThroughTransaction(input: {
     phase = "publication-attempted";
 
     const commit = (): (() => void) => {
+      // Read before anything below changes the store: a trigger that arrived
+      // between the point of no return and this handover ends the owner that
+      // is installed here. A later attempt abort does not, and the route
+      // signal alone ends the installed owner from then on.
+      const endedInGap = committing && (abandonDeferred || !isStoreLifetimeCurrent());
       clearStartingHandle();
       stopAbandonListeners();
       stopBuffering();
@@ -3357,8 +3380,12 @@ async function installP2PHostThroughTransaction(input: {
         { publishMode: "deferred", onHostEvent },
       );
       commitState.owner = owner;
+      if (endedInGap) {
+        commitState.ended = true;
+        endInstalledDraftOwner(set, owner);
+      }
 
-      if (preparedView?.accepted && publication.acceptedDeckOwner) {
+      if (!endedInGap && preparedView?.accepted && publication.acceptedDeckOwner) {
         installedDeckRevision = publication.acceptedDeckOwner;
       }
 
@@ -3380,6 +3407,9 @@ async function installP2PHostThroughTransaction(input: {
         } catch (observerError) {
           console.warn("[multiplayerDraftStore] replaced controller abort failed:", observerError);
         }
+        // An owner ended in the gap publishes nothing: the store already holds
+        // the reset state.
+        if (commitState.ended) return;
         try {
           onCommitted?.();
         } catch (observerError) {
@@ -3448,6 +3478,9 @@ async function installP2PHostThroughTransaction(input: {
     isPreparingCurrent,
     prepare,
     isPublishedCurrent,
+    beginCommit: () => {
+      committing = true;
+    },
     block,
   };
 
@@ -3463,6 +3496,10 @@ async function installP2PHostThroughTransaction(input: {
     clearStartingHandle();
     stopAbandonListeners();
     stopBuffering();
+    // A failure after the point of no return: the attempt did not commit, so
+    // a trigger that arrived meanwhile applies to the provisional host now.
+    committing = false;
+    if (abandonDeferred) abandonProvisional();
     if (!commitState.committed) {
       await disposeHostAdapter(adapter, true);
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -3498,10 +3535,14 @@ async function installP2PHostThroughTransaction(input: {
     return { status: "failed", errorMessage: "Draft host installation did not commit" };
   }
 
-  return installedDraftOwner === commitState.owner
+  if (
+    installedDraftOwner === commitState.owner
     && lifecycleGeneration === commitState.owner.lifetime.generation
-    ? { status: "installed" }
-    : { status: "superseded" };
+  ) {
+    return { status: "installed" };
+  }
+  if (commitState.ended && (attemptSignal?.aborted || routeSignal?.aborted)) return { status: "aborted" };
+  return { status: "superseded" };
 }
 
 /**

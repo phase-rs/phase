@@ -364,6 +364,7 @@ function makeInstallation(options: {
   isPublishedCurrent?: (locator: DraftHostLocatorPublication | null) => boolean;
   onCommit?: (publication: DraftPodHostPublication) => void;
   onNotify?: () => void;
+  onBeginCommit?: () => void;
   onBlock?: (error: unknown) => void;
   withLocator?: boolean;
 } = {}): {
@@ -412,6 +413,10 @@ function makeInstallation(options: {
     isPublishedCurrent(locator) {
       if (locator) order?.push("publishLocator");
       return options.isPublishedCurrent?.(locator) ?? true;
+    },
+    beginCommit() {
+      order?.push("beginCommit");
+      options.onBeginCommit?.();
     },
     block(error) {
       blockedError = error;
@@ -681,6 +686,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       "transfer",
       "prepare",
       "publishLocator",
+      "beginCommit",
       "commit",
       "notify",
       "emit",
@@ -912,10 +918,11 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
 
       let writesDuringB = 0;
       idbState.setHook = async (_key, _value, fallback) => {
-        // Capture write is #1; workspace reconcile is #2; settlement outbox is #3; final prepareInstallation persist is #4.
-        // A rejected transaction applies nothing, so the failing write throws before it lands.
+        // The capture write is #1; the staged restore writes land together as
+        // the one promotion write, #2. A rejected transaction applies nothing,
+        // so the failing write throws before it lands.
         writesDuringB++;
-        if (writesDuringB === 4) {
+        if (writesDuringB === 2) {
           throw new Error("final restore persist failed");
         }
         await fallback();
@@ -929,7 +936,10 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
         ),
       ).rejects.toThrow("final restore persist failed");
       idbState.setHook = null;
-      expect(writesDuringB).toBeGreaterThanOrEqual(4);
+      expect(writesDuringB).toBe(2);
+      // The failed promotion left the captured checkpoint untouched.
+      expect((idbState.store.get("phase-draft-host:comp-c") as PersistedDraftHostSession).draftSessionJson)
+        .toContain('"tag":"created"');
       expect(instB.released()).toBe(true);
       expect(captureDraftHostLocator()).toBe(priorLocator);
       expect(wasmState.sessionJson).toBe(priorEngine);
@@ -1042,7 +1052,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       await adapterA.dispose({ preserveSession: true });
     }
 
-    // (f) config.signal abort during held transfer.save closes B, drains pendingHostDisposal, and restores A
+    // (f) config.signal abort during A's held capture write closes B, drains pendingHostDisposal, and restores A
     // (g) pendingHostResult.destroy() throwing during disposePending still completes compensation
     // (i) draft_suggest_lands arriving on A during quiesce before B fails does not wedge seat after A resumes
     {
@@ -1068,8 +1078,8 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       let setCount = 0;
       idbState.setHook = async (_key, _value, fallback) => {
         setCount++;
-        // #1 is A's captureInstallation; #2 is B's prepareInstallation transfer.save
-        if (setCount === 2) {
+        // #1 is A's captureInstallation, held while B is still before its decision
+        if (setCount === 1) {
           saveEntered.resolve();
           await saveGate.promise;
         }
@@ -1155,7 +1165,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
 
   it("blocks storage, engine, predecessor, and installation authority when any compensation step fails", async () => {
     const runBlockedScenario = async (
-      fault: "storageRollback" | "locatorRestore" | "engineRestore",
+      fault: "locatorRestore" | "engineRestore",
       sameKey: boolean,
     ) => {
       vi.resetModules();
@@ -1200,6 +1210,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
             };
           },
           isPublishedCurrent,
+          beginCommit: () => {},
           block: onBlock ?? (() => {}),
         };
       };
@@ -1214,16 +1225,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
 
       let inCompensation = false;
       let noopLocatorRestore: ReturnType<typeof vi.spyOn> | null = null;
-      if (fault === "storageRollback") {
-        idbState.setHook = async (_k, _v, fallback) => {
-          if (inCompensation) throw new Error("idb rollback write failed");
-          await fallback();
-        };
-        idbState.delHook = async (_k, fallback) => {
-          if (inCompensation) throw new Error("idb rollback del failed");
-          await fallback();
-        };
-      } else if (fault === "locatorRestore") {
+      if (fault === "locatorRestore") {
         const origSetItem = localStorage.setItem.bind(localStorage);
         noopLocatorRestore = vi.spyOn(localStorage, "setItem").mockImplementation((k: string, v: string) => {
           if (inCompensation) return;
@@ -1284,9 +1286,205 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       ).rejects.toThrow("Draft engine authority blocked");
     };
 
-    await runBlockedScenario("storageRollback", true);
     await runBlockedScenario("locatorRestore", true);
     await runBlockedScenario("engineRestore", true);
-    await runBlockedScenario("storageRollback", false);
+    await runBlockedScenario("locatorRestore", false);
+  });
+
+  describe("the point of no return", () => {
+    const hostKey = (id: string) => `phase-draft-host:${id}`;
+    const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    /** Holds the promotion's write on `id` until the gate opens; records that it was reached. */
+    function holdPromotionWrite(id: string) {
+      const entered = deferred();
+      const gate = deferred();
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key === hostKey(id)) {
+          entered.resolve();
+          await gate.promise;
+        }
+        await fallback();
+      };
+      return { entered, gate };
+    }
+
+    it("calls the mark before the record is written and in order, and installs without a transfer in the same order", async () => {
+      const order: string[] = [];
+      let recordAtMark: boolean | null = null;
+      const adapter = new DraftPodHostAdapter();
+      const inst = makeInstallation({
+        persistenceId: "mark-order",
+        orderLog: order,
+        onBeginCommit: () => {
+          recordAtMark = idbState.store.has(hostKey("mark-order"));
+        },
+      });
+      await adapter.initialize(makeConfig({ persistenceId: "mark-order", preferredRoomCode: "MRKA2" }), inst.installation);
+      expect(order).toEqual(["enter", "prepare", "publishLocator", "beginCommit", "commit", "notify"]);
+      expect(recordAtMark).toBe(false);
+      expect(idbState.store.get(hostKey("mark-order"))).toMatchObject({ generation: 1 });
+      await adapter.dispose({ preserveSession: true });
+
+      const noRecordOrder: string[] = [];
+      const bare = new DraftPodHostAdapter();
+      const bareInst = makeInstallation({ orderLog: noRecordOrder, withLocator: false });
+      await bare.initialize(makeConfig({ persistenceId: undefined, preferredRoomCode: "MRKB2" }), bareInst.installation);
+      expect(noRecordOrder).toEqual(["enter", "prepare", "beginCommit", "commit", "notify"]);
+      expect(bare.status).toBe("lobby");
+      await bare.dispose({ preserveSession: true });
+    });
+
+    it.each(["abort", "dispose"] as const)(
+      "keeps the host being installed when a %s arrives after the decision and before the commit",
+      async (trigger) => {
+        const id = `gap-${trigger}`;
+        const code = trigger === "abort" ? "GAPA2" : "GAPD2";
+        const { entered, gate } = holdPromotionWrite(id);
+        const order: string[] = [];
+        const controller = new AbortController();
+        const adapter = new DraftPodHostAdapter();
+        const inst = makeInstallation({ persistenceId: id, orderLog: order });
+        const init = adapter.initialize(
+          makeConfig({ persistenceId: id, preferredRoomCode: code, signal: controller.signal }),
+          inst.installation,
+        );
+        await entered.promise;
+        expect(order).toEqual(["enter", "prepare", "publishLocator", "beginCommit"]);
+
+        let disposing: Promise<void> | null = null;
+        if (trigger === "abort") controller.abort();
+        else disposing = adapter.dispose({ preserveSession: true });
+        await tick();
+        // Nothing tears the provisional host down once the decision was made.
+        expect(roomState.results.get(code)?.destroy).not.toHaveBeenCalled();
+        expect(roomState.results.get(code)?.destroy).not.toHaveBeenCalled();
+
+        gate.resolve();
+        await init;
+        expect(order).toEqual(["enter", "prepare", "publishLocator", "beginCommit", "commit", "notify"]);
+        expect(idbState.store.get(hostKey(id))).toMatchObject({ generation: 1 });
+        expect(adapter.status).toBe("lobby");
+        if (disposing) {
+          // A dispose that arrived in the gap ends the committed host afterwards.
+          await disposing;
+          expect(roomState.results.get(code)?.destroy).toHaveBeenCalledTimes(1);
+        } else {
+          expect(roomState.results.get(code)?.destroy).not.toHaveBeenCalled();
+          await adapter.dispose({ preserveSession: true });
+        }
+      },
+    );
+
+    it.each(["supersession", "abort", "dispose"] as const)(
+      "declines a %s that arrives before the decision and leaves the stored record byte-identical",
+      async (trigger) => {
+        const id = `decline-${trigger}`;
+        const code = `DEC${trigger.slice(0, 1).toUpperCase()}2`;
+        const first = new DraftPodHostAdapter();
+        await first.initialize(
+          makeConfig({ persistenceId: id, preferredRoomCode: `FRS${trigger.slice(0, 1).toUpperCase()}2` }),
+          makeInstallation({ persistenceId: id }).installation,
+        );
+        await first.dispose({ preserveSession: true });
+        const checkpoint = structuredClone(idbState.store.get(hostKey(id)));
+        expect(checkpoint).toMatchObject({ generation: 1 });
+
+        const readEntered = deferred();
+        const readGate = deferred();
+        let armed = false;
+        let superseded = false;
+        let hostWrites = 0;
+        idbState.getHook = async (key, fallback) => {
+          if (armed && key === hostKey(id)) {
+            armed = false;
+            readEntered.resolve();
+            await readGate.promise;
+          }
+          return fallback();
+        };
+        idbState.setHook = async (key, _value, fallback) => {
+          if (key === hostKey(id)) hostWrites++;
+          await fallback();
+        };
+
+        const controller = new AbortController();
+        const order: string[] = [];
+        const inst = makeInstallation({
+          persistenceId: id,
+          orderLog: order,
+          isPublishedCurrent: () => !superseded,
+        });
+        const origPrepare = inst.installation.prepare;
+        inst.installation.prepare = (publication) => {
+          armed = true;
+          return origPrepare(publication);
+        };
+        const adapter = new DraftPodHostAdapter();
+        const init = adapter.initialize(
+          makeConfig({ persistenceId: id, preferredRoomCode: code, signal: controller.signal }),
+          inst.installation,
+        );
+        const settled = init.then(() => null, (error: unknown) => error);
+        await readEntered.promise;
+        if (trigger === "supersession") superseded = true;
+        else if (trigger === "abort") controller.abort();
+        let disposing: Promise<void> | null = null;
+        if (trigger === "dispose") disposing = adapter.dispose({ preserveSession: true });
+        readGate.resolve();
+
+        const failure = await settled;
+        await disposing;
+        expect(failure).toBeInstanceOf(Error);
+        expect(order).not.toContain("beginCommit");
+        expect(order).not.toContain("commit");
+        expect(idbState.store.get(hostKey(id))).toEqual(checkpoint);
+        expect(hostWrites).toBe(0);
+        expect(roomState.results.get(code)?.destroy).toHaveBeenCalled();
+        expect(inst.released()).toBe(true);
+
+        // Reach: the same flow with nothing arriving lands the staged write.
+        idbState.getHook = null;
+        idbState.setHook = null;
+        const reach = new DraftPodHostAdapter();
+        await reach.initialize(
+          makeConfig({ persistenceId: id, preferredRoomCode: `RCH${trigger.slice(0, 1).toUpperCase()}2` }),
+          makeInstallation({ persistenceId: id }).installation,
+        );
+        expect(idbState.store.get(hostKey(id))).not.toEqual(checkpoint);
+        await reach.dispose({ preserveSession: true });
+      },
+    );
+
+    it("compensates when the promotion write fails after the mark and leaves the record untouched", async () => {
+      const id = "promotion-fails";
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key === hostKey(id)) throw new Error("promotion write failed");
+        await fallback();
+      };
+      const order: string[] = [];
+      const adapter = new DraftPodHostAdapter();
+      const inst = makeInstallation({ persistenceId: id, orderLog: order });
+      await expect(
+        adapter.initialize(makeConfig({ persistenceId: id, preferredRoomCode: "PRFA2" }), inst.installation),
+      ).rejects.toThrow("promotion write failed");
+      expect(order).toEqual(["enter", "prepare", "publishLocator", "beginCommit"]);
+      expect(roomState.results.get("PRFA2")?.destroy).toHaveBeenCalledTimes(1);
+      expect(adapter.status).toBe("error");
+      expect(inst.released()).toBe(true);
+      expect(inst.blocked()).toBeNull();
+      expect(idbState.store.has(hostKey(id))).toBe(false);
+      expect(captureDraftHostLocator()).toBeNull();
+
+      // The lane is usable afterwards.
+      idbState.setHook = null;
+      const retry = new DraftPodHostAdapter();
+      await retry.initialize(
+        makeConfig({ persistenceId: id, preferredRoomCode: "PRFB2" }),
+        makeInstallation({ persistenceId: id }).installation,
+      );
+      expect(idbState.store.get(hostKey(id))).toMatchObject({ generation: 1 });
+      await retry.dispose({ preserveSession: true });
+    });
   });
 });

@@ -1356,6 +1356,7 @@ describe("draftPersistence", () => {
         legacyCompleted = true;
       });
       await transferB.save(sessionFor(id, { hostDisplayName: "B-committed" }));
+      await transferB.promote(() => {});
       expect(legacyCompleted).toBe(false);
 
       const ownerB = transferB.commit();
@@ -1535,47 +1536,30 @@ describe("draftPersistence", () => {
             expect(checkpointView).toEqual({ type: "absent" });
           }
 
+          await transferB.save(sessionFor(id, { hostDisplayName: "Failed" }));
           idb.set.mockRejectedValueOnce(new Error("transient write failure"));
-          await expect(transferB.save(sessionFor(id, { hostDisplayName: "Failed" }))).rejects.toThrow(
-            "transient write failure",
-          );
-          expect(() => transferB.commit()).toThrow("not settled");
+          await expect(transferB.promote(() => {})).rejects.toThrow("transient write failure");
+          expect(() => transferB.commit()).toThrow("unpromoted writes");
+          expect(mockStore.get(key)).toEqual(hasPredecessor ? { ...initialSnapshot, generation: 1 } : undefined);
 
-          const saveEntered = deferred();
-          const releaseSave = deferred();
-          let candidateGeneration = 0;
-          idb.set.mockImplementationOnce(async (k, v) => {
-            saveEntered.resolve();
-            await releaseSave.promise;
-            candidateGeneration = (v as PersistedDraftHostSession).generation ?? 0;
-            mockStore.set(k, v);
-          });
-
-          const pendingSave = transferB.save(sessionFor(id, { hostDisplayName: "Candidate" }));
-          await saveEntered.promise;
-          expect(() => transferB.commit()).toThrow("not settled");
-
+          await transferB.save(sessionFor(id, { hostDisplayName: "Candidate" }));
           const rollingBack = transferB.rollback();
           await expect(transferB.clear()).rejects.toThrow("Stale");
           await saveDraftHostSession(independentId, sessionFor(independentId));
           expect(mockStore.get(`phase-draft-host:${independentId}`)).toBeDefined();
 
-          releaseSave.resolve();
-          await pendingSave;
           const restored = await rollingBack;
 
           if (hasPredecessor) {
-            const { generation: restoredGeneration, ...restoredContent } = mockStore.get(key) as PersistedDraftHostSession;
-            expect(restoredContent).toEqual(initialSnapshot);
-            expect(candidateGeneration).toBeGreaterThan(0);
-            expect(restoredGeneration).toBeGreaterThan(candidateGeneration);
+            // The record is byte-identical to the checkpoint, generation included.
+            expect(mockStore.get(key)).toEqual({ ...initialSnapshot, generation: 1 });
             expect(restored).not.toBeNull();
             expect(restored).not.toBe(ownerA);
             await expect(saveOwnedDraftHostSession(ownerA!, sessionFor(id))).rejects.toThrow("Stale");
             await saveOwnedDraftHostSession(restored!, sessionFor(id, { hostDisplayName: "RestoredOwner" }));
             expect(mockStore.get(key)).toMatchObject({
               hostDisplayName: "RestoredOwner",
-              generation: restoredGeneration! + 1,
+              generation: 2,
             });
             expect(releaseDraftHostSession(restored!)).toBe(true);
           } else {
@@ -1588,27 +1572,51 @@ describe("draftPersistence", () => {
       },
     );
 
-    it("blocks the lane without hanging queued callers when rollback restoration fails", async () => {
-      const id = "rollback-restore-failure";
-      const resA = reserveDraftHostSession(id);
-      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
-      await saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "Initial" }));
+    it("leaves the lane usable and lets queued callers proceed when a promotion fails", async () => {
+      const id = "promotion-failure";
+      const key = `phase-draft-host:${id}`;
+      const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
+      await transfer.save(sessionFor(id, { hostDisplayName: "Candidate" }));
 
-      const resB = reserveDraftHostSession(id);
-      const transferB = await prepareDraftHostSessionTransfer(resB, ownerA);
-      await transferB.save(sessionFor(id, { hostDisplayName: "Candidate" }));
+      const laterReservation = reserveDraftHostSession(id);
+      const queuedTransfer = prepareDraftHostSessionTransfer(laterReservation, null);
 
-      const resC = reserveDraftHostSession(id);
-      const queuedTransfer = prepareDraftHostSessionTransfer(resC, ownerA);
-      const queuedSave = saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "Queued" }));
+      const promotionError = new Error("promotion write failed");
+      idb.set.mockRejectedValueOnce(promotionError);
+      await expect(transfer.promote(() => {})).rejects.toBe(promotionError);
+      expect(() => transfer.commit()).toThrow("unpromoted writes");
+      expect(mockStore.get(key)).toBeUndefined();
 
-      const restoreError = new Error("restore write failed");
-      idb.set.mockRejectedValueOnce(restoreError);
-      await expect(transferB.prepareRollback()).rejects.toBe(restoreError);
+      await expect(transfer.rollback()).resolves.toBeNull();
+      const later = await queuedTransfer;
+      expect(later.checkpoint()).toEqual({ type: "absent" });
+      await later.rollback();
+    });
 
-      await expect(queuedTransfer).rejects.toThrow("Blocked");
-      await expect(queuedSave).rejects.toThrow("Blocked");
-      expect(releaseDraftHostSession(resC)).toBe(true);
+    it("never lets a rollback overtake a promotion that is already committing", async () => {
+      const id = "promotion-held";
+      const key = `phase-draft-host:${id}`;
+      const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
+      await transfer.save(sessionFor(id, { hostDisplayName: "Candidate" }));
+
+      const writeEntered = deferred();
+      const releaseWrite = deferred();
+      idb.set.mockImplementationOnce(async (k, v) => {
+        writeEntered.resolve();
+        await releaseWrite.promise;
+        mockStore.set(k, v);
+      });
+      const promoting = transfer.promote(() => {});
+      await writeEntered.promise;
+
+      await expect(transfer.rollback()).rejects.toThrow("promoting");
+      await expect(transfer.save(sessionFor(id))).rejects.toThrow("promoting");
+      await expect(transfer.clear()).rejects.toThrow("promoting");
+      releaseWrite.resolve();
+      await promoting;
+      expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "Candidate", generation: 1 });
+      const owner = transfer.commit();
+      expect(releaseDraftHostSession(owner)).toBe(true);
     });
 
     it("latches rollback.block(error) so later block calls keep the first error and commit rethrows it", async () => {
@@ -1667,6 +1675,9 @@ describe("draftPersistence", () => {
         const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
         const snapshot = sessionFor(id, { hostDisplayName: "Written" });
         await transfer.save(snapshot);
+        // Nothing reaches the legacy record before the promotion.
+        expect(storedRecord(id)).toEqual(legacy);
+        await transfer.promote(() => {});
         const { generation, ...content } = storedRecord(id)!;
         expect(generation).toBe(1);
         expect(content).toEqual(snapshot);
@@ -1683,6 +1694,7 @@ describe("draftPersistence", () => {
         const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
         expect(transfer.checkpoint()).toEqual({ type: "absent" });
         await transfer.save(sessionFor(id));
+        await transfer.promote(() => {});
         expect(storedRecord(id)).toMatchObject({ persistenceId: id, generation: 1 });
       });
 
@@ -1698,7 +1710,8 @@ describe("draftPersistence", () => {
           try {
             await expect(saveDraftHostSession(id, sessionFor(id))).rejects.toBeInstanceOf(DraftHostRecordConflictError);
             const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
-            await expect(transfer.save(sessionFor(id))).rejects.toBeInstanceOf(DraftHostRecordConflictError);
+            await transfer.save(sessionFor(id));
+            await expect(transfer.promote(() => {})).rejects.toBeInstanceOf(DraftHostRecordConflictError);
             await transfer.rollback();
           } finally {
             warn.mockRestore();
@@ -1706,6 +1719,34 @@ describe("draftPersistence", () => {
           expect(mockStore.get(keyOf(id))).toEqual(bad);
         },
       );
+
+      it("runs the point of no return exactly when a staged delete or an empty promotion will land", async () => {
+        const absentId = "generation-clear-over-absent";
+        const absent = await prepareDraftHostSessionTransfer(reserveDraftHostSession(absentId), null);
+        await absent.clear();
+        const absentLanded = vi.fn();
+        await absent.promote(absentLanded);
+        expect(absentLanded).toHaveBeenCalledTimes(1);
+        expect(storedRecord(absentId)).toBeUndefined();
+        expect(releaseDraftHostSession(absent.commit())).toBe(true);
+
+        const racedId = "generation-clear-raced";
+        const raced = await prepareDraftHostSessionTransfer(reserveDraftHostSession(racedId), null);
+        mockStore.set(keyOf(racedId), { ...sessionFor(racedId, { hostDisplayName: "Newer" }), generation: 4 });
+        await raced.clear();
+        const racedLanded = vi.fn();
+        await expect(raced.promote(racedLanded)).rejects.toBeInstanceOf(DraftHostRecordConflictError);
+        expect(racedLanded).not.toHaveBeenCalled();
+        expect(storedRecord(racedId)).toMatchObject({ hostDisplayName: "Newer", generation: 4 });
+        await raced.rollback();
+
+        const emptyId = "generation-nothing-staged";
+        const empty = await prepareDraftHostSessionTransfer(reserveDraftHostSession(emptyId), null);
+        const emptyLanded = vi.fn();
+        await empty.promote(emptyLanded);
+        expect(emptyLanded).toHaveBeenCalledTimes(1);
+        expect(releaseDraftHostSession(empty.commit())).toBe(true);
+      });
 
       it("admits a record carrying an unknown top-level key and leaves its bytes alone", async () => {
         const id = "generation-unknown-key";

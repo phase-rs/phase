@@ -509,6 +509,14 @@ export interface DraftHostSessionTransfer {
   commit(): DraftHostSessionOwner;
   checkpoint(): DraftHostSessionLoadResult;
   assertReady(): void;
+  /**
+   * Lands the staged write (if any) through the one conditional write.
+   * `beforeLand` runs synchronously inside that write's decision, once the
+   * write is certain to land; it is the point of no return for the caller.
+   * Rejects with {@link DraftHostRecordConflictError} when the stored record is
+   * no longer the checkpoint.
+   */
+  promote(beforeLand: () => void): Promise<void>;
   prepareRollback(): Promise<DraftHostSessionRollback>;
   rollback(): Promise<DraftHostSessionOwner | null>;
 }
@@ -548,7 +556,7 @@ export class DraftHostRecordConflictError extends Error {
 }
 
 type HostRecordWrite =
-  | { type: "put"; snapshot: PersistedDraftHostSession; floor?: number }
+  | { type: "put"; snapshot: PersistedDraftHostSession }
   | { type: "delete" };
 
 function hostRecordStamp(stored: unknown): HostRecordStamp {
@@ -578,22 +586,29 @@ function stampsMatch(expected: HostRecordStamp, actual: HostRecordStamp): boolea
  * is stored forward. Resolves with the stamp the key holds afterwards, or null
  * when the stored record did not match and nothing was changed. A put stamps
  * one generation above the expectation; a delete also matches an absent key.
+ * `write` may be a thunk read inside the decision, so a caller can stage the
+ * write until the moment it lands. `beforeLand` runs inside the decision on
+ * every path that goes on to put or delete (including a delete over an absent
+ * key) and on no path that keeps the record; if it throws, nothing is written.
  */
 async function writeHostRecordIf(
   key: string,
   expected: HostRecordStamp | "stored",
-  write: HostRecordWrite,
+  planned: HostRecordWrite | (() => HostRecordWrite),
+  beforeLand?: () => void,
 ): Promise<HostRecordStamp | null> {
   let result: HostRecordStamp | null = null;
   await mutateDraftRecordIf(key, (stored) => {
     result = null;
     const actual = hostRecordStamp(stored);
     if (actual.type === "unreadable") return { type: "keep" };
+    const write = typeof planned === "function" ? planned() : planned;
     // A delete of an already-absent key has nothing to protect.
     const deleteOfAbsent = write.type === "delete" && actual.type === "absent";
     if (!deleteOfAbsent && expected !== "stored" && !stampsMatch(expected, actual)) {
       return { type: "keep" };
     }
+    beforeLand?.();
     if (write.type === "delete") {
       result = { type: "absent" };
       return { type: "delete" };
@@ -605,7 +620,7 @@ async function writeHostRecordIf(
       result = { type: "record", generation: actual.type === "record" ? actual.generation : 0 };
     } else {
       const base = expected.type === "record" ? expected.generation : 0;
-      const generation = Math.max(base, write.floor ?? 0) + 1;
+      const generation = base + 1;
       value.generation = generation;
       result = { type: "record", generation };
     }
@@ -780,21 +795,22 @@ export function prepareDraftHostSessionTransfer(
           lane.authority = { type: "blocked", checkpoint };
           throw new DraftHostRecordConflictError();
         }
-        // What this transfer last wrote; its checkpoint's stamp before the first write.
+        // The stamp the lane's record holds for this transfer: its checkpoint's
+        // until a promotion lands the staged write.
         let recordStamp: HostRecordStamp = checkpointStamp;
-        let restoredStamp: HostRecordStamp = checkpointStamp;
+        // Provisional writes are staged in memory (the last one wins) and reach
+        // the record only through `promote`.
+        let staged: HostRecordWrite | null = null;
+        let promotion: "none" | "deciding" | "committing" | "landed" = "none";
+        let promotionRun: Promise<void> | null = null;
+        let rollbackPreparation: Promise<DraftHostSessionRollback> | null = null;
+        let rollbackResult: Promise<DraftHostSessionOwner | null> | null = null;
 
         let releaseLane!: () => void;
         const completion = new Promise<void>((resolve) => {
           releaseLane = resolve;
         });
         let state: "active" | "finishing" | "finished" = "active";
-        let innerTail = Promise.resolve();
-        let innerPending = 0;
-        let storageFailed = false;
-        let wrote = false;
-        let rollbackPreparation: Promise<DraftHostSessionRollback> | null = null;
-        let rollbackResult: Promise<DraftHostSessionOwner | null> | null = null;
 
         const finish = () => {
           if (state === "finished") return;
@@ -814,67 +830,69 @@ export function prepareDraftHostSessionTransfer(
           }
         };
 
-        const enqueueTransferStorage = (operation: () => Promise<void>): Promise<void> => {
-          requireActive();
-          innerPending++;
-          const task = innerTail.then(async () => {
-            wrote = true;
-            try {
-              await operation();
-              storageFailed = false;
-            } catch (error) {
-              storageFailed = true;
-              throw error;
-            } finally {
-              innerPending--;
+        const stage = (write: () => HostRecordWrite): Promise<void> => {
+          try {
+            requireActive();
+            if (promotion === "committing" || promotion === "landed") {
+              throw new Error("Draft host transfer is promoting");
             }
-          });
-          innerTail = task.then(() => undefined, () => undefined);
-          return task;
+            staged = write();
+            return Promise.resolve();
+          } catch (error) {
+            return Promise.reject(error);
+          }
         };
 
         const transfer: DraftHostSessionTransfer = Object.freeze({
           save(snapshot: PersistedDraftHostSession): Promise<void> {
-            try {
-              requireActive();
-              const captured = captureHostSnapshot(lane, snapshot);
-              return enqueueTransferStorage(async () => {
-                let landed: HostRecordStamp | null;
-                try {
-                  landed = await writeHostRecordIf(lane.key, recordStamp, { type: "put", snapshot: captured });
-                } catch (err) {
-                  console.warn("[saveDraftHostSession] IDB write failed:", err);
-                  throw err;
-                }
-                if (landed === null) throw new DraftHostRecordConflictError();
-                recordStamp = landed;
-              });
-            } catch (error) {
-              return Promise.reject(error);
-            }
+            return stage(() => ({ type: "put", snapshot: captureHostSnapshot(lane, snapshot) }));
           },
           clear(): Promise<void> {
-            try {
-              return enqueueTransferStorage(async () => {
-                const landed = await writeHostRecordIf(lane.key, recordStamp, { type: "delete" });
-                if (landed === null) throw new DraftHostRecordConflictError();
-                recordStamp = landed;
-              });
-            } catch (error) {
-              return Promise.reject(error);
-            }
+            return stage(() => ({ type: "delete" }));
           },
           checkpoint(): DraftHostSessionLoadResult {
             return classifyDraftHostSession(structuredClone(checkpoint));
           },
           assertReady(): void {
             requireActive();
-            if (innerPending !== 0 || storageFailed) {
-              throw new Error("Draft host transfer storage is not settled successfully");
+          },
+          promote(beforeLand: () => void): Promise<void> {
+            try {
+              requireActive();
+              if (promotion !== "none") throw new Error("Draft host transfer is already promoting");
+            } catch (error) {
+              return Promise.reject(error);
             }
+            promotion = "deciding";
+            const decide = () => {
+              requireActive();
+              // From here nothing may stage or roll back, not even `beforeLand`.
+              promotion = "committing";
+              beforeLand();
+            };
+            const run = (async () => {
+              try {
+                if (staged === null) {
+                  decide();
+                } else {
+                  const landed = await writeHostRecordIf(lane.key, checkpointStamp, () => staged!, decide);
+                  if (landed === null) throw new DraftHostRecordConflictError();
+                  recordStamp = landed;
+                }
+                promotion = "landed";
+              } catch (error) {
+                promotion = "none";
+                throw error;
+              }
+            })();
+            promotionRun = run;
+            return run;
           },
           commit(): DraftHostSessionOwner {
             transfer.assertReady();
+            if (staged !== null && promotion !== "landed") {
+              throw new Error("Draft host transfer has unpromoted writes");
+            }
             lane.record = recordStamp;
             const owner = installHostStorageOwner(lane);
             finish();
@@ -884,30 +902,17 @@ export function prepareDraftHostSessionTransfer(
             if (rollbackPreparation) return rollbackPreparation;
             try {
               requireActive();
+              if (promotion === "committing" || promotion === "landed") {
+                throw new Error("Draft host transfer is promoting");
+              }
             } catch (error) {
               return Promise.reject(error);
             }
             state = "finishing";
             rollbackPreparation = (async () => {
-              await innerTail;
-              if (wrote) {
-                try {
-                  // Restore only if the record still holds what this transfer
-                  // last wrote; a newer record from another context stays.
-                  const restored = checkpointStamp.type === "record"
-                    ? await writeHostRecordIf(lane.key, recordStamp, {
-                      type: "put",
-                      snapshot: structuredClone(checkpoint) as PersistedDraftHostSession,
-                      floor: checkpointStamp.generation,
-                    })
-                    : await writeHostRecordIf(lane.key, recordStamp, { type: "delete" });
-                  if (restored !== null) restoredStamp = restored;
-                } catch (error) {
-                  lane.authority = { type: "blocked", checkpoint };
-                  finish();
-                  throw error;
-                }
-              }
+              // A promotion still deciding finds the transfer no longer active
+              // and writes nothing; wait for it to settle.
+              await promotionRun?.catch(() => undefined);
               let outcome:
                 | { owner: DraftHostSessionOwner | null }
                 | { error: unknown }
@@ -926,7 +931,7 @@ export function prepareDraftHostSessionTransfer(
                     throw new Error("Stale draft host storage transfer");
                   }
                   let restored: DraftHostSessionOwner | null = null;
-                  lane.record = restoredStamp;
+                  lane.record = recordStamp;
                   if (expectedInstalled !== null) {
                     restored = installHostStorageOwner(lane);
                   } else {

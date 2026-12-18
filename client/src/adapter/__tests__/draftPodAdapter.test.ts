@@ -76,6 +76,9 @@ vi.mock("../../services/draftPersistence", () => ({
       save: vi.fn(async () => {}),
       assertReady: () => {},
       commit: () => ({ id: reservation.id }),
+      promote: async (beforeLand: () => void) => {
+        beforeLand();
+      },
       prepareRollback: async () => ({ commit: () => null, block: () => {} }),
     };
   }),
@@ -93,6 +96,7 @@ function makeTestInstallation(
     enter: async () => () => {},
     prepare: () => ({ locator: null, commit: () => () => {} }),
     isPublishedCurrent: () => true,
+    beginCommit: () => {},
     block: () => {},
     ...overrides,
   };

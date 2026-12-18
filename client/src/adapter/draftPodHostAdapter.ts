@@ -203,6 +203,13 @@ export interface DraftPodHostInstallation {
     commit(): () => void;
   };
   isPublishedCurrent(locator: DraftHostLocatorPublication | null): boolean;
+  /**
+   * Marks the point of no return of an installation attempt: called once, in
+   * the same synchronous step that decides the attempt will commit. After it,
+   * an abort, supersession or dispose of the provisional host no longer tears
+   * it down; the installation owner ends what it installs instead.
+   */
+  beginCommit(): void;
   block(error: unknown): void;
 }
 
@@ -602,11 +609,25 @@ export class DraftPodHostAdapter {
                 publishDraftHostLocator(locator);
               }
 
-              if (!installation.isPublishedCurrent(locator) || config.signal?.aborted || this.disposed) {
-                throw new Error("Draft host installation publication superseded");
+              // The point of no return. Everything that can still decline this
+              // attempt is checked here, in one synchronous step that runs
+              // inside the record promotion's decision (or directly when there
+              // is no record); once it returns, the attempt lands and no
+              // teardown trigger reaches the provisional host.
+              const decideCommit = () => {
+                engine.assertReady();
+                if (!installation.isPublishedCurrent(locator) || config.signal?.aborted || this.disposed) {
+                  throw new Error("Draft host installation publication superseded");
+                }
+                installation.beginCommit();
+                bindAbortSignal(undefined);
+                this.pendingDispose = null;
+              };
+              if (transfer) {
+                await transfer.promote(decideCommit);
+              } else {
+                decideCommit();
               }
-
-              bindAbortSignal(undefined);
 
               const owner = transfer?.commit() ?? null;
               host.activateInstallation(owner);

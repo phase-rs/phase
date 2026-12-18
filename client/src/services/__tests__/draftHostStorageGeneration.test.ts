@@ -69,6 +69,7 @@ describe("host record committed generation across contexts", () => {
   async function installOwner(ctx: PersistenceModule, id: string, draftCode: string) {
     const transfer = await ctx.prepareDraftHostSessionTransfer(ctx.reserveDraftHostSession(id), null);
     await transfer.save(sessionFor(id, draftCode));
+    await transfer.promote(() => {});
     return transfer.commit();
   }
 
@@ -104,28 +105,26 @@ describe("host record committed generation across contexts", () => {
     expect(await stored(b, id)).toMatchObject({ draftCode: "B-after", generation: 3 });
   });
 
-  it("keeps a newer record when a rollback finds the record is no longer what its transfer wrote", async () => {
+  it("a staged write never reaches the record and a rollback leaves it alone", async () => {
     const { a, b } = contexts;
     const id = nextId();
     a.releaseDraftHostSession(await installOwner(a, id, "checkpoint"));
 
     const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
     await transferA.save(sessionFor(id, "provisional-A"));
-    expect(await stored(a, id)).toMatchObject({ draftCode: "provisional-A" });
+    expect(await stored(a, id)).toMatchObject({ draftCode: "checkpoint", generation: 1 });
 
     const ownerB = await commitNewer(b, id, "newer-B");
-    expect(await stored(b, id)).toMatchObject({ draftCode: "newer-B" });
+    expect(await stored(b, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
 
-    const rollback = await transferA.prepareRollback();
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 3 });
-    expect(rollback.commit()).toBeNull();
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 3 });
+    expect(await transferA.rollback()).toBeNull();
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
 
     await b.saveOwnedDraftHostSession(ownerB, sessionFor(id, "B-after"));
-    expect(await stored(b, id)).toMatchObject({ draftCode: "B-after", generation: 4 });
+    expect(await stored(b, id)).toMatchObject({ draftCode: "B-after", generation: 3 });
   });
 
-  it("fails a transfer's save that finds a newer record and leaves the lane usable", async () => {
+  it("a promotion that finds a newer record is refused", async () => {
     const { a, b } = contexts;
     const id = nextId();
     a.releaseDraftHostSession(await installOwner(a, id, "checkpoint"));
@@ -133,16 +132,11 @@ describe("host record committed generation across contexts", () => {
     const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
     await commitNewer(b, id, "newer-B");
 
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    let lost: unknown;
-    try {
-      lost = await outcomeOf(transferA.save(sessionFor(id, "provisional-A")));
-    } finally {
-      warn.mockRestore();
-    }
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
+    await transferA.save(sessionFor(id, "provisional-A"));
+    const lost = await outcomeOf(transferA.promote(() => {}));
     expect(lost).toBeInstanceOf(a.DraftHostRecordConflictError);
-    expect(() => transferA.commit()).toThrow("not settled");
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
+    expect(() => transferA.commit()).toThrow("unpromoted writes");
 
     await expect(transferA.rollback()).resolves.toBeNull();
     // The lane was not blocked: a later transfer prepares.
@@ -159,11 +153,9 @@ describe("host record committed generation across contexts", () => {
     expect(await stored(b, id)).toMatchObject({ draftCode: "newer-B" });
 
     const reservation = a.reserveDraftHostSession(id);
-    const refused = await outcomeOf(a.prepareDraftHostSessionTransfer(reservation, ownerA).then(
-      (transfer) => transfer.save(sessionFor(id, "provisional-A")),
-    ));
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
+    const refused = await outcomeOf(a.prepareDraftHostSessionTransfer(reservation, ownerA));
     expect(refused).toBeInstanceOf(a.DraftHostRecordConflictError);
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
     await expect(a.saveOwnedDraftHostSession(ownerA, sessionFor(id, "A-stale"))).rejects.toThrow(
       "Blocked draft host storage authority",
     );
@@ -196,24 +188,24 @@ describe("host record committed generation across contexts", () => {
     expect(await stored(a, id)).toBeUndefined();
   });
 
-  it("writes nothing and keeps a stale restored owner from writing when a same-key rollback lost the race", async () => {
+  it("keeps a stale restored owner from writing when a same-key rollback lost the race", async () => {
     const { a, b } = contexts;
     const id = nextId();
     const ownerA = await installOwner(a, id, "A-first");
 
     const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), ownerA);
     await transferA.save(sessionFor(id, "provisional-A"));
-    expect(await stored(a, id)).toMatchObject({ draftCode: "provisional-A" });
+    expect(await stored(a, id)).toMatchObject({ draftCode: "A-first", generation: 1 });
 
     const ownerB = await commitNewer(b, id, "newer-B");
-    expect(await stored(b, id)).toMatchObject({ draftCode: "newer-B" });
+    expect(await stored(b, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
 
     const rollback = await transferA.prepareRollback();
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 3 });
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
     const restored = rollback.commit();
     expect(restored).not.toBeNull();
     expect(restored).not.toBe(ownerA);
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 3 });
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     let lost: unknown;
@@ -222,26 +214,142 @@ describe("host record committed generation across contexts", () => {
     } finally {
       warn.mockRestore();
     }
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 3 });
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
     expect(lost).toBeInstanceOf(a.DraftHostRecordConflictError);
     await expect(a.saveOwnedDraftHostSession(restored!, sessionFor(id, "A-again"))).rejects.toThrow(
       "Blocked draft host storage authority",
     );
-    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 3 });
+    expect(await stored(a, id)).toMatchObject({ draftCode: "newer-B", generation: 2 });
 
     await b.saveOwnedDraftHostSession(ownerB, sessionFor(id, "B-after"));
-    expect(await stored(b, id)).toMatchObject({ draftCode: "B-after", generation: 4 });
+    expect(await stored(b, id)).toMatchObject({ draftCode: "B-after", generation: 3 });
   });
 
-  it("restores a legacy record's content one generation above what the transfer wrote", async () => {
+  it("stamps a promotion over a legacy record without a generation and rolls an unpromoted transfer back untouched", async () => {
     const { a } = contexts;
     const id = nextId();
     // A record stored without a generation is the oldest.
     await set(keyOf(id), sessionFor(id, "legacy"), a.getDraftStore());
+
+    const untouched = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await untouched.save(sessionFor(id, "never-promoted"));
+    expect(await untouched.rollback()).toBeNull();
+    const legacy = await stored(a, id);
+    expect(legacy).toMatchObject({ draftCode: "legacy" });
+    expect(legacy).not.toHaveProperty("generation");
+
     const transfer = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
     await transfer.save(sessionFor(id, "first-stamped"));
+    await transfer.promote(() => {});
     expect(await stored(a, id)).toMatchObject({ draftCode: "first-stamped", generation: 1 });
-    await transfer.rollback();
-    expect(await stored(a, id)).toMatchObject({ draftCode: "legacy", generation: 2 });
+    const owner = transfer.commit();
+    await a.saveOwnedDraftHostSession(owner, sessionFor(id, "second"));
+    expect(await stored(a, id)).toMatchObject({ draftCode: "second", generation: 2 });
+  });
+
+  it("lets no other context read a provisional record while a transfer prepares", async () => {
+    const { a, b } = contexts;
+    const id = nextId();
+    a.releaseDraftHostSession(await installOwner(a, id, "checkpoint"));
+
+    const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await transferA.save(sessionFor(id, "provisional-A"));
+    const reloaded = await b.loadDraftHostSession(id);
+    expect(reloaded).toMatchObject({ type: "admitted", session: { draftCode: "checkpoint" } });
+    await transferA.rollback();
+  });
+
+  it("never lets a rollback write, so a failed restore cannot leave a provisional record", async () => {
+    const { a } = contexts;
+    const id = nextId();
+    a.releaseDraftHostSession(await installOwner(a, id, "checkpoint"));
+    const before = await stored(a, id);
+
+    const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await transferA.save(sessionFor(id, "provisional-A"));
+    await expect(transferA.rollback()).resolves.toBeNull();
+    expect(await stored(a, id)).toEqual(before);
+    const reloaded = await a.loadDraftHostSession(id);
+    expect(reloaded).toMatchObject({ type: "admitted", session: { draftCode: "checkpoint" } });
+  });
+
+  it("does not let a context adopt a rolled-back provisional record as its checkpoint", async () => {
+    const { a, b } = contexts;
+    const id = nextId();
+
+    const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await transferA.save(sessionFor(id, "provisional-A"));
+    const transferB = await b.prepareDraftHostSessionTransfer(b.reserveDraftHostSession(id), null);
+    expect(transferB.checkpoint()).toEqual({ type: "absent" });
+    await transferA.rollback();
+    await transferB.rollback();
+    expect(await stored(a, id)).toBeUndefined();
+  });
+
+  it("refuses a context's promotion when a record appeared at the key after another context's rollback", async () => {
+    const a = contexts.a;
+    const b = contexts.b;
+    const c = await newContext();
+    const id = nextId();
+
+    const transferA = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await transferA.save(sessionFor(id, "provisional-A"));
+    await transferA.rollback();
+
+    const transferB = await b.prepareDraftHostSessionTransfer(b.reserveDraftHostSession(id), null);
+    await installOwner(c, id, "C-commit");
+    expect(await stored(c, id)).toMatchObject({ draftCode: "C-commit", generation: 1 });
+
+    await transferB.save(sessionFor(id, "B-write"));
+    const lost = await outcomeOf(transferB.promote(() => {}));
+    expect(lost).toBeInstanceOf(b.DraftHostRecordConflictError);
+    expect(await stored(b, id)).toMatchObject({ draftCode: "C-commit", generation: 1 });
+    await transferB.rollback();
+  });
+
+  it("refuses staging and rollback once a promotion is committing or landed", async () => {
+    const { a } = contexts;
+    const id = nextId();
+    const transfer = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await transfer.save(sessionFor(id, "first"));
+
+    let whileCommitting: Array<Promise<unknown>> = [];
+    await transfer.promote(() => {
+      whileCommitting = [
+        outcomeOf(transfer.save(sessionFor(id, "late"))),
+        outcomeOf(transfer.clear()),
+        outcomeOf(transfer.prepareRollback()),
+      ];
+    });
+    const outcomes = await Promise.all(whileCommitting);
+    expect(outcomes).toHaveLength(3);
+    for (const outcome of outcomes) {
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toContain("promoting");
+    }
+    await expect(transfer.save(sessionFor(id, "after-landed"))).rejects.toThrow("promoting");
+    await expect(transfer.clear()).rejects.toThrow("promoting");
+    await expect(transfer.prepareRollback()).rejects.toThrow("promoting");
+    expect(() => transfer.commit()).not.toThrow();
+    expect(await stored(a, id)).toMatchObject({ draftCode: "first", generation: 1 });
+  });
+
+  it("a failed promotion leaves the lane usable and queued callers proceed", async () => {
+    const { a } = contexts;
+    const id = nextId();
+    const transfer = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await transfer.save(sessionFor(id, "first"));
+    const failed = await outcomeOf(transfer.promote(() => {
+      throw new Error("declined");
+    }));
+    expect(failed).toBeInstanceOf(Error);
+    expect(await stored(a, id)).toBeUndefined();
+    expect(() => transfer.commit()).toThrow("unpromoted writes");
+    await expect(transfer.rollback()).resolves.toBeNull();
+    const later = await a.prepareDraftHostSessionTransfer(a.reserveDraftHostSession(id), null);
+    await later.save(sessionFor(id, "second"));
+    await later.promote(() => {});
+    later.commit();
+    expect(await stored(a, id)).toMatchObject({ draftCode: "second", generation: 1 });
   });
 });
