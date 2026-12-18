@@ -9,12 +9,21 @@ export interface LocalAiSeatPlan {
 }
 
 /**
- * Per-seat difficulty + requested deck for a fresh local AI game. The seat
- * snapshot in `ActiveGameMeta` (written by the setup page or by Host Game's
- * all-AI start) wins. `launchSeats`, the seats the launch carried in router
- * state, stand in when that snapshot was not stored or belongs to another
- * game. Seats neither covers fall back to single-player preferences. Unconfigured seats default to Random — NOT to seat 0, which
- * would clone one pinned deck across every missing seat on a resume fallback.
+ * The seats chosen when this game was launched. The snapshot in
+ * `ActiveGameMeta` (written by the setup page or by Host Game's all-AI start)
+ * wins; `launchSeats`, the seats the launch carried in router state, stand in
+ * when that snapshot was not stored or belongs to another game.
+ */
+export function launchedAiSeats(gameId: string, launchSeats?: AiSeatMeta[]): AiSeatMeta[] | undefined {
+  const meta = loadActiveGame();
+  return (meta?.id === gameId ? meta.aiSeats : undefined) ?? launchSeats;
+}
+
+/**
+ * Per-seat difficulty + requested deck for a fresh local AI game. The launched
+ * seats win; seats they do not cover fall back to single-player preferences.
+ * Unconfigured seats default to Random — NOT to seat 0, which would clone one
+ * pinned deck across every missing seat on a resume fallback.
  */
 export function resolveLocalAiSeatPlan(
   gameId: string,
@@ -22,8 +31,7 @@ export function resolveLocalAiSeatPlan(
   launchSeats?: AiSeatMeta[],
 ): LocalAiSeatPlan[] {
   const opponentCount = Math.max(1, playerCount - 1);
-  const meta = loadActiveGame();
-  const snapshot = meta?.id === gameId ? meta.aiSeats : launchSeats;
+  const snapshot = launchedAiSeats(gameId, launchSeats);
   const { aiSeats, cedhMode } = usePreferencesStore.getState();
   return Array.from({ length: opponentCount }, (_, i) => {
     const snapshotSeat = snapshot?.[i];
