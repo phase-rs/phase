@@ -14,6 +14,7 @@ import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
@@ -139,7 +140,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
-  const lastPointerType = useRef<string | null>(null);
+  const click = useClickPointerType();
   const calloutOpenAtPointerDown = useRef(false);
   /** Set by a touch or pen press, spent by the focus that press gives the card. */
   const touchFocusPending = useRef(false);
@@ -495,20 +496,21 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       openPreview();
     }
   };
-  const handleClick = () => {
+  const handleClick = (event: React.MouseEvent) => {
+    const pointerType = click.takePointerType(event);
     touchFocusPending.current = false;
     if (longPressFired.current) { longPressFired.current = false; return; }
     // A mouse click on a card already focused (Escape leaves focus there) fires no focus or
     // hover, so the click itself asks for the bubble again, as a tap does.
     onAskCallout?.();
-    if (lastPointerType.current === "touch" || lastPointerType.current === "pen") {
+    if (pointerType === "touch" || pointerType === "pen") {
       onTap?.();
       // A tap on an ability whose bubble is shut (a covered row's visible strip, say) opens
       // its bubble; the next tap inspects it, and a long press still inspects at once.
       // Choosing it as a target is never held back.
       if (tapOpensCalloutOnly()) return;
     }
-    performEntryAction(lastPointerType.current ?? undefined);
+    performEntryAction(pointerType);
   };
   // Escape shuts this entry's bubble, from its card or from inside the bubble (focus goes
   // back to the card). An open menu or dialog of the bubble takes Escape for itself.
@@ -928,6 +930,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       aria-label={accessibleEntryName}
       aria-describedby={showCallout ? calloutId : undefined}
       className="relative cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+      {...click.handlers}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       onFocus={handleEntryFocus}
@@ -959,7 +962,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       }}
       {...longPressHandlers}
       onPointerDown={(event) => {
-        lastPointerType.current = event.pointerType;
         // Read before the tap's emulated mouse events, which open the bubble on hover screens.
         calloutOpenAtPointerDown.current = calloutOpen;
         touchFocusPending.current = event.pointerType === "touch" || event.pointerType === "pen";

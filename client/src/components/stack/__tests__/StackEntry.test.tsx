@@ -293,10 +293,12 @@ describe("StackEntry", () => {
         fireEvent.pointerDown(card, press);
         fireEvent.pointerUp(card, press);
         if (input === "keyboard") fireEvent.keyDown(card, { key: "Enter" });
-        else fireEvent.click(card);
+        else fireEvent(card, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
         act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
 
-        expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: delver.id, previewSticky: true });
+        expect(useUiStore.getState()).toMatchObject({
+          inspectedObjectId: delver.id, previewSticky: true, previewInput: input === "touch" ? "touch" : "other",
+        });
         const flip = screen.queryByRole("button", { name: /Flip/ });
         if (input === "touch") expect(flip).toBeInTheDocument();
         else expect(flip).not.toBeInTheDocument();

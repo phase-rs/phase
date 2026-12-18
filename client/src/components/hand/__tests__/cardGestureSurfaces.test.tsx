@@ -645,30 +645,46 @@ describe("hand card surface", () => {
     }
   });
 
-  it.each([["touch", "touch"], ["mouse", "other"]] as const)(
-    "keeps a %s click on a hand card during the static refusal as that input's request",
-    async (pointerType, recorded) => {
+  it.each([
+    ["touch", "mouse", "touch"],
+    ["mouse", "mouse", "other"],
+    [undefined, "touch", "touch"],
+  ] as const)(
+    "keeps the hand preview input for %s down and %s click during a refusal",
+    async (pointerType, clickType, recorded) => {
       vi.useFakeTimers();
       const { animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode } = usePreferencesStore.getState();
       usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0, cardPreviewMode: "side" });
       try {
         const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
-        const forest = gameObjectFactory.withId(303).inHand().named("Forest").build();
+        const delver = gameObjectFactory.creature(1, 1).withId(303).inHand().named("Delver of Secrets").build({
+          back_face: gameObjectFactory.creature(3, 2).named("Insectile Aberration").build(),
+        });
         const state = gameStateFactory.withPlayers({ id: 0, hand: [HAND_CARD, 303] }, 1)
-          .withObjects(counterspell, forest).build();
+          .withObjects(counterspell, delver).build();
         seed({ state });
-        const { container } = render(<PlayerHand />);
+        const { container } = render(<><PlayerHand /><GameCardPreview /></>);
         const card = container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
         const other = container.querySelector(`[data-hand-card][data-object-id="303"]`)!;
         dragDouble.scope.current = card;
 
         drive(card, { x: 0, y: -120 });
         await settle();
-        fireEvent(other, new PointerEvent("click", { bubbles: true, cancelable: true, detail: 1, pointerType }));
+        if (pointerType) {
+          fireEvent.pointerDown(other, { ...contact, pointerType });
+          fireEvent.pointerUp(other, { ...contact, pointerType });
+        }
+        // WebKit can report a finger's compatibility click as a mouse click.
+        fireEvent(other, new PointerEvent("click", { bubbles: true, cancelable: true, detail: 1, pointerType: clickType }));
+        expect(document.querySelector("[data-card-preview]")).toBeNull();
         expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
 
         act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS));
         expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 303, previewSticky: true, previewInput: recorded });
+        expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", "Delver of Secrets");
+        const flip = screen.queryByRole("button", { name: /Flip/ });
+        if (recorded === "touch") expect(flip).toBeInTheDocument();
+        else expect(flip).not.toBeInTheDocument();
       } finally {
         act(() => {
           useUiStore.getState().dismissPreview();

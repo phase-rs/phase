@@ -22,6 +22,7 @@ import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -569,6 +570,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback((pointerType: string) => {
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
@@ -1102,6 +1104,7 @@ export const PermanentCard = memo(function PermanentCard({
   const attackSlide = isAttacking ? attackDirection * attackStep : 0;
 
   const handleClick = (e: React.MouseEvent) => {
+    const pointerType = takePointerType(e);
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
@@ -1242,7 +1245,6 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      const pointerType = e.nativeEvent instanceof PointerEvent ? e.nativeEvent.pointerType : undefined;
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     } else {
       selectObject(isSelected ? null : objectId);
@@ -1311,6 +1313,7 @@ export const PermanentCard = memo(function PermanentCard({
         ...(lungeScale ? { scale: lungeScale } : {}),
       }}
       transition={cardTransition}
+      {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}

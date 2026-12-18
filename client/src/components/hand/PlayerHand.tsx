@@ -17,6 +17,7 @@ import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
@@ -523,8 +524,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   );
 
   const handleCardClick = useCallback(
-    (objectId: number, e?: React.MouseEvent) => {
-      if (useUiStore.getState().debugInteractionMode && e) {
+    (objectId: number, e: React.MouseEvent, pointerType?: string) => {
+      if (useUiStore.getState().debugInteractionMode) {
         e.stopPropagation();
         useUiStore.getState().openDebugContextMenu({
           objectId,
@@ -541,7 +542,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
       if (!hasPriority) return;
 
       setSelectedCardId(objectId);
-      const pointerType = e?.nativeEvent instanceof PointerEvent ? e.nativeEvent.pointerType : undefined;
       requestInspect(objectId, undefined, "hover", "cursor", "playerHand", pointerType);
     },
     [isMobile, hasPriority, requestInspect, setMobileHandOpen],
@@ -1026,7 +1026,7 @@ interface HandCardProps {
   /** A board choice overlay owns the board. */
   disabled: boolean;
   onDrag: (objectId: number, info: PanInfo) => void;
-  onClick: (objectId: number, e?: React.MouseEvent) => void;
+  onClick: (objectId: number, e: React.MouseEvent, pointerType?: string) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
   onMouseLeave: (id: number) => void;
@@ -1221,6 +1221,7 @@ const HandCard = memo(function HandCard({
   // any castable wings. `index`/`handSize` remain purely for the reorder system.
 
   const instantHover = !isMobile && !slimBar;
+  const click = useClickPointerType(gesture.surface.onPointerDownCapture);
   const layer = useFanCardLayer(gesture, {
     position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
   });
@@ -1254,11 +1255,13 @@ const HandCard = memo(function HandCard({
         layout: { duration: 0.15 * carry.speed, delay: 0 },
       } : { duration: 0 }}
       {...gesture.surface}
+      {...click.handlers}
       onClick={isMobile ? undefined : (e) => {
         e.stopPropagation();
+        const pointerType = click.takePointerType(e);
         if (e.detail !== 0 && longPressFired.current) { longPressFired.current = false; return; }
         if (!isPlayable) nudge(nudgeRef.current);
-        onClick(objectId, e);
+        onClick(objectId, e, pointerType);
       }}
       onDoubleClick={isMobile ? undefined : (e) => {
         e.stopPropagation();
@@ -1383,7 +1386,7 @@ interface ZoneFanCardProps {
   disabled: boolean;
   onDragStart: (objectId: number) => void;
   onDragStop: () => void;
-  onClick: (objectId: number, e?: React.MouseEvent) => void;
+  onClick: (objectId: number, e: React.MouseEvent, pointerType?: string) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
   onMouseLeave: (id: number) => void;
@@ -1478,6 +1481,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     onCancel: onDragStop,
   });
   const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
+  const click = useClickPointerType(gesture.surface.onPointerDownCapture);
   const layer = useFanCardLayer(gesture, {
     position: zIndex, slimBar, expanded, active: isSelected || lifted, instantHover: !slimBar,
   });
@@ -1510,11 +1514,13 @@ const ZoneFanCard = memo(function ZoneFanCard({
       {...layer.hoverHandlers}
       transition={carry.enabled ? { duration: 0.25 * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
+      {...click.handlers}
       onClick={(e) => {
         e.stopPropagation();
+        const pointerType = click.takePointerType(e);
         if (e.detail !== 0 && longPressFired.current) { longPressFired.current = false; return; }
         if (!hasPriority) nudge(nudgeRef.current);
-        onClick(objectId, e);
+        onClick(objectId, e, pointerType);
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();

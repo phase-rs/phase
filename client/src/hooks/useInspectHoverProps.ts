@@ -46,6 +46,7 @@ export function useInspectHoverProps(
   source?: "pointerHover",
 ) {
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
@@ -103,7 +104,7 @@ export function useInspectHoverProps(
         armLongPress(e);
       },
       onPointerEnter: (e: React.PointerEvent) => {
-        if (e.pointerType === "touch") return;
+        if (e.pointerType === "touch" || retainTouchPreview(surface)) return;
         const placement = e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor";
         // A card-selection prompt opts into passive mouse previews. Other
         // surfaces retain their own mobile and keyboard inspection behavior.
@@ -115,6 +116,9 @@ export function useInspectHoverProps(
         // On touch the finger-lift fires a leave, which would wipe the sticky
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
+        // The touch overlay can cover this surface under a stationary mouse.
+        if (e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-card-preview]")
+          && retainTouchPreview(surface)) return;
         leaveInspect(surface);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a
@@ -131,6 +135,6 @@ export function useInspectHoverProps(
       // still over the card (choice modals, zone lists).
       "data-card-hover": true,
     }),
-    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers, source],
+    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers, retainTouchPreview, source],
   );
 }

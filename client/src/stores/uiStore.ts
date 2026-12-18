@@ -558,6 +558,8 @@ interface UiStoreActions {
   /** Close the preview, or the held-back request, that `owner` asked for, and nothing
    *  else. Returns whether it owned either. Unlike a hover leave it is immediate. */
   closePreviewOf: (owner: string) => boolean;
+  /** Keep a touch request when the mouse crosses between its surface and preview. */
+  retainTouchPreview: (surface: ObjectId | string) => boolean;
   /** The pointer left `surface` (a card's object id, or a published-name tile's key): a hover
    *  leave that names its surface. A request a refusal held back outlasts the leave of any
    *  surface, except the leave of the pointer surface (`hoverOwner(surface)`) that made it: a log
@@ -893,6 +895,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         });
       }, 50);
     }
+  },
+
+  retainTouchPreview: (surface) => {
+    const { previewInput, previewOwner } = get();
+    if (previewInput !== "touch" || previewOwner !== hoverOwner(surface)) return false;
+    // A re-entry within the layout-shift grace period also cancels the pending leave.
+    cancelPreviewTimers();
+    return true;
   },
 
   leaveInspect: (surface) => {

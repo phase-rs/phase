@@ -288,7 +288,7 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
 
   // A wide touch device with a mouse: the finger long-presses a face-up tile
   // while a refused card is still returning, and the mouse moves on.
-  it("closes a face-up tile's request held by a refusal on that tile's own mouse leave, and on no other", () => {
+  function setupHeldTile() {
     vi.useFakeTimers();
     vi.stubGlobal("innerWidth", 1440);
     usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
@@ -313,8 +313,9 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
       act(() => vi.advanceTimersByTime(50));
     };
     const { suppressCardReturnPreview, releaseCardReturnPreview } = useUiStore.getState();
-    const longPressDuringRefusal = () => {
+    const longPressDuringRefusal = (mouse?: PointerEventInit) => {
       act(() => suppressCardReturnPreview("return"));
+      if (mouse) fireEvent.pointerEnter(island, mouse);
       fireEvent.pointerDown(island, touch);
       act(() => vi.advanceTimersByTime(500));
       fireEvent.pointerUp(island, touch);
@@ -323,6 +324,35 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
       expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: null, fallbackCardName: "Island" });
     };
 
+    return { island, otherIsland, mouseLeave, longPressDuringRefusal, releaseCardReturnPreview };
+  }
+
+  it("keeps the touch request when the revealed preview covers the tile under the mouse", () => {
+    const { island, longPressDuringRefusal, releaseCardReturnPreview } = setupHeldTile();
+    const mouse = { pointerType: "mouse", pointerId: 2 };
+    try {
+      longPressDuringRefusal(mouse);
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+      act(() => releaseCardReturnPreview("return"));
+      const overlay = document.querySelector("[data-card-preview] img")!;
+      expect(overlay).toHaveAttribute("alt", "Island");
+      fireEvent.pointerOut(island, { ...mouse, relatedTarget: overlay });
+      act(() => vi.advanceTimersByTime(300));
+      expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", "Island");
+      expect(useUiStore.getState().inspectedCardName).toBe("Island");
+      fireEvent.pointerOut(overlay, { ...mouse, relatedTarget: island });
+      // A layout shift can also send a leave and re-entry in the same frame.
+      fireEvent.pointerLeave(island, mouse);
+      fireEvent.pointerEnter(island, mouse);
+      act(() => vi.advanceTimersByTime(50));
+      expect(useUiStore.getState()).toMatchObject({ previewInput: "touch", previewSticky: true });
+    } finally {
+      act(() => releaseCardReturnPreview("return"));
+    }
+  });
+
+  it("closes a face-up tile's request held by a refusal on that tile's own mouse leave, and on no other", () => {
+    const { island, otherIsland, mouseLeave, longPressDuringRefusal, releaseCardReturnPreview } = setupHeldTile();
     try {
       // During the return: another tile's leave, even one of the same name, keeps the request;
       // its own tile's leave closes it, so nothing opens when the return ends.
