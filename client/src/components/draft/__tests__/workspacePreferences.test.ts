@@ -225,13 +225,14 @@ describe("workspace preferences", () => {
     });
   });
 
-  it("keeps a saved Boards builder layout and repairs anything else to the Deck rail", () => {
+  it("keeps a saved builder layout and repairs anything else to the Deck rail", () => {
     const defaults = createDefaultDraftWorkspacePreferences();
     expect(defaults.builderLayout).toBe("rail");
     for (const schemaVersion of [1, 2, 3, 4]) {
       expect(repairDraftWorkspacePreferences({ ...defaults, schemaVersion, builderLayout: "boards" }).builderLayout)
         .toBe("boards");
     }
+    expect(repairDraftWorkspacePreferences({ ...defaults, builderLayout: "columns" }).builderLayout).toBe("columns");
     for (const builderLayout of [undefined, null, "Boards", "grid", 1, true]) {
       expect(repairDraftWorkspacePreferences({ ...defaults, builderLayout }).builderLayout).toBe("rail");
     }

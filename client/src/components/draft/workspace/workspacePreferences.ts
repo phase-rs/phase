@@ -61,11 +61,14 @@ export function resolveBoardOrdering(
 
 export type DraftBoardRows = "one" | "two";
 /**
- * How the wide Limited deck builder arranges its two boards: the Pool as the
- * main board beside a narrow Deck rail, or the Deck across the full width
- * above a smaller Pool. A per-viewer display choice; it never moves a card.
+ * How the wide Limited deck builder arranges its two boards, in the order the
+ * Layout control offers them. A per-viewer display choice; it never moves a card.
+ * - rail: the Pool as the main board beside a narrow Deck rail.
+ * - boards: the Deck across the full width above a smaller, collapsible Pool.
+ * - columns: the Pool as one scrolling row of cards above the full-width Deck.
  */
-export type DraftBuilderLayout = "rail" | "boards";
+export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns"] as const;
+export type DraftBuilderLayout = typeof DRAFT_BUILDER_LAYOUTS[number];
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 
 export interface DraftBoardPreferences {
@@ -140,7 +143,7 @@ function isDraftWorkspaceView(value: unknown): value is DraftWorkspaceView {
  * other value, gets today's default Deck rail.
  */
 function repairDraftBuilderLayout(value: unknown): DraftBuilderLayout {
-  return value === "boards" ? "boards" : "rail";
+  return DRAFT_BUILDER_LAYOUTS.find((layout) => layout === value) ?? "rail";
 }
 
 function isDraftCardPreviewMode(value: unknown): value is DraftCardPreviewMode {

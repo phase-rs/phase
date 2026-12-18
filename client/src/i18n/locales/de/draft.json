@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Kompakter Kartenpool" },
     "toolbar": { "label": "Board-Layout" },
     "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen" },
-    "builderLayout": { "label": "Layout", "rail": "Deck-Leiste", "boards": "Boards" },
+    "builderLayout": { "label": "Layout", "rail": "Deck-Leiste", "boards": "Boards", "columns": "Spalten" },
     "filters": {
       "label": "Filter",
       "search": "Kartennamen suchen",

@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Compact pool" },
     "toolbar": { "label": "Board layout" },
     "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row" },
-    "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards" },
+    "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards", "columns": "Columns" },
     "filters": {
       "label": "Filters",
       "search": "Search card names",

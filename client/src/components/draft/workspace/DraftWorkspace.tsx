@@ -42,6 +42,7 @@ import type {
 } from "./workspacePreferences";
 import {
   DEFAULT_BOARD_ORDERING,
+  DRAFT_BUILDER_LAYOUTS,
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
@@ -51,6 +52,8 @@ import {
 const DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE = 0.8;
 /** The Boards layout's Pool shows smaller cards than the full-width Deck above it. */
 const BOARDS_POOL_COLUMN_MAX_WIDTH_PX = 132;
+/** The Columns layout's Pool row shows each card at this width. */
+const COLUMNS_POOL_CARD_WIDTH_PX = 112;
 
 type VisualColumnCapOrientation = "portrait" | "landscape";
 type VisualColumnCapPreferenceTarget = "phoneDeckVisualColumnCaps" | "tabletDeckVisualColumnCaps";
@@ -256,12 +259,16 @@ export function DraftWorkspace({
   );
   const sideboardDropActive = dragController?.activeTarget?.zone === "sideboard";
   const desktopWorkspace = responsiveLayout === "desktop";
-  // The wide builder offers its two layouts wherever its Deck rail shows beside
+  // The wide builder offers its layouts wherever its Deck rail shows beside
   // the Pool; phones keep their tabs and tablet portrait its Deck bar.
   const builderLayoutSwitchShown = editableBuilder
     && (desktopWorkspace || responsiveLayout === "tablet-landscape");
-  const boardsLayout = builderLayoutSwitchShown && preferences.builderLayout === "boards";
-  const desktopDeckRail = editableBuilder && desktopWorkspace && !boardsLayout;
+  const builderLayout = builderLayoutSwitchShown ? preferences.builderLayout : "rail";
+  const boardsLayout = builderLayout === "boards";
+  const columnsLayout = builderLayout === "columns";
+  // These layouts give the Deck the full width, with its actions in its own header.
+  const fullWidthDeck = boardsLayout || columnsLayout;
+  const desktopDeckRail = editableBuilder && desktopWorkspace && builderLayout === "rail";
   const workspaceShellRef = useRef<HTMLElement>(null);
   const [deckVisualColumnWidth, setDeckVisualColumnWidth] = useState<number | undefined>();
   const liftedDrag = dragController?.liftedDrag ?? null;
@@ -649,8 +656,11 @@ export function DraftWorkspace({
     }
   }, [moveFocus, normalized]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
-  // The Boards layout stacks the Deck above the Pool; the rail sits beside it.
-  const crossZoneDirection = editableBuilder && !boardsLayout && (desktopWorkspace || landscapeBuilder)
+  // Boards stacks the Deck above the Pool, Columns the Pool above the Deck,
+  // and the rail sits beside it.
+  const crossZoneDirection = columnsLayout
+    ? "vertical-pool-above"
+    : editableBuilder && !boardsLayout && (desktopWorkspace || landscapeBuilder)
     ? "horizontal"
     : "vertical";
   const publishEditableBoardChange = (next: DraftWorkspaceState) => {
@@ -673,7 +683,7 @@ export function DraftWorkspace({
         {t("workspace.builderLayout.label")}
       </span>
       <span className="inline-flex overflow-hidden rounded-[8px] border border-hairline bg-black/30 p-0.5">
-        {(["rail", "boards"] as const).map((layout) => (
+        {DRAFT_BUILDER_LAYOUTS.map((layout) => (
           <button
             key={layout}
             type="button"
@@ -718,6 +728,8 @@ export function DraftWorkspace({
         ? "min-h-40 min-w-0 flex-1 overflow-auto overscroll-contain [contain:size]"
         : boardsLayout
         ? "flex min-h-0 min-w-0 flex-[3] flex-col"
+        : columnsLayout
+        ? "flex min-h-0 min-w-0 flex-1 flex-col"
         : editableBuilder && tabletLayout
         ? "min-w-0 shrink-0"
         : builderCompact
@@ -733,12 +745,12 @@ export function DraftWorkspace({
           {...boardFocus("deck")}
           deckOnlyIds={deckOnlyIds}
           crossZoneDirection={crossZoneDirection}
-          heading={!boardsLayout && (editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout))
+          heading={!fullWidthDeck && (editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout))
             ? undefined
             : t("workspace.count.deck", { count: counts.deck })}
-          deckTypeCounts={editableBuilder && !boardsLayout ? undefined : deckTypeCounts}
+          deckTypeCounts={editableBuilder && !fullWidthDeck ? undefined : deckTypeCounts}
           deckControls={desktopDeckRail ? undefined : deckControls}
-          trailingControls={boardsLayout
+          trailingControls={fullWidthDeck
             ? <>{deckBoardStatus}{builderLayoutSwitch}</>
             : editableBuilder
             ? phoneDraftVisualControls ?? visualBuilderControls
@@ -788,7 +800,7 @@ export function DraftWorkspace({
           touchDragEnabled={touchDragEnabled}
           touchScrollEnabled={builderPhoneLayout || tabletLayout}
           desktopCardAreaMinHeight={desktopWorkspace && !desktopDeckRail}
-          cardAreaScroll={boardsLayout}
+          cardAreaScroll={fullWidthDeck}
           liftedSource={liftedSource}
           dropPlaceholder={zoneDropPlaceholder("deck")}
         />
@@ -878,7 +890,8 @@ export function DraftWorkspace({
     </section>
   );
   // In the rail layout the Pool fills the shared row without sizing it from the
-  // full card list; in the Boards layout it shares the height below the Deck.
+  // full card list; in the Boards layout it shares the height below the Deck;
+  // in the Columns layout it is one row of cards as tall as a card.
   const poolSection = (
     <section
       aria-label={t("workspace.zone.sideboard")}
@@ -888,6 +901,8 @@ export function DraftWorkspace({
         ? "min-h-0 min-w-0 overflow-y-auto overscroll-contain [contain:size]"
         : boardsLayout
         ? "flex min-h-0 min-w-0 flex-[2] flex-col"
+        : columnsLayout
+        ? "flex min-w-0 shrink-0 flex-col"
         : tabletLayout
         ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
         : "min-w-0"}
@@ -916,9 +931,10 @@ export function DraftWorkspace({
         registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("sideboard")}
         registerColumn={dragController?.registerColumn}
         dropState={dragController?.dropState("sideboard")}
-        desktopCardAreaMinHeight={desktopWorkspace}
+        desktopCardAreaMinHeight={desktopWorkspace && !columnsLayout}
         maxColumnWidthPx={boardsLayout ? BOARDS_POOL_COLUMN_MAX_WIDTH_PX : undefined}
         cardAreaScroll={boardsLayout}
+        stripCardWidthPx={columnsLayout ? COLUMNS_POOL_CARD_WIDTH_PX : undefined}
         touchScrollEnabled={!desktopWorkspace}
         touchDragEnabled={!desktopWorkspace}
         liftedSource={liftedSource}
@@ -926,7 +942,16 @@ export function DraftWorkspace({
       />
     </section>
   );
-  const editableBoards = boardsLayout ? (
+  const editableBoards = columnsLayout ? (
+    <div
+      data-workspace-composition="pool-first"
+      data-builder-layout="columns"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
+    >
+      {poolSection}
+      {deck}
+    </div>
+  ) : boardsLayout ? (
     <div
       data-workspace-composition="pool-first"
       data-builder-layout="boards"

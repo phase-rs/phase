@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Pool compact" },
     "toolbar": { "label": "Disposition du plateau" },
     "layout": { "label": "Disposition", "columns": "Colonnes", "maxPerRow": "Maximum de colonnes par ligne", "decreaseMaxPerRow": "Diminuer le maximum de colonnes par ligne", "increaseMaxPerRow": "Augmenter le maximum de colonnes par ligne" },
-    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux" },
+    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux", "columns": "Colonnes" },
     "filters": {
       "label": "Filtres",
       "search": "Rechercher des noms de cartes",

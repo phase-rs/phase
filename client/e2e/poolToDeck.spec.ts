@@ -365,6 +365,51 @@ test("Sealed Boards layout moves Pool copies into the full-width Deck by click a
   await expect(pool.locator(exact)).toBeVisible();
 });
 
+test("Sealed Columns layout moves copies between the Pool row and the Deck by click and by drag", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const layout = page.getByRole("group", { name: "Layout", exact: true });
+  await layout.getByRole("button", { name: "Columns", exact: true }).click();
+  await expect(layout.getByRole("button", { name: "Columns", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  const columns = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="columns"]');
+  const pool = columns.locator(':scope > [data-zone="sideboard"]');
+  const deck = columns.locator(':scope > [data-zone="deck"]');
+  const poolBox = await pool.boundingBox();
+  const deckBox = await deck.boundingBox();
+  if (!poolBox || !deckBox) throw new Error("Both boards must render");
+  // The Pool row sits above the full-width Deck, and its cards share one line.
+  expect(poolBox.y + poolBox.height).toBeLessThanOrEqual(deckBox.y);
+  const tops = await pool.locator("[data-board-strip] [data-instance-id]").evaluateAll(
+    (cards) => cards.map((card) => Math.round(card.getBoundingClientRect().top)),
+  );
+  expect(tops.length).toBeGreaterThan(1);
+  expect(new Set(tops).size).toBe(1);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+
+  // Click moves the exact copy down and back.
+  const clicked = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  await pool.locator(`[data-instance-id="${clicked}"]`).locator("button").click();
+  await expect(deck.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toHaveCount(0);
+  await deck.locator(`[data-instance-id="${clicked}"]`).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+
+  // Drag moves the exact copy into the Deck and back into the row.
+  const dragged = await pool.locator("[data-instance-id]").first().getAttribute("data-instance-id");
+  const exact = `[data-instance-id="${dragged}"]`;
+  await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+  await expect(deck.locator(exact)).toBeVisible();
+  await expect(pool.locator(exact)).toHaveCount(0);
+  await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+  await expect(pool.locator(exact)).toBeVisible();
+
+  // The page itself never scrolls; the row scrolls sideways and the Deck down.
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: columns });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+});
+
 // R3 / R10 through the real draft WASM: the status, curve and Deck Stats all
 // read the engine's one classification of the projected Deck -- virtual basics
 // and the drafted nonbasic land alike.

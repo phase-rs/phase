@@ -327,7 +327,8 @@
     "builderLayout": {
       "label": "配置",
       "rail": "デッキ列",
-      "boards": "ボード"
+      "boards": "ボード",
+      "columns": "列"
     },
     "filters": {
       "label": "フィルター",

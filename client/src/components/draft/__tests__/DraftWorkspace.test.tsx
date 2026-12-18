@@ -3928,27 +3928,28 @@ describe("builder Boards layout", () => {
       expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(layoutSwitch());
     });
 
-  it("keeps the chosen layout through a save and a remount", () => {
-    localStorage.clear();
-    const first = render(<StatefulWorkspace
-      cards={cards} initialWorkspace={initialWorkspace}
-      initialPreferences={loadDraftWorkspacePreferences()}
-      preferenceChanges={(next) => { saveDraftWorkspacePreferences(next); }}
-      responsiveLayout="desktop" responsiveContext="builder" poolFirst
-    />);
-    fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Boards" }));
-    first.unmount();
+  it.each([["Boards", "boards"], ["Columns", "columns"]] as const)(
+    "keeps the chosen %s layout through a save and a remount", (label, layout) => {
+      localStorage.clear();
+      const first = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={loadDraftWorkspacePreferences()}
+        preferenceChanges={(next) => { saveDraftWorkspacePreferences(next); }}
+        responsiveLayout="desktop" responsiveContext="builder" poolFirst
+      />);
+      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: label }));
+      first.unmount();
 
-    const restored = loadDraftWorkspacePreferences();
-    expect(restored.builderLayout).toBe("boards");
-    const { container } = render(<StatefulWorkspace
-      cards={cards} initialWorkspace={initialWorkspace} initialPreferences={restored}
-      responsiveLayout="desktop" responsiveContext="builder" poolFirst
-    />);
-    expect(composition(container)).toHaveAttribute("data-builder-layout", "boards");
-    expect(within(layoutSwitch()).getByRole("button", { name: "Boards" })).toHaveAttribute("aria-pressed", "true");
-    localStorage.clear();
-  });
+      const restored = loadDraftWorkspacePreferences();
+      expect(restored.builderLayout).toBe(layout);
+      const { container } = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace} initialPreferences={restored}
+        responsiveLayout="desktop" responsiveContext="builder" poolFirst
+      />);
+      expect(composition(container)).toHaveAttribute("data-builder-layout", layout);
+      expect(within(layoutSwitch()).getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
+      localStorage.clear();
+    });
 
   it("collapses and reopens the Pool from its header and closes its Filters with it", () => {
     const preferenceChanges = vi.fn();
@@ -4072,6 +4073,7 @@ describe("builder Boards layout", () => {
     />);
     expect(screen.queryByRole("group", { name: "Layout" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Boards" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Columns" })).toBeNull();
     expect(container.querySelector('[data-builder-layout="boards"]')).toBeNull();
     expect(container.querySelector("[data-boards-pool-toggle]")).toBeNull();
     if (responsiveLayout === "tablet-portrait") {
@@ -4083,5 +4085,146 @@ describe("builder Boards layout", () => {
       expect(container.querySelector("[data-workspace-composition]")).toBeNull();
       expect(container.querySelector("[data-board-columns]")).toBeNull();
     }
+  });
+});
+
+describe("builder Columns layout", () => {
+  const cards = [card("first"), card("second"), card("third")];
+  const initialWorkspace = state({
+    first: { zone: "sideboard", row: 0, column: 0, order: 0 },
+    second: { zone: "sideboard", row: 0, column: 0, order: 1 },
+    third: { zone: "sideboard", row: 0, column: 0, order: 2 },
+  });
+  const columnsPreferences = () => ({ ...createDefaultDraftWorkspacePreferences(), builderLayout: "columns" as const });
+  const layoutSwitch = () => screen.getByRole("group", { name: "Layout" });
+  const composition = (container: HTMLElement) => container.querySelector<HTMLElement>(
+    '[data-workspace-composition="pool-first"]',
+  )!;
+  const copyIn = (container: HTMLElement, zone: DraftZone, instanceId = "second") => container.querySelector<HTMLButtonElement>(
+    `[data-zone="${zone}"] [data-instance-id="${instanceId}"] > button`,
+  );
+
+  it.each(["desktop", "tablet-landscape"] as const)(
+    "lays the %s Pool out as one row of cards above the full-width Deck", (responsiveLayout) => {
+      const preferenceChanges = vi.fn();
+      const { container } = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        preferenceChanges={preferenceChanges}
+        responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+      />);
+      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Columns" }));
+      expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "columns" }));
+      expect(within(layoutSwitch()).getByRole("button", { name: "Columns" })).toHaveAttribute("aria-pressed", "true");
+      const columns = composition(container);
+      expect(columns).toHaveAttribute("data-builder-layout", "columns");
+      expect(container.querySelector("[data-builder-deck-rail]")).toBeNull();
+      const pool = within(columns).getByRole("region", { name: "Pool" });
+      const deck = within(columns).getByRole("region", { name: "Deck" });
+      // The Pool row sits above the Deck, which takes the rest of the height.
+      expect([...columns.children]).toEqual([pool, deck]);
+      expect(pool).toHaveClass("shrink-0");
+      expect(deck).toHaveClass("flex-1");
+      // One horizontally scrolling row: each group's cards side by side at one width.
+      const strip = pool.querySelector<HTMLElement>("[data-board-strip]")!;
+      expect(strip.parentElement!.parentElement).toHaveClass("overflow-x-auto");
+      const stripCards = [...strip.querySelectorAll<HTMLElement>("[data-instance-id]")];
+      expect(stripCards.map((element) => element.dataset.instanceId)).toEqual(["first", "second", "third"]);
+      for (const element of stripCards) expect(element.parentElement!.style.width).toBe("112px");
+      expect(pool.querySelector("[data-card-stack]")).toBeNull();
+      // The Pool keeps its filters; the Deck header holds the count, type counts and the switch.
+      expect(within(pool).getByRole("button", { name: "Filters" })).toBeInTheDocument();
+      const deckToolbar = within(deck).getByRole("toolbar", { name: "Board layout" });
+      expect(within(deckToolbar).getByRole("heading", { name: "Deck (0 cards)" })).toBeInTheDocument();
+      expect(deckToolbar.querySelector("[data-deck-type-counts]")).toBeInTheDocument();
+      expect(deckToolbar).toContainElement(layoutSwitch());
+      expect(deck.querySelector(":scope > div > div[data-drop-state]")).toHaveClass("overflow-y-auto", "[contain:size]");
+      if (responsiveLayout === "desktop") {
+        expect(within(pool).getByRole("button", { name: "Group by" })).toBeInTheDocument();
+        expect(within(pool).getByRole("button", { name: "Then order by" })).toBeInTheDocument();
+        expect(within(deckToolbar).getByRole("button", { name: "Group by" })).toBeInTheDocument();
+      }
+    });
+
+  it("moves copies between the row and the Deck by click and keyboard, and steps through the row", () => {
+    const workspaceChanges = vi.fn();
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace} initialPreferences={columnsPreferences()}
+      workspaceChanges={workspaceChanges}
+      responsiveLayout="desktop" responsiveContext="builder" poolFirst
+    />);
+    copyIn(container, "sideboard", "first")!.focus();
+    fireEvent.keyDown(copyIn(container, "sideboard", "first")!, { key: "ArrowRight" });
+    expect(copyIn(container, "sideboard", "second")).toHaveFocus();
+    fireEvent.keyDown(copyIn(container, "sideboard", "second")!, { key: "ArrowLeft" });
+    expect(copyIn(container, "sideboard", "first")).toHaveFocus();
+
+    fireEvent.click(copyIn(container, "sideboard")!);
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("deck");
+    fireEvent.click(copyIn(container, "deck")!);
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("sideboard");
+
+    // The Pool sits above the Deck: Ctrl+Shift+Down sends a copy down, Up brings it back.
+    const modifier = { ctrlKey: true, shiftKey: true };
+    copyIn(container, "sideboard")!.focus();
+    fireEvent.keyDown(copyIn(container, "sideboard")!, { ...modifier, key: "ArrowUp" });
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("sideboard");
+    fireEvent.keyDown(copyIn(container, "sideboard")!, { ...modifier, key: "ArrowDown" });
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("deck");
+    expect(copyIn(container, "deck")).toHaveFocus();
+    fireEvent.keyDown(copyIn(container, "deck")!, { ...modifier, key: "ArrowUp" });
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("sideboard");
+    expect(copyIn(container, "sideboard")).toHaveFocus();
+  });
+
+  it("drops from the row into the Deck and back through the row's registered groups", () => {
+    const workspaceChanges = vi.fn();
+    function DragHarness() {
+      const dragController = useDraftWorkspaceDrag({
+        enabled: true,
+        readPickInteraction: () => ({
+          interactionGeneration: 1, interactionGenerationCause: "lifecycle",
+          pickInteractionLocked: false, pendingPickIntent: null,
+        }),
+        subscribePickInteraction: () => () => {},
+        resolveCollapsedSideboardColumn: () => 0,
+        onDrop: () => { throw new Error("Workspace drags do not submit picks"); },
+      });
+      return <StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace} initialPreferences={columnsPreferences()}
+        workspaceChanges={workspaceChanges} responsiveLayout="desktop"
+        responsiveContext="builder" poolFirst dragController={dragController}
+      />;
+    }
+    const { container } = render(<DragHarness />);
+    const rect = (top: number, bottom: number, left = 40, width = 600) => ({
+      left, top, right: left + width, bottom,
+      width, height: bottom - top, x: left, y: top, toJSON: () => ({}),
+    }) as DOMRect;
+    const region = (zone: DraftZone) => container.querySelector<HTMLElement>(`[data-zone="${zone}"]`)!;
+    // The Pool row above, the Deck below; each registers its scrolling card area.
+    for (const [zone, top, bottom] of [["sideboard", 40, 260], ["deck", 280, 700]] as const) {
+      const cardArea = region(zone).querySelector<HTMLElement>(":scope > div > div[data-drop-state]")!;
+      cardArea.getBoundingClientRect = () => rect(top, bottom);
+      const column = cardArea.querySelector<HTMLElement>('[data-board-column="0"]')!;
+      column.getBoundingClientRect = () => rect(top, bottom, 40, 400);
+    }
+    const drag = (from: DraftZone, startY: number, endY: number, pointerId: number) => {
+      const button = region(from).querySelector<HTMLButtonElement>('[data-instance-id="second"] > button')!;
+      button.getBoundingClientRect = () => rect(startY - 10, startY + 150, 40, 112);
+      button.setPointerCapture = vi.fn();
+      button.releasePointerCapture = vi.fn();
+      const pointer = { pointerId, pointerType: "mouse", clientX: 80 };
+      fireEvent.pointerDown(button, { ...pointer, button: 0, isPrimary: true, clientY: startY });
+      fireEvent.pointerMove(button, { ...pointer, clientY: endY });
+      fireEvent.pointerUp(button, { ...pointer, clientY: endY });
+    };
+    drag("sideboard", 80, 420, 91);
+    expect(workspaceChanges).toHaveBeenCalledTimes(1);
+    expect(lastWorkspaceChange(workspaceChanges).placements.second).toMatchObject({ zone: "deck", column: 0 });
+    drag("deck", 320, 120, 92);
+    expect(workspaceChanges).toHaveBeenCalledTimes(2);
+    expect(lastWorkspaceChange(workspaceChanges).placements.second).toMatchObject({ zone: "sideboard", column: 0 });
+    expect(region("sideboard").querySelector("[data-board-strip] [data-instance-id='second']")).toBeInTheDocument();
   });
 });

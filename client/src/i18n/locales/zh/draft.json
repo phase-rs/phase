@@ -800,7 +800,8 @@
     "builderLayout": {
       "label": "布局",
       "rail": "套牌侧栏",
-      "boards": "面板"
+      "boards": "面板",
+      "columns": "列"
     },
     "locked": "选牌进行中。",
     "pool": {

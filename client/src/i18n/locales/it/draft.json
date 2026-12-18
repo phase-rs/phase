@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Pool compatto" },
     "toolbar": { "label": "Disposizione del tabellone" },
     "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga" },
-    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole" },
+    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole", "columns": "Colonne" },
     "filters": {
       "label": "Filtri",
       "search": "Cerca nomi delle carte",

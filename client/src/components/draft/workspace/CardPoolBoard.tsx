@@ -11,7 +11,7 @@ import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
-import { CardPoolColumn } from "./CardPoolColumn";
+import { CardPoolColumn, CardPoolColumnHeader } from "./CardPoolColumn";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
 import {
   buildCardPoolBoardModel,
@@ -34,13 +34,22 @@ import type {
   WorkspaceDragPreviewImage,
   WorkspaceDragSource,
 } from "./useDraftWorkspaceDrag";
-import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
+import {
+  WorkspaceCard,
+  WorkspaceDropPlaceholder,
+  type WorkspaceDropPlaceholderTarget,
+  type WorkspaceLiftedSource,
+} from "./WorkspaceCard";
 
 export interface CardPoolBoardProps {
   heading?: string;
   /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
   deckOnlyIds: ReadonlySet<string>;
-  crossZoneDirection?: "horizontal" | "vertical";
+  /**
+   * Where the other zone sits, for Ctrl+Shift+Arrow moves: beside this board,
+   * below the Deck (vertical), or above the Deck (vertical-pool-above).
+   */
+  crossZoneDirection?: "horizontal" | "vertical" | "vertical-pool-above";
   focusInstanceId?: string;
   onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
   onFocusRestored?(): void;
@@ -87,6 +96,12 @@ export interface CardPoolBoardProps {
    * stretch a page laid out from its content height.
    */
   cardAreaScroll?: boolean;
+  /**
+   * Lays the board out as one horizontally scrolling row of cards this wide:
+   * its columns become groups side by side, each showing its cards in order
+   * rather than stacked.
+   */
+  stripCardWidthPx?: number;
   liftedSource?: WorkspaceLiftedSource;
   dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
@@ -191,6 +206,7 @@ export function CardPoolBoard({
   desktopCardAreaMinHeight = false,
   maxColumnWidthPx,
   cardAreaScroll = false,
+  stripCardWidthPx,
   liftedSource,
   dropPlaceholder,
   visiblePoolIds,
@@ -453,8 +469,12 @@ export function CardPoolBoard({
     let moveTarget: WorkspaceMoveTarget | null = null;
 
     if (event.ctrlKey && event.shiftKey) {
-      const towardPool = crossZoneDirection === "horizontal" ? "ArrowLeft" : "ArrowDown";
-      const towardDeck = crossZoneDirection === "horizontal" ? "ArrowRight" : "ArrowUp";
+      const towardPool = crossZoneDirection === "horizontal"
+        ? "ArrowLeft"
+        : crossZoneDirection === "vertical-pool-above" ? "ArrowUp" : "ArrowDown";
+      const towardDeck = crossZoneDirection === "horizontal"
+        ? "ArrowRight"
+        : crossZoneDirection === "vertical-pool-above" ? "ArrowDown" : "ArrowUp";
       if (event.key === towardPool && zone === "deck") {
         moveTarget = {
           zone: "sideboard",
@@ -482,6 +502,12 @@ export function CardPoolBoard({
       } else if (event.key === "ArrowRight" && location.column < model.columnCount - 1) {
         moveTarget = { zone, column: location.column + 1, beforeInstanceId: null };
       }
+    } else if (stripCardWidthPx !== undefined && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+      // A strip reads as one row: the arrows step through its cards in order.
+      const cards = visibleModel.columns.flatMap((column) => column.rows.flatMap((row) => row.cards));
+      const index = cards.findIndex((entry) => entry.instanceId === card.instanceId);
+      if (event.key === "ArrowLeft") focusTarget = cards[index - 1] ?? null;
+      if (event.key === "ArrowRight") focusTarget = cards[index + 1] ?? null;
     } else {
       switch (event.key) {
         case "Enter":
@@ -559,6 +585,95 @@ export function CardPoolBoard({
     />
   );
 
+  const stripCardMinHeight = stripCardWidthPx === undefined ? undefined : Math.round(stripCardWidthPx * 680 / 488);
+  const renderStripColumn = (column: WorkspaceBoardModel["columns"][number], cardWidth: number) => {
+    const placeholderRow = dropPlaceholder?.column === column.column ? dropPlaceholder.row : null;
+    return (
+      <section
+        key={column.key}
+        ref={registerColumn?.(zone, column.column)}
+        data-board-column={column.column}
+        data-drop-state={column.drop.state}
+        aria-describedby={column.drop.active ? `${column.key}:drop-description` : undefined}
+        className="flex shrink-0 select-none flex-col overflow-visible rounded-[8px] border border-hairline bg-black/28 caret-transparent"
+      >
+        {column.drop.active && (
+          <span id={`${column.key}:drop-description`} className="sr-only">
+            {t(column.drop.descriptionKey!)}
+          </span>
+        )}
+        {showHeaders && (
+          <CardPoolColumnHeader
+            column={column}
+            sort={model.effectiveSort}
+            strip
+            canRemove={model.columnCount > 2}
+            interactionLocked={interactionLocked}
+            registerHeader={(columnNumber) => (element) => {
+              if (element === null) headerRefs.current.delete(columnNumber);
+              else headerRefs.current.set(columnNumber, element);
+            }}
+            onRemoveColumn={removeColumn}
+          />
+        )}
+        <div
+          data-card-area
+          className={`flex gap-2 p-2 ${column.rows.length === 1 && column.drop.active ? "draft-card-area-drop-active" : ""}`}
+        >
+          {column.rows.map((row) => (
+            <div
+              key={row.key}
+              data-board-row={row.row}
+              data-drop-state={row.drop.state}
+              className={`flex gap-1.5 ${column.rows.length === 2 && row.drop.active ? "draft-card-area-drop-active" : ""}`}
+              style={{ minWidth: cardWidth, minHeight: stripCardMinHeight }}
+            >
+              {row.cards.map((card, stackIndex) => (
+                <div key={card.key} className="shrink-0" style={{ width: cardWidth }}>
+                  <WorkspaceCard
+                    card={card}
+                    stackIndex={stackIndex}
+                    stackStyle={{}}
+                    registerCard={(element) => {
+                      if (element === null) cardRefs.current.delete(card.key);
+                      else cardRefs.current.set(card.key, element);
+                    }}
+                    onHover={(hovered) => setPreviewCard(hovered)}
+                    onActivate={activateCard}
+                    onKeyDown={handleCardKeyDown}
+                    interactionLocked={interactionLocked}
+                    liftedPresentation={liftedSource?.instanceId === card.instanceId
+                      ? liftedSource.presentation
+                      : undefined}
+                    drag={dragController === undefined
+                      ? undefined
+                      : {
+                        controller: dragController,
+                        makeSource: makeDragSource,
+                        touchDragEnabled,
+                        touchScrollEnabled,
+                        touchScrollAxis: "x",
+                      }}
+                  />
+                </div>
+              ))}
+              {placeholderRow === row.row && dropPlaceholder !== undefined && (
+                <div className="shrink-0" style={{ width: cardWidth }}>
+                  <WorkspaceDropPlaceholder
+                    placeholder={dropPlaceholder}
+                    stackIndex={0}
+                    placementStyle={{}}
+                    registerElement={dragController?.registerDropPlaceholder}
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   return (
     <div className={`${cardAreaScroll
       ? "flex min-h-0 flex-1 flex-col overflow-clip"
@@ -589,7 +704,9 @@ export function CardPoolBoard({
       {toolbarPanel}
       <div
         ref={registerBoard}
-        className={`${cardAreaScroll
+        className={`${stripCardWidthPx !== undefined
+          ? "thin-scrollbar overflow-x-auto overflow-y-hidden overscroll-x-contain"
+          : cardAreaScroll
           ? "min-h-40 flex-1 overflow-y-auto overscroll-contain [contain:size]"
           : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-x-hidden"} bg-black/12`}
         data-drop-state={model.drop.state}
@@ -604,7 +721,11 @@ export function CardPoolBoard({
           </span>
         )}
         <div className={desktopCardAreaMinHeight ? "overflow-x-auto" : undefined}>
-        {visualColumnCap === undefined ? (
+        {stripCardWidthPx !== undefined ? (
+          <div data-board-strip className="flex w-max min-w-full gap-2 p-3">
+            {visibleModel.columns.map((column) => renderStripColumn(column, stripCardWidthPx))}
+          </div>
+        ) : visualColumnCap === undefined ? (
           <div className={model.rowCount === 2
           ? `grid w-full grid-cols-[2rem_minmax(0,1fr)] grid-rows-[auto_auto_auto] ${compactPhoneDraft ? "gap-x-1 p-3" : "gap-x-2 p-6"}`
           : `flex w-full ${compactPhoneDraft ? "gap-1 p-3" : "gap-2 p-6"}`

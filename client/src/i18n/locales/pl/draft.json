@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Kompaktowa pula" },
     "toolbar": { "label": "Układ planszy" },
     "layout": { "label": "Układ", "columns": "Kolumny", "maxPerRow": "Maksymalna liczba kolumn w wierszu", "decreaseMaxPerRow": "Zmniejsz maksymalną liczbę kolumn w wierszu", "increaseMaxPerRow": "Zwiększ maksymalną liczbę kolumn w wierszu" },
-    "builderLayout": { "label": "Układ", "rail": "Talia z boku", "boards": "Plansze" },
+    "builderLayout": { "label": "Układ", "rail": "Talia z boku", "boards": "Plansze", "columns": "Kolumny" },
     "filters": {
       "label": "Filtry",
       "search": "Szukaj nazw kart",

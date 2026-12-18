@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Diseño del tablero" },
     "layout": { "label": "Diseño", "columns": "Columnas", "maxPerRow": "Máximo de columnas por fila", "decreaseMaxPerRow": "Reducir máximo de columnas por fila", "increaseMaxPerRow": "Aumentar máximo de columnas por fila" },
-    "builderLayout": { "label": "Diseño", "rail": "Mazo lateral", "boards": "Tableros" },
+    "builderLayout": { "label": "Diseño", "rail": "Mazo lateral", "boards": "Tableros", "columns": "Columnas" },
     "filters": {
       "label": "Filtros",
       "search": "Buscar nombres de cartas",
