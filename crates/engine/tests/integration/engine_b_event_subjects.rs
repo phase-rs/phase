@@ -4,8 +4,8 @@
 //! outside the library.
 
 use engine::analysis::ability_graph::{
-    ability_graph_from_sources, candidate_cycles_from_sources, object_sources, AbilityGraph,
-    AbilitySlot, AbilitySource, AxisKey, CandidateCycle, NodeOrigin,
+    ability_graph_from_sources, candidate_cycles_from_sources, filler_candidates, filler_role,
+    object_sources, AbilityGraph, AbilitySlot, AbilitySource, AxisKey, CandidateCycle, NodeOrigin,
 };
 use engine::analysis::resource::ResourceAxis;
 use engine::database::card_db::CardDatabase;
@@ -13,6 +13,7 @@ use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::game_state::GameState;
+use engine::types::identifiers::ObjectId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -31,7 +32,7 @@ enum Plant {
     Transformed,
 }
 
-fn plant(state: &mut GameState, name: &str, zone: Zone, how: Plant) {
+fn plant(state: &mut GameState, name: &str, zone: Zone, how: Plant) -> ObjectId {
     let face = db()
         .get_face_by_name(name)
         .unwrap_or_else(|| panic!("fixture lacks {name}"));
@@ -50,6 +51,7 @@ fn plant(state: &mut GameState, name: &str, zone: Zone, how: Plant) {
                 .expect("a transforming double-faced card");
         }
     }
+    id
 }
 
 fn board(cards: &[(&str, Zone)]) -> GameState {
@@ -119,21 +121,17 @@ fn label(object: &GameObject) -> String {
 }
 
 fn read(state: &GameState) -> Read {
-    let objects: Vec<&GameObject> = object_sources(
+    let (labels, sources): (Vec<String>, Vec<AbilitySource<'_>>) = object_sources(
         state
             .objects
             .values()
             .filter(|o| (o.owner == P0 || o.controller == P0) && o.zone != Zone::Library),
     )
     .into_iter()
-    .map(|(_, object)| object)
-    .collect();
-    let sources: Vec<AbilitySource<'_>> = objects
-        .iter()
-        .map(|object| AbilitySource::of_object(object))
-        .collect();
+    .map(|(object, source, _)| (label(object), source))
+    .unzip();
     Read {
-        labels: objects.iter().map(|object| label(object)).collect(),
+        labels,
         graph: ability_graph_from_sources(&sources),
         cycles: candidate_cycles_from_sources(&sources),
     }
@@ -682,5 +680,207 @@ fn gs_a_grantee_filter_after_the_grantees_own_move_reads_the_face_as_unknown() {
         ("Cauldron Familiar@Graveyard", ability(0)),
         ("Food Fight@Battlefield", Slot::AnyGranted),
         Some(AxisKey::Etb),
+    ));
+}
+
+/// CR 707.9b: an embalm token copies the card except as the embalm says, so it is a Zombie
+/// whatever the card is now: Angel of Sanctions' embalm feeds Champion of the Perished.
+#[test]
+fn ac_an_embalm_token_feeds_champion_of_the_perished() {
+    let ac = read(&board(&[
+        ("Angel of Sanctions", Zone::Graveyard),
+        ("Champion of the Perished", Zone::Battlefield),
+    ]));
+    assert!(ac.edge(
+        ("Angel of Sanctions@Graveyard", Slot::AnyAbility),
+        ("Champion of the Perished@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    ));
+}
+
+fn layered(mut state: GameState) -> GameState {
+    state.layers_dirty = engine::types::game_state::LayersDirty::full();
+    engine::game::layers::evaluate_layers(&mut state);
+    state
+}
+
+/// Two Carrion Feeders, the one first met holding Effluence Devourer's perpetual grant when
+/// `granted_first`.
+fn granted_feeders(granted_first: bool) -> Read {
+    let mut state = GameScenario::new().build().state().clone();
+    let a = plant(&mut state, "Carrion Feeder", Zone::Battlefield, Plant::Card);
+    let b = plant(&mut state, "Carrion Feeder", Zone::Battlefield, Plant::Card);
+    let devourer = db()
+        .get_face_by_name("Effluence Devourer")
+        .expect("fixture has Effluence Devourer");
+    let engine::types::ability::Effect::ApplyPerpetual { modification, .. } = &*devourer.triggers
+        [0]
+    .execute
+    .as_ref()
+    .expect("an executed trigger")
+    .effect
+    else {
+        panic!("Effluence Devourer's trigger grants perpetually");
+    };
+    let granted = if granted_first == (a < b) { a } else { b };
+    state
+        .objects
+        .get_mut(&granted)
+        .expect("planted")
+        .apply_perpetual_modification(modification, &[]);
+    read(&layered(state))
+}
+
+#[test]
+fn pg_granted_first_the_perpetual_grant_has_a_node() {
+    assert!(granted_feeders(true).admitted("Carrion Feeder@Battlefield", ability(1)));
+}
+
+#[test]
+fn pg_plain_first_the_perpetual_grant_has_a_node() {
+    assert!(granted_feeders(false).admitted("Carrion Feeder@Battlefield", ability(1)));
+}
+
+fn room_db() -> &'static CardDatabase {
+    static DB: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        CardDatabase::from_export(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/issue_7591_cards.json"),
+        )
+        .expect("Room fixture")
+    })
+}
+
+/// Greenhouse // Rickety Gazebo Rooms on the battlefield, in planting order, each with its left
+/// door (Greenhouse) unlocked as given.
+fn greenhouses(unlocked: &[bool]) -> Read {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    let mut scenario = GameScenario::new();
+    let ids: Vec<ObjectId> = unlocked
+        .iter()
+        .map(|_| scenario.add_real_card(P0, "Greenhouse", Zone::Hand, room_db()))
+        .collect();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), room_db());
+    let mut state = runner.state().clone();
+    for (id, left_unlocked) in ids.iter().zip(unlocked) {
+        engine::game::zones::move_to_zone(&mut state, *id, Zone::Battlefield, &mut Vec::new());
+        state.objects.get_mut(id).expect("planted").room_unlocks =
+            Some(engine::game::game_object::RoomUnlockState {
+                left_unlocked: *left_unlocked,
+                right_unlocked: false,
+            });
+    }
+    read(&layered(state))
+}
+
+fn greenhouse_grant(r: &Read) -> bool {
+    r.admitted("Greenhouse@Battlefield", Slot::AnyGranted)
+}
+
+/// CR 709.5c: Greenhouse's "Lands you control have "{T}: Add one mana of any color."" functions
+/// only while its door is unlocked.
+#[test]
+fn rm_an_unlocked_greenhouse_grants_and_a_locked_one_does_not() {
+    assert!(greenhouse_grant(&greenhouses(&[true])));
+    assert!(!greenhouse_grant(&greenhouses(&[false])));
+}
+
+#[test]
+fn rm_unlocked_first_the_unlocked_twin_grants() {
+    assert!(greenhouse_grant(&greenhouses(&[true, false])));
+}
+
+#[test]
+fn rm_locked_first_the_unlocked_twin_grants() {
+    assert!(greenhouse_grant(&greenhouses(&[false, true])));
+}
+
+fn planted(cards: &[(&str, Zone)]) -> (GameState, Vec<ObjectId>) {
+    let mut state = GameScenario::new().build().state().clone();
+    let ids = cards
+        .iter()
+        .map(|(name, zone)| plant(&mut state, name, *zone, Plant::Card))
+        .collect();
+    (layered(state), ids)
+}
+
+fn exiled(mut state: GameState, id: ObjectId) -> GameState {
+    engine::game::zones::move_to_zone(&mut state, id, Zone::Exile, &mut Vec::new());
+    layered(state)
+}
+
+/// The #12214 board with a second Carrion Feeder: in the window both sacrifices have a role and
+/// are candidates; with Feeder A exiled, Feeder B's sacrifice fills A's role.
+#[test]
+fn fq1_a_twin_feeders_sacrifice_fills_the_exiled_ones_role() {
+    let mut cards = F1.to_vec();
+    cards.push(("Carrion Feeder", Zone::Battlefield));
+    let (state, ids) = planted(&cards);
+    let (feeder_a, feeder_b) = (ids[1], ids[7]);
+    let role = filler_role(&state, P0, (feeder_a, 0));
+    assert!(!role.is_empty());
+    assert!(!filler_role(&state, P0, (feeder_b, 0)).is_empty());
+    let window = filler_candidates(&state, P0, &role);
+    assert!(window.contains(&(feeder_a, 0)) && window.contains(&(feeder_b, 0)));
+    let stop = filler_candidates(&exiled(state, feeder_a), P0, &role);
+    assert!(stop.contains(&(feeder_b, 0)));
+}
+
+/// Relic of Progenitus' "{T}: Target player exiles a card from their graveyard." is in no cycle:
+/// it has no role, and an empty role has no fillers.
+#[test]
+fn fq0_a_play_in_no_cycle_has_no_role_and_no_fillers() {
+    let mut cards = vec![("Relic of Progenitus", Zone::Battlefield)];
+    cards.extend(F1);
+    let (state, ids) = planted(&cards);
+    assert!(!filler_role(&state, P0, (ids[2], 0)).is_empty());
+    let role = filler_role(&state, P0, (ids[0], 0));
+    assert!(role.is_empty());
+    assert!(filler_candidates(&state, P0, &role).is_empty());
+}
+
+/// Splinter Twin's granted "{T}: Create a token that's a copy of this creature, ..." is
+/// Pestermite's own activated ability: with Kiki-Jiki exiled, it fills Kiki-Jiki's role.
+#[test]
+fn fq2_a_granted_copy_ability_fills_kiki_jikis_role() {
+    let (mut state, ids) = planted(&[
+        ("Kiki-Jiki, Mirror Breaker", Zone::Battlefield),
+        ("Pestermite", Zone::Battlefield),
+        ("Splinter Twin", Zone::Battlefield),
+    ]);
+    let (kiki, pestermite, twin) = (ids[0], ids[1], ids[2]);
+    engine::game::effects::attach::attach_to(&mut state, twin, pestermite);
+    assert!(state.objects[&pestermite].attachments.contains(&twin));
+    let state = layered(state);
+    let role = filler_role(&state, P0, (kiki, 0));
+    assert!(!role.is_empty());
+    let stop = filler_candidates(&exiled(state, kiki), P0, &role);
+    assert!(stop.iter().any(|(object, _)| *object == pestermite));
+}
+
+/// CR 603.6c + CR 109.2: Flickerwisp's "exile another target permanent" names no zone, and a
+/// permanent is on the battlefield, so the exile is a leaves-the-battlefield event: it feeds Fiend
+/// Hunter's "When this creature leaves the battlefield, return the exiled card to the battlefield
+/// under its owner's control." Ashiok, Nightmare Weaver's "[−10]: Exile all cards from all
+/// opponents' hands and graveyards." moves no permanent, and feeds nothing.
+#[test]
+fn fwl_an_exile_of_a_permanent_leaves_the_battlefield() {
+    let fwl = read(&board(&[
+        ("Flickerwisp", Zone::Battlefield),
+        ("Fiend Hunter", Zone::Battlefield),
+        ("Ashiok, Nightmare Weaver", Zone::Battlefield),
+    ]));
+    assert!(fwl.edge(
+        ("Flickerwisp@Battlefield", trigger(0)),
+        ("Fiend Hunter@Battlefield", trigger(1)),
+        Some(AxisKey::Ltb),
+    ));
+    assert!(fwl.admitted("Ashiok, Nightmare Weaver@Battlefield", ability(2)));
+    assert!(!fwl.edge(
+        ("Ashiok, Nightmare Weaver@Battlefield", ability(2)),
+        ("Fiend Hunter@Battlefield", trigger(1)),
+        None,
     ));
 }

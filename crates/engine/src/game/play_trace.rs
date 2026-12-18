@@ -865,15 +865,18 @@ fn refresh_carrying(
     carrying: &mut im::HashMap<PlayerId, CarryingIndex>,
     seat: PlayerId,
 ) {
-    let (faces, objects): (Vec<SourceKey>, Vec<&GameObject>) =
-        object_sources(state.objects.values().filter(|object| {
-            meter!(face_set_scans += 1);
-            (object.owner == seat || object.controller == seat) && object.zone != Zone::Library
-        }))
-        .into_iter()
-        .unzip();
-    // A zone change changes what functions, and an effect changes the face the identity test
-    // reads, so either rebuilds.
+    let mut objects: Vec<&GameObject> = Vec::new();
+    let mut sources: Vec<AbilitySource<'_>> = Vec::new();
+    let mut faces: Vec<SourceKey> = Vec::new();
+    for (object, source, key) in object_sources(state.objects.values().filter(|object| {
+        meter!(face_set_scans += 1);
+        (object.owner == seat || object.controller == seat) && object.zone != Zone::Library
+    })) {
+        objects.push(object);
+        sources.push(source);
+        faces.push(key);
+    }
+    // A key is the image of everything the builder reads, so a change to any of it rebuilds.
     if carrying
         .get(&seat)
         .is_some_and(|index| index.faces == faces)
@@ -881,10 +884,6 @@ fn refresh_carrying(
         return;
     }
     meter!(engine_b_rebuilds += 1);
-    let sources: Vec<AbilitySource<'_>> = objects
-        .iter()
-        .map(|object| AbilitySource::of_object(object))
-        .collect();
     let mut keys = Vec::new();
     for cycle in candidate_cycles_from_sources(&sources) {
         let Some(reach) = PeriodReach::of_axes(&cycle.unbounded) else {

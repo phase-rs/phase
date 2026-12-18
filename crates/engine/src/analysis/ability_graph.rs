@@ -1,8 +1,9 @@
 //! Engine B — the **static ability-graph extractor** (offline candidate generator).
 //!
-//! This module never calls `apply()`, never drives a `GameRunner`, and never
-//! touches a `GameState`. Given a list of card faces, or of game objects read for their printed
-//! definitions, zone and current face, it builds a directed ability/resource graph, finds strongly-connected components (Tarjan SCC),
+//! This module never calls `apply()`, never drives a `GameRunner`, and reads a `GameState` only
+//! for the filler query's objects. Given a list of sources — card faces, or game objects as the
+//! image of what the builder reads of them: printed definitions, zone, token status, current
+//! face and where each static functions — it builds a directed ability/resource graph, finds strongly-connected components (Tarjan SCC),
 //! and emits each component that holds a cycle as a **candidate cycle**. Whether a
 //! cycle pays for itself, gains, or makes progress is the confirmer's answer.
 //!
@@ -50,6 +51,8 @@ use crate::types::ability::{
 use crate::types::card::CardFace;
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterMatch;
+use crate::types::game_state::GameState;
+use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaType};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
@@ -431,6 +434,14 @@ fn choice_zones(filter: &TargetFilter, origin: Option<Zone>) -> Vec<Zone> {
         vec![Zone::Battlefield]
     } else {
         Vec::new()
+    }
+}
+
+/// CR 109.2: the zone a move of `target` takes its object from, when its choice zones name one.
+fn move_origin(target: &TargetFilter, origin: Option<Zone>) -> Option<Zone> {
+    match choice_zones(target, origin).as_slice() {
+        [zone] => Some(*zone),
+        _ => None,
     }
 }
 
@@ -1184,14 +1195,15 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
             ..
         } => {
             let subject = event_subject(target, *origin, scope);
+            let origin = move_origin(target, *origin);
             // CR 608.2n + CR 304.1 + CR 307.1: a card returned from a graveyard to a hand can be
             // cast again.
-            if *origin == Some(Zone::Graveyard) && *destination == Zone::Hand {
+            if origin == Some(Zone::Graveyard) && *destination == Zone::Hand {
                 b.produces.insert(AxisKey::ReturnToHand);
                 record_subject(&mut b.subjects, AxisKey::ReturnToHand, &subject);
             } else if !project_zone_change(
                 &mut b,
-                *origin,
+                origin,
                 *destination,
                 AxisMagnitude::Fixed(1),
                 &subject,
@@ -1208,7 +1220,7 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
             let subject = event_subject(target, *origin, scope);
             if !project_zone_change(
                 &mut b,
-                *origin,
+                move_origin(target, *origin),
                 *destination,
                 AxisMagnitude::Unbounded,
                 &subject,
@@ -1975,8 +1987,9 @@ pub struct NodeOrigin {
     pub slot: AbilitySlot,
 }
 
-/// The definitions Engine B reads from one card or object, borrowed.
-#[derive(Debug, Clone, Copy)]
+/// The definitions Engine B reads from one card or object, borrowed, and for an object what the
+/// builder reads of it besides; the builder reads an object only through these fields.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AbilitySource<'a> {
     pub mana_cost: &'a ManaCost,
     pub card_type: &'a CardType,
@@ -1984,14 +1997,27 @@ pub struct AbilitySource<'a> {
     pub triggers: &'a [TriggerDefinition],
     pub replacements: &'a [ReplacementDefinition],
     pub statics: &'a [StaticDefinition],
-    /// The object the definitions are read from, whose zone and current face the zone gate and
-    /// the identity test read; `None` for a bare face.
-    pub object: Option<&'a GameObject>,
+    /// `None` for a bare face.
+    here: Option<SourceHere>,
+}
+
+/// An object source's zone, token status and current face, and where each of its statics
+/// functions.
+#[derive(Debug, Clone, PartialEq)]
+struct SourceHere {
+    zone: Zone,
+    status: ObjectStatus,
+    mana_cost: ManaCost,
+    keywords: Vec<Keyword>,
+    colors: Vec<ManaColor>,
+    /// CR 113.6 + CR 709.5c: per printed static, the zones it functions from on this object, as
+    /// `static_functions_from_zone` answers (a Room's door state included).
+    static_zones: Vec<BTreeSet<Zone>>,
 }
 
 impl<'a> AbilitySource<'a> {
-    /// The source an object stands for: its printed definitions, with its zone, current face and
-    /// token status read through `object`.
+    /// The source an object stands for: its printed definitions, with its zone, current face,
+    /// token status and static zones.
     pub fn of_object(object: &'a GameObject) -> Self {
         Self {
             mana_cost: &object.base_mana_cost,
@@ -2000,33 +2026,78 @@ impl<'a> AbilitySource<'a> {
             triggers: &object.base_trigger_definitions,
             replacements: &object.base_replacement_definitions,
             statics: &object.base_static_definitions,
-            object: Some(object),
+            here: Some(SourceHere {
+                zone: object.zone,
+                status: object_status(object),
+                mana_cost: object.mana_cost.clone(),
+                keywords: object.keywords.clone(),
+                colors: object.color.clone(),
+                static_zones: object
+                    .base_static_definitions
+                    .iter()
+                    .map(|def| {
+                        Zone::ALL
+                            .into_iter()
+                            .filter(|zone| static_functions_from_zone(object, def, *zone))
+                            .collect()
+                    })
+                    .collect(),
+            }),
+        }
+    }
+
+    /// [`Self::of_object`] with the object's live activated abilities, so a granted one is the
+    /// grantee's own slot at its runtime index.
+    pub fn of_live_object(object: &'a GameObject) -> Self {
+        Self {
+            abilities: &object.abilities,
+            ..Self::of_object(object)
         }
     }
 }
 
-/// What the identity test and the event read take from an object: objects with the same key
-/// are read alike, so one source stands for them all.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The owned image of an object's [`AbilitySource`], with the base name the trace keys casts by:
+/// objects with equal keys are read alike, so one source stands for them all.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SourceKey {
     name: String,
-    zone: Zone,
-    status: ObjectStatus,
-    card_types: CardType,
-    keywords: Vec<Keyword>,
-    colors: Vec<ManaColor>,
+    mana_cost: ManaCost,
+    card_type: CardType,
+    abilities: Vec<AbilityDefinition>,
+    triggers: Vec<TriggerDefinition>,
+    replacements: Vec<ReplacementDefinition>,
+    statics: Vec<StaticDefinition>,
+    here: Option<SourceHere>,
 }
 
 impl SourceKey {
-    fn of(object: &GameObject) -> Self {
+    fn of(name: &str, source: &AbilitySource) -> Self {
+        let AbilitySource {
+            mana_cost,
+            card_type,
+            abilities,
+            triggers,
+            replacements,
+            statics,
+            here,
+        } = source;
         Self {
-            name: object.base_name.clone(),
-            zone: object.zone,
-            status: object_status(object),
-            card_types: object.card_types.clone(),
-            keywords: object.keywords.clone(),
-            colors: object.color.clone(),
+            name: name.to_owned(),
+            mana_cost: (*mana_cost).clone(),
+            card_type: (*card_type).clone(),
+            abilities: abilities.to_vec(),
+            triggers: triggers.to_vec(),
+            replacements: replacements.to_vec(),
+            statics: statics.to_vec(),
+            here: here.clone(),
         }
+    }
+
+    fn order(&self) -> (&str, Option<(Zone, ObjectStatus)>) {
+        (
+            &self.name,
+            self.here.as_ref().map(|here| (here.zone, here.status)),
+        )
     }
 }
 
@@ -2039,19 +2110,30 @@ fn object_status(object: &GameObject) -> ObjectStatus {
     }
 }
 
-/// One object per [`SourceKey`], the first met, ordered by name, zone and token status; keys
-/// that tie on those keep the order they were met in.
+/// One source per group of objects with equal base names and sources: the first object met, its
+/// source and its key, ordered by name, zone and token status; groups that tie on those keep the
+/// order they were met in.
 pub fn object_sources<'a>(
     objects: impl IntoIterator<Item = &'a GameObject>,
-) -> Vec<(SourceKey, &'a GameObject)> {
-    let mut sources: Vec<(SourceKey, &'a GameObject)> = Vec::new();
+) -> Vec<(&'a GameObject, AbilitySource<'a>, SourceKey)> {
+    let mut groups: Vec<(&'a GameObject, AbilitySource<'a>)> = Vec::new();
     for object in objects {
-        let key = SourceKey::of(object);
-        if !sources.iter().any(|(met, _)| *met == key) {
-            sources.push((key, object));
+        let source = AbilitySource::of_object(object);
+        if !groups
+            .iter()
+            .any(|(met, met_source)| met.base_name == object.base_name && *met_source == source)
+        {
+            groups.push((object, source));
         }
     }
-    sources.sort_by(|(a, _), (b, _)| (&a.name, a.zone, a.status).cmp(&(&b.name, b.zone, b.status)));
+    let mut sources: Vec<_> = groups
+        .into_iter()
+        .map(|(object, source)| {
+            let key = SourceKey::of(&object.base_name, &source);
+            (object, source, key)
+        })
+        .collect();
+    sources.sort_by(|(_, _, a), (_, _, b)| a.order().cmp(&b.order()));
     sources
 }
 
@@ -2064,7 +2146,7 @@ impl<'a> From<&'a CardFace> for AbilitySource<'a> {
             triggers: &face.triggers,
             replacements: &face.replacements,
             statics: &face.static_abilities,
-            object: None,
+            here: None,
         }
     }
 }
@@ -2861,17 +2943,17 @@ fn place_node(
             node.needs.entry(axis).or_default().push(need);
         }
     }
-    let Some(object) = source.object else {
+    let Some(object) = &source.here else {
         return Some(node);
     };
-    node.status = object_status(object);
+    node.status = object.status;
     node.here = Some(Here {
         zone: object.zone,
         face: Box::new(CardFace {
             mana_cost: object.mana_cost.clone(),
-            card_type: object.card_types.clone(),
+            card_type: source.card_type.clone(),
             keywords: object.keywords.clone(),
-            color_override: Some(object.color.clone()),
+            color_override: Some(object.colors.clone()),
             ..CardFace::default()
         }),
     });
@@ -2976,7 +3058,7 @@ fn enters_with_its_object(source: &AbilitySource, slot: AbilitySlot) -> bool {
 /// authority for its kind.
 fn functions_from(
     source: &AbilitySource,
-    object: &GameObject,
+    here: &SourceHere,
     slot: AbilitySlot,
     zone: Zone,
 ) -> bool {
@@ -2988,9 +3070,7 @@ fn functions_from(
         AbilitySlot::Replacement(i) => {
             replacement_functions_from_zone(&source.replacements[i], zone)
         }
-        AbilitySlot::Granted { statik, .. } => {
-            static_functions_from_zone(object, &source.statics[statik], zone)
-        }
+        AbilitySlot::Granted { statik, .. } => here.static_zones[statik].contains(&zone),
     }
 }
 
@@ -3441,21 +3521,104 @@ pub fn candidate_cycles_from_sources(sources: &[AbilitySource]) -> Vec<Candidate
     graph_cycles(&ability_graph_from_sources(sources))
 }
 
+/// The holder's battlefield permanents and graveyard cards in id order, one source per object
+/// with its live activated abilities, and their graph; hidden zones are not read (CR 400.2).
+fn filler_graph(state: &GameState, holder: PlayerId) -> (Vec<ObjectId>, AbilityGraph) {
+    let mut objects: Vec<&GameObject> = state
+        .objects
+        .values()
+        .filter(|object| match object.zone {
+            Zone::Battlefield => object.controller == holder,
+            Zone::Graveyard => object.owner == holder,
+            Zone::Library | Zone::Hand | Zone::Stack | Zone::Exile | Zone::Command => false,
+        })
+        .collect();
+    objects.sort_by_key(|object| object.id);
+    let sources: Vec<AbilitySource> = objects
+        .iter()
+        .map(|object| AbilitySource::of_live_object(object))
+        .collect();
+    (
+        objects.iter().map(|object| object.id).collect(),
+        ability_graph_from_sources(&sources),
+    )
+}
+
+/// The axes `play`'s activated ability feeds the other members of its cycles on the holder's
+/// board; empty when it is in no cycle.
+pub fn filler_role(
+    state: &GameState,
+    holder: PlayerId,
+    play: (ObjectId, usize),
+) -> BTreeSet<AxisKey> {
+    let (ids, graph) = filler_graph(state, holder);
+    let mut role = BTreeSet::new();
+    for scc in cyclic_components(&graph) {
+        for &node in &scc {
+            let origin = graph[node].origin;
+            if (ids[origin.source], origin.slot) != (play.0, AbilitySlot::Ability(play.1)) {
+                continue;
+            }
+            for &other in scc.iter().filter(|other| **other != node) {
+                if let Some(edge) = graph.find_edge(node, other) {
+                    role.extend(graph[edge].via.iter().copied());
+                }
+            }
+        }
+    }
+    role
+}
+
+/// The holder's activated abilities in a cycle whose node produces every axis of `role`, sorted;
+/// none for an empty role, the role of a play in no cycle.
+pub fn filler_candidates(
+    state: &GameState,
+    holder: PlayerId,
+    role: &BTreeSet<AxisKey>,
+) -> Vec<(ObjectId, usize)> {
+    if role.is_empty() {
+        return Vec::new();
+    }
+    let (ids, graph) = filler_graph(state, holder);
+    let mut candidates: Vec<(ObjectId, usize)> = cyclic_components(&graph)
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let node = &graph[node];
+            match node.origin.slot {
+                AbilitySlot::Ability(index) if role.is_subset(&node.produces) => {
+                    Some((ids[node.origin.source], index))
+                }
+                AbilitySlot::Ability(_)
+                | AbilitySlot::Trigger(_)
+                | AbilitySlot::Replacement(_)
+                | AbilitySlot::Granted { .. } => None,
+            }
+        })
+        .collect();
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
 /// The graph and SCC core, separated from node construction so synthetic-node
 /// fixtures can drive it.
 pub(crate) fn candidate_cycles_from_nodes(nodes: Vec<AbilityNode>) -> Vec<CandidateCycle> {
     graph_cycles(&build_ability_graph(admit(nodes)))
 }
 
+/// CR 732.2a: the graph's cycles: each multi-node strongly connected component, and each
+/// self-looping node (petgraph returns every node as its own trivial component).
+fn cyclic_components(graph: &AbilityGraph) -> Vec<Vec<NodeIndex>> {
+    petgraph::algo::tarjan_scc(graph)
+        .into_iter()
+        .filter(|scc| scc.len() > 1 || graph.contains_edge(scc[0], scc[0]))
+        .collect()
+}
+
 fn graph_cycles(graph: &AbilityGraph) -> Vec<CandidateCycle> {
     let mut out = Vec::new();
-    for scc in petgraph::algo::tarjan_scc(graph) {
-        // CR 732.2a: a genuine cycle is a multi-node SCC or a self-looping node;
-        // petgraph returns every node as its own trivial SCC.
-        let is_cycle = scc.len() > 1 || (scc.len() == 1 && graph.contains_edge(scc[0], scc[0]));
-        if !is_cycle {
-            continue;
-        }
+    for scc in cyclic_components(graph) {
         let mut net = ResourceVector::default();
         let mut unbounded_production = BTreeSet::new();
         let mut members: Vec<NodeOrigin> = Vec::new();

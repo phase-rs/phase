@@ -5875,7 +5875,15 @@ pub fn matches_type_filter_against_face(face: &CardFace, filter: &TypeFilter) ->
             .any(|card_type| card_type.is_permanent_type()),
         TypeFilter::Card | TypeFilter::Any => true,
         TypeFilter::Non(inner) => !matches_type_filter_against_face(face, inner),
-        TypeFilter::Subtype(subtype) => face.card_type.subtypes.contains(subtype),
+        // CR 702.73a + CR 205.3m: a changeling face is every creature type, and no other subtype.
+        TypeFilter::Subtype(subtype) => {
+            face.card_type.subtypes.contains(subtype)
+                || (face
+                    .keywords
+                    .iter()
+                    .any(|keyword| matches!(keyword, Keyword::Changeling))
+                    && crate::types::text_grammar::is_creature_subtype(subtype))
+        }
         TypeFilter::AnyOf(filters) => filters
             .iter()
             .any(|inner| matches_type_filter_against_face(face, inner)),
@@ -30701,6 +30709,31 @@ mod tests {
     // Review #6743: `try_fold` short-circuited on the first `None`, so a
     // definite `Some(true)` alternative was collapsed to unknown and the typed
     // caller (which admits only `Some(true)`) rejected a filter that matches.
+
+    /// CR 702.73a + CR 205.3m: Changeling Outcast's printed face ("Changeling (This card is every
+    /// creature type.)", Creature — Shapeshifter) is a Zombie, and no Forest.
+    #[test]
+    fn a_changeling_face_is_every_creature_type_and_no_other_subtype() {
+        let outcast = CardFace {
+            name: "Changeling Outcast".to_string(),
+            card_type: crate::types::card_type::CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Shapeshifter".to_string()],
+            },
+            keywords: vec![Keyword::Changeling],
+            ..Default::default()
+        };
+        let subtype = |name: &str| TypeFilter::Subtype(name.to_string());
+        assert!(matches_type_filter_against_face(
+            &outcast,
+            &subtype("Zombie")
+        ));
+        assert!(!matches_type_filter_against_face(
+            &outcast,
+            &subtype("Forest")
+        ));
+    }
 
     /// A face with a printed white mana cost, so color props are answerable.
     fn tri_state_face() -> CardFace {
