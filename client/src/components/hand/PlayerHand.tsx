@@ -786,6 +786,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       {slimBar && (
         <span
           ref={peekSizeRef}
+          data-hand-peek-probe=""
           aria-hidden
           className="pointer-events-none invisible absolute h-[var(--hand-card-peek)] w-[var(--hand-card-w)]"
         />

@@ -36,6 +36,22 @@ describe("resolveGridRows", () => {
   });
 });
 
+describe("the hand's band floor", () => {
+  const floor = "var(--hand-band-floor, 0px)";
+
+  it("keeps the saved band as the size and lets the hand raise it, never lower it", () => {
+    expect(resolveGridRows(defaultFlexLayout().gridBands, false, floor)).toBe(
+      "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,max(var(--hand-band-floor, 0px),min(18%,calc(150px * var(--screen-scale, 1)))))",
+    );
+  });
+
+  it("applies to the split table's bottom band and to compact height", () => {
+    expect(resolveSplitGridRows(defaultFlexLayout().gridBands, true, floor)).toBe(
+      "0px 1fr minmax(0,max(var(--hand-band-floor, 0px),18%))",
+    );
+  });
+});
+
 describe("resolveSplitGridRows", () => {
   it("collapses only the top opponent row and keeps the bottom band", () => {
     expect(resolveSplitGridRows(defaultFlexLayout().gridBands, false)).toBe(
