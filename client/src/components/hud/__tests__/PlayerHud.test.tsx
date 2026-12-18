@@ -150,7 +150,8 @@ describe("PlayerHud", () => {
   };
 
   describe("life bar hide threshold (Howard 2026-12-06)", () => {
-    // A desktop this short keeps the stacked plate, so no narrow width is needed.
+    // Height alone is the fixture: below the compact-height limit a desktop-wide
+    // window draws the stacked plate, the only HUD whose life bar this threshold hides.
     const originalHeight = window.innerHeight;
     afterEach(() => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });

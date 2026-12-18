@@ -269,7 +269,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       data-phased-out={isPhasedOut ? "true" : undefined}
       className={slimBar
         ? `relative z-20 inline-flex min-w-0 max-w-full shrink-0 flex-row items-center ${isPhasedOut ? "opacity-40 grayscale" : ""}`
-        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${
+        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center gap-1 px-0.5 py-0.5 ${
             isPhasedOut ? "opacity-40 grayscale" : ""
           }`}
     >
@@ -321,10 +321,10 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
             playerId={playerId}
             turnActive={isMyTurn}
             turnSeatColor={seatColor}
-            density={compact ? "compact" : "default"}
+            density="compact"
             onClick={targetClick}
             cornerBadge={nextUp}
-            life={<LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel pop />}
+            life={<LifeTotal playerId={playerId} size="sm" hideLabel pop />}
             lifeBar={lifeBarFits && lifeBarModelForSeat ? <LifeBarTrack model={lifeBarModelForSeat} /> : undefined}
             trailing={badges}
           >
