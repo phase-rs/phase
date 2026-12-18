@@ -89,8 +89,9 @@ ALWAYS_SCAN_SRC_FILES = [
     REPO_ROOT / "crates/engine/src/game/meld_tests.rs",
 ]
 
-# Phase AI owns a small number of real-card scenarios that load the engine
-# fixture directly, rather than through the engine test-support wrapper.
+# Phase AI owns real-card scenarios that load the engine fixture directly,
+# rather than through the engine test-support wrapper.
+FIXTURE_CONSUMER_TEST_DIRS = [REPO_ROOT / "crates/phase-ai/tests"]
 FIXTURE_CONSUMER_TEST_FILES = [REPO_ROOT / "crates/phase-ai/src/search.rs"]
 
 # Double-quoted Rust string literal contents (handles \" escapes).
@@ -129,6 +130,12 @@ def referenced_card_keys(export: dict[str, object]) -> set[str]:
     for rs in [
         *TESTS_DIR.rglob("*.rs"),
         *src_fixture_files(),
+        *(
+            rs
+            for root in FIXTURE_CONSUMER_TEST_DIRS
+            if root.is_dir()
+            for rs in root.rglob("*.rs")
+        ),
         *FIXTURE_CONSUMER_TEST_FILES,
     ]:
         text = rs.read_text(encoding="utf-8", errors="ignore")
