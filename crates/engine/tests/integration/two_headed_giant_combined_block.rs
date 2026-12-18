@@ -54,6 +54,9 @@ const STALKING_TIGER: &str = "This creature can't be blocked by more than one cr
 const GOBLIN_WAR_DRUMS: &str = "Creatures you control have menace.";
 const TROMOKRATIS: &str = "Tromokratis has hexproof unless it's attacking or blocking.\nTromokratis can't be blocked unless all creatures defending player controls block it.";
 const BENALISH_HERO: &str = "Banding";
+const GAEAS_PROTECTOR: &str = "This creature must be blocked if able.";
+const SLAYERS_CLEAVER: &str =
+    "Equipped creature gets +3/+1 and must be blocked by an Eldrazi if able.\nEquip {4}";
 const DIMIR_SPYBUG: &str =
     "Flying\nMenace\nWhenever you surveil, put a +1/+1 counter on this creature.";
 const CRAVEN_HULK: &str = "This creature can't block alone.";
@@ -7701,4 +7704,115 @@ fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
 
     // CR 510.2: blocked Brute deals none; unblocked Archangel deals 3.
     drive_damage_and_assert_life_delta(&mut runner, P2, 3);
+}
+
+/// CR 509.1c + CR 702.22h: P0 attacks with an equipped Grizzly Bears banded with
+/// Benalish Hero. P2 may decline to block and may block with its Bears; neither
+/// needs the engine's last-resort offer.
+#[test]
+fn band_must_be_blocked_by_filter_credits_only_pairs_on_the_attacker() {
+    fn board() -> (GameRunner, ObjectId, ObjectId) {
+        let mut sc = team_board();
+        let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let hero = sc
+            .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+            .id();
+        let cleaver = sc
+            .add_artifact_from_oracle(P0, "Slayer's Cleaver", SLAYERS_CLEAVER)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let p2_bear = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+        let _p3_bear = sc.add_creature(P3, "Grizzly Bears", 2, 2).id();
+        let _devastator = sc
+            .add_creature_from_oracle(P3, "Eldrazi Devastator", 8, 9, "Trample")
+            .with_subtypes(vec!["Eldrazi"])
+            .id();
+        let mut runner = sc.build();
+        assert!(
+            attach_to_with_events(runner.state_mut(), cleaver, bears, &mut Vec::new()),
+            "reach: Slayer's Cleaver equips the Bears"
+        );
+        evaluate_layers(runner.state_mut());
+        drive_to_declare_attackers(&mut runner);
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::DeclareAttackers {
+                attacks: vec![
+                    (bears, AttackTarget::Player(P2)),
+                    (hero, AttackTarget::Player(P2)),
+                ],
+                bands: vec![vec![bears, hero]],
+            },
+        )
+        .expect("the band declaration must be accepted");
+        drive_to_declare_blockers(&mut runner);
+        (runner, p2_bear, bears)
+    }
+
+    let (mut runner, _p2_bear, _bears) = board();
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[])
+        .expect("P2 may decline to block without the last-resort fallback");
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the decline is accepted strictly"
+    );
+
+    let (mut runner, p2_bear, bears) = board();
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, bears)])
+        .expect("P2 may block the band with its Bears");
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the block is accepted strictly"
+    );
+}
+
+/// CR 509.1c + CR 702.22h + CR 805.10d: P0 attacks with Gaea's Protector
+/// banded with Benalish Hero plus a second Gaea's Protector outside the band.
+/// P2 blocking the Hero also blocks the first Protector through the band, so
+/// the team maximum of two survives and the block is accepted strictly.
+#[test]
+fn banded_must_be_blocked_already_met_counts_as_banked() {
+    let mut sc = team_board();
+    let first_protector = sc
+        .add_creature_from_oracle(P0, "Gaea's Protector", 4, 2, GAEAS_PROTECTOR)
+        .id();
+    let hero = sc
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+        .id();
+    let second_protector = sc
+        .add_creature_from_oracle(P0, "Gaea's Protector", 4, 2, GAEAS_PROTECTOR)
+        .id();
+    let p2_bear = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let _p3_bear = sc.add_creature(P3, "Grizzly Bears", 2, 2).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (first_protector, AttackTarget::Player(P2)),
+                (hero, AttackTarget::Player(P2)),
+                (second_protector, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![first_protector, hero]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, hero)]).expect(
+        "P2 blocking the Hero also blocks the first Protector, so the team maximum survives",
+    );
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the block is accepted strictly, not through the last-resort offer"
+    );
 }

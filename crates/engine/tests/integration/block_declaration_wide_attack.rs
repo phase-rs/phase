@@ -7,7 +7,7 @@
 //! Printed Oracle text (reminder text omitted) for every rules-bearing creature;
 //! Bears and Insects are vanilla load.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use engine::ai_support::{legal_actions, legal_actions_for_viewer};
 use engine::game::combat::AttackTarget;
@@ -132,6 +132,18 @@ fn blocks(blocker: ObjectId, attackers: &[ObjectId]) -> Vec<(ObjectId, ObjectId)
 /// Run `work` and check that it neither listed a wide blocker's declarations nor
 /// walked them one step at a time.
 fn assert_small_work<T>(what: &str, work: impl FnOnce() -> T) -> T {
+    assert_bounded_work(what, SMALL, work)
+}
+
+/// Search-step bound for one seat's `legal_actions` or `apply` on the lured
+/// Two-Headed Giant boards: four times one search's 1,024-step budget. Those
+/// steps run several bounded searches (the team solver, the teammate check and
+/// the seat's own searches); the largest measured is 1,525 (8 Elves, two Bears
+/// per seat). Listing a wide blocker's declarations would take millions.
+const TEAM_STEPS: u64 = 4096;
+
+/// [`assert_small_work`] with an explicit search-step bound.
+fn assert_bounded_work<T>(what: &str, step_limit: u64, work: impl FnOnce() -> T) -> T {
     perf_counters::reset();
     let nodes_before = perf_counters::blocker_requirement_search_nodes();
     let result = work();
@@ -139,7 +151,7 @@ fn assert_small_work<T>(what: &str, work: impl FnOnce() -> T) -> T {
     let listed = snapshot.block_declaration_subset_choices_built;
     let nodes = perf_counters::blocker_requirement_search_nodes() - nodes_before;
     assert!(listed < SMALL, "{what} listed {listed} declarations");
-    assert!(nodes < SMALL, "{what} took {nodes} search steps");
+    assert!(nodes < step_limit, "{what} took {nodes} search steps");
     assert_eq!(
         snapshot.block_completion_search_exhaustions, 0,
         "{what} gave up"
@@ -616,23 +628,14 @@ fn lured_board_label(elves: usize, bears: usize, teammate_guard: bool) -> String
 #[derive(Clone, Copy)]
 enum StepTiming {
     Silent,
-    UnderFiveSeconds,
+    SmallWork,
     Measure,
 }
 
 fn timed_step<T>(board: &str, step: &str, timing: StepTiming, work: impl FnOnce() -> T) -> T {
     match timing {
         StepTiming::Silent => work(),
-        StepTiming::UnderFiveSeconds => {
-            let start = Instant::now();
-            let result = work();
-            let elapsed = start.elapsed();
-            assert!(
-                elapsed < Duration::from_secs(5),
-                "{board}: {step} took {elapsed:?}"
-            );
-            result
-        }
+        StepTiming::SmallWork => assert_bounded_work(&format!("{board}: {step}"), TEAM_STEPS, work),
         StepTiming::Measure => {
             let start = Instant::now();
             let result = work();
@@ -799,17 +802,14 @@ fn lured_twelve_elf_board_offers_a_declaration() {
         "{label}: expected P2 to declare blockers, got {:?}",
         board.runner.state().waiting_for
     );
-    let p2_actions = timed_step(
-        &label,
-        "P2 legal_actions",
-        StepTiming::UnderFiveSeconds,
-        || legal_actions(board.runner.state()),
-    );
+    let p2_actions = timed_step(&label, "P2 legal_actions", StepTiming::SmallWork, || {
+        legal_actions(board.runner.state())
+    });
     let p2_action = p2_actions
         .into_iter()
         .find(|action| matches!(action, GameAction::DeclareBlockers { .. }))
         .unwrap_or_else(|| panic!("{label}: P2 has no DeclareBlockers proposal"));
-    let p2_result = timed_step(&label, "P2 apply", StepTiming::UnderFiveSeconds, || {
+    let p2_result = timed_step(&label, "P2 apply", StepTiming::SmallWork, || {
         apply(board.runner.state_mut(), P2, p2_action)
     });
     p2_result.unwrap_or_else(|error| panic!("{label}: P2's declaration was refused: {error}"));
@@ -821,17 +821,14 @@ fn lured_twelve_elf_board_offers_a_declaration() {
         "{label}: expected P3 to declare blockers, got {:?}",
         board.runner.state().waiting_for
     );
-    let p3_actions = timed_step(
-        &label,
-        "P3 legal_actions",
-        StepTiming::UnderFiveSeconds,
-        || legal_actions(board.runner.state()),
-    );
+    let p3_actions = timed_step(&label, "P3 legal_actions", StepTiming::SmallWork, || {
+        legal_actions(board.runner.state())
+    });
     let p3_action = p3_actions
         .into_iter()
         .find(|action| matches!(action, GameAction::DeclareBlockers { .. }))
         .unwrap_or_else(|| panic!("{label}: P3 has no DeclareBlockers proposal"));
-    let p3_result = timed_step(&label, "P3 apply", StepTiming::UnderFiveSeconds, || {
+    let p3_result = timed_step(&label, "P3 apply", StepTiming::SmallWork, || {
         apply(board.runner.state_mut(), P3, p3_action)
     });
     p3_result.unwrap_or_else(|error| panic!("{label}: P3's declaration was refused: {error}"));
@@ -858,7 +855,7 @@ fn lured_team_boards_accept_the_engines_own_declarations() {
             let label = lured_board_label(elves, bears, teammate_guard);
 
             let mut board = lured_team_board(elves, bears, teammate_guard);
-            declare_engine_proposals(&mut board, &label, StepTiming::UnderFiveSeconds);
+            declare_engine_proposals(&mut board, &label, StepTiming::SmallWork);
 
             let mut board = lured_team_board(elves, bears, teammate_guard);
             declare_hand_built_team_maximum(&mut board, &label, StepTiming::Silent);
