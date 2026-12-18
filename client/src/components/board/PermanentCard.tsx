@@ -15,7 +15,8 @@ import {
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
 } from "../../game/unTouch.ts";
-import { ArtCropCard, artCropArtTop } from "../card/ArtCropCard.tsx";
+import { ArtCropCard } from "../card/ArtCropCard.tsx";
+import { artCropArtTop } from "../card/artCropGeometry.ts";
 import { CardImage } from "../card/CardImage.tsx";
 import { PTBox } from "./PTBox.tsx";
 import { useCardHover } from "../../hooks/useCardHover.ts";

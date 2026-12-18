@@ -380,6 +380,8 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           {drawOverhangCountBadge && (
             <button
               type="button"
+              data-pile-count-button=""
+              data-pile-count-overhang=""
               // The card's long-press handler captures the pointer on pointerdown, which would send the
               // press's pointerup and click to the card instead of this button. Keep the press on the button.
               onPointerDown={(event) => event.stopPropagation()}

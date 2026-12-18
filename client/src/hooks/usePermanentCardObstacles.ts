@@ -8,6 +8,7 @@ let nextElementKey = 0;
 const EMPTY: readonly ArcObstacle[] = [];
 const KEY_PREFIX = "permanent:";
 const COUNT_KEY_PREFIX = "count:";
+const OVERHANG_KEY_PREFIX = "overhang:";
 
 function keyFor(element: Element): number {
   let key = elementKeys.get(element);
@@ -51,7 +52,9 @@ function countBandInCardFrame(card: LiveRect, badge: LiveRect): CardBand | undef
  * so excluding any pile member excludes the obstacle. A collapsed pile's
  * `[data-pile-count]` badge is measured alongside its card and carried as a
  * card-frame band, so arrows avoid the count control like the name and P/T
- * boxes.
+ * boxes. The viewer's bottom-row overhang badge is a sibling of the card, so
+ * it is measured as its own obstacle covering its whole rect and carries the
+ * card's ids.
  */
 export function usePermanentCardObstacles(enabled: boolean): readonly ArcObstacle[] {
   const anchors = new Map<string, readonly (string | Element)[]>();
@@ -69,6 +72,14 @@ export function usePermanentCardObstacles(enabled: boolean): readonly ArcObstacl
       anchors.set(`${KEY_PREFIX}${cardKey}:${ids.join(" ")}`, [element]);
       const badge = element.querySelector("[data-pile-count]");
       if (badge) anchors.set(`${COUNT_KEY_PREFIX}${cardKey}`, [badge]);
+      const overhang = element.parentElement
+        ? Array.from(element.parentElement.children).find((sibling) => (
+          sibling.hasAttribute("data-pile-count-overhang")
+        ))
+        : undefined;
+      if (overhang) {
+        anchors.set(`${OVERHANG_KEY_PREFIX}${cardKey}:${ids.join(" ")}`, [overhang]);
+      }
     }
   }
   const rects = useLiveElementRects(anchors);
@@ -83,12 +94,27 @@ export function usePermanentCardObstacles(enabled: boolean): readonly ArcObstacl
     }
     const obstacles: ArcObstacle[] = [];
     for (const [key, rect] of rects) {
-      if (!key.startsWith(KEY_PREFIX)) continue;
-      const rest = key.slice(KEY_PREFIX.length);
+      const isOverhang = key.startsWith(OVERHANG_KEY_PREFIX);
+      if (!isOverhang && !key.startsWith(KEY_PREFIX)) continue;
+      const prefix = isOverhang ? OVERHANG_KEY_PREFIX : KEY_PREFIX;
+      const rest = key.slice(prefix.length);
       const separator = rest.indexOf(":");
       const cardKey = Number(separator >= 0 ? rest.slice(0, separator) : rest);
       const ids = (separator >= 0 ? rest.slice(separator + 1) : "").split(" ")
         .filter((id) => id.length > 0);
+      if (isOverhang) {
+        obstacles.push({
+          id: ids[0],
+          ids,
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          ...(rect.outline ? { outline: rect.outline } : {}),
+          countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+        });
+        continue;
+      }
       const badgeRect = countRects.get(cardKey);
       const countBand = badgeRect ? countBandInCardFrame(rect, badgeRect) : undefined;
       obstacles.push({

@@ -333,6 +333,7 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     // Main's badge: a sibling of the card, overhanging its top-left, with no on-art count inside the card.
     expect(bottomBadge.closest("[data-permanent-card]")).toBeNull();
     expect(bottomBadge.closest("[data-pile-count]")).toBeNull();
+    expect(bottomBadge.hasAttribute("data-pile-count-overhang")).toBe(true);
     expect(view.container.querySelector("[data-pile-count]")).toBeNull();
     expect(bottomBadge.parentElement?.querySelector("[data-permanent-card]")).not.toBeNull();
     expect(bottomBadge.className).toContain("-left-3");

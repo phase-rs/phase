@@ -9,7 +9,11 @@ import {
   CLOSE_ANCHOR_REACH,
   type Point,
 } from "../arcPath";
-import { ARROW_HEAD_TIP_PROJECTION } from "../arrowVisuals";
+import {
+  ARROW_HEAD_MARKER_HEIGHT,
+  ARROW_HEAD_REF_X,
+  ARROW_HEAD_TIP_PROJECTION,
+} from "../arrowVisuals";
 
 describe("getArcPath", () => {
   it("draws a quadratic arc between two distinct points with a finite control point", () => {
@@ -169,6 +173,46 @@ describe("routeArc", () => {
     // exit and sweep the dense bow set.
     const crowding = { id: "bar", left: 295, top: -20, width: 20, height: 30 };
     expect(routeArc(start, end, [crowding], { strokeWidth: 1 })).toBe(getArcPath(start, end));
+  });
+
+  it("keeps the arrowhead's back corners inside the bounds when the target is near the top edge", () => {
+    const from = { x: 0, y: 0 };
+    const to = { x: 10, y: 15 };
+    const bounds = { left: -100, top: 0, width: 400, height: 200 };
+    const strokeWidth = 6;
+
+    const headBackCorners = (d: string): Point[] => {
+      const values = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+      const [, , controlX, controlY, tipX, tipY] = values;
+      const tangentX = tipX - controlX;
+      const tangentY = tipY - controlY;
+      const tangentLength = Math.hypot(tangentX, tangentY);
+      const ux = tangentX / tangentLength;
+      const uy = tangentY / tangentLength;
+      const nx = -uy;
+      const ny = ux;
+      const half = (ARROW_HEAD_MARKER_HEIGHT / 2) * strokeWidth;
+      const back = ARROW_HEAD_REF_X * strokeWidth;
+      return [
+        { x: tipX - ux * back + nx * half, y: tipY - uy * back + ny * half },
+        { x: tipX - ux * back - nx * half, y: tipY - uy * back - ny * half },
+      ];
+    };
+
+    // The base bow arrives steeply downward at the target near the top edge,
+    // swinging its head back corners out of the bounds. Another bow with the
+    // same obstacle score arrives flatter/upward and keeps them inside.
+    const base = getArcPath(from, to);
+    expect(headBackCorners(base).some((corner) => corner.y < bounds.top)).toBe(true);
+
+    const routed = routeArc(from, to, [], { bounds, strokeWidth });
+    expect(routed).not.toBe(base);
+    for (const corner of headBackCorners(routed)) {
+      expect(corner.x).toBeGreaterThanOrEqual(bounds.left);
+      expect(corner.x).toBeLessThanOrEqual(bounds.left + bounds.width);
+      expect(corner.y).toBeGreaterThanOrEqual(bounds.top);
+      expect(corner.y).toBeLessThanOrEqual(bounds.top + bounds.height);
+    }
   });
 
   it("keeps a bow pushed toward the left edge inside the visible bounds", () => {

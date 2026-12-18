@@ -119,9 +119,12 @@ interface ObstacleScore {
    *  for any route to beat one that has a crossing. */
   band: number;
   /** How far the drawn curve or head leaves the visible bounds, grown to
-   *  contain the route's endpoints and head envelope at the target; zero when
-   *  it fits. An out-of-bounds route ranks below every in-bounds route that
-   *  only crosses art, but above one that crosses a name band or P/T corner. */
+   *  contain the route's endpoints; zero when it fits. The target tip is
+   *  unavoidable and measured against the grown box, while the head's back
+   *  corners are measured against the original bounds because they depend on
+   *  the arrival angle. An out-of-bounds route ranks below every in-bounds
+   *  route that only crosses art, but above one that crosses a name band or
+   *  P/T corner. */
   out: number;
   /** Samples only within the head's clearance of a name band, P/T corner or
    *  pile count badge. */
@@ -311,27 +314,21 @@ function outsideDistance(
 }
 
 /** The visible bounds grown to include the points an arrow cannot avoid
- *  occupying — its tail, its target point and the head envelope at that
- *  target — so `out` measures only excursions the router could have avoided.
- *  The tail and target are grown by the stroke allowance too, because the
- *  curve is tested against the inset centerline box. */
+ *  occupying — its tail and its target point — so `out` measures only
+ *  excursions the router could have avoided. Both are grown by the stroke
+ *  allowance too, because the curve is tested against the inset centerline
+ *  box. The head's back corners are deliberately not included: they depend on
+ *  the arrival angle and are checked against the original bounds. */
 function expandedBounds(
   bounds: BoundsField,
   from: Point,
   to: Point,
-  headPoints: readonly [number, number][],
 ): BoundsField {
   const inset = bounds.insetLeft - bounds.left;
-  let left = Math.min(bounds.left, from.x - inset, to.x - inset);
-  let top = Math.min(bounds.top, from.y - inset, to.y - inset);
-  let right = Math.max(bounds.right, from.x + inset, to.x + inset);
-  let bottom = Math.max(bounds.bottom, from.y + inset, to.y + inset);
-  for (const [x, y] of headPoints) {
-    if (x < left) left = x;
-    if (x > right) right = x;
-    if (y < top) top = y;
-    if (y > bottom) bottom = y;
-  }
+  const left = Math.min(bounds.left, from.x - inset, to.x - inset);
+  const top = Math.min(bounds.top, from.y - inset, to.y - inset);
+  const right = Math.max(bounds.right, from.x + inset, to.x + inset);
+  const bottom = Math.max(bounds.bottom, from.y + inset, to.y + inset);
   if (
     left === bounds.left && top === bounds.top
     && right === bounds.right && bottom === bounds.bottom
@@ -491,12 +488,7 @@ function quadraticObstacleScore(
     const tipY = tipProjection > 0
       ? to.y
       : to.y + uy * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
-    const headPoints: readonly [number, number][] = [
-      [tipX, tipY],
-      [to.x - ux * back + nx * half, to.y - uy * back + ny * half],
-      [to.x - ux * back - nx * half, to.y - uy * back - ny * half],
-    ];
-    const scoredBounds = expandedBounds(bounds, from, to, headPoints);
+    const scoredBounds = expandedBounds(bounds, from, to);
     for (let index = 0; index < count; index++) {
       const distance = outsideDistance(
         sampleX[index],
@@ -508,9 +500,25 @@ function quadraticObstacleScore(
       );
       if (distance > outside) outside = distance;
     }
-    for (const [x, y] of headPoints) {
+    // The tip is unavoidable: when `to` itself is outside, the grown box
+    // already contains it, so it never penalises every candidate.
+    const tipDistance = outsideDistance(
+      tipX, tipY, scoredBounds.left, scoredBounds.top, scoredBounds.right, scoredBounds.bottom,
+    );
+    if (tipDistance > outside) outside = tipDistance;
+    // The back corners depend on the arrival angle, so a steep arrival whose
+    // head leaves the board scores worse than a flatter one that keeps it in.
+    // When the target point itself is off the board the head cannot be kept
+    // in, so the corners are not scored and cover decides the route.
+    const toInside = to.x >= bounds.left && to.x <= bounds.right
+      && to.y >= bounds.top && to.y <= bounds.bottom;
+    const backCorners: readonly [number, number][] = toInside ? [
+      [to.x - ux * back + nx * half, to.y - uy * back + ny * half],
+      [to.x - ux * back - nx * half, to.y - uy * back - ny * half],
+    ] : [];
+    for (const [x, y] of backCorners) {
       const distance = outsideDistance(
-        x, y, scoredBounds.left, scoredBounds.top, scoredBounds.right, scoredBounds.bottom,
+        x, y, bounds.left, bounds.top, bounds.right, bounds.bottom,
       );
       if (distance > outside) outside = distance;
     }

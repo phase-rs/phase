@@ -63,6 +63,34 @@ describe("usePermanentCardObstacles", () => {
     expect(result.current[0].countBand).toBeUndefined();
   });
 
+  it("measures the viewer bottom row's sibling overhang badge as its own protected obstacle", () => {
+    const shell = document.createElement("div");
+    const pile = document.createElement("div");
+    pile.dataset.permanentCard = "200";
+    pile.dataset.groupedIds = "200 101";
+    pile.getBoundingClientRect = () => new DOMRect(100, 200, 60, 84);
+    const overhang = document.createElement("button");
+    overhang.dataset.pileCountButton = "";
+    overhang.dataset.pileCountOverhang = "";
+    overhang.getBoundingClientRect = () => new DOMRect(88, 188, 32, 32);
+    shell.append(pile, overhang);
+    document.body.append(shell);
+
+    const { result } = renderHook(() => usePermanentCardObstacles(true));
+    act(() => flushFrames(6));
+
+    expect(result.current).toHaveLength(2);
+    expect(result.current).toContainEqual(expect.objectContaining({
+      id: "200",
+      ids: ["200", "101"],
+      left: 88,
+      top: 188,
+      width: 32,
+      height: 32,
+      countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+    }));
+  });
+
   it("carries a collapsed pile's count badge as a band in the card frame", () => {
     const pile = document.createElement("div");
     pile.dataset.permanentCard = "200";
