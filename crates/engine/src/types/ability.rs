@@ -4305,6 +4305,8 @@ pub struct ResolvedAbility {
     /// CR 608.2d: Optional effect — controller prompted before execution.
     #[serde(default)]
     pub optional: bool,
+    #[serde(default, skip_serializing_if = "omit_printed_clause")]
+    pub printed_clause: PrintedClauseBinding,
     /// CR 608.2d + CR 614.17b: set when this instruction's optional counter
     /// placement was accepted; its recipient must be able to receive the
     /// counters. Kept on the node so later instructions do not inherit it.
@@ -4763,6 +4765,7 @@ impl PartialEq for ResolvedAbility {
             context: a_context,
             optional_targeting: a_optional_targeting,
             optional: a_optional,
+            printed_clause: _,
             accepted_counter_placement: a_accepted_counter_placement,
             optional_player: a_optional_player,
             optional_for: a_optional_for,
@@ -4851,6 +4854,7 @@ impl PartialEq for ResolvedAbility {
             context: b_context,
             optional_targeting: b_optional_targeting,
             optional: b_optional,
+            printed_clause: _,
             accepted_counter_placement: b_accepted_counter_placement,
             optional_player: b_optional_player,
             optional_for: b_optional_for,
@@ -5532,6 +5536,7 @@ impl ResolvedAbility {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
@@ -5679,6 +5684,13 @@ impl ResolvedAbility {
 
     pub(crate) fn attach_attachment_candidates(&self) -> &[ObjectIncarnationRef] {
         self.context.attach_target_bindings.attachment_candidates()
+    }
+
+    pub(crate) fn clear_printed_clauses(&mut self) {
+        self.printed_clause = Default::default();
+        for (_, child) in self.child_links_mut() {
+            child.clear_printed_clauses();
+        }
     }
 
     /// Stamp or clear one cast coordinate on every complete ability graph

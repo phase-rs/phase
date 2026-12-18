@@ -44674,3 +44674,168 @@ fn each_player_chooses_quality_rejects_unbound_consumers_and_unread_tails() {
         );
     }
 }
+
+fn lowered_optional_shuffle(root: &AbilityDefinition) -> &AbilityDefinition {
+    assert!(matches!(*root.effect, Effect::Dig { .. }), "{root:?}");
+    let shuffle = root.sub_ability.as_deref().expect("shuffle after dig");
+    assert!(
+        matches!(*shuffle.effect, Effect::Shuffle { .. }) && shuffle.optional,
+        "{shuffle:?}"
+    );
+    shuffle
+}
+
+#[test]
+fn printed_shuffle_tracks_only_the_owned_sentence() {
+    let before = "Look at the top three cards of your library, then put them back in any order. ";
+    for (name, tail, expected) in [
+        (
+            "Ponder",
+            "You may shuffle.\nDraw a card.",
+            Some("You may shuffle."),
+        ),
+        // Synthetic Ponder: duplicate sentences leave no unique shuffle to bind.
+        ("Épreuve", "You may shuffle. You may shuffle.", None),
+        // Synthetic Ponder: removing reminder text joins noncontiguous words.
+        ("Épreuve", "You may (reminder) shuffle.", None),
+        // Synthetic Ponder: a multibyte reminder separates the shuffle from the sentence boundary.
+        ("Épreuve", "(Épreuve 🂠) You may shuffle.", None),
+        // Synthetic Ponder: a condition extends the sentence beyond the shuffle.
+        (
+            "Épreuve",
+            "You may shuffle if you control an artifact.",
+            None,
+        ),
+        // Synthetic Ponder: end of input supplies no terminating period.
+        ("Épreuve", "You may shuffle", None),
+    ] {
+        let parsed = parse_oracle_text(
+            &format!("{before}{tail}"),
+            name,
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let shuffle = lowered_optional_shuffle(&parsed.abilities[0]);
+        assert_eq!(
+            shuffle
+                .printed_clause
+                .get()
+                .as_deref()
+                .map(|clause| clause.fragment.as_str()),
+            expected,
+            "{tail}"
+        );
+        assert_eq!(
+            serde_json::to_string(&parsed.abilities)
+                .unwrap()
+                .matches("printed_clause")
+                .count(),
+            usize::from(expected.is_some()),
+            "{tail}"
+        );
+    }
+}
+
+// Synthetic two-trigger face: no printed optional shuffle sits in a second printed slot.
+// The nearest printed card, Pondering Mage, has its shuffle in trigger slot 0, so this
+// face is the only way to show that the binding records the slot it was printed in.
+#[test]
+fn printed_shuffle_requires_a_unique_unchanged_owner_in_its_printed_slot() {
+    use crate::types::ability::PrintedProducer;
+    let text = "At the beginning of your upkeep, draw a card.\nWhen this creature enters, look at the top three cards of your library, then put them back in any order. You may shuffle.";
+    let mut doc = parse_oracle_ir(text, "Second instruction", &[], &["Creature".into()], &[]);
+    let parsed = lower_oracle_ir(&mut doc);
+    let shuffle = lowered_optional_shuffle(parsed.triggers[1].execute.as_deref().unwrap());
+    let binding = shuffle
+        .printed_clause
+        .get()
+        .as_deref()
+        .expect("second printed trigger");
+    assert_eq!(binding.producer, PrintedProducer::Trigger(1));
+    assert_eq!(binding.fragment, "You may shuffle.");
+
+    // Replay publication after composition, varying one ownership fact at a time.
+    let item = &doc.items[1];
+    let OracleNodeIr::Trigger(TriggerNodeIr::Parsed(trigger)) = &item.node else {
+        panic!("expected a parsed trigger")
+    };
+    let Some(TriggerBody::EffectChain(chain)) = &trigger.body else {
+        panic!("expected an effect chain");
+    };
+    let original = crate::parser::oracle_trigger::lower_trigger_ir(trigger)
+        .execute
+        .unwrap();
+    let first = doc.items[0].id;
+    let owner = item.id;
+    for (case, ids, replaced, expected) in [
+        ("unchanged", [first, owner], false, Some(binding)),
+        ("displaced", [owner, first], false, None),
+        ("ambiguous", [owner, owner], false, None),
+        ("replaced", [first, owner], true, None),
+    ] {
+        let candidate = printed_clause::Candidate::capture(
+            &doc,
+            item,
+            PrintedProducer::Trigger(1),
+            &chain.clauses,
+            &original,
+        )
+        .expect("captured before composition");
+        let mut result = parsed.clone();
+        result.triggers[1].execute = Some(original.clone());
+        if replaced {
+            result.triggers[1].execute.as_deref_mut().unwrap().optional = true;
+        }
+        candidate.publish(&mut result, &[], &ids);
+        let shuffle = lowered_optional_shuffle(result.triggers[1].execute.as_deref().unwrap());
+        assert_eq!(shuffle.printed_clause.get().as_deref(), expected, "{case}");
+    }
+}
+
+#[test]
+fn printed_shuffle_uses_the_final_spell_or_trigger_track() {
+    use crate::types::ability::PrintedProducer;
+    let look = "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.";
+    let targeted = "Look at the top three cards of target player's library, then put them back in any order. You may have that player shuffle.";
+    let portent = format!("{targeted}\nDraw a card at the beginning of the next turn's upkeep.");
+    let visions = "Look at the top five cards of target player's library. You may then have that player shuffle that library.";
+    let mage = "When this creature enters, look at the top three cards of your library, then put them back in any order. You may shuffle. Draw a card.";
+    let targeted_clause = "You may have that player shuffle.";
+    let visions_clause = "You may then have that player shuffle that library.";
+    for (name, kind, text, fragment) in [
+        ("Ponder", "Sorcery", look, "You may shuffle."),
+        ("Omen", "Sorcery", look, "You may shuffle."),
+        ("Natural Selection", "Instant", targeted, targeted_clause),
+        ("Portent", "Sorcery", portent.as_str(), targeted_clause),
+        ("Visions", "Sorcery", visions, visions_clause),
+        ("Pondering Mage", "Creature", mage, "You may shuffle."),
+    ] {
+        let types = [kind.to_owned()];
+        let parsed = parse_oracle_text(text, name, &[], &types, &[]);
+        let (root, producer) = if kind == "Creature" {
+            (
+                parsed.triggers[0].execute.as_deref().unwrap(),
+                PrintedProducer::Trigger(0),
+            )
+        } else {
+            (&parsed.abilities[0], PrintedProducer::Spell(0))
+        };
+        assert!(!root.optional && root.printed_clause.is_none());
+        let shuffle = lowered_optional_shuffle(root);
+        let clause = shuffle
+            .printed_clause
+            .get()
+            .as_ref()
+            .unwrap_or_else(|| panic!("missing printed shuffle on {name}"));
+        assert_eq!(clause.face_name, name);
+        assert_eq!(clause.fragment, fragment);
+        assert_eq!(clause.depth, 1);
+        assert_eq!(clause.producer, producer);
+        assert!(shuffle.optional);
+        assert!(shuffle
+            .sub_ability
+            .as_deref()
+            .is_none_or(|node| node.printed_clause.is_none()));
+    }
+}

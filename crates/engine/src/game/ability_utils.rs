@@ -267,6 +267,7 @@ pub fn build_resolved_from_def_with_targets(
     }
     resolved.optional_targeting = def.optional_targeting;
     resolved.optional = def.optional;
+    resolved.printed_clause = def.printed_clause.clone();
     resolved.optional_player = def.optional_player.clone();
     resolved.optional_for = def.optional_for;
     resolved.multi_target = def.multi_target.clone();
@@ -460,6 +461,7 @@ pub(crate) fn apply_instead_swap(
     {
         overridden.mirror_targets_from(sub);
     }
+    overridden.clear_printed_clauses();
     overridden
 }
 
@@ -21983,7 +21985,24 @@ mod tests {
         sub.description = Some("override description".to_string());
         sub.distribute = Some(crate::types::game_state::DistributionUnit::Damage);
 
+        let mut parent = parent;
+        parent.printed_clause = crate::types::display_only::DisplayOnly::new(Some(Box::new(
+            crate::types::ability::PrintedClause {
+                face_name: "Sentinel".into(),
+                producer: crate::types::ability::PrintedProducer::Spell(0),
+                depth: 0,
+                fragment: "private".into(),
+            },
+        )));
+        sub.sub_ability = Some(Box::new(parent.clone()));
         let swapped = apply_instead_swap(&parent, &sub);
+        assert!(swapped.printed_clause.is_none());
+        assert!(swapped
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
 
         // Effect-shape fields come from sub.
         assert!(
