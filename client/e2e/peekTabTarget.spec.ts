@@ -1846,6 +1846,104 @@ async function openLog(page: Page) {
   return log;
 }
 
+/** Short split boards where the open left stack keeps its own column and the board scrolls by more
+ * than 100px: a wide window under 300px tall. Narrower, the stack moves to the bottom row, or the
+ * board scrolls too little to reach the tab. */
+const SPLIT_SIZES = [[1024, 280, 0, 0, 3], [1024, 280, 0, 0, 4], [1180, 250, 0, 0, 3], [1366, 265, 0, 0, 4]] as const;
+// A stack open in its own left column scrolls with the board, while Restore stays fixed beside the
+// Game Menu. Scrolled, the stack is cut off at the tab's foot, so each takes its own touches.
+for (const [width, height, side, bottom, seats] of SPLIT_SIZES) {
+  test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats}-seat split board, stack open on the left, board scrolled`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+    test("the stack card and Restore each take their own touch", async ({ page, context }) => {
+      const panics = await load(page, { ...fullBoard(seats), preferences: { logPanelLastChoice: "closed", multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true } });
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom } });
+      await page.getByLabel(PEEK).click();
+      await expect(page.getByLabel(RESTORE)).toBeVisible();
+      await page.waitForTimeout(700);
+      await page.getByRole("button", { name: "Dock stack on the left", exact: true }).tap();
+      await page.waitForTimeout(1200);
+      const panel = page.locator("[data-stack-left-column]");
+      await expect(panel, "the stack has a column of its own").toHaveCount(1);
+      const port = page.locator("[data-board-scrollport]");
+      const scrollTop = () => port.evaluate((node) => node.scrollTop);
+      const clip = () => panel.evaluate((node) => getComputedStyle(node).clipPath);
+      expect(await clip(), "unscrolled, nothing is cut off").toBe("none");
+      const restore = page.getByLabel(RESTORE);
+      const tab = (await restore.boundingBox())!;
+      // A finger drag on the board, below the stack column.
+      const start = await port.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        for (let y = box.bottom - 8; y > box.top + 120; y -= 4) {
+          for (const x of [box.left + box.width * 0.55, box.left + box.width * 0.75]) {
+            let hit = document.elementFromPoint(x, y);
+            while (hit && hit !== node && !/auto|scroll/.test(getComputedStyle(hit).overflowY) && getComputedStyle(hit).touchAction !== "none") hit = hit.parentElement;
+            if (hit === node) return { x, y };
+          }
+        }
+        throw new Error("nowhere to start the scroll");
+      });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
+      for (let step = 1; step <= 10; step += 1) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: start.x, y: start.y - step * 10 }] });
+      }
+      await page.waitForTimeout(100);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(500);
+      const moved = await scrollTop();
+      expect(moved, "the board scrolls far enough to bring the stack up to the tab").toBeGreaterThanOrEqual(60);
+      const card = page.locator("[data-stack-left-column] [data-stack-entry]").first();
+      const cardBox = (await card.boundingBox())!;
+      expect(cardBox.y, "the stack card has reached the tab's row").toBeLessThan(tab.y + tab.height);
+      // Under the whole tab, with it out of the way, nothing of the stack takes a touch.
+      const stackUnderTab = () => restore.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        (node as HTMLElement).style.pointerEvents = "none";
+        const hits: string[] = [];
+        for (let y = box.top + 1; y < box.bottom; y += 3) {
+          for (let x = box.left - 1; x < box.right + 9; x += 3) {
+            if (document.elementFromPoint(x, y)?.closest("[data-testid=stack-panel]")) hits.push(`${Math.round(x)},${Math.round(y)}`);
+          }
+        }
+        (node as HTMLElement).style.pointerEvents = "";
+        return hits;
+      });
+      expect(await stackUnderTab(), "no part of the stack lies under the tab").toEqual([]);
+      // The card's visible part below the tab takes the touch: low on its art, clear of the title band,
+      // whose name tag and controller badge take taps of their own.
+      const point = await card.evaluate((node, footY) => {
+        const box = node.getBoundingClientRect();
+        for (let y = box.bottom - 8; y > Math.max(box.top, footY) + 4; y -= 4) {
+          const x = box.left + box.width / 2;
+          const hit = document.elementFromPoint(x, y);
+          if (hit?.closest("[data-stack-entry]") === node && (hit.closest("button, a[href], [role=button]") ?? node) === node) return { x, y };
+        }
+        return null;
+      }, tab.y + tab.height);
+      expect(point, "the stack card shows below the tab").not.toBeNull();
+      await page.touchscreen.tap(point!.x, point!.y);
+      await expect(page.locator("[data-card-preview]").first(), "a touch on the stack card opens its preview").toBeVisible();
+      await expect(restore, "and leaves the dialog out of the way").toHaveCount(1);
+      await page.touchscreen.tap(width / 2, height - 6);
+      await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      // Focus brings the touched card back into view, so the board and the stack move a little.
+      expect(await scrollTop(), "the board is still scrolled").toBeGreaterThan(0);
+      await expect.poll(stackUnderTab, "and still no part of the stack lies under the tab").toEqual([]);
+      // The stack's header comes back with the board.
+      await port.evaluate((node) => node.scrollTo({ top: 0 }));
+      await expect.poll(clip, "scrolled back, nothing is cut off").toBe("none");
+      await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "and the stack can collapse").toBeVisible();
+      await port.evaluate((node, top) => node.scrollTo({ top }), moved);
+      await expect.poll(stackUnderTab, "scrolled again, no part of the stack lies under the tab").toEqual([]);
+      await page.touchscreen.tap(tab.x + tab.width / 2, tab.y + tab.height / 2);
+      await expect(page.getByLabel(PEEK), "a touch on Restore brings the dialog back").toBeVisible();
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
 // With the log open the board is the top half of a short screen, and a grouped pile's count sits in
 // its outer column.
 for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0], [568, 254, 0]] as const) {

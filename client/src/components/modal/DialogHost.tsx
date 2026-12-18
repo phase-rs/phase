@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,6 +13,7 @@ import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
 import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
+import { useClipStackUnderTab } from "./useClipStackUnderTab.ts";
 
 // `WaitingFor` variants that do NOT render a centered dialog/overlay.
 // Board-level interactions (Priority, combat declarations) and pre-game
@@ -304,6 +305,9 @@ export function PeekRestoreTab({
   // The banner can push this tab into the log header. Clear the launcher's
   // whole 44px target there, including its 12px inset.
   const besideMenu = inLog && !square;
+  const tabRef = useRef<HTMLButtonElement>(null);
+  // Beside the Game Menu, above a stack open in its own left column, which scrolls with the board.
+  useClipStackUnderTab(tabRef, useMediaQuery("(max-height: 499px)") && !square && !inLog);
   const positionClass =
     besideMenu
       ? "pointer-events-auto [body:has([data-un-launcher]):has([data-connection-banner])_&]:[--restore-left:64px] left-[calc(max(var(--restore-left,50px),3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] [body:has([data-peek-yields])_&]:invisible"
@@ -315,6 +319,7 @@ export function PeekRestoreTab({
 
   return (
     <motion.button
+      ref={tabRef}
       type="button"
       data-peek-restore=""
       data-restore-beside-menu={besideMenu ? "" : undefined}
