@@ -473,10 +473,10 @@ it("flies only the viewer's own draw, not an opponent's disclosed draw", () => {
 it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () => {
   useGameStore.setState({ gameMode: "local" });
   const tutorCard = buildGameObject({
-    id: X, name: "Demonic Tutor", owner: 0, zone: "Library", display_visible_to_viewer: false,
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: false,
   });
   const optCard = buildGameObject({
-    id: Y, name: "Opt", owner: 0, zone: "Library", display_visible_to_viewer: false,
+    id: Y, name: "Forest", owner: 0, zone: "Library", display_visible_to_viewer: false,
   });
   const pre = gameState(tutorCard, optCard);
   const post = gameState({ ...tutorCard, zone: "Hand" }, { ...optCard, zone: "Hand" });
@@ -491,7 +491,7 @@ it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () =
     cardVfx: createCardVfxPresenter(() => layer.handle),
   });
 
-  // Demonic Tutor: "Search your library for a card, put that card into your hand."
+  // Demonic Tutor ("Search your library for a card, put that card into your hand.") fetches Llanowar Elves.
   // No CardDrawn: the move is an ordinary card flight, not a draw.
   const [tutorStep] = normalizeEvents([
     { type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } },
@@ -505,7 +505,7 @@ it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () =
   expect(layer.specs[0].kind).toBe("flight");
   expect(layer.specs[0]).not.toHaveProperty("draw");
 
-  // Opt: "Scry 1. Draw a card." — its move carries the paired draw treatment.
+  // Opt ("Scry 1. Draw a card.") draws a Forest; its move carries the paired draw treatment.
   const [optStep] = normalizeEvents([
     { type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } },
     { type: "CardDrawn", data: { object_id: Y, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },

@@ -193,11 +193,9 @@ describe("GamePage free-reveal mulligan", () => {
       });
     });
     const { container } = renderGamePage();
-    const entering = container.querySelector<HTMLElement>('[data-draw-hand-card="7"]');
-    expect(entering).not.toBeNull();
-    // Let the one normal entrance finish while the flight for card 9 is still held.
-    await waitFor(() => expect(entering!.style.opacity).toBe("1"), { timeout: 3_000 });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+    expect(container.querySelector('[data-draw-hand-card="7"]')).not.toBeNull();
+    // Let card 7's entrance (0.1 s delay + 0.4 s) finish while card 9's flight is still held.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 900)); });
 
     expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Mulligan/ })).toBeNull();

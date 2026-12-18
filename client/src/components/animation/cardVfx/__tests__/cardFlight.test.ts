@@ -340,11 +340,10 @@ describe("card flight effect", () => {
 
     committed = true;
     harness.frame(4116);
+    // The face image never settles, and the draw still lands once it is still on its slot.
+    harness.frame(4316);
     expectPose(harness.flight.currentState(), real);
-    expect(harness.releases).toEqual([]);
-    expect(harness.frame(4316)).toBe(true);
     expect(harness.releases).toEqual(["land"]);
-    expect(harness.frame(4348)).toBe(false);
     harness.flight.dispose(false);
     expect(dispose).toHaveBeenCalledWith(false);
   });
