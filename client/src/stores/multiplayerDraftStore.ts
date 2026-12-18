@@ -3221,11 +3221,16 @@ async function installP2PHostThroughTransaction(input: {
     return { status: "superseded" };
   }
 
-  const isStoreLifetimeCurrent = () =>
+  // False once a successor, a leave or a reset has taken the session over;
+  // the signals' own ends do not move it.
+  const isSuccessionCurrent = () =>
     startLifecycleGeneration === lifecycleGeneration
     && expectedEpoch === draftAdapterEpoch
     && installedDraftOwner === predecessorOwner
-    && isCurrentProvisional(provisional)
+    && isCurrentProvisional(provisional);
+
+  const isStoreLifetimeCurrent = () =>
+    isSuccessionCurrent()
     && !attemptSignal?.aborted
     && !routeSignal?.aborted
     && !attemptController.signal.aborted;
@@ -3341,6 +3346,7 @@ async function installP2PHostThroughTransaction(input: {
       // is installed here. A later attempt abort does not, and the route
       // signal alone ends the installed owner from then on.
       const endedInGap = committing && (abandonDeferred || !isStoreLifetimeCurrent());
+      const supplantedInGap = endedInGap && !isSuccessionCurrent();
       clearStartingHandle();
       stopAbandonListeners();
       stopBuffering();
@@ -3348,6 +3354,17 @@ async function installP2PHostThroughTransaction(input: {
       commitState.committed = true;
       phase = "committed";
       commitState.publication = publication;
+
+      if (supplantedInGap) {
+        // A successor's start, a leave or a reset owns the session now, and
+        // the successor retires whatever is installed. Installing and ending
+        // an owner here would move the generation and epoch that successor
+        // waits on and read to it as a reset, so the committed host is only
+        // torn down, as an abandoned attempt's is, and nothing is installed.
+        commitState.ended = true;
+        retainDraftSessionTeardown(config.persistenceId ?? null, disposeHostAdapter(adapter, true));
+        return () => {};
+      }
 
       let replacedController: AbortController | null = null;
       let detached: InstalledDraftOwner | null = null;

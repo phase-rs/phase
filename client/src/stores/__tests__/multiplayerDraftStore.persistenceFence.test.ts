@@ -2248,6 +2248,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       route?: AbortController;
       onCommitted?: () => void;
       isCurrent?: () => boolean;
+      withoutRoute?: boolean;
     }) {
       const attempt = options.attempt ?? new AbortController();
       const route = options.route ?? new AbortController();
@@ -2267,7 +2268,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         // As the pod store's: the attempt is current only until the recovery's
         // own locator has been published.
         isCurrent: options.isCurrent ?? (() => inspectActiveDraftPod().type === "absent"),
-        routeSignal: route.signal,
+        ...(options.withoutRoute ? {} : { routeSignal: route.signal }),
         ...(options.onCommitted ? { onCommitted: options.onCommitted } : {}),
       });
       return { outcome, attempt, route };
@@ -2291,6 +2292,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       ["route abort", "aborted"],
       ["attempt abort", "aborted"],
       ["leave", "superseded"],
+      ["reset", "superseded"],
     ] as const)("ends the host it installs when a %s arrives after the decision and before the handover", async (trigger, expected) => {
       const adapterDispose = vi.spyOn(DraftPodHostAdapter.prototype, "dispose");
       const { entered, release } = holdPromotionWrite();
@@ -2300,6 +2302,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       let leaving: Promise<void> | null = null;
       if (trigger === "route abort") route.abort();
       else if (trigger === "attempt abort") attempt.abort();
+      else if (trigger === "reset") useMultiplayerDraftStore.getState().reset();
       else leaving = useMultiplayerDraftStore.getState().leave(true);
       await Promise.resolve();
       await Promise.resolve();
@@ -2312,6 +2315,25 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
       // The host was committed, so the record is the promoted one and the host is ended once.
       expect(idbState.store.get(hostKey)).toMatchObject({ generation: 1 });
+      await vi.waitFor(async () => {
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("ends the host a recovery installs when its attempt aborts in the gap and no route signal is held", async () => {
+      // The shape `recoverDraftMatch` recovers with: an attempt signal alone, and
+      // a currency that stays true after the recovery's locator is published.
+      const { entered, release } = holdPromotionWrite();
+      const { outcome, attempt } = recoverWith({ withoutRoute: true, isCurrent: () => true });
+      await entered;
+      attempt.abort();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+
+      release();
+      await expect(outcome).resolves.toBe("aborted");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
       await vi.waitFor(async () => {
         expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
       });
@@ -2374,5 +2396,152 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
       },
     );
+  });
+
+  describe("a host start whose installation is past its decision to install", () => {
+    const hostKey = "phase-draft-host:shared-recovery";
+    const config = {
+      poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      kind: "Premier" as const,
+      podSize: 8,
+      hostDisplayName: "Host",
+      tournamentFormat: "Swiss" as const,
+      podPolicy: "Competitive" as const,
+      persistenceId: "shared-recovery",
+    };
+
+    afterEach(() => {
+      idbState.setHook = null;
+    });
+
+    /** Holds the first write to the record: the promotion's, between the decision and the handover. */
+    function holdFirstHostWrite() {
+      let reached!: () => void;
+      let release!: () => void;
+      let held = false;
+      const entered = new Promise<void>((resolve) => { reached = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key === hostKey && !held) {
+          held = true;
+          reached();
+          await gate;
+        }
+        await fallback();
+      };
+      return { entered, release };
+    }
+
+    /** Lets every queued continuation run, so a waiting call has reached its wait. */
+    async function flush() {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    }
+
+    const roomResult = async (index: number) =>
+      (await hostRoom.mock.results[index]!.value) as { destroy: ReturnType<typeof vi.fn> };
+
+    /**
+     * A recovery of the same host, as a replacement start. It carries no saved
+     * draft session to check, so its preflight does not queue behind the held
+     * installation's engine operation and it reaches its wait for that turn.
+     */
+    function resumeReplacement() {
+      return useMultiplayerDraftStore.getState().resumeHostedDraft({
+        config: { ...config, hostDisplayName: "Replacement" },
+        isCurrent: () => true,
+        routeSignal: new AbortController().signal,
+      });
+    }
+
+    it.each([
+      ["aborts in the gap", true],
+      ["has nothing arrive in the gap but the replacement", false],
+    ] as const)("opens a replacement hostDraft after the ended host's teardown when the stale start %s", async (_name, abort) => {
+      const { entered, release } = holdFirstHostWrite();
+      const controller = new AbortController();
+      const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+      await entered;
+      if (abort) controller.abort();
+      const replacement = useMultiplayerDraftStore.getState().hostDraft({ ...config, hostDisplayName: "Replacement" });
+      await flush();
+      expect(hostRoom).toHaveBeenCalledOnce();
+
+      release();
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toEqual({ status: "opened" });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "lobby" });
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+      expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      expect((await roomResult(1)).destroy).not.toHaveBeenCalled();
+      expect(inspectActiveDraftPod()).toMatchObject({
+        type: "present",
+        meta: expect.objectContaining({ hostDisplayName: "Replacement" }),
+      });
+      expect(idbState.store.get(hostKey)).toMatchObject({ hostDisplayName: "Replacement" });
+    });
+
+    it("resumes a replacement recovery after the ended host's teardown when the stale start aborts in the gap", async () => {
+      const { entered, release } = holdFirstHostWrite();
+      const controller = new AbortController();
+      const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+      await entered;
+      controller.abort();
+      const replacement = resumeReplacement();
+      await flush();
+
+      release();
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host" });
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+      expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      expect((await roomResult(1)).destroy).not.toHaveBeenCalled();
+    });
+
+    it("supersedes a replacement hostDraft that waits when a leave arrives in the gap", async () => {
+      const { entered, release } = holdFirstHostWrite();
+      const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config });
+      await entered;
+      const replacement = useMultiplayerDraftStore.getState().hostDraft({ ...config, hostDisplayName: "Replacement" });
+      await flush();
+      const leaving = useMultiplayerDraftStore.getState().leave(true);
+      await flush();
+      expect(hostRoom).toHaveBeenCalledOnce();
+
+      release();
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toEqual({ status: "superseded" });
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
+      expect(hostRoom).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => {
+        expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it.each([
+      ["route abort"],
+      ["leave"],
+    ] as const)("ends the host a hostDraft installs when a %s arrives after the decision and before the handover", async (trigger) => {
+      const { entered, release } = holdFirstHostWrite();
+      const controller = new AbortController();
+      const outcome = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+      await entered;
+      let leaving: Promise<void> | null = null;
+      if (trigger === "route abort") controller.abort();
+      else leaving = useMultiplayerDraftStore.getState().leave(true);
+      await flush();
+      // Nothing has torn the provisional host down in the gap.
+      expect((await roomResult(0)).destroy).not.toHaveBeenCalled();
+
+      release();
+      await expect(outcome).resolves.toEqual({ status: "superseded" });
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
+      expect(hostRoom).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => {
+        expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });
