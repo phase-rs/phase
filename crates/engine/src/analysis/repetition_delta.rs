@@ -979,6 +979,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         planar_controller,
         planar_die_actions_this_turn,
         scheme_deck,
+        // DisplayOnly: the record of schemes set in motion is presentation only.
+        scheme_history: _,
         archenemy,
         horde_wave_remaining,
         horde_wave_nontokens_remaining,

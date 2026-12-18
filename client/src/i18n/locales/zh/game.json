@@ -179,7 +179,15 @@
     "deckCount": "牌库中{{count}}张",
     "heroCount": "{{count}}名英雄",
     "noScheme": "无阴谋",
-    "none": "无"
+    "none": "无",
+    "openScheme": "查看{{name}}",
+    "viewSchemes": "查看阴谋（{{count}}）",
+    "dialogEyebrow": "魔王",
+    "dialogTitle": "阴谋",
+    "activeSchemes": "当前阴谋",
+    "history": "已记录的阴谋（最新在前）",
+    "noHistory": "没有已记录的阴谋。",
+    "turnLabel": "第{{turn}}回合"
   },
   "assist": {
     "choose": {
