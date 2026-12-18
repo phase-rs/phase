@@ -852,27 +852,62 @@ test.describe("desktop fan hit areas", () => {
     const card = page.locator(`[data-hand-card][data-object-id="${shown[7]}"]`);
     const layer = card.locator("..");
     await restingBox(page, shown[7]);
-    const points = await card.evaluate((slot, next) => {
+    // A hovered card straightens and grows to 1.08x about its centre. Measure that grown face
+    // from a real hover (it also lifts, so the face sits higher than the resting box); a point
+    // inside it would hit the lifted card itself and make the post-hover containment check vacuous.
+    const seed = await pointOn(page, shown[7]);
+    await page.mouse.move(seed.x, seed.y);
+    await expect(layer).toHaveAttribute("data-hand-peek", "active");
+    const grown = await restingBox(page, shown[7]);
+    await page.mouse.move(720, 200);
+    await expect(layer).toHaveAttribute("data-hand-peek", "resting");
+    await restingBox(page, shown[7]);
+    const points = await card.evaluate((slot, { next, face }) => {
       const box = slot.getBoundingClientRect();
       const bar = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect();
       const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]");
       const below = bar.top - 8;
-      // The highest, rightmost painted point of this card: the corner its ninth neighbour leaves uncovered.
-      for (let y = Math.floor(box.top); y < bar.top - 30; y++) {
-        for (let x = Math.floor(box.right + box.width * 0.1); x > box.left; x--) {
-          if (owner(x, y) !== slot || owner(x, y + 4) !== slot) continue;
-          for (let strip = x; strip < x + box.width; strip++) {
-            if (owner(strip, below)?.getAttribute("data-object-id") === next) return { x, y: y + 2, strip, below };
-          }
+      // The point and the ninth strip column it must not take differ by at most this many px.
+      const STRIP_OFFSET_MAX = 4;
+      // Columns where the ninth card owns the strip just above the bar, and for each column
+      // within STRIP_OFFSET_MAX of one the strip it ties to (the tie is to the point's own
+      // column: the same column or a small offset, never an unrelated column far to the right).
+      const stripByColumn = new Map<number, number>();
+      for (let x = Math.floor(box.left) - STRIP_OFFSET_MAX; x <= Math.ceil(box.right) + STRIP_OFFSET_MAX; x++) {
+        if (owner(x, below)?.getAttribute("data-object-id") !== next) continue;
+        for (let dx = -STRIP_OFFSET_MAX; dx <= STRIP_OFFSET_MAX; dx++) {
+          const column = x + dx;
+          const known = stripByColumn.get(column);
+          if (known === undefined || Math.abs(x - column) < Math.abs(known - column)) stripByColumn.set(column, x);
         }
       }
-      return null;
-    }, String(shown[8]));
+      let fallback: { x: number; y: number; strip: number; below: number; outsideGrownFace: boolean } | null = null;
+      for (let y = Math.floor(box.top); y < bar.top - 30; y++) {
+        for (let x = Math.ceil(box.right + box.width * 0.1); x > box.left; x--) {
+          const strip = stripByColumn.get(x);
+          if (strip === undefined) continue;
+          if (owner(x, y) !== slot || owner(x, y + 4) !== slot) continue;
+          const point = { x, y: y + 2, strip, below };
+          // Prefer an exposed point outside the straightened grown face (1px clear of its
+          // edge), so the lifted card cannot be what holds the pointer; keep the first inside
+          // point only as a fallback.
+          if (point.x < face.x - 1 || point.x > face.x + face.width + 1
+            || point.y < face.y - 1 || point.y > face.y + face.height + 1) return { ...point, outsideGrownFace: true };
+          fallback ??= { ...point, outsideGrownFace: false };
+        }
+      }
+      return fallback;
+    }, { next: String(shown[8]), face: grown });
     expect(points).not.toBeNull();
     await page.mouse.move(points!.x, points!.y);
     await expect(layer).toHaveAttribute("data-hand-peek", "active");
     await restingBox(page, shown[7]);
-    expect(await layer.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), points!)).toBe(true);
+    // Only a point outside the grown face proves the layer's hold kept it: inside the face the
+    // lifted card itself holds it. If the geometry offers no such exposed point, the scan says so
+    // and the strip assertion below still runs; no point is faked.
+    if (points!.outsideGrownFace) {
+      expect(await layer.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), points!)).toBe(true);
+    }
     expect(await page.evaluate((p) => document.elementFromPoint(p.strip, p.below)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), points!)).toBe(String(shown[8]));
   });
 

@@ -138,23 +138,24 @@ function handState(seats: number) {
 const OUTLINE_PX = 3;
 const SIZES = [[1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1366, 768, false], [1180, 820, true], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false]] as const;
 
-async function open(page: Page, seats: number, cards: number, log: boolean) {
+async function open(page: Page, seats: number, cards: number, log: boolean,
+  motion: { reduced: boolean; speed: number } = { reduced: true, speed: 0 }) {
   handCount = cards;
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion.reduced ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((choice) => {
+  await page.addInitScript(({ choice, speed }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 43,
       state: {
         language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
-        animationSpeedMultiplier: 0, battlefieldCardDisplay: "art_crop", cardPreviewMode: "side", boardBackground: "none",
+        animationSpeedMultiplier: speed, battlefieldCardDisplay: "art_crop", cardPreviewMode: "side", boardBackground: "none",
         nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: choice,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
       },
     }));
-  }, log ? "open" : "closed");
+  }, { choice: log ? "open" : "closed", speed: motion.speed });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
@@ -235,13 +236,34 @@ for (const [width, height, fitted] of [[1024, 768, true], [1366, 768, false], [1
       if (fitted) {
         await expect.poll(fit).toBeLessThan(1);
         expect(await fit()).toBeGreaterThanOrEqual(0.75);
+        // The 1024x768 fit is the one-line case: the width fit alone leaves the
+        // lands wrapped, so every viewer land must share one row (centres align;
+        // a tapped card still turns about its centre).
+        const landRowSpread = () => page.getByTestId("player-area-0")
+          .locator('[data-flex-zone="lands-col"] [data-permanent-card]')
+          .evaluateAll((cards) => {
+            const centers = cards.map((card) => {
+              const box = card.getBoundingClientRect();
+              return box.top + box.height / 2;
+            });
+            return centers.length > 0 ? Math.max(...centers) - Math.min(...centers) : Infinity;
+          });
+        await expect.poll(landRowSpread).toBeLessThan(4);
       } else {
         await expect.poll(fit).toBe(1);
       }
       const motion = () => row.evaluate((el) => getComputedStyle(el).transitionDuration);
-      await expect.poll(motion).toBe("0s"); // the fixture asks for reduced motion
+      // The fixture asks for both reduced motion and in-app animations off.
+      await expect.poll(motion).toBe("0s");
+      // In-app animations off alone snaps the fit, even with reduced motion off.
       await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect.poll(motion).toBe("0s");
+      // Both switches clear: the fit glides again.
+      await open(page, 2, 7, true, { reduced: false, speed: 1 });
       await expect.poll(motion).toBe("0.22s");
+      // Reduced motion alone still turns the glide off.
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect.poll(motion).toBe("0s");
     });
   });
 }

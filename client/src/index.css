@@ -1186,6 +1186,11 @@ select.select-dark option {
   transition: --middle-row-fit 220ms ease-out;
 }
 
+/* In-app animations off (animationSpeedMultiplier 0) snaps the fit too. */
+[data-middle-row-motion="off"] [data-middle-row-fit] {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-middle-row-fit] {
     transition: none;

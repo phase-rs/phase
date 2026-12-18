@@ -426,6 +426,8 @@ export function PlayerArea({
   const isPhone = useIsPhoneScreen();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
+  // In-app animations off (multiplier 0) snaps the middle-row fit instead of gliding it.
+  const animationsOn = usePreferencesStore((s) => s.animationSpeedMultiplier > 0);
   const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
   // Lands↔support split (lands' share of the middle row). One global ratio,
   // applied symmetrically to every player area; absent ⇒ even halves.
@@ -503,12 +505,24 @@ export function PlayerArea({
       const css = getComputedStyle(el);
       return el.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0);
     };
+    // The typed --middle-row-fit transition resizes the card probes every frame,
+    // so the ResizeObserver would call measure() mid-glide: that cuts the glide
+    // short and restarts it, forever. Ignore observer measures while the glide
+    // runs, and measure once when it ends (so real changes made during the
+    // glide are still picked up). Other transitions on this row are not the glide.
+    let gliding = false;
+    const fitTransitionRunning = () => {
+      if (typeof middle.getAnimations !== "function") return false;
+      return middle.getAnimations().some((animation) => {
+        const transition = animation as Animation & { transitionProperty?: string };
+        return transition.transitionProperty === "--middle-row-fit" && transition.playState === "running";
+      });
+    };
     const measure = () => {
       if (!area.clientWidth || !area.clientHeight) return;
       const landCell = lands.parentElement!;
       landCell.style.minWidth = "";
       // The scale on screen now, part-way through a glide if one is running.
-      // Every reading below is of a settled layout.
       const shown = getComputedStyle(middle).getPropertyValue("--middle-row-fit").trim();
       const first = !middle.dataset.middleRowFit;
       middle.style.transition = "none";
@@ -532,22 +546,28 @@ export function PlayerArea({
         return Math.max(1, inlineGroupCapacity(width / zoom, area.clientHeight * middleFraction / heightZoom,
           probe.offsetWidth, probe.offsetHeight, ROW_GAP_PX));
       };
-      const aspect = battlefieldCardDisplay === "art_crop" ? ART_CROP_AR : FULL_CARD_AR;
-      const laneWidth = contentWidth(lane);
-      // Let BattlefieldRow measure the touch-spaced line before falling back
-      // to a scrolling overview. It also accounts for melds and open piles.
-      const railCapacity = (lane.hasAttribute("data-rail-padded") || (isPhone && mode === "focused" && !splitOverview)) && lane.clientHeight >= MINI_CARD_H
-        ? railLineCapacity(laneWidth, aspect) : 0;
-      const next = {
-        lands: zoneCapacity(lands, landSupportRatio),
-        support: zoneCapacity(support, 1 - landSupportRatio),
-        creatures: Math.max(railCapacity, inlineGroupCapacity(laneWidth, lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX)),
+      // Read capacity from the layout that stays on screen: decide the fit and
+      // the cells' min-widths first, so a one-line lands row is not measured as
+      // the wrapped row it replaces (whose shorter creature lane skews capacity).
+      const commitCapacity = () => {
+        const aspect = battlefieldCardDisplay === "art_crop" ? ART_CROP_AR : FULL_CARD_AR;
+        const laneWidth = contentWidth(lane);
+        // Let BattlefieldRow measure the touch-spaced line before falling back
+        // to a scrolling overview. It also accounts for melds and open piles.
+        const railCapacity = (lane.hasAttribute("data-rail-padded") || (isPhone && mode === "focused" && !splitOverview)) && lane.clientHeight >= MINI_CARD_H
+          ? railLineCapacity(laneWidth, aspect) : 0;
+        const next = {
+          lands: zoneCapacity(lands, landSupportRatio),
+          support: zoneCapacity(support, 1 - landSupportRatio),
+          creatures: Math.max(railCapacity, inlineGroupCapacity(laneWidth, lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX)),
+        };
+        setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
       };
-      setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
       // The editor adds fixed-width labels and moving reorder handles to
       // scrollWidth. Shrinking cards cannot make those fit. Measure again
       // when editing ends and only the actual row remains.
       if (flexEditMode) {
+        commitCapacity();
         middle.style.transition = "";
         return;
       }
@@ -590,28 +610,54 @@ export function PlayerArea({
         }
         middle.style.setProperty("--middle-row-fit", String(fit));
       }
+      // The fit var and the cells' min-widths are now final (and the transition
+      // is still off), so these readings come from the displayed layout.
+      commitCapacity();
       middle.dataset.middleRowFit = String(fit);
       // Glide from the scale that was on screen; the first fit just appears.
-      if (!first && shown) middle.style.setProperty("--middle-row-fit", shown);
+      // The variable already holds the new fit (written with the transition off),
+      // so a settled re-measure that changes nothing starts no transition.
+      const glide = !first && shown !== "" && Number(shown) !== fit;
+      if (glide) middle.style.setProperty("--middle-row-fit", shown);
       void middle.offsetWidth;
       middle.style.transition = "";
-      middle.style.setProperty("--middle-row-fit", String(fit));
+      if (glide) middle.style.setProperty("--middle-row-fit", String(fit));
     };
+    const onFitTransition = (event: TransitionEvent) => {
+      if (event.target !== middle || event.propertyName !== "--middle-row-fit") return;
+      if (event.type === "transitionrun") {
+        gliding = true;
+        return;
+      }
+      if (!gliding) return;
+      // A cancel can be measure() cutting the glide it is replacing. If a newer
+      // glide (or the one this event belongs to) is still running, its own end
+      // or cancel settles the question; measuring here would cut it short.
+      if (fitTransitionRunning()) return;
+      gliding = false;
+      measure();
+    };
+    middle.addEventListener("transitionrun", onFitTransition);
+    middle.addEventListener("transitionend", onFitTransition);
+    middle.addEventListener("transitioncancel", onFitTransition);
     measure();
-    if (typeof ResizeObserver === "undefined") return;
     // A measurement can resize the very card probes being observed. Batch
     // those probes outside the ResizeObserver delivery cycle.
     let frame = 0;
-    const observer = new ResizeObserver(() => {
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       frame ||= requestAnimationFrame(() => {
         frame = 0;
+        if (gliding || fitTransitionRunning()) return;
         measure();
       });
     });
-    for (const node of [area, middle, command, lane, lands, support, support.parentElement!]) observer.observe(node);
+    if (observer) for (const node of [area, middle, command, lane, lands, support, support.parentElement!]) observer.observe(node);
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       cancelAnimationFrame(frame);
+      middle.removeEventListener("transitionrun", onFitTransition);
+      middle.removeEventListener("transitionend", onFitTransition);
+      middle.removeEventListener("transitioncancel", onFitTransition);
     };
   }, [hasSeat, seatIds, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, isPhone, isCompactHeight]);
   // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
@@ -975,6 +1021,7 @@ export function PlayerArea({
       }`}
       data-testid={`player-area-${playerId}`}
       data-play-surface={playerId}
+      data-middle-row-motion={animationsOn ? undefined : "off"}
       // The viewer's board box reaches over the top of the hand: its empty
       // layout boxes let taps through to the cards.
       data-tap-through={mode === "full" ? "" : undefined}
