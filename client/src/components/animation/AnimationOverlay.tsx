@@ -275,7 +275,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         cancel();
         return;
       }
-      release = veilQuietRemoval(request.objectId);
+      release = veilQuietRemoval(request.objectId, request.departingSurface);
     };
     request.signal?.addEventListener("abort", cancel, { once: true });
     cancelReturnWait = cancelReturnedQuietRemoval(request.snapshotSeq, cancel, request);
@@ -403,8 +403,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
 
     let offered = 0;
     let flew = 0;
-    // Wait for every non-draw effect and only the draws this step actually showed.
+    // Only a skipped quiet removal drops out of the wait; every other non-draw
+    // effect keeps main's duration regardless of what presentEffect returned.
     let waitMs = 0;
+    let nonDrawWaitMs = 0;
+    let skippedRemoval = false;
     for (const effect of activeStep.effects) {
       const shown = presentEffect(effect, capturedContext);
       if (isDrawEffect(effect)) {
@@ -413,11 +416,16 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           flew++;
           waitMs = Math.max(waitMs, effect.duration);
         }
-      } else {
+      } else if (effect.quietRemoval == null || shown) {
         waitMs = Math.max(waitMs, effect.duration);
-      }
+        nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
+      } else skippedRemoval = true;
     }
-    director.presented(activeStep, offered === 0 ? {} : { drawsFlew: flew > 0, drawWaitMs: waitMs });
+    director.presented(activeStep, {
+      ...(offered === 0 ? {} : { drawsFlew: flew > 0, drawWaitMs: waitMs }),
+      // Main's step length stands unless a quiet removal was skipped.
+      ...(skippedRemoval ? { nonDrawWaitMs } : {}),
+    });
 
     return () => {
       presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);

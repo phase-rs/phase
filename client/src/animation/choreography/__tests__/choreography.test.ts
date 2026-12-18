@@ -56,7 +56,7 @@ const TOKEN = 9;
 function boardObject(id: number, zone: GameObject["zone"] = "Battlefield"): GameObject {
   return buildGameObject({
     id,
-    name: `Card ${id}`,
+    name: "Llanowar Elves",
     zone,
     display_visible_to_viewer: true,
   });

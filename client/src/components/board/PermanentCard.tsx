@@ -417,7 +417,7 @@ export const PermanentCard = memo(function PermanentCard({
   // An active animation (the meld forge) or a card flight is presenting this
   // card itself.
   const isVeiledByAnimation = useAnimationStore((s) => s.veiledObjectIds.has(objectId));
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, "Battlefield");
   const isManaPaymentPreviewSource = useGameStore((s) =>
     s.manaPaymentPreviewSourceIds.includes(objectId),
   );
@@ -1780,7 +1780,7 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   const sleeve = useObjectBack(objectId);
   const { handlers: hoverHandlers } = useCardHover(objectId);
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, "Exile");
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
   );

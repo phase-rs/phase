@@ -32,7 +32,7 @@ import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentSpellCast } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
 import { presentTurnStarted } from "./turnStarted.ts";
-import { presentZoneChanged } from "./zoneChanged.ts";
+import { presentZoneChanged, quietRemovalPlacement } from "./zoneChanged.ts";
 
 const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
@@ -103,7 +103,8 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
 /** Present one step effect: the card VFX layer's spec, or its Classic
  *  choreography. The layer runs the Classic effect itself when it declines, so
  *  each effect is shown exactly once. Answers whether it was: a draw is not when
- *  no hand on screen can take the card. */
+ *  no hand on screen can take the card, and a quiet departure is not when
+ *  motion is off or no visible surface can anchor it. */
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): boolean {
   const { event } = effect;
   const landings = stepLandings(context.stepEffects);
@@ -113,8 +114,12 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const stepEvents = stepEventsOf(context.stepEffects);
   const removal = quietRemovalFor(event, stepEvents, effect.quietRemoval);
   const removalPace = context.pace * (effect.quietRemovalPacing ?? 1);
-  if (removal && (context.reduceMotion || skipsDrawMotion() || removalPace <= 0
-    || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return true;
+  if (removal) {
+    if (context.reduceMotion || skipsDrawMotion() || removalPace <= 0
+      || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return false;
+    if (event.type === "ZoneChanged"
+      && quietRemovalPlacement(event, removal.look, context.classic) === null) return false;
+  }
   const quietRemoval = removal && { ...removal, pace: removalPace };
   const onQuietRemovalLanded = removal?.look === "graveyard" ? landings.registerRemoval(effect) : undefined;
   const classic = () => {

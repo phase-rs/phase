@@ -1,28 +1,46 @@
 import type { GameState } from "../../adapter/types.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { useAnimationStore, type FlightVeilScope } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 
 const SURFACE_POLL_MS = 16;
 const SURFACE_WAIT_MS = 5000;
 
-/** Give each presenter its own hold. A late release must not uncover a card
- * another presenter is still replacing. */
-const holdersByObject = new Map<number, Set<symbol>>();
+/** Give each presenter its own hold on the surface it is replacing. A late
+ * release must not uncover a card another presenter is still replacing, and
+ * a hold on the surface a card left never hides the surface it arrives on. */
+const holdersByObject = new Map<number, Map<FlightVeilScope, Set<symbol>>>();
 
-export function holdFlightVeil(objectId: number): () => void {
+export function holdFlightVeil(objectId: number, surface: FlightVeilScope = "all"): () => void {
   const token = Symbol();
-  const holders = holdersByObject.get(objectId) ?? new Set<symbol>();
-  if (holders.size === 0) holdersByObject.set(objectId, holders);
+  let byScope = holdersByObject.get(objectId);
+  if (!byScope) {
+    byScope = new Map();
+    holdersByObject.set(objectId, byScope);
+  }
+  let holders = byScope.get(surface);
+  if (!holders) {
+    holders = new Set();
+    byScope.set(surface, holders);
+  }
   holders.add(token);
-  if (!useAnimationStore.getState().flightVeiledObjectIds.has(objectId)) {
-    useAnimationStore.getState().veilFlight(objectId);
+  if (holders.size === 1) {
+    const store = useAnimationStore.getState();
+    if (surface === "all") store.veilFlight(objectId);
+    else store.veilFlight(objectId, surface);
   }
   return () => {
-    if (!holders.delete(token) || holders.size !== 0) return;
-    holdersByObject.delete(objectId);
-    if (useAnimationStore.getState().flightVeiledObjectIds.has(objectId)) {
-      useAnimationStore.getState().unveilFlight(objectId);
-    }
+    const scopes = holdersByObject.get(objectId);
+    const tokens = scopes?.get(surface);
+    if (!tokens?.delete(token) || tokens.size !== 0) return;
+    scopes!.delete(surface);
+    if (scopes!.size === 0) holdersByObject.delete(objectId);
+    const store = useAnimationStore.getState();
+    const active = store.flightVeilScopes.get(objectId);
+    if (active === undefined || !active.has(surface)) return;
+    // A main/global hold keeps the original one-argument call; only a quiet
+    // removal's scoped hold passes its surface.
+    if (surface === "all" && active.size === 1) store.unveilFlight(objectId);
+    else store.unveilFlight(objectId, surface);
   };
 }
 

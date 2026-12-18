@@ -11,7 +11,7 @@ import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
-import { useAnimationStore } from "../../../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
@@ -1473,6 +1473,21 @@ describe("CardVfxLayer present contract", () => {
     expect(flightRenders().length).toBeGreaterThan(0);
     expect(gl.constructed).toBe(1);
   });
+});
+
+it("keeps a normal Hand->Battlefield flight's veil over the arriving permanent until it lands", async () => {
+  const { present } = await readyLayer();
+  handCard(X);
+  anchor({ "data-permanent-card": String(X) }, 300, 400);
+  present(spec(X, { from: "Hand", to: "Battlefield", ownerId: 0 }, { startFace: null, endFace: null }));
+  expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+  expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+  commitEngine();
+  await advance(RESOLVE_FLIGHT_MS / 2);
+  expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+  await advance(RESOLVE_FLIGHT_MS / 2 + SETTLE_MS + 10 * FRAME_MS);
+  expect(veiled(X)).toBe(false);
 });
 
 describe("CardVfxLayer tiers", () => {

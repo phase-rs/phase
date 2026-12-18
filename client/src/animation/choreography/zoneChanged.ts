@@ -4,9 +4,34 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { getCardColors } from "../wubrgColors.ts";
-import type { Choreography } from "../presenters/types.ts";
+import type { Choreography, ClassicPresenter } from "../presenters/types.ts";
+import type { QuietRemovalLook } from "../quietRemoval.ts";
+import type { AnimationEvent } from "../types.ts";
 import { visiblePostEventSnapshot, visiblePreEventSnapshot } from "./snapshots.ts";
 import { quietRemovalSurfaces } from "../presenters/quietRemovalVeil.ts";
+
+type ZoneChangedEvent = Extract<AnimationEvent, { type: "ZoneChanged" }>;
+
+/** Where a quiet departure paints, from the live surfaces before commit. Null
+ * when the board never showed the card in its source zone or no visible
+ * surface can anchor the cue. The presenter and the step's wait share this so
+ * a departure that is not shown adds no time. */
+export function quietRemovalPlacement(
+  event: ZoneChangedEvent,
+  look: QuietRemovalLook,
+  classic: Pick<ClassicPresenter, "quietRemovalPosition">,
+) {
+  const { object_id, from: fromZone } = event.data;
+  if (fromZone === null) return null;
+  const pre = useGameStore.getState().gameState?.objects[object_id];
+  const post = useAnimationStore.getState().animationNewState?.objects[object_id];
+  const ownerId = post?.owner ?? pre?.owner;
+  const position = ownerId === undefined ? null
+    : classic.quietRemovalPosition(object_id, fromZone, look, ownerId, event.data.record?.library_pile_seat);
+  // A later hop of one batch starts from a zone the board never showed the card in.
+  if (!position || (pre && pre.zone !== fromZone)) return null;
+  return { pre, position };
+}
 
 export const presentZoneChanged: Choreography = (effect, context) => {
   const { event } = effect;
@@ -81,16 +106,13 @@ export const presentZoneChanged: Choreography = (effect, context) => {
     }
   } else if (context.quietRemoval && fromZone !== null) {
     const { look, staggerMs, pace: timeScale } = context.quietRemoval;
-    const pre = useGameStore.getState().gameState?.objects[object_id];
-    const post = useAnimationStore.getState().animationNewState?.objects[object_id];
-    const ownerId = post?.owner ?? pre?.owner;
-    const position = ownerId === undefined ? null
-      : classic.quietRemovalPosition(object_id, fromZone, look, ownerId, event.data.record?.library_pile_seat);
-    // A later hop of one batch starts from a zone the board never showed the card in.
-    if (!position || (pre && pre.zone !== fromZone)) {
+    const placement = quietRemovalPlacement(event, look, classic);
+    if (!placement) {
       context.onQuietRemovalLanded?.();
       return;
     }
+    const { pre, position } = placement;
+    const post = useAnimationStore.getState().animationNewState?.objects[object_id];
     classic.spawnQuietRemoval({
       objectId: object_id,
       look,

@@ -1396,7 +1396,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     // A deliberate request: it waits out a refusal instead of being dropped.
     inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
   });
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, zone);
   const choosing = useAbilityChoiceRing(objectId);
 
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);

@@ -14,7 +14,9 @@ const SOURCE = 10;
 const TARGET = 7;
 
 function object(zone: "Battlefield" | "Graveyard" | "Exile" = "Battlefield", incarnation = 0) {
-  return buildGameObject({ id: TARGET, zone, incarnation, display_visible_to_viewer: true });
+  return buildGameObject({
+    id: TARGET, name: "Llanowar Elves", zone, incarnation, display_visible_to_viewer: true,
+  });
 }
 
 function stateWith(object: GameObject) {
@@ -39,7 +41,7 @@ function seedDom() {
 const entry = buildStackEntry({ id: SOURCE, source_id: SOURCE, controller: 0 });
 const details = {
   [String(SOURCE)]: {
-    source_name: "Spell",
+    source_name: "Lightning Bolt",
     kind_label: "Spell",
     controller: 0,
     targets: [{ target: { Object: TARGET }, label: "Target" }],

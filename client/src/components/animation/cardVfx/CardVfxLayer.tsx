@@ -22,7 +22,7 @@ import type { Texture } from "three";
 import type { ObjectId } from "../../../adapter/types.ts";
 import { useCardBackImage } from "../../../hooks/useCardImage.ts";
 import type { CardImageSource } from "../../../services/visualPacks/types.ts";
-import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { type FlightVeilScope, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { getPlayerId } from "../../../hooks/usePlayerId.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -580,7 +580,7 @@ class CardVfxController {
         const board = { ...surface, objectId, tier: this.tier, pace: spec.pace };
         const holder = this.startBoardEffect(objectId);
         const release = () => this.releaseAfterCommit(objectId, "board", holder, spec.snapshotSeq);
-        this.hold(objectId, "board", holder);
+        this.hold(objectId, "board", holder, removal?.departingSurface ?? "all");
         switch (spec.kind) {
           case "shatter": {
             // A face that loads after the front has passed breaks from its first crack.
@@ -1053,7 +1053,10 @@ class CardVfxController {
         }
       }
     } else {
-      this.hold(objectId, "flight", holder);
+      // Only a quiet removal hides its source surface; main's card flights
+      // keep the object-wide hold that also hides the destination until landing.
+      const surface: FlightVeilScope = removal?.departingSurface ?? "all";
+      this.hold(objectId, "flight", holder, surface);
       if (removal) quiet = this.watchQuietRemoval(objectId, "flight", holder, snapshotSeq, removal);
     }
   }
@@ -1067,10 +1070,10 @@ class CardVfxController {
   // An object stays veiled while its flight or its board effect holds it. A
   // new effect in a slot takes over its predecessor's hold, and any commit
   // wait it was held under: a handoff, with no unveil in between.
-  private hold(objectId: ObjectId, slot: VeilSlot, holder: number) {
+  private hold(objectId: ObjectId, slot: VeilSlot, holder: number, surface: FlightVeilScope = "all") {
     const holds = this.veilHolds.get(objectId);
     if (!holds) {
-      const release = holdFlightVeil(objectId);
+      const release = holdFlightVeil(objectId, surface);
       this.veilHolds.set(objectId, { flight: null, board: null, [slot]: holder, release });
       return;
     }

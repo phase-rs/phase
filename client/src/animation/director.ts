@@ -40,8 +40,14 @@ export interface Director {
    */
   attachPresenter(): () => void;
   /** The presenter has scheduled `step`'s own cues: start the beat's clock now.
-   *  `drawWaitMs` is how long the draws it actually showed take (default: the step's). */
-  presented(step: AnimationStep, options?: { drawsFlew?: boolean; drawWaitMs?: number }): void;
+   *  `drawWaitMs` is how long the draws it actually showed take (default: the
+   *  step's); `nonDrawWaitMs` is the non-draw time it actually showed (default:
+   *  every non-draw effect's duration). */
+  presented(step: AnimationStep, options?: {
+    drawsFlew?: boolean;
+    drawWaitMs?: number;
+    nonDrawWaitMs?: number;
+  }): void;
   /** Session boundary: settle every in-flight `play()` and clear the presentation. */
   abandon(): void;
 }
@@ -187,12 +193,12 @@ function handleStepChange(): void {
     dropActiveDraw = () => {
       if (timing.skipDraw || activeTiming !== timing) return;
       timing.skipDraw = true;
-      timing.durationMs = withoutDraw;
+      timing.durationMs = timing.withoutDrawMs;
       flushDrawCues();
-      const remaining = withoutDraw * timing.pace - (performance.now() - timing.startMs);
+      const remaining = timing.withoutDrawMs * timing.pace - (performance.now() - timing.startMs);
       if (timing.presented) armPresentedStep(step, remaining);
       // Effects other than the draw keep the presenter's grace: it has not reported them yet.
-      else armStepTimer(withoutDraw > 0 ? Math.max(0, remaining) + grace : 0);
+      else armStepTimer(timing.withoutDrawMs > 0 ? Math.max(0, remaining) + grace : 0);
     };
   }
   if (query && !skipDraw) {
@@ -234,7 +240,11 @@ function attachPresenter(): () => void {
  */
 function presented(
   step: AnimationStep,
-  { drawsFlew = true, drawWaitMs }: { drawsFlew?: boolean; drawWaitMs?: number } = {},
+  { drawsFlew = true, drawWaitMs, nonDrawWaitMs }: {
+    drawsFlew?: boolean;
+    drawWaitMs?: number;
+    nonDrawWaitMs?: number;
+  } = {},
 ): void {
   const state = useAnimationStore.getState();
   const timing = activeTiming;
@@ -242,11 +252,16 @@ function presented(
   timing.startMs = performance.now();
   timing.pace = effectivePace(state);
   timing.presented = true;
+  if (nonDrawWaitMs !== undefined) {
+    timing.withoutDrawMs = nonDrawWaitMs;
+    if (timing.skipDraw) timing.durationMs = nonDrawWaitMs;
+  }
   if (!drawsFlew) {
     timing.skipDraw = true;
     timing.durationMs = timing.withoutDrawMs;
-  } else if (!timing.skipDraw && drawWaitMs !== undefined) {
-    timing.durationMs = Math.max(timing.withoutDrawMs, drawWaitMs);
+  } else if (!timing.skipDraw) {
+    if (drawWaitMs !== undefined) timing.durationMs = Math.max(timing.withoutDrawMs, drawWaitMs);
+    else if (nonDrawWaitMs !== undefined) timing.durationMs = nonDrawWaitMs;
   }
   startDrawCues(timing.skipDraw ? 0 : timing.pace);
   armPresentedStep(step, timing.durationMs * timing.pace);

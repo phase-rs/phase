@@ -15,6 +15,8 @@ function departureSurface(from: Zone | undefined, id: number, incarnation?: numb
 
 export interface QuietRemovalVeilOptions {
   signal?: AbortSignal;
+  /** The zone surface this departure leaves; its veil never hides another zone. */
+  departingSurface?: Zone;
   departingZone?: Zone;
   departingIncarnation?: number;
   waitForGraveyardSurface?: boolean;
@@ -24,6 +26,7 @@ export interface QuietRemovalVeilOptions {
 
 export function quietRemovalSurfaces(from: Zone, before: GameObject | undefined, after: GameObject | undefined) {
   return {
+    departingSurface: from,
     // If the batch returned the object, unveil it on commit rather than
     // waiting for an old exit (which may coexist with the new permanent).
     departingZone: after?.zone === from ? undefined : from,
@@ -46,8 +49,8 @@ export function cancelReturnedQuietRemoval(
 
 /** A quiet removal starts veiling when its own presentation starts, not when
  * its step starts. The presenter may cancel the hold before or after landing. */
-export function veilQuietRemoval(objectId: number): () => void {
-  return holdFlightVeil(objectId);
+export function veilQuietRemoval(objectId: number, surface?: Zone): () => void {
+  return holdFlightVeil(objectId, surface);
 }
 
 export function releaseQuietRemovalVeil(

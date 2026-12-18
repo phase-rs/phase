@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
@@ -103,6 +103,15 @@ describe("quiet removal veils", () => {
     expect(isVeiled()).toBe(false);
   });
 
+  it("hides only the surface a departure leaves, never the destination surface", () => {
+    const release = holdFlightVeil(OBJECT, "Graveyard");
+    expect(flightVeilCovers(useAnimationStore.getState(), OBJECT, "Graveyard")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), OBJECT, "Hand")).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), OBJECT, "Battlefield")).toBe(false);
+    release();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(OBJECT)).toBe(false);
+  });
+
   it("does not wait forever on an offscreen pile and handles direct previews with no snapshot", () => {
     releaseQuietRemovalVeil(OBJECT, "graveyard", SEQ, veilQuietRemoval(OBJECT), { waitForGraveyardSurface: true });
     useGameStore.setState({ lastCommittedSeq: SEQ });
@@ -122,7 +131,7 @@ describe("quiet removal veils", () => {
       source.setAttribute("data-zone-fan-card", "Graveyard");
       source.setAttribute("data-stack-entry", String(OBJECT));
       document.body.append(source);
-      const object = buildGameObject({ id: OBJECT, zone: departingZone });
+      const object = buildGameObject({ id: OBJECT, name: "Llanowar Elves", zone: departingZone });
       const gameState = buildGameState({ objects: { [OBJECT]: object } });
       const release = veilQuietRemoval(OBJECT);
       try {
