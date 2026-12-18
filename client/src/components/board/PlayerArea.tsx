@@ -1099,10 +1099,12 @@ export function PlayerArea({
       <div
         ref={seatContentRef}
         style={mode === "full" && !isCompactHeight
-          ? { paddingBottom: "max(4px, var(--local-hand-gap, var(--local-hand-clearance, 0px)))" } : undefined}
+          ? { paddingBottom: "max(var(--seat-bottom-floor), var(--local-hand-gap, var(--local-hand-clearance, 0px)))" } : undefined}
         data-fit-middle-row={fitSeat && isCompactHeight ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}
+        // The floor keeps a tapped card's turned corner and outline inside the battlefield's clip. A phone has no resting hand
+        // over the field, and its rows are tight, so it keeps the old 4px.
+        className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 [--seat-bottom-floor:4px] min-[640px]:[--seat-bottom-floor:calc(12px*var(--screen-scale,1))] ${areaGap} ${verticalPlacement}`}
       >
         {isMirrored ? (
           <>
