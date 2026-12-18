@@ -710,10 +710,6 @@ export function PlayerArea({
       });
     });
     if (observer) for (const node of [area, middle, command, lane, lands, support, support.parentElement!]) observer.observe(node);
-    // The seat's rows scroller changes height without the seat resizing (the game log opening takes
-    // board height from it), and that is what decides whether the board is cut off.
-    const rowsScroller = middle.closest<HTMLElement>("[data-seat-rows-scroller]");
-    if (observer && rowsScroller) observer.observe(rowsScroller);
     return () => {
       observer?.disconnect();
       cancelAnimationFrame(frame);
