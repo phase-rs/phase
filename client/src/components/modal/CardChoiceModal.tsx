@@ -88,7 +88,7 @@ import {
   searchChoiceSubtitle,
   type EffectZoneMode,
 } from "./cardChoice/shared.tsx";
-import { manaValueOfObject } from "./cardChoice/manaValue.ts";
+import { useManaValues } from "./cardChoice/useManaValues.ts";
 import SelectableCardGrid from "./cardChoice/SelectableCardGrid.tsx";
 import { PlacementOrderStrip } from "./reorder/PlacementOrderStrip";
 import { isReorderOf } from "./reorder/useReorderList";
@@ -2824,6 +2824,7 @@ function CollectEvidenceModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const manaValues = useManaValues();
   const allowsCancelCast = useAllowsCancelCast();
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
@@ -2853,10 +2854,8 @@ function CollectEvidenceModal({
 
   if (!objects) return null;
 
-  const total = Array.from(selected).reduce((sum, id) => {
-    const obj = objects[id];
-    return obj ? sum + manaValueOfObject(obj) : sum;
-  }, 0);
+  const total = Array.from(selected).reduce((sum, id) => sum + (manaValues[id] ?? 0), 0);
+  // CR 701.59a: both operands are engine-published; the engine re-validates the selection on SelectCards.
   const isReady = total >= data.minimum_mana_value;
   // CR 608.2d + CR 701.59b: evidence collected by a resolving ability is not a
   // cost that can be backed out of; the engine rejects CancelCast for it.
@@ -2891,7 +2890,7 @@ function CollectEvidenceModal({
           const obj = objects[id];
           if (!obj) return null;
           const isSelected = selected.has(id);
-          const manaValue = manaValueOfObject(obj);
+          const manaValue = manaValues[id] ?? 0;
           return (
             <motion.button
               key={id}

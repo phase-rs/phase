@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews gains mana_values, each visible face-up object's engine-computed mana value (CR 202.3, incl. split cards off the stack CR 202.3d and X on the stack CR 202.3e). The client reads only this map for the card-choice/hand mana value sort and the Collect Evidence badge and total, so an older server or P2P peer that omits it sorts every card as 0 and leaves Collect Evidence's confirm disabled; full-game and P2P move in lockstep"
+}

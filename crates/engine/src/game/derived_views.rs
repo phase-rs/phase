@@ -1469,6 +1469,19 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub back_face_spell_costs: HashMap<ObjectId, ManaCost>,
 
+    /// CR 202.3: the mana value of each object in the viewer's projection, from
+    /// `GameObject::effective_mana_value` (a split card off the stack counts both
+    /// halves, CR 202.3d; a transformed permanent uses its front face's cost,
+    /// CR 202.3b; an {X} spell on the stack counts the chosen X, CR 202.3e), so a
+    /// client never adds up a `mana_cost` itself. A face-down object has no entry
+    /// (CR 708.2a: no mana cost; CR 406.3a: a card exiled face down has no
+    /// characteristics), nor does an object whose mana value is 0
+    /// (CR 202.3 / CR 202.3a). On the served path `state` is the viewer
+    /// projection, which turns every card the viewer may not see face down
+    /// (CR 400.2), so the map carries nothing the projected object does not.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mana_values: BTreeMap<ObjectId, u32>,
+
     /// CR 709.5b + CR 709.5e + CR 707.2: both halves of each battlefield Room,
     /// resolved through `room::effective_room_halves` so a permanent that is a
     /// COPY of a Room reports the halves it COPIED. The unlock special action
@@ -2567,6 +2580,7 @@ fn derive_views_with_authority(
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
+        mana_values: mana_values(state),
         debug_library_cards: debug_library_cards(state, viewer),
         shared_piles: shared_piles(state),
         unless_draw_cost: unless_draw_cost(state),
@@ -3068,6 +3082,18 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
     }
 
     display
+}
+
+/// CR 202.3: the nonzero mana values `DerivedViews::mana_values` publishes.
+fn mana_values(state: &GameState) -> BTreeMap<ObjectId, u32> {
+    state
+        .objects
+        .iter()
+        // CR 708.2a + CR 406.3a: a face-down object has no mana value to publish.
+        .filter(|(_, object)| !object.face_down)
+        .map(|(id, object)| (*id, object.effective_mana_value()))
+        .filter(|(_, mana_value)| *mana_value > 0)
+        .collect()
 }
 
 fn delivered_prompt_identity(filtered_state: &GameState) -> serde_json::Result<CanonicalDigest> {
