@@ -20084,16 +20084,11 @@ fn latched_relative_matches(
     }
 }
 
-/// CR 603.2c: the grouped graveyard-card event whose explicit firing
-/// ceiling uses the count ledger. A first-event qualifier uses a different limit.
-pub(crate) fn grouped_graveyard_card_trigger(def: &TriggerDefinition) -> bool {
+/// CR 603.2c: the grouped event shared by graveyard arrivals and deaths.
+pub(crate) fn grouped_graveyard_trigger(def: &TriggerDefinition) -> bool {
     def.mode == TriggerMode::ChangesZoneAll
         && groups_simultaneous_occurrences(def)
         && def.destination == Some(Zone::Graveyard)
-        && def
-            .valid_card
-            .as_ref()
-            .is_some_and(super::filter::filter_requires_card)
 }
 
 /// CR 603.2d: whether `doubler` makes `trigger` trigger an additional time.
@@ -20117,7 +20112,11 @@ fn doubler_applies(
     // printed ceiling. Only the selected ability can impose that ceiling.
     if trigger.ability.triggered_definition().is_some_and(|def| {
         def.constraint == Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
-            && grouped_graveyard_card_trigger(def)
+            && grouped_graveyard_trigger(def)
+            && def
+                .valid_card
+                .as_ref()
+                .is_some_and(super::filter::filter_requires_card)
     }) {
         return false;
     }
@@ -57059,7 +57058,8 @@ pub mod tests {
         );
     }
 
-    /// Synthetic siblings isolate which latched occurrence supplies the limit.
+    /// No printed source supplies this exact set of sibling limits.
+    /// Sand Scout supplies the nearest printed ceiling for the selected occurrence.
     #[test]
     fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
         let mut state = setup();

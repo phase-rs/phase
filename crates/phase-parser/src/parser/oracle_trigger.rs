@@ -5474,6 +5474,17 @@ pub fn explicit_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     parse_trigger_constraint(&nom_primitives::strip_double_quoted_spans(lower))
 }
 
+/// Older saves omitted the Card qualifier. Recognize the saved event head
+/// without parsing the effect or treating a death trigger as a card arrival.
+pub fn has_grouped_graveyard_card_head(lower: &str) -> bool {
+    let (head, _) = split_trigger(TextPair::new(lower, lower));
+    let (head, _) = strip_first_time_each_turn_qualifier(&head);
+    matches!(
+        try_parse_one_or_more_put_into_graveyard(&head, &mut None),
+        Some((TriggerMode::ChangesZoneAll, _))
+    )
+}
+
 /// Parse trigger constraint from the full trigger text.
 fn parse_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     // Order is load-bearing: longer/more-specific matches must precede shorter ones

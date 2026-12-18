@@ -29220,8 +29220,9 @@ fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifier
     assert_eq!(moonshadow[0].constraint, None);
 }
 
-/// SHAPE — synthetic compounds isolate the boundary between two ledger kinds.
-/// A mixed split must remain entirely unsupported in coverage.
+/// SHAPE — no printed ability combines these two events under one limit.
+/// Sand Scout supplies the graveyard arrival and Morbid Opportunist the death event.
+/// Both print the same ceiling. A mixed split must remain entirely unsupported.
 #[test]
 fn grouped_graveyard_split_requires_one_shared_firing_limit() {
     let land = "one or more land cards are put into your graveyard from anywhere";

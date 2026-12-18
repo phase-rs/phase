@@ -39356,7 +39356,10 @@ pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
 /// Walk nested grants and copy observations even inside current definitions.
 fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
     use super::ability::{TriggerConstraint, TriggerLimitSpend};
-    use crate::parser::oracle_trigger::explicit_trigger_constraint;
+    use crate::game::filter::filter_requires_card;
+    use crate::parser::oracle_trigger::{
+        explicit_trigger_constraint, has_grouped_graveyard_card_head,
+    };
 
     match value {
         Value::Array(values) => values.iter().any(contains_legacy_graveyard_trigger_limit),
@@ -39369,9 +39372,12 @@ fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
                 .all(|key| object.contains_key(*key))
                 && <TriggerDefinition as Deserialize>::deserialize(value).is_ok_and(|def| {
                     def.constraint == legacy
-                        && crate::game::triggers::grouped_graveyard_card_trigger(&def)
+                        && crate::game::triggers::grouped_graveyard_trigger(&def)
                         && def.description.as_deref().is_some_and(|text| {
-                            explicit_trigger_constraint(&text.to_lowercase()) == legacy
+                            let lower = text.to_lowercase();
+                            explicit_trigger_constraint(&lower) == legacy
+                                && (def.valid_card.as_ref().is_some_and(filter_requires_card)
+                                    || has_grouped_graveyard_card_head(&lower))
                         })
                 }))
                 || object.values().any(contains_legacy_graveyard_trigger_limit)
@@ -75598,6 +75604,50 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             error.to_string(),
             "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
         );
+    }
+
+    #[test]
+    fn legacy_graveyard_limit_without_card_rejects_arrivals_but_accepts_deaths() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = Arc::new(crate::test_support::load_fixture());
+        let mut scenario = GameScenario::new();
+        let sefris =
+            scenario.add_real_card(P0, "Sefris of the Hidden Ways", Zone::Battlefield, &db);
+        let infestation =
+            scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Morbid Opportunist", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, &db);
+        let state = scenario.build().state().clone();
+        let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+        restore_with_installed_db(
+            serde_json::from_value(current.clone()).unwrap(),
+            &db,
+            |_| {},
+        )
+        .expect("the death and first-event limits remain valid");
+        for (id, slot) in [(sefris, 0), (infestation, 1)] {
+            let mut legacy = current.clone();
+            let def = legacy
+                .pointer_mut(&format!(
+                    "/state/objects/{}/base_trigger_definitions/{slot}",
+                    id.0
+                ))
+                .unwrap();
+            assert_eq!(def["constraint"]["max"], 1);
+            def["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+            def["valid_card"]["type_filters"] = serde_json::json!(["Creature"]);
+            if id == infestation {
+                // v0.100.0 used controller scope and ignored the turn window.
+                def["valid_card"]["controller"] = serde_json::json!("You");
+                def["valid_card"]["properties"] = serde_json::json!([]);
+                def["condition"] = Value::Null;
+            } else {
+                // v0.119.0 stored Sefris with ownership but no Card qualifier.
+                assert_eq!(def["valid_card"]["properties"][0]["type"], "Owned");
+            }
+            assert_legacy_graveyard_limit_refused(legacy);
+        }
     }
 
     #[test]

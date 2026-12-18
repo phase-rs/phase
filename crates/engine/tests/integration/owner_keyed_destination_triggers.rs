@@ -4016,29 +4016,33 @@ fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
                 printed
             );
         }
-        let mut legacy = current;
-        let definition = legacy.pointer_mut(&slot).unwrap();
-        assert_eq!(*definition, serde_json::to_value(&printed).unwrap());
-        definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+        let mut slots = vec![slot];
         if !depart {
-            let live = legacy
-                .pointer_mut(&format!(
-                    "/state/objects/{}/trigger_definitions/1/definition",
-                    recipient.0
-                ))
-                .unwrap();
-            assert_eq!(*live, serde_json::to_value(&printed).unwrap());
-            live["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+            slots.push(format!(
+                "/state/objects/{}/trigger_definitions/1/definition",
+                recipient.0
+            ));
         }
-        assert_eq!(
-            legacy.pointer(&donor).unwrap(),
-            &serde_json::to_value(&printed).unwrap()
-        );
-        let error = serde_json::from_value::<PersistedGameState>(legacy)
-            .expect_err("incompatible copy must not decode");
-        assert_eq!(
-            error.to_string(),
-            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
-        );
+        for without_card in [false, true] {
+            let mut legacy = current.clone();
+            for path in &slots {
+                let definition = legacy.pointer_mut(path).unwrap();
+                assert_eq!(*definition, serde_json::to_value(&printed).unwrap());
+                definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+                if without_card {
+                    definition["valid_card"]["type_filters"] = serde_json::json!(["Land"]);
+                }
+            }
+            assert_eq!(
+                legacy.pointer(&donor).unwrap(),
+                &serde_json::to_value(&printed).unwrap()
+            );
+            let error = serde_json::from_value::<PersistedGameState>(legacy)
+                .expect_err("incompatible copy must not decode");
+            assert_eq!(
+                error.to_string(),
+                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+            );
+        }
     }
 }
