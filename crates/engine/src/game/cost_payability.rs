@@ -4594,12 +4594,22 @@ mod untap_direction_payability_tests {
             &two_legs,
             &[],
         ));
-        assert!(activation_tap_selection_leaves_joint_payment(
+        // The prompt receives the residual legs still unpaid after the current
+        // leg is removed; selected cards come out of those residual legs.
+        assert!(!activation_tap_selection_leaves_joint_payment(
             runner.state(),
             P0,
             source,
             None,
             &two_legs,
+            &[land_a],
+        ));
+        assert!(activation_tap_selection_leaves_joint_payment(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &untap_leg(),
             &[land_a],
         ));
         // With only one tapped opponent land, two legs cannot be paid distinctly.
@@ -4621,7 +4631,7 @@ mod untap_direction_payability_tests {
             P0,
             source,
             None,
-            &two_legs,
+            &untap_leg(),
             &[land_a],
         ));
 

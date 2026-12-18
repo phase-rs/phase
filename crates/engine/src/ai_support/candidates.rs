@@ -10421,17 +10421,22 @@ mod tests {
             min_count: 2,
             resume: CostResume::Resolution,
         };
-        let sizes: Vec<usize> = candidate_actions_broad(&state)
+        let mut selections: Vec<Vec<ObjectId>> = candidate_actions_broad(&state)
             .iter()
             .filter_map(|candidate| match &candidate.action {
-                GameAction::SelectCards { cards } => Some(cards.len()),
+                GameAction::SelectCards { cards } => Some(cards.clone()),
                 _ => None,
             })
             .collect();
+        selections.sort();
         assert_eq!(
-            sizes,
-            vec![2],
-            "Untap fixed-count offers exact-count subsets"
+            selections,
+            vec![
+                vec![ObjectId(1), ObjectId(2)],
+                vec![ObjectId(1), ObjectId(3)],
+                vec![ObjectId(2), ObjectId(3)],
+            ],
+            "Untap fixed-count offers every exact-count subset"
         );
     }
 
