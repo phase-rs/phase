@@ -11,6 +11,7 @@ import {
   optionalEffectChoiceWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../../constants/ui.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { OptionalEffectModalContent } from "../OptionalEffectModal.tsx";
 
 const cardImage = vi.hoisted(() => ({ src: null as string | null }));
@@ -538,6 +539,44 @@ describe("choice presentation", () => {
       { answer: { type: "Accept" }, label: { type: "ShuffleLibrary", library: you }, remembered_label: null, tone: "discards" },
     ],
   };
+  it("marks only the supplied English clause and keeps safe focus", () => {
+    const rules_text = { before: "Look {U}. ", highlighted: "You may shuffle.", after: "\nDraw a card." };
+    const prompt = (highlighted: string) => <OptionalEffectModalContent
+      presentation={{ ...ponder, rules_text: { ...rules_text, highlighted } }}
+      waitingFor={optionalWaitingFor()} dispatch={vi.fn()} />;
+    const { container, rerender } = render(prompt(rules_text.highlighted));
+    expect(container.querySelector('p[lang="en"] mark')?.textContent).toBe(rules_text.highlighted);
+    expect(screen.getByRole("button", { name: "Keep this order" })).toHaveFocus();
+    rerender(prompt(""));
+    expect(container.querySelector("mark")).toBeNull();
+  });
+
+  it("keeps the printed source for a long landscape preview with a different subject", () => {
+    const screenSize = { innerWidth: window.innerWidth, innerHeight: window.innerHeight };
+    const inspect = vi.spyOn(useUiStore.getState(), "inspectObject").mockImplementation(() => {});
+    try {
+      Object.assign(window, { innerWidth: 850, innerHeight: 360 });
+      const source = gameObjectFactory.named("Ponder").withId(100).build();
+      const subject = gameObjectFactory.named("Forest").withId(44).build();
+      const waitingFor = optionalEffectChoiceWaitingForFactory
+        .withData({ source_id: source.id, decision_subject_id: subject.id }).build();
+      const rules_text = { before: "Look {U}.\n".repeat(20), highlighted: "You may shuffle.", after: "\nDraw." };
+      const { container } = render(<OptionalEffectModalContent
+        presentation={{ ...ponder, rules_text }} waitingFor={waitingFor}
+        objects={{ [source.id]: source, [subject.id]: subject }} dispatch={vi.fn()} />);
+      const mark = screen.getByText("You may shuffle.");
+      expect(mark.closest("p")).toHaveClass("whitespace-pre-wrap");
+      expect(container.querySelectorAll('img[alt="U"]')).toHaveLength(20);
+      expect(screen.getByText("Hold to see the full card")).toBeInTheDocument();
+      fireEvent.pointerEnter(mark, { pointerType: "mouse" });
+      expect(inspect.mock.calls.at(-1)?.[0]).toBe(source.id);
+      expect(screen.getByRole("button", { name: "Keep this order" })).toHaveFocus();
+    } finally {
+      inspect.mockRestore();
+      Object.assign(window, screenSize);
+    }
+  });
+
   const bident: ChoicePresentation = {
     interaction_id: "test.2" as InteractionId,
     source: { name: "Bident of Thassa", object_id: 100 },

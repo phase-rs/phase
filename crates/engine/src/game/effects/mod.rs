@@ -11850,6 +11850,7 @@ fn instruction_outlives_declined_gate(
         optional_player,
         optional_for,
         optional,
+        printed_clause: _,
         accepted_counter_placement: _, // resolution-only acceptance
         unless_pay,
         modal,
@@ -14688,6 +14689,7 @@ fn static_mode_reads_filter_population(
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -16873,6 +16875,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         modal: _,
         mode_abilities: _,
         // ---- inert for a seat: bound `_` with a one-line justification ----
+        printed_clause: _,
         accepted_counter_placement: _,   // resolution-only acceptance
         optional_player: _, // selects the optional actor; `optional` records the choice
         sibling_condition: _, // replication marker for `condition`, evaluates nothing itself
@@ -18687,6 +18690,25 @@ fn rewrite_commander_mana_value_reads(
         node = current.sub_ability.as_deref_mut();
     }
     true
+}
+
+/// CR 608.2d + CR 400.7: a resolution choice supersedes inherited
+/// targets and names the incarnation chosen before any replacement.
+/// CR 609.3: an empty choice must also reach the first dependent node
+/// before the chain walker checks it for a missing referent.
+fn bind_resolution_object_choice(
+    state: &GameState,
+    bound: &mut ResolvedAbility,
+    chosen: Option<ObjectId>,
+) {
+    let result = ForwardedResultContext::from_object_ids(state, chosen.as_slice());
+    bound.target_choice_timing = TargetChoiceTiming::Resolution;
+    bound.set_unpinned_targets(result.targets.clone());
+    bound.set_target_incarnations_recursive(result.object_incarnations.clone());
+    if let Some(child) = bound.sub_ability.as_mut() {
+        child.context.forwarded_result_context = Some(Box::new(result.clone()));
+    }
+    bound.context.forwarded_result_context = Some(Box::new(result));
 }
 
 /// CR 608.2d: park `continuation` (the node the pick will be bound to) and
@@ -30093,6 +30115,171 @@ pub fn resolve_ability_chain(
     result
 }
 
+/// CR 601.2d + CR 603.3d: preview an offered damage division on the current
+/// board, assuming the spell or ability resolves without intervening actions.
+/// Do not pay costs, choose replacement orders, or resolve later triggers.
+pub fn preview_announced_damage_division(
+    state: &GameState,
+    distribution: &[(TargetRef, u32)],
+) -> Option<Box<GameState>> {
+    resolve_announced_damage_preview(announced_damage_board(state)?, distribution)
+}
+
+/// One pristine projection shared by the optional whole-division comparisons.
+pub(crate) struct AnnouncedDamagePreview(Box<GameState>);
+
+impl AnnouncedDamagePreview {
+    pub(crate) fn new(
+        state: &GameState,
+        damage: &mut deal_damage::DivisionDamage<'_>,
+    ) -> Option<Self> {
+        let mut board = announced_damage_board(state)?;
+        super::replacement::prepare_division_preview_index(
+            &mut board,
+            damage.prepared_replacements(),
+        );
+        Some(Self(board))
+    }
+
+    pub(crate) fn resolve(&self, distribution: &[(TargetRef, u32)]) -> Option<Box<GameState>> {
+        resolve_announced_damage_preview(
+            super::replacement::division_preview_copy(&self.0),
+            distribution,
+        )
+    }
+}
+
+fn announced_damage_board(state: &GameState) -> Option<Box<GameState>> {
+    use crate::types::game_state::{DistributionScope, DistributionUnit};
+
+    let WaitingFor::DistributeAmong {
+        unit: DistributionUnit::Damage,
+        scope: DistributionScope::AnnouncedTargets,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    // Neither resolved damage nor trigger lifecycle receipts belong to the
+    // caller of this speculative resolution.
+    let _lifecycle = super::lifecycle::enter_action_frame();
+    let _capture = DamageDeliveryScope::enter(None);
+    let board = if let Some(cast) = state
+        .pending_cast
+        .as_ref()
+        .filter(|cast| cast.activation_ability_index.is_none())
+    {
+        // CR 601.2a: retain the spell's casting variant and stack characteristics.
+        super::casting::project_spell_on_stack(
+            state,
+            cast.ability.controller,
+            cast.object_id,
+            Some(cast.casting_variant),
+        )?
+        .0
+    } else {
+        Box::new(state.clone())
+    };
+    Some(board)
+}
+
+fn resolve_announced_damage_preview(
+    mut board: Box<GameState>,
+    distribution: &[(TargetRef, u32)],
+) -> Option<Box<GameState>> {
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::StackEntryKind;
+
+    let _lifecycle = super::lifecycle::enter_action_frame();
+    let _capture = DamageDeliveryScope::enter(None);
+    let activation = if let Some(mut cast) = board.pending_cast.take() {
+        cast.ability.distribution = Some(distribution.to_vec());
+        if cast.activation_ability_index.is_some() {
+            // CR 602.2b: the source of an activation isn't a spell and
+            // doesn't change zones when the ability finishes resolving.
+            Some(cast.ability)
+        } else {
+            if board.stack.back()?.id != cast.object_id {
+                return None;
+            }
+            super::stack::edit_stack_entry(&mut board, cast.object_id, |entry| {
+                let StackEntryKind::Spell { ability, .. } = &mut entry.kind else {
+                    return None;
+                };
+                *ability = Some(cast.ability);
+                Some(())
+            })??;
+            None
+        }
+    } else {
+        // CR 603.3d: finalize the provisional entry as the live prompt does.
+        // Its event pins and firing belong to the stack entry, not the cursor.
+        let mut trigger = board.pending_trigger.take()?;
+        let entry_id = board.pending_trigger_entry?;
+        let top = board.stack.back()?;
+        if top.id != entry_id
+            || !matches!(top.kind, StackEntryKind::TriggeredAbility { .. })
+            || board.pending_trigger_firing.as_ref()?
+                != board.stack_trigger_firings.get(&entry_id)?
+        {
+            return None;
+        }
+        trigger.ability.distribution = Some(distribution.to_vec());
+        if !super::triggers::finalize_pending_trigger_entry(&mut board, &trigger.ability) {
+            return None;
+        }
+        None
+    };
+    if board.resolving_stack_entry.is_some() || board.resolving_created_token_seats.is_some() {
+        return None;
+    }
+    let player = board.active_player;
+    board.set_waiting_for(WaitingFor::Priority { player });
+    board.priority_player = player;
+    let mut events = Vec::new();
+    // CR 120.4b + CR 120.4c + CR 608.2n + CR 704.4: finish every share,
+    // subsequent instructions and the spell's final move before checking
+    // for deaths. Popping the top object alone doesn't prove completion.
+    if let Some(ability) = activation {
+        if !matches!(ability.effect, Effect::DealDamage { .. })
+            || resolve_ability_chain_step(&mut board, &ability, &mut events, 0)
+                .ok()?
+                .is_pending()
+        {
+            return None;
+        }
+        board.staged_population_parent = None;
+    } else {
+        let top = board.stack.back()?;
+        let id = top.id;
+        if !matches!(top.ability()?.effect, Effect::DealDamage { .. })
+            || super::stack::resolve_top(&mut board, &mut events) != 1
+            || board.resolving_stack_entry.is_some()
+            || !events.iter().any(|event| {
+                matches!(event,
+                GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved }
+                if *object_id == id)
+            })
+        {
+            return None;
+        }
+    }
+    if !matches!(board.waiting_for, WaitingFor::Priority { .. })
+        || board.pending_replacement.is_some()
+        || board.replacement_quantity_overflow.is_some()
+    {
+        return None;
+    }
+    // CR 613.5 + CR 704.3: the SBA loop refreshes layers before each check.
+    super::sba::check_state_based_actions(&mut board, &mut events);
+    (matches!(
+        board.waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+    ) && board.pending_replacement.is_none()
+        && board.replacement_quantity_overflow.is_none())
+    .then_some(board)
+}
+
 pub(crate) fn resolve_ability_chain_step(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -34029,6 +34216,24 @@ fn resolve_chain_body(
             }
         }
     }
+
+    // CR 701.39a + CR 608.2c: publish the choice before counters can
+    // be replaced or pause. The normal handoff then carries the same
+    // occurrence into both an immediate rider and a parked continuation.
+    let bolster_choice;
+    let ability = match &ability.effect {
+        Effect::Bolster { count } if ability.sub_ability.is_some() => {
+            let chosen = match bolster::choose(state, ability, count) {
+                Ok(chosen) => chosen,
+                Err(waiting) => return Ok(waiting),
+            };
+            bolster_choice = rebound_ability(ability, |bound| {
+                bind_resolution_object_choice(state, bound, chosen);
+            });
+            &*bolster_choice
+        }
+        _ => ability,
+    };
 
     // CR 608.2d + CR 115.10a: An untargeted `PutCounter` recipient ("any
     // creature you control", no literal "target") or the object whose counter

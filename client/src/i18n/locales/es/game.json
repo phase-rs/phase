@@ -876,6 +876,7 @@
     "assignRemainingTo_other": "Asignar los {{count}} de daño restantes a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traducción oficial",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"

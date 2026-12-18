@@ -1779,6 +1779,26 @@ describe("GameProvider native AI routing", () => {
     );
   });
 
+  it("uses the launch's seats after a native fallback when the game's pointer was not stored", async () => {
+    preferences.aiSeats = [{ difficulty: "VeryEasy", deckId: "Random" }, { difficulty: "VeryEasy", deckId: "Random" }];
+    const launchAiSeats = [{ difficulty: "Hard", deckId: "saved:One" }, { difficulty: "Easy", deckId: null }];
+    nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
+
+    render(
+      <GameProvider gameId="unstored-seats" mode="ai" difficulty="Hard" playerCount={3} launchAiSeats={launchAiSeats}>
+        <div />
+      </GameProvider>,
+    );
+
+    await waitFor(() => expect(createGameLoopController).toHaveBeenCalledOnce());
+    expect(createGameLoopController).toHaveBeenCalledWith(expect.objectContaining({
+      aiSeats: [{ playerId: 1, difficulty: "Hard" }, { playerId: 2, difficulty: "Easy" }],
+    }));
+    expect(saveActiveGame).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "unstored-seats", difficulty: "Hard", aiSeats: launchAiSeats }),
+    );
+  });
+
   it("writes a native resume pointer and suspends (no concede) on exit", async () => {
     const view = render(
       <GameProvider gameId="native-resume-write" mode="ai" pile="Pile A">

@@ -312,6 +312,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "skips destruction_member_index, a derived lookup cache its rendering omits",
     ),
+    (
+        "PreviewObjectRoot",
+        PositionRead::Unread,
+        "compares object-map identity; a speculative replacement-index seed, never position",
+    ),
 ];
 
 /// Foreign types whose `PartialEq` agrees with their `Debug` in both directions, the hashed ones
@@ -579,6 +584,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         game_end,
         next_resolve_all_consent_epoch,
         viewer_projection,
+        // Serialization policy for filtered snapshots only. It never changes a game position.
+        viewer_serialization: _,
         resolve_all_consent_run,
         stack_resolution_session,
         interaction_session_id,
@@ -4471,6 +4478,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             sub_link: _,
             target_reads: _,
             entry_onset: _,
+            printed_clause: _,
             accepted_counter_placement: _,
             sibling_condition: _,
             modal: _,

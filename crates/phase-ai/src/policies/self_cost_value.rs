@@ -131,6 +131,17 @@ impl TacticalPolicy for SelfCostValuePolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(
+            ctx,
+            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
+        )
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut super::context::PolicySweep<'_>,
+    ) -> PolicyVerdict {
         // CR 601.2g: at a spell's payment step only the surplus arm runs, so an
         // activation the payment needs stays exactly neutral.
         if classify_decision(&ctx.decision.waiting_for, &ctx.candidate.action)
@@ -184,7 +195,7 @@ impl TacticalPolicy for SelfCostValuePolicy {
         let cost_milli = (cost_value * 1000.0) as i64;
 
         match appraise_benefit(
-            ctx.state,
+            &mut sweep.stack,
             ctx.ai_player,
             *source_id,
             &ability,

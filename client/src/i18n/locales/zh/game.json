@@ -2788,6 +2788,7 @@
     "watchingWith": "同时观战：{{names}}"
   },
   "cardTextReference": {
+    "disclosure": "官方译文",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"

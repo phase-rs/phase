@@ -47172,6 +47172,33 @@ fn mass_reanimation_riders_quoted_type_grant_preserves_original_case() {
 }
 
 #[test]
+fn everlasting_torment_parses_as_damage_result_static() {
+    use crate::types::statics::DamageResultKeyword;
+
+    let text = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        text,
+        "Everlasting Torment",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let definition = parsed
+        .statics
+        .iter()
+        .find(|definition| matches!(definition.mode, StaticMode::DamageAsThoughSourceHad { .. }))
+        .expect("Everlasting Torment's wither clause must be parsed as a static");
+    assert_eq!(
+        definition,
+        &StaticDefinition::new(StaticMode::DamageAsThoughSourceHad {
+            keyword: DamageResultKeyword::Wither,
+        })
+        .affected(TargetFilter::Any)
+        .description("All damage is dealt as though its source had wither.".to_string())
+    );
+}
+
+#[test]
 fn zurgo_grants_the_prohibition_to_warrior_tokens_only_in_its_controllers_end_step() {
     let parsed = crate::parser::oracle::parse_oracle_text(
         r#"Mobilize 2 (Whenever this creature attacks, create two tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)

@@ -121,12 +121,6 @@ pub(crate) struct AnimatedBody {
     pub keywords: Vec<Keyword>,
 }
 
-impl AnimatedBody {
-    pub(crate) fn has_keyword(&self, keyword: &Keyword) -> bool {
-        self.keywords.contains(keyword)
-    }
-}
-
 fn merge_keyword(list: &mut Vec<Keyword>, keyword: &Keyword) {
     if !list.contains(keyword) {
         list.push(keyword.clone());

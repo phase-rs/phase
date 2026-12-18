@@ -401,6 +401,7 @@ mod tests {
             may_trigger_origin: None,
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
