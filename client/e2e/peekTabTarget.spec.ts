@@ -1180,6 +1180,74 @@ test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
   }
 });
 
+type LaneWindow = { __laneFrames?: number[] };
+
+/** Start recording the board grid's left edge every animation frame, and return its current left. */
+async function startLaneRecorder(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const w = window as unknown as LaneWindow;
+    const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
+    const frames: number[] = [grid.getBoundingClientRect().left];
+    w.__laneFrames = frames;
+    const sample = () => {
+      frames.push(grid.getBoundingClientRect().left);
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return frames[0]!;
+  });
+}
+
+// On a screen 499px tall or less the restore tab takes a lane on the board's left. The board frame
+// glides into the lane and back out instead of jumping; reduced motion moves it at once.
+for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
+  test.describe(`coarse ${size.width}x${size.height} board glides beside the restore tab`, () => {
+    test.use({ viewport: size, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+    test("the board glides into its lane beside the restore tab", async ({ page }) => {
+      const panics = await load(page, { ...fullBoard(2), preferences: { logPanelLastChoice: "closed" } });
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const start = await startLaneRecorder(page);
+      await page.getByLabel(PEEK).click();
+      await expect(page.getByLabel(RESTORE)).toBeVisible();
+      await page.waitForTimeout(800);
+      const peeked = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
+      await page.getByLabel(RESTORE).click();
+      await page.waitForTimeout(800);
+      const restored = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
+      const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
+      expect(peeked - start, "the board settles one lane further right").toBeCloseTo(45, 0);
+      expect(restored, "and returns to where it started").toBeCloseTo(start, 0);
+      const steps = frames.slice(1).map((x, index) => x - frames[index]!);
+      // A 200ms ease-in-out moves under 10px a frame at 60Hz; 30 leaves room for a dropped frame and
+      // still fails the old one-frame 45px jump.
+      expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(30);
+      expect(steps.filter((step) => step > 0.01).length, "the board glides right over several frames").toBeGreaterThanOrEqual(4);
+      expect(steps.filter((step) => step < -0.01).length, "and back left over several frames").toBeGreaterThanOrEqual(4);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
+test.describe("coarse 812x375 board beside the restore tab with reduced motion", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("with reduced motion the board moves at once", async ({ page }) => {
+    // `load` emulates reduced motion.
+    const panics = await load(page, { ...fullBoard(2), preferences: { logPanelLastChoice: "closed" } });
+    await startLaneRecorder(page);
+    await page.getByLabel(PEEK).click();
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+    await page.waitForTimeout(800);
+    await page.getByLabel(RESTORE).click();
+    await page.waitForTimeout(800);
+    const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
+    const steps = frames.slice(1).map((x, index) => x - frames[index]!);
+    expect(Math.max(...steps.map(Math.abs)), "the lane change is a single jump").toBeGreaterThanOrEqual(40);
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
 /** The discard choice with one spell on the stack, so the board behind it draws the stack panel. */
 function withStack(scene: Scene): Scene {
   const state = JSON.parse(scene.save) as { objects: Record<string, unknown>; stack: unknown[] };

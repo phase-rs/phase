@@ -1984,7 +1984,7 @@ function GamePageContent({
       <div
         ref={layout.root}
         data-board-scrollport={plan.frameScroll ? "" : undefined}
-        className={`relative min-h-0 min-w-0 flex-1 ${PEEK_RESTORE_LANE}${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
+        className={`relative min-h-0 min-w-0 flex-1 transition-[margin-left] duration-200 ease-in-out motion-reduce:transition-none ${PEEK_RESTORE_LANE}${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
       >
       <div
         data-board-grid=""
