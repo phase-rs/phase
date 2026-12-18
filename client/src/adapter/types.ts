@@ -2748,7 +2748,14 @@ export interface ChoiceSourceView {
 export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
 export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
 
+export interface ChoiceRulesText {
+  before: string;
+  highlighted: string;
+  after: string;
+}
+
 export interface ChoicePresentation {
+  rules_text?: ChoiceRulesText;
   interaction_id?: InteractionId;
   source: ChoiceSourceView | null;
   trigger_events: TriggerContextDisplay[];
@@ -5401,8 +5408,7 @@ export interface CombatDamageSplit {
 export interface UnblockedAttackPreview {
   /** CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in. */
   damage: number;
-  /** CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect). */
-  life_loss: number;
+  life_loss_by_target: Record<string, number>;
 }
 
 /** Mirrors `engine::types::game_state::NextSpellModifier` (serde tag="type"). */

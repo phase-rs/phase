@@ -87,6 +87,9 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
         // marked damage from permanents matching an active such static's
         // `affected` filter. Not registry-keyed (mirrors the marker cluster).
         StaticMode::DamageNotRemovedDuringCleanup
+            // CR 609.4 + CR 120.3d: damage resolution and forecasts read the
+            // keyword and recipient scope through damage_results_in_counters.
+            | StaticMode::DamageAsThoughSourceHad { .. }
             // CR 701.60a + CR 701.60d: nullary marker static — runtime
             // enforcement is the suspect resolver's `can_become_suspected` gate
             // (effects/suspect.rs), which refuses to designate a permanent
@@ -2337,6 +2340,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             group_by,
             damage_kind,
             channel,
+            window,
         } => {
             let group = match group_by {
                 None => "ungrouped".to_string(),
@@ -2353,10 +2357,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 crate::types::ability::DamageChannel::Total => "",
             };
             format!(
-                "{}{}{} damage dealt this turn ({} -> {}) [{group}]",
+                "{}{}{} damage dealt {} ({} -> {}) [{group}]",
                 fmt_aggregate_function(*aggregate),
                 kind,
                 excess_tag,
+                fmt_turn_window(*window),
                 fmt_target(source),
                 fmt_target(target)
             )
@@ -2954,6 +2959,14 @@ fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
         Some(DelayedTriggerLifetime::ThisTurn | DelayedTriggerLifetime::Reflexive) => " this turn",
         Some(DelayedTriggerLifetime::Persistent) | None => "",
     }
+}
+
+fn fmt_phase_set(phases: &[Phase]) -> String {
+    phases
+        .iter()
+        .map(fmt_phase)
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 fn fmt_phase(p: &Phase) -> &'static str {
@@ -5710,14 +5723,8 @@ fn fmt_trigger_condition(
             format!("defending player controls no {}", fmt_target(filter))
         }
         TC::TributeNotPaid => "tribute was not paid".into(),
-        TC::CastDuringPhase { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("cast during {}", parts.join(" or "))
-        }
-        TC::CurrentPhaseIs { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("during {}", parts.join(" or "))
-        }
+        TC::CastDuringPhase { phases } => format!("cast during {}", fmt_phase_set(phases)),
+        TC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         TC::CastTimingPermission { .. } => "cast with timing permission".into(),
         TC::ManaColorSpent { color, minimum } => {
             format!("{}+ {} spent", minimum, fmt_mana_color_full(&color.color()))
@@ -6035,6 +6042,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::UnlessPay { .. } => "unless a cost is paid".into(),
         SC::Unrecognized { .. } => "unrecognized".into(),
         SC::DuringYourTurn => "during your turn".into(),
+        SC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         SC::DuringOpponentsTurn => "during an opponent's turn".into(),
         SC::SharesColorWithMostCommonColorAmongPermanents => {
             "shares a color with the most common color among all permanents".into()
@@ -12673,12 +12681,22 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 
 /// Coverage for the windowed history families read by
 /// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr or a filtered last-turn spell attr fails closed in
-/// that reader and must remain `Unhandled`. Other attrs are unchanged.
+/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
+/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
+/// remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
-        QuantityRef::CardsCycled { .. } => Unhandled,
+        QuantityRef::CardsCycled { .. }
+        | QuantityRef::DamageDealtThisTurn {
+            source: _,
+            target: _,
+            aggregate: _,
+            group_by: _,
+            damage_kind: _,
+            channel: _,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+        } => Unhandled,
         QuantityRef::SpellsCast {
             scope: _,
             filter: _,
@@ -12769,7 +12787,6 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TurnsTaken
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-        | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::NotedNumber
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -13365,7 +13382,14 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::LandsPlayedThisTurn { .. } => ("LandsPlayedThisTurn", Handled),
         QuantityRef::ZoneChangeCountThisTurn { .. } => ("ZoneChangeCountThisTurn", Handled),
         QuantityRef::ZoneChangeAggregateThisTurn { .. } => ("ZoneChangeAggregateThisTurn", Handled),
-        QuantityRef::DamageDealtThisTurn { .. } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::ThisTurn,
+            ..
+        } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::LastTurn,
+            ..
+        } => ("DamageDealtLastTurn", Handled),
         // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
@@ -13513,6 +13537,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         }
         StaticCondition::ClassLevelGE { .. } => ("ClassLevelGE", Handled),
         StaticCondition::DuringYourTurn => ("DuringYourTurn", Handled),
+        StaticCondition::CurrentPhaseIs { .. } => ("CurrentPhaseIs", Handled),
         StaticCondition::FirstCombatPhaseOfTurn => ("FirstCombatPhaseOfTurn", Handled),
         StaticCondition::DuringOpponentsTurn => ("DuringOpponentsTurn", Handled),
         StaticCondition::DayNightIs { .. } => ("DayNightIs", Handled),
@@ -17921,6 +17946,40 @@ mod tests {
         face.parse_warnings = parsed.parse_warnings;
         face.keywords = parsed.extracted_keywords;
         face
+    }
+
+    #[test]
+    fn everlasting_torment_is_fully_supported_after_census_stamping() {
+        use crate::types::statics::DamageResultKeyword;
+
+        let key = "everlasting torment";
+        let mut face = counter_rider_face(
+            "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            &[],
+            &["Enchantment"],
+        );
+        ConfirmedMisparses::committed().stamp_all([(key, &mut face)]);
+        assert!(face.abilities.is_empty(), "{:?}", face.abilities);
+        for mode in [
+            StaticMode::CantGainLife,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+        ] {
+            assert!(
+                face.static_abilities.iter().any(|def| def.mode == mode),
+                "missing {mode:?}"
+            );
+        }
+
+        let coverage = card_face_coverage(&face);
+        assert!(
+            coverage.is_supported(),
+            "{:?}",
+            coverage.explained_gap_details(key, &face)
+        );
     }
 
     /// Whether `face` has a counter whose direct sub is the graveyard-exile
@@ -32587,5 +32646,67 @@ mod swallow_provenance_tests {
             label.contains("card types ge 2"),
             "unexpected filter label: {label}"
         );
+    }
+
+    #[test]
+    fn damage_dealt_turn_window_coverage_and_formatting() {
+        use crate::types::ability::{Comparator, PlayerRelation};
+
+        let make = |window: TurnWindow| QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Player),
+            aggregate: AggregateFunction::Sum,
+            group_by: None,
+            damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
+            channel: crate::types::ability::DamageChannel::Total,
+            window,
+        };
+
+        let this_turn = make(TurnWindow::ThisTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&this_turn),
+            ("DamageDealtThisTurn", FeatureSupport::Handled)
+        );
+        let this_label = super::fmt_quantity_ref(&this_turn);
+        assert!(
+            this_label.contains("damage dealt this turn"),
+            "unexpected this-turn label: {this_label}"
+        );
+
+        let last_turn = make(TurnWindow::LastTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&last_turn),
+            ("DamageDealtLastTurn", FeatureSupport::Handled)
+        );
+        let last_label = super::fmt_quantity_ref(&last_turn);
+        assert!(
+            last_label.contains("damage dealt last turn"),
+            "unexpected last-turn label: {last_label}"
+        );
+
+        // Neither `effects::candidate_player_scalar` nor
+        // `effects::candidate_player_scalar_with_state` reads
+        // `DamageDealtThisTurn`, so `PlayerAttribute` / `PlayerCount` nesting
+        // must report `Unhandled` for both windows while top-level
+        // `DamageDealtThisTurn` remains `Handled`.
+        for attr in [this_turn, last_turn] {
+            let filter = PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::All,
+                attr: Box::new(attr),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+            };
+            assert_eq!(
+                super::player_filter_feature(&filter),
+                ("PlayerAttribute", FeatureSupport::Unhandled)
+            );
+            let outer = QuantityRef::PlayerCount { filter };
+            let mut features = HashMap::new();
+            super::extract_quantity_features(&QuantityExpr::Ref { qty: outer }, &mut features);
+            assert_eq!(
+                features[&ResolverFeatureFamily::QuantityRef.key("PlayerCount")],
+                FeatureSupport::Unhandled
+            );
+        }
     }
 }

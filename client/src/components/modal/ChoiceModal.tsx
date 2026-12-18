@@ -99,6 +99,7 @@ interface ChoiceModalProps {
   onClose?: () => void;
   /** Card name to preview above the options. Omit to skip the preview. */
   previewCardName?: string;
+  previewContent?: ReactNode;
   /** Card type info for the preview. The preview uses this to pick the right
    * rules-text band for non-standard frames (saga, planeswalker, battle, etc.). */
   previewCardTypes?: CardType;
@@ -142,6 +143,7 @@ export function ChoiceModal({
   options,
   onChoose,
   onClose,
+  previewContent,
   previewCardName,
   previewCardTypes,
   previewObjectId,
@@ -250,14 +252,14 @@ export function ChoiceModal({
     previewObjectId == null ? undefined : s.gameState?.objects[previewObjectId]?.printed_ref,
   );
 
-  const preview = previewCardName ? (
+  const preview = previewContent ?? (previewCardName ? (
     <CardTextboxPreview
       cardName={previewCardName}
       cardTypes={previewCardTypes}
       ownerPrinting={ownerPrinting}
       ownerPrintedRef={ownerPrintedRef}
     />
-  ) : null;
+  ) : null);
   const optionButtons = options.map((opt, index) => (
     <button
       key={opt.id}
