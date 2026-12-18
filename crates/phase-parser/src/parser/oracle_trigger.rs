@@ -27023,6 +27023,9 @@ fn try_parse_one_or_more_put_into_graveyard(
         ))
         .parse(head)
         .ok()?;
+        // CR 603.2: the window qualifies the event, independently of any
+        // per-turn trigger limit. The remaining origin must still parse in full.
+        let (head, window) = peel_trailing_event_window(head);
         let Ok((_, (possessive, origin))) =
             put_into_graveyard_head(head, GraveyardHeadOrigins::InclusionOnly)
         else {
@@ -27067,6 +27070,7 @@ fn try_parse_one_or_more_put_into_graveyard(
         }
         def.valid_target = valid_target;
         def.batched = true;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::ChangesZoneAll, def));
     }
 

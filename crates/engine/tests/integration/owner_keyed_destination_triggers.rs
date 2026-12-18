@@ -3352,3 +3352,173 @@ fn v12_disa_mill_returns_only_owned_lhurgoyf_and_excludes_battlefield() {
         }
     }
 }
+
+fn resolve_infestation_trigger(runner: &mut GameRunner, infestation: ObjectId) {
+    // CR 603.3 + CR 603.3a: one trigger on the stack under the source controller.
+    assert_eq!(trigger_instances(runner.state()), 1);
+    assert_eq!(runner.state().stack.len(), 1);
+    let entry = &runner.state().stack[0];
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_eq!(entry.source_id, infestation);
+    assert_eq!(entry.controller, P0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    runner.resolve_top();
+}
+
+fn assert_insects(runner: &GameRunner, expected: usize) {
+    use engine::types::mana::ManaColor;
+
+    assert_settled(runner);
+    let tokens: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|o| o.is_token)
+        .collect();
+    assert_eq!(tokens.len(), expected);
+    // CR 111.2 + CR 111.3: the creator controls each token with the specified characteristics.
+    for token in tokens {
+        assert_eq!(token.controller, P0);
+        assert_eq!(token.card_types.core_types, [CoreType::Creature]);
+        assert_eq!(token.card_types.subtypes, ["Insect"]);
+        assert_eq!(token.effective_colors(), [ManaColor::Green]);
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
+    }
+}
+
+#[test]
+fn crawling_infestation_only_once_on_each_own_turn() {
+    use crate::support::shared_card_db;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = shared_card_db().expect("integration card database");
+    for accept in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        let infestation = scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, db);
+        let wrong_owner = scenario.add_real_card(P0, "Millstone", Zone::Battlefield, db);
+        let first = scenario.add_real_card(P0, "Millstone", Zone::Battlefield, db);
+        let second = scenario.add_real_card(P0, "Millstone", Zone::Battlefield, db);
+        let opposing = scenario.add_real_card(P1, "Millstone", Zone::Battlefield, db);
+        for _ in 0..8 {
+            scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+        }
+        for _ in 0..3 {
+            scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+        }
+        let mut runner = scenario.build();
+        assert_eq!(runner.state().active_player, P0);
+        add_mana(&mut runner, P0, ManaType::Colorless, 6);
+
+        // CR 400.3 + CR 109.5: milling P1 cannot spend P0's trigger.
+        activate_millstone_until_resolved(&mut runner, wrong_owner, P1);
+        assert_eq!(runner.state().graveyard_of(P1).len(), 2);
+        assert!(runner.state().graveyard_of(P0).is_empty());
+        assert_insects(&runner, 0);
+
+        // CR 603.2c: both creature cards arrive in one “one or more” event.
+        activate_millstone_until_resolved(&mut runner, first, P0);
+        assert_eq!(runner.state().graveyard_of(P0).len(), 2);
+        resolve_infestation_trigger(&mut runner, infestation);
+        assert_insects(&runner, 1);
+
+        // A separate batch on the same turn hits the printed trigger limit.
+        activate_millstone_until_resolved(&mut runner, second, P0);
+        assert_eq!(runner.state().graveyard_of(P0).len(), 4);
+        assert_insects(&runner, 1);
+
+        // CR 603.2: even with a fresh limit, P1's turn fails the event condition.
+        runner.advance_to_upkeep();
+        assert_eq!(runner.state().active_player, P1);
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert_settled(&runner);
+        assert!(runner.state().triggers_fired_this_turn.is_empty());
+        add_mana(&mut runner, P1, ManaType::Colorless, 2);
+        activate_millstone_until_resolved(&mut runner, opposing, P0);
+        assert_eq!(runner.state().graveyard_of(P0).len(), 6);
+        assert_insects(&runner, 1);
+
+        for _ in 0..32 {
+            if runner.state().active_player == P0 {
+                break;
+            }
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                other => panic!("unexpected prompt on opponent's turn: {other:?}"),
+            };
+            runner.act(action).expect("advance to next upkeep");
+        }
+        // CR 603.2b + CR 603.5: the upkeep trigger offers the mill on resolution.
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        resolve_infestation_trigger(&mut runner, infestation);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == infestation
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept })
+            .expect("answer the upkeep mill");
+        if accept {
+            assert_eq!(runner.state().graveyard_of(P0).len(), 8);
+            resolve_infestation_trigger(&mut runner, infestation);
+            assert_insects(&runner, 2);
+        } else {
+            assert_eq!(runner.state().graveyard_of(P0).len(), 6);
+            assert_insects(&runner, 1);
+        }
+    }
+}
+
+#[test]
+fn crawling_infestation_must_survive_to_see_its_controllers_creature_die() {
+    use crate::support::shared_card_db;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = shared_card_db().expect("integration card database");
+    for (spell, survives) in [("Fumigate", true), ("Planar Cleansing", false)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let infestation = scenario.add_real_card(P1, "Crawling Infestation", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let wipe = scenario.add_real_card(P0, spell, Zone::Hand, db);
+        let mut runner = scenario.build();
+        // CR 109.5: “your” refers to P0 even though P1 owns the enchantment.
+        let source = runner.state_mut().objects.get_mut(&infestation).unwrap();
+        source.controller = P0;
+        source.base_controller = Some(P0);
+        assert_eq!(source.owner, P1);
+        assert_eq!(runner.state().active_player, P0);
+        add_mana(&mut runner, P0, ManaType::White, 6);
+        cast_until_resolved(&mut runner, wipe, &[]);
+        // CR 400.3: each destroyed permanent goes to its owner's graveyard.
+        assert!(runner.state().graveyard_of(P0).contains(&bears));
+        assert!(runner.state().graveyard_of(P0).contains(&wipe));
+        // CR 603.6c + CR 603.10: “from anywhere” checks after the destruction.
+        if survives {
+            assert!(runner.state().battlefield.contains(&infestation));
+            resolve_infestation_trigger(&mut runner, infestation);
+            assert_insects(&runner, 1);
+        } else {
+            assert!(runner.state().graveyard_of(P1).contains(&infestation));
+            assert_insects(&runner, 0);
+        }
+    }
+}

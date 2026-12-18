@@ -29150,6 +29150,47 @@ fn trigger_put_into_your_graveyard_no_origin() {
     );
 }
 
+/// SHAPE — CR 603.2: the event window and the trigger limit are independent.
+#[test]
+fn crawling_infestation_keeps_the_turn_window_and_trigger_limit() {
+    let def = parse_trigger_line(
+        "Whenever one or more creature cards are put into your graveyard from anywhere during your turn, create a 1/1 green Insect creature token. This ability triggers only once each turn.",
+        "Crawling Infestation",
+    );
+    assert_eq!(def.mode, TriggerMode::ChangesZoneAll);
+    assert!(def.batched);
+    assert_eq!(def.trigger_zones, [Zone::Battlefield]);
+    assert_eq!(def.destination, Some(Zone::Graveyard));
+    // CR 603.6c: “from anywhere” must not become a leaves-the-battlefield trigger.
+    assert_eq!(def.origin, None);
+    assert!(def.origin_zones.is_empty());
+    assert!(def.zone_change_clauses.is_empty());
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature()
+                .with_type(TypeFilter::Card)
+                .properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::You,
+                }])
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
+    );
+    let execute = def.execute.expect("token effect");
+    assert!(matches!(execute.effect.as_ref(), Effect::Token { .. }));
+}
+
 #[test]
 fn trigger_one_or_more_cards_put_into_graveyard_from_anywhere() {
     let def = parse_trigger_line(
