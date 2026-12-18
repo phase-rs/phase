@@ -1777,15 +1777,37 @@ export class P2PDraftHost {
 
     const reservation: GuestLandSuggestionReservation = { session, requestId: msg.requestId };
     this.guestLandSuggestionReservations.set(seat, reservation);
-    this.runDetachedMutation("guest land suggestion", async () => {
-      try {
-        await this.handleGuestLandSuggestion(seat, msg.requestId, reservation);
-      } finally {
-        if (this.guestLandSuggestionReservations.get(seat) === reservation) {
-          this.guestLandSuggestionReservations.delete(seat);
-        }
+    void this.runGuestLandSuggestion(seat, msg.requestId, reservation);
+  }
+
+  /**
+   * The reservation lives until the queued call settles: whether the queue ran
+   * the operation or refused it first. A refusal that came before the operation
+   * started is answered while this session still owns the reservation.
+   */
+  private async runGuestLandSuggestion(
+    seat: number,
+    requestId: string,
+    reservation: GuestLandSuggestionReservation,
+  ): Promise<void> {
+    let started = false;
+    try {
+      await this.enqueueAuthoritativeMutation(() => {
+        started = true;
+        return this.handleGuestLandSuggestion(seat, requestId, reservation);
+      });
+    } catch (error) {
+      this.reportDetachedMutationFailure("guest land suggestion", error);
+      if (!started) {
+        await this.rejectGuestLandSuggestion(seat, requestId, reservation, error).catch(
+          (sendError: unknown) => this.reportDetachedMutationFailure("guest land suggestion rejection", sendError),
+        );
       }
-    });
+    } finally {
+      if (this.guestLandSuggestionReservations.get(seat) === reservation) {
+        this.guestLandSuggestionReservations.delete(seat);
+      }
+    }
   }
 
   private isCurrentGuestLandSuggestion(
@@ -1814,14 +1836,23 @@ export class P2PDraftHost {
         lands,
       });
     } catch (error) {
-      if (!this.isCurrentGuestLandSuggestion(seat, reservation)) return;
-      const reason = error instanceof Error ? error.message : String(error);
-      await reservation.session.send({
-        type: "draft_suggest_lands_rejected",
-        requestId,
-        reason,
-      });
+      await this.rejectGuestLandSuggestion(seat, requestId, reservation, error);
     }
+  }
+
+  private async rejectGuestLandSuggestion(
+    seat: number,
+    requestId: string,
+    reservation: GuestLandSuggestionReservation,
+    error: unknown,
+  ): Promise<void> {
+    if (!this.isCurrentGuestLandSuggestion(seat, reservation)) return;
+    const reason = error instanceof Error ? error.message : String(error);
+    await reservation.session.send({
+      type: "draft_suggest_lands_rejected",
+      requestId,
+      reason,
+    });
   }
 
   private async handleGuestMessage(
@@ -2603,11 +2634,14 @@ export class P2PDraftHost {
       } else if (notificationSession && !submissionAccepted) {
         notificationSession.send({ type: "draft_error", reason, submissionId, submissionDisposition: "Rejected" });
       } else if (notificationSession && !receiptDurable) {
+        // A matching accepted receipt may not have reached the guest, so it stays
+        // retryable in every host state: the guest keeps its outbox until the
+        // receipt is delivered.
         notificationSession.send({
           type: "draft_error",
           reason,
           submissionId,
-          submissionDisposition: this.resultState.kind === "blocked" ? "Rejected" : "Retryable",
+          submissionDisposition: "Retryable",
         });
       }
       throw err;

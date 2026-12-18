@@ -994,7 +994,15 @@ it("replies Retryable over DataChannel when a prior failed pick export or save i
   }));
 });
 
-it("replies Rejected over DataChannel for fresh and retried deck submissions when the host is blocked", async () => {
+/**
+ * A retry of an accepted submission on a blocked host keeps the guest's outbox:
+ * a fresh command or a payload mismatch is terminal, a matching receipt is not.
+ *
+ * REVERT-PROBE: in `handleDeckSubmission`'s `!receiptDurable` branch, restore
+ * `this.resultState.kind === "blocked" ? "Rejected" : "Retryable"` and the
+ * `prior-deck` retry is answered `Rejected`.
+ */
+it("replies Rejected to a fresh deck submission and Retryable to its accepted retry when the host is blocked", async () => {
   const key = "deck-datachannel-blocked";
   const host = newHost("Traditional", key);
   const runtime = asPrivate(host) as PrivateHost & {
@@ -1057,8 +1065,8 @@ it("replies Rejected over DataChannel for fresh and retried deck submissions whe
     type: "draft_error", submissionId: "fresh-blocked", submissionDisposition: "Rejected",
   }));
 
-  // Previous-receipt retry over DataChannel must also reject before
-  // getViewForSeat and reply Rejected, never Retryable.
+  // A retry of an accepted submission is also refused before getViewForSeat, but
+  // its receipt exists, so the guest must keep its outbox: Retryable.
   send.mockClear();
   runtime.handleGuestSessionMessage(2, {
     type: "draft_submit_deck", submissionId: "prior-deck", mainDeck: ["Island"], commanders: [],
@@ -1067,7 +1075,19 @@ it("replies Rejected over DataChannel for fresh and retried deck submissions whe
   expect(runtime.adapter.getViewForSeat).not.toHaveBeenCalled();
   expect(runtime.adapter.submitDeckForSeat).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledWith(expect.objectContaining({
-    type: "draft_error", submissionId: "prior-deck", submissionDisposition: "Rejected",
+    type: "draft_error", submissionId: "prior-deck", submissionDisposition: "Retryable",
+  }));
+
+  send.mockClear();
+  runtime.handleGuestSessionMessage(2, {
+    type: "draft_submit_deck", submissionId: "prior-deck", mainDeck: ["Forest"], commanders: [],
+  }, seat2Session);
+  await runtime.mutationQueue;
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error",
+    submissionId: "prior-deck",
+    submissionDisposition: "Rejected",
+    reason: "Deck submission id does not match its original payload",
   }));
 });
 
@@ -1187,4 +1207,137 @@ it.each(["Traditional", "CommanderDraft"] as const)("replays a predecessor %s re
   expect(events).toHaveBeenCalledWith(expect.objectContaining({
     type: "viewUpdated", acceptedDeckOwner: expect.objectContaining({ mainDeck, commanders, submissionId: "current" }),
   }));
+});
+
+/**
+ * A guest whose acknowledgement was lost keeps its outbox when the blocked host
+ * answers its replay, and the restored host re-sends the same receipt.
+ *
+ * REVERT-PROBE: in `handleDeckSubmission`'s `!receiptDurable` branch, restore
+ * `this.resultState.kind === "blocked" ? "Rejected" : "Retryable"` and the
+ * guest receives `Rejected`, clears its outbox, and the restored host is never
+ * asked for the receipt.
+ */
+it("keeps a guest's deck outbox through a blocked host's reply and gets the same receipt from the restored host", async () => {
+  const key = "blocked-receipt-outbox";
+  const original = newHost("Traditional", key);
+  const runtime = asPrivate(original) as PrivateHost & {
+    handleGuestSessionMessage: (seat: number, message: unknown, session: unknown) => void;
+    mutationQueue: Promise<void>;
+    seatNames: Map<number, string>;
+  };
+  const view = {
+    status: "Deckbuilding", seats: [{ has_submitted_deck: false, is_bot: false }],
+    match_config: { match_type: "Bo3" }, pairings: [],
+    distribution: "PickAndPass", launch_capability: "None", commanders_required: 0,
+  };
+  const mainDeck = ["Island"];
+  runtime.draftStarted = true;
+  runtime.draftCode = "blocked-receipt";
+  const exportSession = vi.fn(async () => JSON.stringify({
+    status: view.status,
+    submitted_decks: { 2: { seat: 2, main_deck: mainDeck, commanders: [], companion: null } },
+  }));
+  runtime.adapter = stubAdapter({
+    getViewForSeat: vi.fn(async () => view),
+    submitDeckForSeat: vi.fn(async () => view),
+    exportSession,
+    setSeatConnected: vi.fn()
+      .mockResolvedValueOnce({ status: "Deckbuilding", seats: [] })
+      .mockRejectedValueOnce(new Error("engine rollback failed")),
+  });
+  const owner = { roomCode: "ABCDE", draftToken: "retained-seat-token" };
+  const guest = new P2PDraftGuest({} as never, key, {} as never, {
+    kind: "reconnect", ...owner, displayName: "Guest",
+  });
+  type GuestSession = { send(message: DraftP2PMessage): Promise<void> };
+  const guestRuntime = guest as unknown as {
+    session: GuestSession;
+    seatIndex: number;
+    draftCode: string;
+    replayDeckSubmission(): Promise<void>;
+    handleHostMessage(message: DraftP2PMessage, session: GuestSession): Promise<void>;
+  };
+  type WiredHost = PrivateHost & { handleGuestSessionMessage: (seat: number, message: unknown, session: unknown) => void };
+  let acknowledgementsLost = true;
+  const lost: DraftP2PMessage[] = [];
+  const wire = (host: WiredHost) => {
+    const toGuest: GuestSession = { send: async () => {} };
+    const toHost = {
+      send: vi.fn(async (message: DraftP2PMessage) => {
+        if (acknowledgementsLost
+          && (message.type === "draft_deck_submit_ack" || message.type === "draft_state_update")) {
+          lost.push(message);
+          return;
+        }
+        await guestRuntime.handleHostMessage(message, toGuest);
+      }),
+      close: vi.fn(),
+    };
+    toGuest.send = async (message) => { host.handleGuestSessionMessage(2, message, toHost); };
+    host.guestSessions.set(2, toHost);
+    host.seatTokens.set(2, owner.draftToken);
+    Object.assign(guestRuntime, { session: toGuest, seatIndex: 2, draftCode: "blocked-receipt" });
+    return toHost;
+  };
+  const toOriginal = wire(runtime);
+  const seat1Session = { onDisconnect: vi.fn(() => vi.fn()), send: vi.fn(async () => {}), close: vi.fn() };
+  runtime.guestSessions.set(1, seat1Session);
+  runtime.seatTokens.set(1, "seat-1-token");
+  runtime.seatNames.set(1, "Guest 1");
+  const save = persistence.saveDraftHostSession;
+  const writes = vi.spyOn(persistence, "saveDraftHostSession").mockImplementation(save);
+  const restored = newHost("Traditional");
+  onTestFinished(async () => {
+    writes.mockRestore();
+    await original.dispose();
+    await restored.dispose();
+    await persistence.clearDraftHostSession(key);
+  });
+
+  const first = guest.submitDeck(mainDeck, []);
+  first.catch(() => undefined);
+  await vi.waitFor(() => expect(runtime.deckSubmissionReceipts.size).toBe(1));
+  await runtime.mutationQueue;
+  expect(await persistence.loadDraftDeckSubmission(key, owner)).not.toBeNull();
+  const [[submissionId]] = [...runtime.deckSubmissionReceipts];
+  expect(runtime.adapter.submitDeckForSeat).toHaveBeenCalledOnce();
+  expect(toOriginal.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_deck_submit_ack" }));
+
+  writes.mockRejectedValueOnce(new Error("disk unavailable"));
+  await expect(runtime.handleGuestMessage(1, {
+    type: "draft_leave", draftProtocolVersion: 30, draftToken: "seat-1-token",
+  }, seat1Session)).rejects.toThrow("disk unavailable");
+
+  acknowledgementsLost = false;
+  await guestRuntime.replayDeckSubmission();
+  // Settles the guest's reply handling before the outbox is read.
+  await expect(first).rejects.toThrow();
+  expect(toOriginal.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_error", submissionId, submissionDisposition: "Retryable",
+  }));
+  expect(await persistence.loadDraftDeckSubmission(key, owner)).toMatchObject({ submissionId });
+
+  const saved = await persistence.loadDraftHostSession(key);
+  if (saved.type !== "admitted") throw new Error("expected a durable snapshot");
+  const next = asPrivate(restored);
+  next.adapter = stubAdapter({
+    importSession: vi.fn(async () => view),
+    getViewForSeat: vi.fn(async (seat) => seat === 2 ? { ...view, submitted_main_deck: mainDeck } : view),
+    submitDeckForSeat: vi.fn(async () => view),
+    exportSession,
+  });
+  await restored.restoreFromPersisted(saved.session);
+  const toRestored = wire(next as WiredHost);
+  await guestRuntime.replayDeckSubmission();
+  await vi.waitFor(() => expect(toRestored.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId,
+  })));
+  expect(next.adapter.submitDeckForSeat).not.toHaveBeenCalled();
+  const lostAck = lost.find((message) => message.type === "draft_deck_submit_ack");
+  expect(lostAck).toMatchObject({ submissionId, acceptedRevision: 1 });
+  expect(toRestored.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "draft_deck_submit_ack", submissionId, acceptedRevision: 1,
+  }));
+  await vi.waitFor(async () => expect(await persistence.loadDraftDeckSubmission(key, owner)).toBeNull());
 });
