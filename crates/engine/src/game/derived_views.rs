@@ -1073,15 +1073,11 @@ fn entry_payment_presentation(
                 rows,
             )
         }
-        EntryPayment::DiscardLand {
-            paid,
-            eligible_lands,
-            declined,
-        } => {
+        EntryPayment::DiscardLand { paid, declined } => {
             let (destination, tone) = match paid {
                 EntryBranch::Proven(zone) => (Some(zone), ChoiceOutcomeTone::Safe),
-                EntryBranch::Unknown if eligible_lands > 1 => (None, ChoiceOutcomeTone::Safe),
-                EntryBranch::Unknown | EntryBranch::Refused | EntryBranch::BlockedBeforePayment => {
+                EntryBranch::Unknown => (None, ChoiceOutcomeTone::Safe),
+                EntryBranch::Refused | EntryBranch::BlockedBeforePayment => {
                     (None, ChoiceOutcomeTone::Discards)
                 }
             };
@@ -2742,6 +2738,30 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
+/// CR 119.3 + CR 732.2a: a seat reads ∞ while any controller's surviving
+/// shortcut row marks its life or its shared life pool as rising.
+pub(super) fn unbounded_life_seats(state: &GameState) -> impl Iterator<Item = PlayerId> + '_ {
+    state
+        .unbounded_resources
+        .iter()
+        .filter_map(move |(controller, axes)| {
+            let rising = state.unbounded_rising.get(controller)?;
+            Some(axes.intersection(rising))
+        })
+        .flatten()
+        .filter_map(|axis| match *axis {
+            ResourceAxis::Life(player) => Some(player),
+            _ => None,
+        })
+        .flat_map(move |player| {
+            if topology::has_shared_life(state, player) {
+                topology::shared_life_members(state, player)
+            } else {
+                vec![player]
+            }
+        })
+}
+
 /// The life projection each seat's plate is drawn from, through the same
 /// authority as `LifeChanged.new_total`. A seat marked unbounded in
 /// `life_magnitude` has no finite total to measure.
@@ -3173,25 +3193,6 @@ fn derive_views_with_authority(
     let mut families: BTreeSet<(PlayerId, UnboundedFamily)> = BTreeSet::new();
     for (&controller, axes) in &state.unbounded_resources {
         for &axis in axes {
-            // CR 119.3 + CR 732.2a: a seat's readout is ∞ while some controller's surviving row
-            // marks its life as rising.
-            if let ResourceAxis::Life(p) = axis {
-                if state
-                    .unbounded_rising
-                    .get(&controller)
-                    .is_some_and(|rising| rising.contains(&axis))
-                {
-                    if topology::has_shared_life(state, p) {
-                        for member in topology::shared_life_members(state, p) {
-                            views
-                                .life_magnitude
-                                .insert(member, DisplayMagnitude::Unbounded);
-                        }
-                    } else {
-                        views.life_magnitude.insert(p, DisplayMagnitude::Unbounded);
-                    }
-                }
-            }
             let player = attribution_player(axis, controller);
             families.insert((player, family_of(axis)));
             views
@@ -3236,8 +3237,9 @@ fn derive_views_with_authority(
         _ => None,
     };
 
-    // After the row loop above, which fills `life_magnitude`, and above the Commander
-    // short-circuit below for the same reason as the channels above.
+    views.life_magnitude = unbounded_life_seats(state)
+        .map(|seat| (seat, DisplayMagnitude::Unbounded))
+        .collect();
     views.life_projections = life_projections(state, &views.life_magnitude);
 
     if state.format_config.commander_damage_threshold.is_none() {

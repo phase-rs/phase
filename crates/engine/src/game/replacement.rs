@@ -2718,7 +2718,6 @@ pub(super) enum EntryPayment {
     /// CR 701.9a: a chosen land card from hand, with independently proven destinations.
     DiscardLand {
         paid: EntryBranch<Zone>,
-        eligible_lands: usize,
         declined: Option<Zone>,
     },
 }
@@ -2728,6 +2727,7 @@ fn entry_life_totals(state: &GameState, payer: PlayerId, amount: i32) -> Option<
     let cost = u32::try_from(amount).ok()?;
     if !super::players::is_alive(state, payer)
         || super::topology::has_shared_life(state, payer)
+        || super::derived_views::unbounded_life_seats(state).any(|seat| seat == payer)
         || super::horde::player_has_no_life_total(state, payer)
         || state.has_active_post_replacement_drain()
         || state.pending_deferred_life_cost_resume.is_some()
@@ -2936,7 +2936,7 @@ pub(super) fn entry_payment(
             count: QuantityExpr::Fixed { value: 1 },
             selection: CardSelectionMode::Chosen,
             self_scope: DiscardSelfScope::FromHand,
-            filter: Some(target @ TargetFilter::Typed(filter)),
+            filter: Some(TargetFilter::Typed(filter)),
         } if *filter == TypedFilter::land() => {
             let Effect::ChangeZone {
                 origin: None,
@@ -2987,21 +2987,7 @@ pub(super) fn entry_payment(
                 | EntryBranch::BlockedBeforePayment
                 | EntryBranch::Unknown => None,
             };
-            // CR 701.9b: with more than one eligible card, accepting still
-            // leaves the payer a selection before any land is discarded.
-            let eligible_lands = super::casting::find_eligible_discard_targets(
-                state,
-                payer,
-                source,
-                None,
-                Some(target),
-            )
-            .len();
-            Some(EntryPayment::DiscardLand {
-                paid,
-                eligible_lands,
-                declined,
-            })
+            Some(EntryPayment::DiscardLand { paid, declined })
         }
         _ => None,
     }
