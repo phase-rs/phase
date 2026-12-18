@@ -3,11 +3,11 @@ import { useCallback, useRef, type KeyboardEvent, type MouseEvent, type PointerE
 /** WebKit can label a finger's compatibility click as mouse. Keep the press on
  * this surface until its click, without carrying it into keyboard activation. */
 export function useClickPointerType(onPointerDownCapture?: (event: PointerEvent<HTMLElement>) => void) {
-  const press = useRef<string | undefined>(undefined);
-  const clear = () => { press.current = undefined; };
+  const presses = useRef(new Map<number, string>());
+  const released = useRef<string | undefined>(undefined);
   const takePointerType = useCallback((event: MouseEvent) => {
-    const pointerType = press.current;
-    press.current = undefined;
+    const pointerType = released.current;
+    released.current = undefined;
     if (pointerType) return pointerType;
     return "pointerType" in event.nativeEvent && typeof event.nativeEvent.pointerType === "string"
       ? event.nativeEvent.pointerType
@@ -17,12 +17,19 @@ export function useClickPointerType(onPointerDownCapture?: (event: PointerEvent<
   return {
     handlers: {
       onPointerDownCapture: (event: PointerEvent<HTMLElement>) => {
-        press.current = event.pointerType;
+        released.current = undefined;
+        presses.current.set(event.pointerId, event.pointerType);
         onPointerDownCapture?.(event);
       },
-      onPointerCancelCapture: clear,
+      onPointerUpCapture: (event: PointerEvent<HTMLElement>) => {
+        released.current = presses.current.get(event.pointerId);
+        presses.current.delete(event.pointerId);
+      },
+      onPointerCancelCapture: (event: PointerEvent<HTMLElement>) => {
+        presses.current.delete(event.pointerId);
+      },
       onKeyDownCapture: (event: KeyboardEvent) => {
-        if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") clear();
+        if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") released.current = undefined;
       },
     },
     takePointerType,

@@ -259,7 +259,7 @@ export function CardPreview({
     // marker so overlays retain their normal preview instead of inheriting the
     // hand-origin animation.
     const isActiveHandSource =
-      source?.matches(":hover") || source?.dataset.handTouchActive === "true";
+      source?.dataset.handTouchActive === "true" || (!touchInspection && source?.matches(":hover"));
     if (!source || !isActiveHandSource) {
       setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null });
       return;
@@ -282,7 +282,7 @@ export function CardPreview({
       stop();
       observer?.disconnect();
     };
-  }, [cardName, handSourceObjectId, heldSourceOrigin]);
+  }, [cardName, handSourceObjectId, heldSourceOrigin, touchInspection]);
 
   useEffect(() => {
     if (!isHeldCardDrag) {

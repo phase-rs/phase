@@ -559,7 +559,7 @@ interface UiStoreActions {
    *  else. Returns whether it owned either. Unlike a hover leave it is immediate. */
   closePreviewOf: (owner: string) => boolean;
   /** Keep a touch request when the mouse crosses between its surface and preview. */
-  retainTouchPreview: (surface: ObjectId | string) => boolean;
+  retainTouchPreview: (owner: string, leaveTarget?: EventTarget | null) => boolean;
   /** The pointer left `surface` (a card's object id, or a published-name tile's key): a hover
    *  leave that names its surface. A request a refusal held back outlasts the leave of any
    *  surface, except the leave of the pointer surface (`hoverOwner(surface)`) that made it: a log
@@ -897,9 +897,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     }
   },
 
-  retainTouchPreview: (surface) => {
+  retainTouchPreview: (owner, leaveTarget) => {
+    if (leaveTarget !== undefined && !(leaveTarget instanceof Element && leaveTarget.closest("[data-card-preview]"))) return false;
     const { previewInput, previewOwner } = get();
-    if (previewInput !== "touch" || previewOwner !== hoverOwner(surface)) return false;
+    if (previewInput !== "touch" || previewOwner !== owner) return false;
     // A re-entry within the layout-shift grace period also cancels the pending leave.
     cancelPreviewTimers();
     return true;

@@ -104,7 +104,7 @@ export function useInspectHoverProps(
         armLongPress(e);
       },
       onPointerEnter: (e: React.PointerEvent) => {
-        if (e.pointerType === "touch" || retainTouchPreview(surface)) return;
+        if (e.pointerType === "touch" || retainTouchPreview(hoverOwner(surface))) return;
         const placement = e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor";
         // A card-selection prompt opts into passive mouse previews. Other
         // surfaces retain their own mobile and keyboard inspection behavior.
@@ -117,8 +117,7 @@ export function useInspectHoverProps(
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
         // The touch overlay can cover this surface under a stationary mouse.
-        if (e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-card-preview]")
-          && retainTouchPreview(surface)) return;
+        if (retainTouchPreview(hoverOwner(surface), e.relatedTarget)) return;
         leaveInspect(surface);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a

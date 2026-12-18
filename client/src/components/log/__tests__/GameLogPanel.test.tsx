@@ -562,8 +562,7 @@ describe("GameLogPanel", () => {
     });
   });
 
-  it.each(["mouse", "keyboard"])("keeps a desktop log preview non-blocking after %s activation", async (input) => {
-    const user = userEvent.setup();
+  function renderDoubleFacedLogCard() {
     setViewportWidth(1440);
     usePreferencesStore.setState({ cardPreviewMode: "follow", showCardPreviewFooter: true });
     const land = buildGameObject({
@@ -599,8 +598,32 @@ describe("GameLogPanel", () => {
     });
     render(<><GameLogPanel /><GameCardPreview /></>);
 
-    const link = screen.getByRole("button", { name: land.name });
+    return { land, link: screen.getByRole("button", { name: land.name }) };
+  }
+
+  it("reveals Flip for a touch on a log card during a refusal", () => {
+    const { link } = renderDoubleFacedLogCard();
+    const touch = { pointerId: 1, pointerType: "touch" };
+    act(() => useUiStore.getState().suppressCardReturnPreview("return"));
+    try {
+      fireEvent.pointerDown(link, touch);
+      fireEvent.pointerUp(link, touch);
+      fireEvent(link, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+    } finally {
+      act(() => useUiStore.getState().releaseCardReturnPreview("return"));
+    }
+    expect(screen.getByRole("button", { name: /Flip/ })).toBeInTheDocument();
+  });
+
+  it.each(["mouse", "keyboard"])("keeps a desktop log preview non-blocking after %s activation", async (input) => {
+    const user = userEvent.setup();
+    const { land, link } = renderDoubleFacedLogCard();
     if (input === "keyboard") {
+      // An unconsumed finger lift must not supply the native button's Enter click.
+      const touch = { pointerId: 1, pointerType: "touch" };
+      fireEvent.pointerDown(link, touch);
+      fireEvent.pointerUp(link, touch);
       act(() => link.focus());
       await user.keyboard("{Enter}");
     } else {
@@ -608,6 +631,7 @@ describe("GameLogPanel", () => {
     }
 
     const preview = (await screen.findByRole("img", { name: land.name })).closest<HTMLElement>("[data-card-preview]")!;
+    expect(useUiStore.getState().previewInput).toBe("other");
     // jsdom doesn't hit-test the viewport. Check the surface's pointer-event
     // contract, then exercise the permitted click through the dismiss listener.
     expect(preview).toHaveClass("pointer-events-none");

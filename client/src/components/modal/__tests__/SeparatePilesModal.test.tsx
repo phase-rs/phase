@@ -288,6 +288,7 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
 
   // A wide touch device with a mouse: the finger long-presses a face-up tile
   // while a refused card is still returning, and the mouse moves on.
+  const heldName = "Bala Ged Recovery // Bala Ged Sanctuary";
   function setupHeldTile() {
     vi.useFakeTimers();
     vi.stubGlobal("innerWidth", 1440);
@@ -300,13 +301,13 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
           private_library_pile: {
             faces: "FaceDownFirst",
             face_down_count: 2,
-            face_up_names: ["Island", "Island"],
+            face_up_names: [heldName, heldName],
           },
         },
       },
     });
     render(<><CardChoiceModal /><GameCardPreview /></>);
-    const [island, otherIsland] = screen.getAllByRole("group", { name: "Island" });
+    const [tile, otherTile] = screen.getAllByRole("group", { name: heldName });
     const touch = { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1, clientX: 10, clientY: 10 };
     const mouseLeave = (tile: Element) => {
       fireEvent.pointerLeave(tile, { pointerType: "mouse" });
@@ -315,35 +316,35 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
     const { suppressCardReturnPreview, releaseCardReturnPreview } = useUiStore.getState();
     const longPressDuringRefusal = (mouse?: PointerEventInit) => {
       act(() => suppressCardReturnPreview("return"));
-      if (mouse) fireEvent.pointerEnter(island, mouse);
-      fireEvent.pointerDown(island, touch);
+      if (mouse) fireEvent.pointerEnter(tile, mouse);
+      fireEvent.pointerDown(tile, touch);
       act(() => vi.advanceTimersByTime(500));
-      fireEvent.pointerUp(island, touch);
+      fireEvent.pointerUp(tile, touch);
       // The opening finger's lift is a touch leave: it keeps the request.
-      fireEvent.pointerLeave(island, touch);
-      expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: null, fallbackCardName: "Island" });
+      fireEvent.pointerLeave(tile, touch);
+      expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: null, fallbackCardName: heldName });
     };
 
-    return { island, otherIsland, mouseLeave, longPressDuringRefusal, releaseCardReturnPreview };
+    return { tile, otherTile, mouseLeave, longPressDuringRefusal, releaseCardReturnPreview };
   }
 
   it("keeps the touch request when the revealed preview covers the tile under the mouse", () => {
-    const { island, longPressDuringRefusal, releaseCardReturnPreview } = setupHeldTile();
+    const { tile, longPressDuringRefusal, releaseCardReturnPreview } = setupHeldTile();
     const mouse = { pointerType: "mouse", pointerId: 2 };
     try {
       longPressDuringRefusal(mouse);
       expect(document.querySelector("[data-card-preview]")).toBeNull();
       act(() => releaseCardReturnPreview("return"));
-      const overlay = document.querySelector("[data-card-preview] img")!;
-      expect(overlay).toHaveAttribute("alt", "Island");
-      fireEvent.pointerOut(island, { ...mouse, relatedTarget: overlay });
+      const overlay = screen.getByRole("button", { name: /Flip/ });
+      expect(overlay.closest("[data-card-preview]")).toBeInTheDocument();
+      fireEvent.pointerOut(tile, { ...mouse, relatedTarget: overlay });
       act(() => vi.advanceTimersByTime(300));
-      expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", "Island");
-      expect(useUiStore.getState().inspectedCardName).toBe("Island");
-      fireEvent.pointerOut(overlay, { ...mouse, relatedTarget: island });
+      expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", heldName);
+      expect(useUiStore.getState().inspectedCardName).toBe(heldName);
+      fireEvent.pointerOut(overlay, { ...mouse, relatedTarget: tile });
       // A layout shift can also send a leave and re-entry in the same frame.
-      fireEvent.pointerLeave(island, mouse);
-      fireEvent.pointerEnter(island, mouse);
+      fireEvent.pointerLeave(tile, mouse);
+      fireEvent.pointerEnter(tile, mouse);
       act(() => vi.advanceTimersByTime(50));
       expect(useUiStore.getState()).toMatchObject({ previewInput: "touch", previewSticky: true });
     } finally {
@@ -352,14 +353,14 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
   });
 
   it("closes a face-up tile's request held by a refusal on that tile's own mouse leave, and on no other", () => {
-    const { island, otherIsland, mouseLeave, longPressDuringRefusal, releaseCardReturnPreview } = setupHeldTile();
+    const { tile, otherTile, mouseLeave, longPressDuringRefusal, releaseCardReturnPreview } = setupHeldTile();
     try {
       // During the return: another tile's leave, even one of the same name, keeps the request;
       // its own tile's leave closes it, so nothing opens when the return ends.
       longPressDuringRefusal();
-      mouseLeave(otherIsland);
-      expect(useUiStore.getState().deliberateInspection).toMatchObject({ fallbackCardName: "Island" });
-      mouseLeave(island);
+      mouseLeave(otherTile);
+      expect(useUiStore.getState().deliberateInspection).toMatchObject({ fallbackCardName: heldName });
+      mouseLeave(tile);
       expect(useUiStore.getState().deliberateInspection).toBeNull();
       act(() => releaseCardReturnPreview("return"));
       expect(useUiStore.getState().inspectedCardName).toBeNull();
@@ -368,10 +369,10 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
       // After the return: the request it revealed outlasts another tile's leave and closes on its own.
       longPressDuringRefusal();
       act(() => releaseCardReturnPreview("return"));
-      expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", "Island");
-      mouseLeave(otherIsland);
-      expect(useUiStore.getState().inspectedCardName).toBe("Island");
-      mouseLeave(island);
+      expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", heldName);
+      mouseLeave(otherTile);
+      expect(useUiStore.getState().inspectedCardName).toBe(heldName);
+      mouseLeave(tile);
       expect(useUiStore.getState().inspectedCardName).toBeNull();
     } finally {
       // A failed step must not leave previews held back for the tests after it.

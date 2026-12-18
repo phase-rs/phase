@@ -269,10 +269,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (pending !== null) clearTimeout(pending);
       pending = null;
     };
-    const setOnSurface = (on: boolean) => {
+    const setOnSurface = (on: boolean, relatedTarget: EventTarget | null = null) => {
       if (on === onSurface) return;
       onSurface = on;
       cancelPending();
+      if (useUiStore.getState().retainTouchPreview(previewOwner, on ? undefined : relatedTarget)) return;
       if (!on) {
         closeOwnPreview(true);
         return;
@@ -302,7 +303,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (overPointerType === "touch" || overPointerType === "pen") return;
       setOnSurface(event.target instanceof Element && elementInCardHover(event.target));
     };
-    const leave = () => setOnSurface(false);
+    const leave = (event: MouseEvent) => setOnSurface(false, event.relatedTarget);
     cancelHoverRest.current = cancelPending;
     card.addEventListener("pointerover", pointerOver);
     card.addEventListener("mouseover", over);
@@ -315,7 +316,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, isLive, closeOwnPreview, openPreview]);
+  }, [isMobile, isLive, closeOwnPreview, openPreview, previewOwner]);
 
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
   // CR 117.3d: a triggered ability can be pre-committed to auto-pass priority via

@@ -287,21 +287,32 @@ describe("StackEntry", () => {
         );
         const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
         act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
-        // The keyboard row's last pointer was a finger: the key press must not inherit it.
-        const pointerType = input === "keyboard" ? "touch" : input;
-        const press = { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType };
-        fireEvent.pointerDown(card, press);
-        fireEvent.pointerUp(card, press);
-        if (input === "keyboard") fireEvent.keyDown(card, { key: "Enter" });
-        else fireEvent(card, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+        fireEvent.mouseOver(card);
+        if (input === "keyboard") {
+          fireEvent.keyDown(card, { key: "Enter" });
+        } else {
+          const press = { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: input };
+          fireEvent.pointerDown(card, press);
+          fireEvent.pointerUp(card, press);
+          fireEvent(card, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+        }
         act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
 
         expect(useUiStore.getState()).toMatchObject({
           inspectedObjectId: delver.id, previewSticky: true, previewInput: input === "touch" ? "touch" : "other",
         });
         const flip = screen.queryByRole("button", { name: /Flip/ });
-        if (input === "touch") expect(flip).toBeInTheDocument();
-        else expect(flip).not.toBeInTheDocument();
+        if (input === "touch") {
+          expect(flip).toBeInTheDocument();
+          fireEvent.mouseLeave(card, { relatedTarget: flip });
+          expect(useUiStore.getState().inspectedObjectId).toBe(delver.id);
+          fireEvent.mouseOver(card, { relatedTarget: flip });
+          expect(useUiStore.getState()).toMatchObject({ previewInput: "touch", previewSticky: true });
+        } else {
+          expect(flip).not.toBeInTheDocument();
+        }
+        fireEvent.mouseLeave(card, { relatedTarget: document.body });
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
       } finally {
         act(() => {
           useUiStore.getState().releaseCardReturnPreview("refusal");
@@ -393,12 +404,14 @@ describe("StackEntry", () => {
       const { rerender } = mount(false, { onTap });
       fireEvent.pointerDown(card(), { pointerType: "touch" });
       act(() => card().focus());
+      fireEvent.pointerUp(card(), { pointerType: "touch" });
       fireEvent.click(card());
       expect(onTap).toHaveBeenCalledTimes(1);
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
 
       rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onTap={onTap} />);
       fireEvent.pointerDown(card(), { pointerType: "touch" });
+      fireEvent.pointerUp(card(), { pointerType: "touch" });
       fireEvent.click(card());
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });
@@ -406,6 +419,7 @@ describe("StackEntry", () => {
     it("still inspects on a mouse click", () => {
       mount(false);
       fireEvent.pointerDown(card(), { pointerType: "mouse" });
+      fireEvent.pointerUp(card(), { pointerType: "mouse" });
       fireEvent.click(card());
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });

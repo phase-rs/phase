@@ -654,7 +654,7 @@ describe("hand card surface", () => {
     async (pointerType, clickType, recorded) => {
       vi.useFakeTimers();
       const { animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode } = usePreferencesStore.getState();
-      usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0, cardPreviewMode: "side" });
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0, cardPreviewMode: "follow" });
       try {
         const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
         const delver = gameObjectFactory.creature(1, 1).withId(303).inHand().named("Delver of Secrets").build({
@@ -670,6 +670,9 @@ describe("hand card surface", () => {
 
         drive(card, { x: 0, y: -120 });
         await settle();
+        const matches = other.matches.bind(other);
+        vi.spyOn(other, "matches").mockImplementation((selector) => selector === ":hover" || matches(selector));
+        vi.spyOn(other, "getBoundingClientRect").mockReturnValue(new DOMRect(400, 600, 100, 140));
         if (pointerType) {
           fireEvent.pointerDown(other, { ...contact, pointerType });
           fireEvent.pointerUp(other, { ...contact, pointerType });
