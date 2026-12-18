@@ -1173,8 +1173,8 @@ function GamePageContent({
   const slimBar = !isMobile && !isCompactHeight;
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
-  const focusedGridTemplateRows = useResolvedGridRows(slimBar ? HAND_BAND_FLOOR : undefined);
-  const splitGridTemplateRows = useResolvedSplitGridRows(slimBar ? HAND_BAND_FLOOR : undefined);
+  const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR);
+  const splitGridTemplateRows = useResolvedSplitGridRows(HAND_BAND_FLOOR);
   useHandBandFloor(slimBar);
   const gameState = useGameStore((s) => s.gameState);
   const isBestOfThree = gameState?.match_config?.match_type === "Bo3";
