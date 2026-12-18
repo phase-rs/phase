@@ -2723,12 +2723,18 @@ export type StackPaidFactView =
   | { type: "Convoked"; data: { count: number } };
 
 export type PlayerRef = { type: "You" } | { type: "Player"; id: PlayerId };
+type EntryTapState = "Tapped" | "Untapped" | "Unspecified" | null;
+type LifeEntry = { type: "PayLifeForEntry"; amount: number; entry: EntryTapState };
+type DiscardEntry = { type: "DiscardLandForEntry"; destination: Zone | null };
 export type ChoiceQuestion =
+  | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards"; player: PlayerRef; count: number }
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | (LifeEntry & { life: { before: number; after: number } | null })
+  | DiscardEntry
   | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards" | "AlwaysDraw"; player: PlayerRef; count: number }
   | { type: "KeepLibraryOrder" | "NeverShuffle" | "DontDraw" | "NeverDraw"

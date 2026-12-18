@@ -2623,6 +2623,21 @@
   "choiceModal": {
     "holdForFullCard": "長押しでカード全体を表示"
   },
+  "entryPayment": {
+    "payToEnter": "{{amount}}点のライフを支払って{{name}}をアンタップ状態で出しますか？",
+    "payQuestion": "{{amount}}点のライフを支払いますか？",
+    "discardToEnter": "土地を１枚捨てて{{name}}を出しますか？",
+    "discardQuestion": "{{name}}のために土地を１枚捨てますか？",
+    "pay": "{{amount}}点のライフを支払う",
+    "decline": "支払わない",
+    "tapped": "{{action}}・タップ状態で出る",
+    "untapped": "{{action}}・アンタップ状態で出る",
+    "change": "ライフ：{{before}} → {{after}}",
+    "unchanged": "ライフは{{before}}のまま",
+    "discard": "土地を１枚捨てる",
+    "graveyard": "{{name}}を墓地に置く",
+    "keep": "土地を捨てない"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "上から{{count}}枚を見る",

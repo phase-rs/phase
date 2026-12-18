@@ -1,13 +1,18 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Reorder } from "framer-motion";
 
 import type {
   InteractionChoice, InteractionChoiceId, InteractionId, ViewerInteraction,
 } from "../../../adapter/generated/interaction";
-import type { DamageRow, ReplacementChoiceKind, WaitingFor } from "../../../adapter/types.ts";
+import { landPayment } from "../../../adapter/__tests__/entryPaymentFixture";
+import { CONFIRM_ACTIVATION_GUARD_MS } from "../../../constants/game";
+import { DialogHost } from "../DialogHost";
+import type { ChoicePresentation, DamageRow, ReplacementChoiceKind, WaitingFor } from "../../../adapter/types.ts";
+import { useCanActForWaitingState } from "../../../hooks/usePlayerId";
+import { useUiStore } from "../../../stores/uiStore";
 import { useGameStore, type GameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -161,6 +166,19 @@ describe("simultaneous damage replacements", () => {
 });
 
 describe("ReplacementModal", () => {
+  it("shows a winner only for last-applied decisions and tracks the reordered final row", async () => {
+    const user = userEvent.setup();
+    const order = prompt();
+    if (order.type !== "ReplacementChoice") throw new Error("fixture");
+    seed(order);
+    render(<ReplacementModal />);
+    expect(screen.queryByText(/Result:/)).not.toBeInTheDocument();
+    seed({ ...order, data: { ...order.data, last_applied_decides: true } });
+    expect(screen.getByText("Result: Add three")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Move Add three at position 3 earlier" }));
+    expect(screen.getByText("Result: Add one")).toBeInTheDocument();
+  });
+
   it("submits a complete remembered permutation after keyboard reordering", async () => {
     const user = userEvent.setup();
     seed(prompt());
@@ -324,5 +342,158 @@ describe("ReplacementModal", () => {
     expect(screen.getByRole("button", { name: /Decline/ })).toBeInTheDocument();
     expect(screen.queryByText(/~/)).not.toBeInTheDocument();
     expect(screen.getAllByText("Clone")).toHaveLength(2);
+  });
+});
+
+const discard: ChoicePresentation = {
+  interaction_id: "payment.1" as InteractionId,
+  source: { object_id: 10, name: "Mox Diamond" },
+  trigger_events: [],
+  question: { type: "DiscardLandForEntry", destination: "Battlefield" },
+  default_answer: { type: "Accept" },
+  outcomes: [
+    { answer: { type: "Accept" }, tone: "safe", remembered_label: null,
+      label: { type: "DiscardLandForEntry", destination: "Battlefield" } },
+    { answer: { type: "Decline" }, tone: "discards", remembered_label: null,
+      label: { type: "DiscardLandForEntry", destination: "Graveyard" } },
+  ],
+};
+
+function payment(presentation: ChoicePresentation, submitter = 0) {
+  const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 })
+    .replacementChoice({
+      kind: { type: "OptionalBranch" },
+      candidates: ["accept", "decline"].map((description) => ({
+        source_id: 10, source_name: presentation.source!.name, description,
+      })),
+    }).build();
+  gameState.derived = { choice_presentation: presentation, unique_authorized_submitter: submitter };
+  setGameStoreForTest({ gameState, dispatch: dispatchMock });
+}
+
+describe("entry payments", () => {
+  it("mounts only for the authorized seat through GamePage's waiting-state gate", () => {
+    function Prompt() {
+      return useCanActForWaitingState() ? <ReplacementModal /> : null;
+    }
+    payment(landPayment, 1);
+    render(<Prompt />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    payment(landPayment, 0);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    act(() => useGameStore.setState({ gameMode: "spectate" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows the two projections without preselecting a life payment", async () => {
+    payment(landPayment);
+    render(<ReplacementModal />);
+    expect(screen.getByText("Pay 2 life so Steam Vents enters untapped?")).toBeInTheDocument();
+    const pay = screen.getByRole("button", { name: /Pay 2 life · enters untapped.*20 → 18/ });
+    const decline = screen.getByRole("button", { name: /Don't pay · enters tapped.*Life stays 20/ });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(pay).not.toHaveFocus();
+    expect(decline).not.toHaveFocus();
+    pay.focus();
+    payment({ ...landPayment });
+    expect(pay).toHaveFocus();
+    for (const key of ["Enter", " "]) {
+      expect(fireEvent.keyDown(pay, { key, repeat: true })).toBe(false);
+      fireEvent.click(pay, { detail: 0 });
+      expect(fireEvent.keyUp(pay, { key })).toBe(false);
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Enter}");
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseReplacement", data: { index: 0 } });
+  });
+
+  it("inspects the disclosed source and drops inspection for a name-only refresh", () => {
+    const inspect = vi.spyOn(useUiStore.getState(), "inspectObject").mockImplementation(() => {});
+    try {
+      payment(landPayment);
+      render(<ReplacementModal />);
+      fireEvent.pointerEnter(screen.getByText("Pay 2 life so Steam Vents enters untapped?"), { pointerType: "mouse" });
+      expect(inspect.mock.calls.at(-1)?.[0]).toBe(10);
+      inspect.mockClear();
+      payment({ ...landPayment, source: { name: "Steam Vents", object_id: null } });
+      fireEvent.pointerEnter(screen.getByText("Pay 2 life so Steam Vents enters untapped?"), { pointerType: "mouse" });
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      inspect.mockRestore();
+    }
+  });
+
+  it("retains an ordinary remember decision across refresh only within its occurrence", () => {
+    const refresh = (id: string) => {
+      const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 }).build();
+      gameState.derived = { waiting_for_identity: "same-content" };
+      setGameStoreForTest({ gameState, viewerInteraction: batchOffer(id), waitingFor: prompt(), dispatch: dispatchMock });
+    };
+    refresh("first");
+    render(<ReplacementModal />);
+    fireEvent.click(screen.getByRole("checkbox"));
+    refresh("first");
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    refresh("second");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("omits unproven entry claims and arithmetic", () => {
+    payment({
+      ...landPayment, question: { type: "PayLifeForEntry", amount: 2, entry: null },
+      outcomes: landPayment.outcomes.map((row) => ({
+        ...row, label: { type: "PayLifeForEntry", amount: 2, entry: null, life: null },
+      })),
+    });
+    render(<ReplacementModal />);
+    expect(screen.getByRole("button", { name: "Pay 2 life" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Don't pay" })).toBeInTheDocument();
+    expect(screen.queryByText(/enters|→/)).toBeNull();
+  });
+
+  it("uses semantic answers in reversed order and resets the guard and focus only on a new occurrence", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const reversed = { ...discard, outcomes: [...discard.outcomes].reverse() };
+      payment(reversed);
+      render(<ReplacementModal />);
+      expect(screen.getByText("Discard a land so Mox Diamond enters?")).toBeInTheDocument();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      const safe = screen.getByRole("button", { name: "Discard a land" });
+      const warning = screen.getByRole("button", { name: "Put Mox Diamond into the graveyard" });
+      expect(safe).toHaveFocus();
+      expect(warning.compareDocumentPosition(safe) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(warning, { detail: 1 });
+      expect(dispatchMock).not.toHaveBeenCalled();
+      fireEvent.click(safe, { detail: 1 });
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "ChooseReplacement", data: { index: 0 } });
+      warning.focus();
+      clock.mockReturnValue(CONFIRM_ACTIVATION_GUARD_MS);
+      payment({ ...reversed });
+      expect(warning).toHaveFocus();
+      fireEvent.click(warning, { detail: 1 });
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "ChooseReplacement", data: { index: 1 } });
+      payment({ ...reversed, interaction_id: "payment.2" as InteractionId });
+      expect(screen.getByRole("button", { name: "Discard a land" })).toHaveFocus();
+      fireEvent.click(screen.getByRole("button", { name: /graveyard/ }), { detail: 1 });
+      expect(dispatchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps the destination-independent warning and restores focus after peek", async () => {
+    payment({ ...discard, question: { type: "DiscardLandForEntry", destination: null },
+      outcomes: discard.outcomes.map((row) => ({ ...row, label: { type: "DiscardLandForEntry", destination: null } })) });
+    render(<DialogHost><ReplacementModal /></DialogHost>);
+    expect(screen.getByText("Discard a land for Mox Diamond?")).toBeInTheDocument();
+    const warning = screen.getByRole("button", { name: "Don't discard a land" });
+    fireEvent.click(warning, { detail: 1 });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Move dialog out of the way" }));
+    fireEvent.click(warning, { detail: 0 });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Restore dialog" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Discard a land" })).toHaveFocus());
   });
 });

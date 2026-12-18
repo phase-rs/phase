@@ -60,7 +60,7 @@ use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
 use crate::types::statics::{StaticMode, StaticModeKind};
-use crate::types::zones::Zone;
+use crate::types::zones::{EtbTapState, Zone};
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -795,6 +795,15 @@ pub enum LaterStep {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 119.4: optional life payment before entry.
+    PayLifeForEntry {
+        amount: i32,
+        entry: Option<EtbTapState>,
+    },
+    /// CR 614.12a: the payment may itself need a selection.
+    DiscardLandForEntry {
+        destination: Option<Zone>,
+    },
     /// CR 701.24a: randomize a library.
     ShuffleLibrary {
         library: PlayerRef,
@@ -812,18 +821,44 @@ pub enum ChoiceQuestion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 118.11: show totals only when the payment loss is predictable.
+    PayLifeForEntry {
+        amount: i32,
+        entry: Option<EtbTapState>,
+        life: Option<PaymentLifeTotals>,
+    },
+    /// CR 616.2: a later replacement may change the destination.
+    DiscardLandForEntry {
+        destination: Option<Zone>,
+    },
     KeepLibraryOrder,
-    ShuffleLibrary { library: PlayerRef },
-    AlwaysShuffleLibrary { library: PlayerRef },
+    ShuffleLibrary {
+        library: PlayerRef,
+    },
+    AlwaysShuffleLibrary {
+        library: PlayerRef,
+    },
     NeverShuffle,
-    DrawCards { player: PlayerRef, count: u32 },
+    DrawCards {
+        player: PlayerRef,
+        count: u32,
+    },
     DontDraw,
-    AlwaysDraw { player: PlayerRef, count: u32 },
+    AlwaysDraw {
+        player: PlayerRef,
+        count: u32,
+    },
     NeverDraw,
     Accept,
     Decline,
     AlwaysAccept,
     AlwaysDecline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentLifeTotals {
+    pub before: i32,
+    pub after: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,6 +960,148 @@ fn printed_shuffle_text(
     ChoiceRulesText::locate(face.oracle_text.as_deref()?, &binding.fragment)
 }
 
+fn choice_default(
+    question: &ChoiceQuestion,
+    outcomes: &[ChoiceOutcomeView; 2],
+) -> Option<AutoMayChoice> {
+    match question {
+        ChoiceQuestion::Generic { .. } | ChoiceQuestion::PayLifeForEntry { .. } => None,
+        ChoiceQuestion::DiscardLandForEntry { .. } => Some(AutoMayChoice::Accept),
+        ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
+            outcomes
+                .iter()
+                .find(|o| o.tone == ChoiceOutcomeTone::Safe)
+                .unwrap_or(&outcomes[0])
+                .answer,
+        ),
+    }
+}
+
+fn entry_payment_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    use super::replacement::EntryPayment;
+    use crate::types::game_state::ReplacementChoiceKind;
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        candidate_count: 2,
+        remember_identity: None,
+        ..
+    } = &filtered.waiting_for
+    else {
+        return None;
+    };
+    let [first, second] = candidates.as_slice() else {
+        return None;
+    };
+    let id = first.source_id;
+    let name = &first.source_name;
+    let entrant = state.objects.get(&id)?;
+    // CR 400.2 + CR 400.7: a disclosed candidate name does not by itself
+    // authorize inspection of the object or a later incarnation.
+    if id == ObjectId(0)
+        || name.is_empty()
+        || name == super::visibility::HIDDEN_CARD_NAME
+        || second.source_id != id
+        || second.source_name != *name
+        || entrant.name != *name
+    {
+        return None;
+    }
+    let payment = super::replacement::entry_payment(state, id, *player)?;
+    let source = ChoiceSourceView {
+        name: name.clone(),
+        object_id: filtered
+            .objects
+            .get(&id)
+            .filter(|o| {
+                o.id == id
+                    && o.incarnation == entrant.incarnation
+                    && o.display_visible_to_viewer
+                    && o.name == *name
+                    && !o.face_down
+            })
+            .map(|o| o.id),
+    };
+    let outcome = |answer, label, tone| ChoiceOutcomeView {
+        answer,
+        label,
+        tone,
+        remembered_label: None,
+    };
+    let (question, outcomes) = match payment {
+        EntryPayment::Life {
+            amount,
+            totals,
+            paid,
+            declined,
+        } => {
+            let rows = [
+                (AutoMayChoice::Accept, paid),
+                (AutoMayChoice::Decline, declined),
+            ]
+            .map(|(answer, entry)| {
+                let life = totals.map(|(before, after)| PaymentLifeTotals {
+                    before,
+                    after: match answer {
+                        AutoMayChoice::Accept => after,
+                        AutoMayChoice::Decline => before,
+                    },
+                });
+                outcome(
+                    answer,
+                    ChoiceOutcomeLabel::PayLifeForEntry {
+                        amount,
+                        entry,
+                        life,
+                    },
+                    ChoiceOutcomeTone::Neutral,
+                )
+            });
+            (
+                ChoiceQuestion::PayLifeForEntry {
+                    amount,
+                    entry: paid,
+                },
+                rows,
+            )
+        }
+        EntryPayment::DiscardLand { paid, declined } => (
+            ChoiceQuestion::DiscardLandForEntry { destination: paid },
+            [
+                outcome(
+                    AutoMayChoice::Accept,
+                    ChoiceOutcomeLabel::DiscardLandForEntry { destination: paid },
+                    ChoiceOutcomeTone::Safe,
+                ),
+                outcome(
+                    AutoMayChoice::Decline,
+                    ChoiceOutcomeLabel::DiscardLandForEntry {
+                        destination: declined,
+                    },
+                    ChoiceOutcomeTone::Discards,
+                ),
+            ],
+        ),
+    };
+    let default_answer = choice_default(&question, &outcomes);
+    Some(ChoicePresentation {
+        rules_text: None,
+        interaction_id: super::interaction::single_prompt_id_for_viewer(state, *player, viewer),
+        source: Some(source),
+        trigger_events: vec![],
+        done_steps: vec![],
+        later_steps: vec![],
+        question,
+        outcomes: outcomes.into(),
+        default_answer,
+    })
+}
+
 fn choice_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -934,6 +1111,9 @@ fn choice_presentation(
     use crate::types::resolution::OptionalEffectPromptOwner;
 
     let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
+        WaitingFor::ReplacementChoice { .. } => {
+            return entry_payment_presentation(state, filtered, viewer)
+        }
         WaitingFor::OptionalEffectChoice {
             player,
             source_id,
@@ -1045,16 +1225,7 @@ fn choice_presentation(
                 ),
             )
         });
-    let default_answer = match question {
-        ChoiceQuestion::Generic { .. } => None,
-        ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
-            outcomes
-                .iter()
-                .find(|o| o.tone == ChoiceOutcomeTone::Safe)
-                .unwrap_or(&outcomes[0])
-                .answer,
-        ),
-    };
+    let default_answer = choice_default(&question, &outcomes);
     let mut rules_text = None;
     let mut done_steps = Vec::new();
     let mut later_steps = Vec::new();

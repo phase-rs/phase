@@ -47,6 +47,7 @@ import {
 } from "../ws-adapter";
 import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
+import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
@@ -5227,7 +5228,11 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     { normalTotal: undefined, viewer: 1 },
     { normalTotal: 0, viewer: 0 },
     { normalTotal: 2, viewer: 1 },
-  ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer)", async ({ normalTotal, viewer }) => {
+    { normalTotal: 0, viewer: 0, payment: true },
+    { normalTotal: 2, viewer: 1, payment: true },
+  ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer, payment=$payment)", async ({ normalTotal, viewer, payment }) => {
+    const deriveChoice = payment ? paymentDerived : ponderDerived;
+    const expectChoice = payment ? expectPaymentView : expectPonderView;
     const initial = createMockState();
     const changed = {
       ...initial,
@@ -5239,7 +5244,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     const removed = { ...initial, turn_number: 5 };
     const derived = normalTotal === undefined ? undefined : {
       combat_damage_normal_total: normalTotal,
-      ...ponderDerived(viewer, 0),
+      ...deriveChoice(viewer, 0),
     };
     const started = {
       type: "GameStarted",
@@ -5302,11 +5307,11 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
         await init;
         const snapshot = await adapter.getSnapshot();
         expect(snapshot.state).toEqual({ ...initial, derived });
-        expectPonderView(snapshot.state, viewer === 0);
+        expectChoice(snapshot.state, viewer === 0);
         expect(states).toEqual([]); // Initial state is consumed through getSnapshot.
         deliver(enriched, true); // GameStarted is FullOnly; the first update is Full.
         await vi.waitFor(() => expect(states).toHaveLength(1));
-        expectPonderView((await adapter.getSnapshot()).state, viewer === 0);
+        expectChoice((await adapter.getSnapshot()).state, viewer === 0);
         expect(states[0]).toEqual({
           type: "stateChanged", snapshot: {
             seq: expect.any(Number),
