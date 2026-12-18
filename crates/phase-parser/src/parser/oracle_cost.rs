@@ -1689,10 +1689,20 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                 Some((n, state, CountWord::Plain))
             } else {
                 // CR 701.26b: Untap direction requires the tapped state.
-                value((), tag::<_, _, E<'_>>("tapped "))
-                    .parse(r)
-                    .ok()
-                    .map(|(rest, ())| (n, rest.to_string(), CountWord::Plain))
+                // Mirror the Tap numeric sibling's "other" handling: preserve
+                // the "other tapped " phrase in the remainder so `parse_target`
+                // supplies `FilterProp::Another` (source exclusion) instead of
+                // dropping the qualifier; a bare "tapped " state tag is
+                // consumed on the plain path.
+                let parse_other_tapped = tag::<_, _, E<'_>>("other tapped ").parse(r);
+                if parse_other_tapped.is_ok() {
+                    Some((n, r.to_string(), CountWord::Plain))
+                } else {
+                    tag::<_, _, E<'_>>("tapped ")
+                        .parse(r)
+                        .ok()
+                        .map(|(rest, _)| (n, rest.to_string(), CountWord::Plain))
+                }
             }
         });
         let (count, filter_text, count_word) = article_head
@@ -7850,6 +7860,40 @@ mod untap_cost_class_tests {
                 requirement: TapCreaturesRequirement::Count { count: 1 },
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn untap_cost_numeric_other_keeps_source_exclusion() {
+        // CR 701.26b: the numeric Untap branch preserves the "other" qualifier
+        // for `parse_target` so it becomes `FilterProp::Another`, matching the
+        // Tap numeric sibling's source-exclusion behavior.
+        let AbilityCost::TapCreatures {
+            requirement,
+            filter,
+            direction,
+        } = parse_single_cost("Untap two other tapped artifacts you control")
+        else {
+            panic!("'other tapped' Untap cost must parse to TapCreatures");
+        };
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!(requirement, TapCreaturesRequirement::count(2));
+        let TargetFilter::Typed(typed) = &filter else {
+            panic!("expected typed filter, got {filter:?}");
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Artifact));
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(
+            typed.properties.contains(&FilterProp::Another),
+            "source exclusion must survive, got {:?}",
+            typed.properties
+        );
+
+        // Negative sibling: CR 701.26b requires the tapped state, so the
+        // non-tapped "other untapped" phrase must not lower to typed Untap.
+        assert!(!matches!(
+            parse_single_cost("Untap two other untapped artifacts you control"),
+            AbilityCost::TapCreatures { .. }
         ));
     }
 
