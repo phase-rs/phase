@@ -2105,7 +2105,7 @@ pub struct AbilityNode {
 enum Need {
     /// Any object's event.
     Any,
-    /// CR 118.3: an object the filter admits: a trigger's `valid_card` or sacrifice fodder.
+    /// An object the filter admits: a trigger's `valid_card` (CR 603.2) or sacrifice fodder (CR 118.3).
     Matching(TargetFilter),
     /// The object "this" names (CR 603.6a; a self-move's return, CR 113.6m).
     Own,
@@ -2883,7 +2883,7 @@ fn place_node(
         });
         return Some(node);
     }
-    // CR 702.81a: where a spell may be cast from is a permission, not a zone it functions from.
+    // CR 601.3: a spell is cast from wherever a rule or effect allows it, so its cast takes no zone gate.
     if let AbilitySlot::Ability(i) = slot {
         let spell_card = source
             .card_type
