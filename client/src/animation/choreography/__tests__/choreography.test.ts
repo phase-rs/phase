@@ -491,7 +491,7 @@ it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () =
     cardVfx: createCardVfxPresenter(() => layer.handle),
   });
 
-  // Demonic Tutor ("Search your library for a card, put that card into your hand.") fetches Llanowar Elves.
+  // Demonic Tutor ("Search your library for a card, put that card into your hand, then shuffle.") fetches Llanowar Elves.
   // No CardDrawn: the move is an ordinary card flight, not a draw.
   const [tutorStep] = normalizeEvents([
     { type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } },

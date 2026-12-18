@@ -11,8 +11,8 @@ export function isCardDrawMove(event: AnimationEvent): event is DrawMove {
 }
 
 /** CR 121.5: a library-to-hand move is a draw only when the engine reports the
- *  draw (its CardDrawn marker paired the move in the normalizer). A tutor's
- *  search move is an ordinary zone change. */
+ *  draw: the normalizer pairs the move with its CardDrawn, or a pregame deal
+ *  with its CardsDrawn count. A tutor's search move is an ordinary zone change. */
 export function isDrawEffect(
   effect: StepEffect,
 ): effect is StepEffect & { event: DrawMove; drawSound: true } {
@@ -32,7 +32,7 @@ export interface CardDrawFlight extends CardDrawSlot {
 }
 
 /** Each hand starts its own stagger at zero, even when seats share a library.
- *  Only moves paired with a CardDrawn are draws (CR 121.5). */
+ *  Only moves the engine reported as drawn count (CR 121.5). */
 export function planCardDrawSlots(
   effects: Iterable<StepEffect>,
   ownerOf: (id: ObjectId) => PlayerId | undefined,

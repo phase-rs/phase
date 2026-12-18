@@ -134,7 +134,7 @@ describe("normalizeEvents", () => {
   });
 
   it("treats only a CardDrawn-reported move as a draw, not a tutor's library-to-hand search (CR 121.5)", () => {
-    // Demonic Tutor: "Search your library for a card, put that card into your hand."
+    // Demonic Tutor: "Search your library for a card, put that card into your hand, then shuffle."
     const tutor: GameEvent = { type: "ZoneChanged", data: { object_id: 7, from: "Library", to: "Hand" } };
     const [tutorStep] = normalizeEvents([tutor]);
     expect(tutorStep.effects).toHaveLength(1);
