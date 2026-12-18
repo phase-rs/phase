@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -298,29 +298,7 @@ function CommanderCard({
   const castArmed = canCast && gesture.armed && !gesture.refusing;
   const castActive = isCardGestureActive(gesture.phase) && !gesture.refusing;
 
-  // Keep the actual gesture owner mounted. Its slot stays in the row,
-  // while only the face and cast guide leave the scrollport during carry.
-  const carrying = gesture.phase !== "Idle";
-  useLayoutEffect(() => {
-    const frame = frameRef.current;
-    if (!carrying || !frame?.closest("[data-seat-rows-scroller]")) return;
-    const start = frame.getBoundingClientRect();
-    const zoom = frame.currentCSSZoom || 1;
-    frame.style.position = "fixed";
-    frame.style.left = "0px";
-    frame.style.top = "0px";
-    const origin = frame.getBoundingClientRect();
-    frame.style.left = `${(start.left - origin.left) / zoom}px`;
-    frame.style.top = `${(start.top - origin.top) / zoom}px`;
-    return () => {
-      frame.style.removeProperty("position");
-      frame.style.removeProperty("left");
-      frame.style.removeProperty("top");
-    };
-  }, [carrying]);
-
   return (
-    <div data-commander-slot="" style={{ width: "var(--card-w)", height: "var(--card-h)" }}>
     <div
       ref={frameRef}
       // A leader in hand stays above one still on its way home.
@@ -489,7 +467,6 @@ function CommanderCard({
       )}
       </CardCarrySurface>
     </motion.button>
-    </div>
     </div>
   );
 }
