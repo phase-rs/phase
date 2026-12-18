@@ -3,7 +3,7 @@
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
 
 // The docked desktop bar against what shares its edge: the game log, the action
@@ -1156,8 +1156,8 @@ test("the row glides, never jumps, as the turn changes its width", async ({ page
   expect(moves.length, "the turn changed the row's width at least once").toBeGreaterThan(0);
   for (const steps of moves) {
     const total = Math.abs(steps.reduce((sum, step) => sum + step, 0));
-    // A gentle ease-in-out moves under 30% of the way in any one frame; a jump is all of it.
-    expect(Math.max(...steps.map(Math.abs)), `a ${total}px move is one jump: ${steps.map((step) => step.toFixed(1)).join(" ")}`).toBeLessThan(total * 0.3);
+    // A gentle ease-in-out moves under 40% of the way in any one frame (the row now moves only 8 to 16px, so one slow frame is a large share); a jump is all of it.
+    expect(Math.max(...steps.map(Math.abs)), `a ${total}px move is one jump: ${steps.map((step) => step.toFixed(1)).join(" ")}`).toBeLessThan(total * 0.4);
     expect(steps.length, "the move takes several frames").toBeGreaterThan(3);
   }
 });
@@ -1326,13 +1326,26 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
       const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.phaseStops as { phase: string; scope: string }[]);
       const steps = page.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
       await expect(steps).toHaveCount(11);
+      // A press that cannot land says where the tile is and what covers it.
+      const press = async (step: Locator, phase: string) => {
+        try {
+          await step.click({ timeout: 4000 });
+        } catch {
+          const where = await step.evaluate((node) => {
+            const box = node.getBoundingClientRect();
+            const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            return `${JSON.stringify({ x: box.x, y: box.y, width: box.width, height: box.height })} viewport ${innerWidth}x${innerHeight} covered by ${top?.tagName}.${top?.getAttribute("class")?.slice(0, 80)} popover ${node.closest("[data-testid='bar-phase-stops']") !== null}`;
+          });
+          throw new Error(`${phase} cannot be pressed: ${where}`);
+        }
+      };
       const scopes = ["AllTurns", "OwnTurn", "OpponentsTurns"];
       const hues = ["bg-amber-400", "bg-emerald-400", "bg-rose-400"];
       for (let index = 0; index < 11; index++) {
         const step = steps.nth(index);
         const phase = (await step.getAttribute("data-phase"))!;
         for (const [round, scope] of scopes.entries()) {
-          await step.click();
+          await press(step, phase);
           expect(await saved()).toEqual([{ phase, scope }]);
           const shown = await step.evaluate((node) => {
             return getComputedStyle(node).borderColor;
@@ -1351,7 +1364,7 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
           }, hues[round]);
           expect(border, `${phase} ${scope}`).toContain(hue);
         }
-        await step.click();
+        await press(step, phase);
         expect(await saved()).toEqual([]);
       }
     });
