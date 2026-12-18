@@ -572,8 +572,9 @@ pub(super) fn try_parse_add_mana_effect_with_context(
         //   Squandered Resources. `parse_cost_paid_object_reference` is the
         //   shared authority for that phrase, so the noun and participle axes
         //   (and the exile-cost gate) stay in one place. Under a sole
-        //   `CostCategory::UntapsOtherPermanents` cost its gated demonstrative
-        //   arm also binds "that land" (Benthic Explorers).
+        //   single-object Untap `TapCreatures` cost its gated demonstrative arm
+        //   also binds "that land" (Benthic Explorers); multi-object untap
+        //   costs leave it unbound.
         let cost_context: &ParseContext = ctx;
         if let Some(((measure, land_filter), _)) = nom_on_lower(rest, &rest_lower, |i| {
             parse_could_produce_clause(i, cost_context)
@@ -3808,6 +3809,7 @@ mod tests {
                 vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
                 vec![CostCategory::UntapsOtherPermanents],
             ],
+            current_ability_single_object_cost_binding: Some(CostCategory::UntapsOtherPermanents),
             ..ParseContext::default()
         };
 
@@ -3953,6 +3955,85 @@ mod tests {
             serde_json::from_value(serde_json::to_value(ability.effect.as_ref()).unwrap())
                 .expect("Effect::Mana serialization round-trips");
         assert_eq!(round_trip, *ability.effect);
+    }
+
+    /// CR 106.7 + CR 608.2k + CR 701.26b: a multi-object untap cost must not
+    /// lower a demonstrative "that land could produce" to `CostPaidObject`,
+    /// because runtime capture (`capture_single_untap_cost_paid_object`) binds
+    /// only a singular selection.
+    ///
+    /// No printed card combines a multi-object untap cost with a "that land
+    /// could produce" mana clause. Nearest printed cards: Halo Fountain
+    /// ("Untap two tapped creatures you control" — verbatim multi-object untap
+    /// cost) and Benthic Explorers ("Untap a tapped land an opponent controls:
+    /// Add one mana of any type that land could produce" — the singular
+    /// reach-guard clause). The synthetic full card below pairs only those two
+    /// printed pieces to exercise the negative direction.
+    #[test]
+    fn multi_object_untap_cost_leaves_that_land_unbound() {
+        use crate::types::ability::{
+            AbilityCost, TapCreaturesRequirement, TapStateChange, TargetFilter,
+        };
+
+        const BENTHIC_ORACLE: &str =
+            "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+        let benthic = crate::parser::oracle::parse_oracle_text(
+            BENTHIC_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
+        );
+        assert_eq!(
+            benthic.abilities.len(),
+            1,
+            "reach-guard: Benthic must parse one ability"
+        );
+        assert!(
+            matches!(
+                *benthic.abilities[0].effect,
+                Effect::Mana {
+                    produced: ManaProduction::AnyProduceableBy {
+                        land_filter: TargetFilter::CostPaidObject,
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "reach-guard: Benthic's Count1 untap phrase still lowers, got {:?}",
+            benthic.abilities[0].effect
+        );
+
+        const SYNTHETIC_MULTI_UNTAP: &str =
+            "Untap two tapped creatures you control: Add one mana of any type that land could produce.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            SYNTHETIC_MULTI_UNTAP,
+            "Multi Object Untap Referent Probe",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        assert_eq!(parsed.abilities.len(), 1);
+        let ability = &parsed.abilities[0];
+        let Some(cost) = &ability.cost else {
+            panic!("multi-object untap cost must parse, got no cost");
+        };
+        assert!(
+            cost.payment_components().into_iter().any(|cost| matches!(
+                cost,
+                AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::Count { count: 2 },
+                    direction: TapStateChange::Untap,
+                    ..
+                }
+            )),
+            "reach-guard: the multi-object untap cost parsed"
+        );
+        assert!(
+            matches!(*ability.effect, Effect::Unimplemented { .. }),
+            "multi-object untap cost must leave \"that land\" unbound, got {:?}",
+            ability.effect
+        );
     }
 
     /// CR 106.7 + CR 106.1b / CR 105.1: every census phrase of the class

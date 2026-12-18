@@ -274,37 +274,6 @@ pub(crate) fn refuse_legacy_graveyard_cost_choice(
     Ok(())
 }
 
-/// CR 118.3 + CR 701.26a + CR 101.2: whether `id` can be tapped by `payer` to pay
-/// a resolution-time tap cost — controlled by the payer, untapped, not under a
-/// "can't become tapped" restriction (`restrictions::object_cant_tap`, the single
-/// authority; Ood Sphere's Red-Eye), and matching the cost's filter. A permanent
-/// that can't become tapped is not a resource for a tap cost, so it is never
-/// offered: a `Resolution` PayCost prompt holding only such a permanent could not
-/// be answered. Shared by the single-payer and team eligibility functions so the
-/// two cannot drift.
-fn resolution_tap_cost_eligible(
-    state: &GameState,
-    id: ObjectId,
-    payer: PlayerId,
-    filter: &TargetFilter,
-    ctx: &FilterContext,
-    direction: TapStateChange,
-) -> bool {
-    state.objects.get(&id).is_some_and(|obj| match direction {
-        TapStateChange::Tap => {
-            obj.controller == payer
-                && !obj.tapped
-                && !super::restrictions::object_cant_tap(state, id)
-                && super::filter::matches_target_filter(state, id, filter, ctx)
-        }
-        TapStateChange::Untap => {
-            obj.tapped
-                && !super::replacement::untap_would_be_prevented(state, id)
-                && super::filter::matches_target_filter(state, id, filter, ctx)
-        }
-    })
-}
-
 fn find_eligible_tap_creatures_targets(
     state: &GameState,
     player: PlayerId,
@@ -317,7 +286,11 @@ fn find_eligible_tap_creatures_targets(
         .battlefield
         .iter()
         .copied()
-        .filter(|&id| resolution_tap_cost_eligible(state, id, player, filter, &ctx, direction))
+        .filter(|&id| {
+            super::casting::tap_state_change_cost_eligible(
+                state, id, player, filter, &ctx, direction,
+            )
+        })
         .collect()
 }
 
@@ -338,7 +311,14 @@ fn find_eligible_team_tap_creatures_targets(
     for &member in members {
         let ctx = FilterContext::from_ability_with_controller(ability, member);
         eligible.extend(state.battlefield.iter().copied().filter(|&id| {
-            resolution_tap_cost_eligible(state, id, member, filter, &ctx, TapStateChange::Tap)
+            super::casting::tap_state_change_cost_eligible(
+                state,
+                id,
+                member,
+                filter,
+                &ctx,
+                TapStateChange::Tap,
+            )
         }));
     }
     eligible
@@ -8091,7 +8071,7 @@ mod tests {
     /// CR 118.3 + CR 701.26a + CR 101.2: a permanent that can't become tapped
     /// (Ood Sphere's Red-Eye grants exactly this `CantTap` static to the goaded
     /// creature) is not a resource for a resolution-time tap cost. Both
-    /// eligibility functions share `resolution_tap_cost_eligible`, so the
+    /// eligibility functions share `casting::tap_state_change_cost_eligible`, so the
     /// single-payer offer (Redcap Raiders' "you may tap an untapped non-Human
     /// creature you control"), the payability probe, and the collective team
     /// payment (Bow to My Command's "they may tap any number of untapped

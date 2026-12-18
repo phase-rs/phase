@@ -10047,10 +10047,11 @@ fn parse_cost_paid_mana_value_reference(
 }
 
 /// CR 608.2k: the object noun of a cost participle phrase ("the sacrificed
-/// creature", "the discarded card") and of the sole-untap demonstrative cost
-/// reference ("that land"). The single vocabulary shared by every reader of an
-/// object paid for an ability's cost; only the demonstrative arm is gated by
-/// the enclosing ability's sole slot-binding cost kind.
+/// creature", "the discarded card") and of the sole single-object untap
+/// demonstrative cost reference ("that land"). The single vocabulary shared by
+/// every reader of an object paid for an ability's cost; only the demonstrative
+/// arm is gated by the enclosing ability's sole slot-binding cost kind and
+/// single-object untap binding.
 pub(crate) fn parse_cost_paid_object_noun(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -10987,14 +10988,16 @@ pub(crate) fn parse_cost_paid_object_reference<'a>(
                 ),
             ),
             // CR 608.2k + CR 701.26b: a demonstrative "that <noun>" names the
-            // object selected to pay a sole-slot-binding untap cost (Benthic
-            // Explorers: "Untap a tapped land an opponent controls: Add one mana
-            // of any type that land could produce"). Only that cost kind binds
-            // one untargeted object; any other or ambiguous cost context leaves
-            // the phrase unbound. The possessive guard keeps "that land's
-            // controller" on the later ParentTargetController arm.
+            // object selected to pay a sole-slot-binding untap cost that
+            // selects exactly one object (Benthic Explorers: "Untap a tapped
+            // land an opponent controls: Add one mana of any type that land
+            // could produce"). Multi-object untap costs (e.g. Halo Fountain's
+            // "Untap two tapped creatures you control") bind no singular
+            // runtime snapshot, so any other, multi-object, or ambiguous cost
+            // context leaves the phrase unbound. The possessive guard keeps
+            // "that land's controller" on the later ParentTargetController arm.
             |i| {
-                if ctx.sole_slot_binding_cost_kind() != Some(CostCategory::UntapsOtherPermanents) {
+                if !ctx.sole_single_object_untap_cost_binding() {
                     return Err(oracle_err(i));
                 }
                 value(
@@ -20964,6 +20967,7 @@ mod tests {
                 vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
                 vec![CostCategory::UntapsOtherPermanents],
             ],
+            current_ability_single_object_cost_binding: Some(CostCategory::UntapsOtherPermanents),
             ..Default::default()
         };
 
@@ -20972,7 +20976,7 @@ mod tests {
         assert_eq!(
             filter,
             TargetFilter::CostPaidObject,
-            "CR 608.2k + CR 701.26b: sole Untap cost binds the demonstrative"
+            "CR 608.2k + CR 701.26b: sole single-object Untap cost binds the demonstrative"
         );
         assert!(rest.is_empty(), "remainder: {rest:?}");
 
@@ -21003,9 +21007,75 @@ mod tests {
             "Tap cost is not the sole Untap cost binding authority"
         );
 
+        let mut multi_object_ctx = ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            current_ability_single_object_cost_binding: None,
+            ..Default::default()
+        };
+        let (multi_filter, _) = parse_target_with_ctx("that land", &mut multi_object_ctx);
+        assert_ne!(
+            multi_filter,
+            TargetFilter::CostPaidObject,
+            "multi-object untap cost does not bind a singular demonstrative"
+        );
+
         let (sacrificed, rest) = parse_target("the sacrificed creature");
         assert_eq!(sacrificed, TargetFilter::CostPaidObject);
         assert!(rest.is_empty(), "remainder: {rest:?}");
+    }
+
+    /// CR 608.2k + CR 701.26b: the context's singular-object signal is computed
+    /// from the parsed `AbilityCost`: only an Untap-direction `TapCreatures`
+    /// with fixed `Count { count: 1 }` qualifies; multi-object, variable,
+    /// aggregate, and Tap-direction requirements fail closed.
+    #[test]
+    fn sole_single_object_cost_binding_requires_fixed_count_one_untap() {
+        use crate::parser::oracle_ir::context::sole_single_object_cost_binding;
+        use crate::types::ability::{AbilityCost, TapCreaturesRequirement, TapStateChange};
+
+        let untap = |requirement| AbilityCost::TapCreatures {
+            requirement,
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Untap,
+        };
+        let with_tap_self = |leg| AbilityCost::Composite {
+            costs: vec![AbilityCost::Tap, leg],
+        };
+        assert_eq!(
+            sole_single_object_cost_binding(&with_tap_self(untap(
+                TapCreaturesRequirement::Count { count: 1 }
+            ))),
+            Some(CostCategory::UntapsOtherPermanents)
+        );
+        for requirement in [
+            TapCreaturesRequirement::Count { count: 2 },
+            TapCreaturesRequirement::AnnouncedX,
+            TapCreaturesRequirement::ResolutionX,
+            TapCreaturesRequirement::total_power_at_least(2),
+        ] {
+            assert_eq!(
+                sole_single_object_cost_binding(&with_tap_self(untap(requirement))),
+                None,
+                "non-singular untap requirement {requirement:?} must not bind one object"
+            );
+        }
+        assert_eq!(
+            sole_single_object_cost_binding(&AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::Count { count: 1 },
+                filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
+            }),
+            None,
+            "Tap-direction Count1 is not an Untap cost-paid binding"
+        );
+        assert_eq!(
+            sole_single_object_cost_binding(&AbilityCost::Tap),
+            None,
+            "a cost with no slot-binding component binds nothing"
+        );
     }
 
     #[test]

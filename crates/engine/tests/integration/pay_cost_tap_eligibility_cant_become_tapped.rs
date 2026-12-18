@@ -26,8 +26,8 @@
 //! (CR 508.1f) and leave nothing to test. A creature with defender can't attack
 //! (CR 702.3b), so it stays untapped while Redcap Raiders attacks alone.
 //!
-//! Dropping the `object_cant_tap` conjunct from `costs.rs`'s
-//! `resolution_tap_cost_eligible` turns these red: the lone-defender test stops
+//! Dropping the `object_cant_tap` conjunct from `casting.rs`'s
+//! `tap_state_change_cost_eligible` turns these red: the lone-defender test stops
 //! at `OptionalEffectChoice` (an offered tap nobody can complete), and the
 //! two-creature test offers the restricted wall beside Grizzly Bears.
 

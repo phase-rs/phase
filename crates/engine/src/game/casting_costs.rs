@@ -11228,7 +11228,15 @@ fn surface_next_interactive_activation_cost_leg(
                 .activation_cost
                 .take()
                 .expect("checked activation cost is present"),
-            |cost| matches!(cost, AbilityCost::TapCreatures { .. }),
+            |cost| {
+                matches!(
+                    cost,
+                    AbilityCost::TapCreatures {
+                        direction: leg_direction,
+                        ..
+                    } if *leg_direction == direction
+                )
+            },
         );
         return Ok(Some(WaitingFor::PayCost {
             player,

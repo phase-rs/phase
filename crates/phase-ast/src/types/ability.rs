@@ -21641,12 +21641,13 @@ pub(super) enum TapOneDisplay<'a> {
 
 impl<'a> TapOneDisplay<'a> {
     /// CR 701.26a + CR 701.26b: Truthful localized descriptor for a fixed
-    /// single-permanent tap/untap cost filter. Only a controlled creature or
-    /// controlled subtype describes what the cost acts on; non-creature,
+    /// single-permanent tap/untap cost filter. The descriptor is
+    /// direction-neutral — the engine carries `TapStateChange` separately and
+    /// the frontend selects tap/untap copy from it. Only a controlled creature
+    /// or controlled subtype describes what the cost acts on; non-creature,
     /// opponent-controlled, controller-less, and disjunctive filters have no
     /// truthful descriptor and return `None`.
-    pub(super) fn from_filter(direction: TapStateChange, filter: &'a TargetFilter) -> Option<Self> {
-        let _ = direction;
+    pub(super) fn from_filter(filter: &'a TargetFilter) -> Option<Self> {
         match filter {
             TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You) => {
                 if let Some(subtype) = typed.get_subtype() {
@@ -21685,7 +21686,7 @@ fn serialize_tap_creatures<S: serde::Serializer>(
         // `Untap` direction is emitted on the wire.
         direction: direction.is_untap().then_some(direction),
         tap_display: matches!(requirement, TapCreaturesRequirement::Count { count: 1 })
-            .then(|| TapOneDisplay::from_filter(*direction, filter))
+            .then(|| TapOneDisplay::from_filter(filter))
             .flatten(),
     }
     .serialize(serializer)
@@ -22990,29 +22991,21 @@ impl AbilityCost {
         }
     }
 
-    /// CR 118: Classify this cost per payment component — one entry per
-    /// component, each holding that component's `categories()`.
-    ///
-    /// Unlike `categories()`, which yields the deduplicated set of categories
-    /// the whole cost belongs to, this keeps each payment separate: a
-    /// `Composite` concatenates its children's components without
-    /// deduplication, so "Sacrifice a creature, Sacrifice an enchantment" is
-    /// two `[SacrificesPermanent]` components, not one category. `OneOf`
-    /// contributes every branch's payment components, concatenated: any branch
-    /// may be the one paid, so this over-approximates the payments the cost
-    /// can make and an ambiguous reference declines (a branch paying two
-    /// sacrifices stays two components). `PerCounter` delegates to its base
-    /// (the multiplier changes how much is paid, not which payments there
-    /// are). Every other variant is a single component, including `Behold`.
+    /// CR 118: The leaf payment components of this cost tree, in the same
+    /// order as `component_categories`. `Composite` and `OneOf` flatten into
+    /// their children's components without deduplication, `PerCounter`
+    /// delegates to its base (the multiplier changes how much is paid, not
+    /// which payments there are), and every other variant is a single
+    /// component.
     /// Exhaustive match with no wildcard arm, so a new compositional variant
     /// must decide how its payments split.
-    pub fn component_categories(&self) -> Vec<Vec<CostCategory>> {
+    pub fn payment_components(&self) -> Vec<&AbilityCost> {
         match self {
             AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => costs
                 .iter()
-                .flat_map(AbilityCost::component_categories)
+                .flat_map(AbilityCost::payment_components)
                 .collect(),
-            AbilityCost::PerCounter { base, .. } => base.component_categories(),
+            AbilityCost::PerCounter { base, .. } => base.payment_components(),
             AbilityCost::Mana { .. }
             | AbilityCost::ManaDynamic { .. }
             | AbilityCost::Tap
@@ -23043,8 +23036,30 @@ impl AbilityCost {
             | AbilityCost::NinjutsuFamily { .. }
             | AbilityCost::EffectCost { .. }
             | AbilityCost::KeywordCostOfCastSpell { .. }
-            | AbilityCost::Unimplemented { .. } => vec![self.categories()],
+            | AbilityCost::Unimplemented { .. } => vec![self],
         }
+    }
+
+    /// CR 118: Classify this cost per payment component — one entry per
+    /// component, each holding that component's `categories()`.
+    ///
+    /// Unlike `categories()`, which yields the deduplicated set of categories
+    /// the whole cost belongs to, this keeps each payment separate: a
+    /// `Composite` concatenates its children's components without
+    /// deduplication, so "Sacrifice a creature, Sacrifice an enchantment" is
+    /// two `[SacrificesPermanent]` components, not one category. `OneOf`
+    /// contributes every branch's payment components, concatenated: any branch
+    /// may be the one paid, so this over-approximates the payments the cost
+    /// can make and an ambiguous reference declines (a branch paying two
+    /// sacrifices stays two components). `PerCounter` delegates to its base
+    /// (the multiplier changes how much is paid, not which payments there
+    /// are). Every other variant is a single component, including `Behold`.
+    /// The component split is owned by [`Self::payment_components`].
+    pub fn component_categories(&self) -> Vec<Vec<CostCategory>> {
+        self.payment_components()
+            .into_iter()
+            .map(|component| component.categories())
+            .collect()
     }
 
     /// CR 118.3 + CR 702.29a: Returns `true` when paying this cost consumes the
@@ -55354,42 +55369,65 @@ mod tests {
     }
 
     #[test]
-    fn tap_display_truthfulness_by_direction() {
-        for direction in [TapStateChange::Tap, TapStateChange::Untap] {
-            let creature = TypedFilter::creature().controller(ControllerRef::You);
-            assert!(TapOneDisplay::from_filter(direction, &creature.into()).is_some());
-            let subtype = TypedFilter::new(TypeFilter::Subtype("Dalek".into()))
-                .controller(ControllerRef::You);
-            assert!(matches!(
-                TapOneDisplay::from_filter(direction, &subtype.into()),
-                Some(TapOneDisplay::ControlledSubtype { subtype: "Dalek" })
-            ));
-            for untruthful in [
-                TargetFilter::Typed(
-                    TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
-                ),
-                TargetFilter::Typed(
-                    TypedFilter::new(TypeFilter::Permanent).controller(ControllerRef::You),
-                ),
-                TargetFilter::Typed(TypedFilter::creature()),
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
-                TargetFilter::Typed(
-                    TypedFilter::new(TypeFilter::Land).controller(ControllerRef::Opponent),
-                ),
-                TargetFilter::Or {
-                    filters: vec![
-                        TypedFilter::new(TypeFilter::Artifact).into(),
-                        TypedFilter::creature().into(),
-                    ],
-                },
-                TargetFilter::Any,
-            ] {
-                assert!(
-                    TapOneDisplay::from_filter(direction, &untruthful).is_none(),
-                    "untruthful descriptor for {untruthful:?} in {direction:?}"
-                );
-            }
+    fn tap_display_truthfulness_is_direction_independent() {
+        let creature_filter: TargetFilter = TypedFilter::creature()
+            .controller(ControllerRef::You)
+            .into();
+        assert!(TapOneDisplay::from_filter(&creature_filter).is_some());
+        let subtype: TargetFilter = TypedFilter::new(TypeFilter::Subtype("Dalek".into()))
+            .controller(ControllerRef::You)
+            .into();
+        assert!(matches!(
+            TapOneDisplay::from_filter(&subtype),
+            Some(TapOneDisplay::ControlledSubtype { subtype: "Dalek" })
+        ));
+        for untruthful in [
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+            ),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Permanent).controller(ControllerRef::You),
+            ),
+            TargetFilter::Typed(TypedFilter::creature()),
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Land).controller(ControllerRef::Opponent),
+            ),
+            TargetFilter::Or {
+                filters: vec![
+                    TypedFilter::new(TypeFilter::Artifact).into(),
+                    TypedFilter::creature().into(),
+                ],
+            },
+            TargetFilter::Any,
+        ] {
+            assert!(
+                TapOneDisplay::from_filter(&untruthful).is_none(),
+                "untruthful descriptor for {untruthful:?}"
+            );
         }
+
+        // CR 701.26a + CR 701.26b: the descriptor is direction-neutral; the
+        // serialized payload carries `direction` separately and emits the same
+        // `tap_display` for tap- and untap-direction costs.
+        let tap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: creature_filter.clone(),
+            direction: TapStateChange::Tap,
+        };
+        let untap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: creature_filter,
+            direction: TapStateChange::Untap,
+        };
+        let tap_json = serde_json::to_value(&tap).unwrap();
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(tap_json["tap_display"], untap_json["tap_display"]);
+        assert!(tap_json.get("direction").is_none());
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
     }
 
     #[test]

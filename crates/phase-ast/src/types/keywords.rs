@@ -69,7 +69,7 @@ impl From<ReplicateEnergy> for i32 {
 }
 
 mod replicate_tap_one {
-    use crate::types::ability::{TapOneDisplay, TapStateChange};
+    use crate::types::ability::TapOneDisplay;
 
     use super::{Deserialize, Serialize, TargetFilter};
 
@@ -96,7 +96,7 @@ mod replicate_tap_one {
         DisplayPayload::TapOne {
             filter,
             // CR 701.26a: Replicate's TapOne cost is tap-direction only.
-            tap_display: TapOneDisplay::from_filter(TapStateChange::Tap, filter),
+            tap_display: TapOneDisplay::from_filter(filter),
         }
         .serialize(serializer)
     }
