@@ -1189,7 +1189,7 @@ fn benthic_cost_eligibility_is_opponent_land_only() {
                 direction,
             } => {
                 assert_eq!(*direction, TapStateChange::Untap);
-                Some((requirement.clone(), filter.clone()))
+                Some((*requirement, filter.clone()))
             }
             _ => None,
         })
