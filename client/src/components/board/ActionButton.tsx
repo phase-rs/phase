@@ -152,8 +152,9 @@ export function ActionButton() {
   const passWithheld = useGameStore(isPassWithheld);
   const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
   const endsOwnTurn = useGameStore(passEndsOwnTurn);
-  // CR 117.3d: on a turn that is not this side's, a pass only hands priority on, so the
-  // step it may lead to is not this player's to announce. Whose turn it is comes from
+  // On a turn that is not this side's the label names the submitted action, Pass Priority,
+  // even when the published destination is a resolution or a step change: a last pass in
+  // succession ends the step on any player's turn (CR 117.4). Whose turn it is comes from
   // the engine's published owner (a shared team's turn is every member's, CR 805.4a;
   // a controlled seat's turn is the controller's to play, CR 723.5). With no published
   // owner view the engine's destination still reads as published.
