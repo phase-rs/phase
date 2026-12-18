@@ -614,8 +614,8 @@ describe("multiplayer draft settings and explicit-time WASM integration", () => 
     ).resolves.toEqual([]);
 
     const expired = await withDraftEngineOperation((lease) => lease.advanceDraftClock(ownerA, 6_800));
-    const accepted = expired.filter((d) => d.type === "SelectionAccepted");
-    expect(accepted).toHaveLength(1);
+    const acceptedSeats = expired.flatMap((d) => (d.type === "SelectionAccepted" ? [d.data.seat] : []));
+    expect(acceptedSeats).toEqual([0, 1]);
 
     await expect(
       withDraftEngineOperation((lease) => lease.advanceDraftClock(ownerA, 6_800)),

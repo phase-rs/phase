@@ -813,6 +813,46 @@ describe("custom Cube submission to real Limited game", () => {
     expect(resolved.llmOutcome.used, resolved.llmOutcome.error).toBe(true);
     expect(resolved.view.seats[1].fifo_progress?.completed_steps).toBe(1);
   }, 300_000);
+
+  it("drafts_an_untimed_two_seat_cube_through_explicit_time_actions_alone", async () => {
+    const started = await new DraftAdapter().initializeCube(
+      cubeList, "Explicit-time proof", settings(20), 0, 291, "EngineBots", PROOF_NOW_MS,
+    );
+    let selections = 0;
+    let botSelections = 0;
+    for (; selections < 40; selections += 1) {
+      const legal = await withDraftEngineOperation((lease) =>
+        lease.legalDraftAutoSelection(started.owner, 0, PROOF_NOW_MS));
+      if (legal === null) break;
+      const deltas = await withDraftEngineOperation((lease) =>
+        lease.applyDraftActionAt(started.owner, legal, PROOF_NOW_MS));
+      const seats = deltas.flatMap((d) => (d.type === "SelectionAccepted" ? [d.data.seat] : []));
+      expect(seats[0]).toBe(0);
+      botSelections += seats.filter((seat) => seat === 1).length;
+    }
+    // The bot's selections arrive in the same calls, so the draft ends without a second driver.
+    expect(botSelections).toBeGreaterThan(0);
+    const view = await withDraftEngineOperation((lease) => lease.localFifoView(started.owner));
+    expect(view.status).toBe("Deckbuilding");
+    expect(view.pool).toHaveLength(20);
+    expect(selections).toBe(view.pool.length);
+  }, 300_000);
+
+  it("keeps_an_llm_seats_head_through_an_explicit_time_selection", async () => {
+    const started = await new DraftAdapter().initializeCube(
+      cubeList, "LLM explicit-time proof", settings(20), 0, 291, "LlmSeats", PROOF_NOW_MS,
+    );
+    const legal = await withDraftEngineOperation((lease) =>
+      lease.legalDraftAutoSelection(started.owner, 0, PROOF_NOW_MS));
+    expect(legal).not.toBeNull();
+    const deltas = await withDraftEngineOperation((lease) =>
+      lease.applyDraftActionAt(started.owner, legal!, PROOF_NOW_MS));
+    expect(deltas.flatMap((d) => (d.type === "SelectionAccepted" ? [d.data.seat] : []))).toEqual([0]);
+    const endpoint = JSON.stringify({ provider: "OpenAiCompatible", baseUrl: "https://provider.test/v1", model: "test" });
+    const entries = await withDraftEngineOperation((lease) =>
+      lease.localFifoBuildLlmRequests(started.owner, endpoint, {}));
+    expect(entries.map((entry) => [entry.kind, entry.seat])).toEqual([["request", 1]]);
+  }, 300_000);
   it.each([true, false])("draft_wasm_gyruda_reveal_purchase_or_decline_then_living_wish (reveal=%s)", async (reveal) => {
     const gyruda = "Gyruda, Doom of Depths";
     const wish = "Living Wish";

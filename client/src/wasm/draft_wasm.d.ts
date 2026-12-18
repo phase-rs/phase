@@ -3,7 +3,8 @@
 
 /**
  * Advance the active local FIFO session's core clock to `now_ms`, expiring
- * prompts and review timers due at entry of the sweep.
+ * prompts and review timers due at entry of the sweep, then run the engine's
+ * bot seats to quiescence. Returns every delta committed, the bots' included.
  */
 export function advance_draft_clock(owner: number, now_ms: bigint): any;
 
@@ -35,7 +36,10 @@ export function apply_draft_action(action_json: string): any;
 
 /**
  * Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`)
- * at `now_ms`, returning the deltas produced by core.
+ * at `now_ms`, then run the engine's bot seats to quiescence as a local
+ * selection does, returning every delta committed: core's for the action,
+ * then each bot selection's group in commit order. A head an LLM seat holds
+ * waits for its drafter.
  */
 export function apply_draft_action_at(owner: number, action_json: string, now_ms: bigint): any;
 
@@ -424,7 +428,8 @@ export function resolve_workspace_policy(request_json: string): any;
 
 /**
  * Resume the active local FIFO session's core clock at `now_ms`, restoring
- * frozen deadlines relative to `now_ms`.
+ * frozen deadlines relative to `now_ms`, then run the engine's bot seats to
+ * quiescence. Returns every delta committed, the bots' included.
  */
 export function resume_draft_clock(owner: number, now_ms: bigint): any;
 

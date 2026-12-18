@@ -2462,7 +2462,10 @@ export class DraftEngineOperationLease {
     return this.wasm.export_local_fifo_session(owner);
   }
 
-  /** Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`) at `nowMs`. */
+  /**
+   * Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`) at `nowMs`.
+   * The returned deltas include the selections the engine's bot seats committed after it.
+   */
   applyDraftActionAt(
     owner: LocalFifoOwner,
     action: PreparedDraftAction,
@@ -2477,7 +2480,10 @@ export class DraftEngineOperationLease {
     ) as DraftDelta[];
   }
 
-  /** Advance the active local FIFO session's core clock to `nowMs`. */
+  /**
+   * Advance the active local FIFO session's core clock to `nowMs`.
+   * The returned deltas include the selections the engine's bot seats committed after it.
+   */
   advanceDraftClock(owner: LocalFifoOwner, nowMs: number): DraftDelta[] {
     this.assertActive();
     this.assertNotBlocked();
@@ -2499,7 +2505,10 @@ export class DraftEngineOperationLease {
     ) as DraftDelta[];
   }
 
-  /** Resume the active local FIFO session's core clock at `nowMs`. */
+  /**
+   * Resume the active local FIFO session's core clock at `nowMs`.
+   * The returned deltas include the selections the engine's bot seats committed after it.
+   */
   resumeDraftClock(owner: LocalFifoOwner, nowMs: number): DraftDelta[] {
     this.assertActive();
     this.assertNotBlocked();

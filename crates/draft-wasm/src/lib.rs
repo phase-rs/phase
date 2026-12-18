@@ -3440,14 +3440,17 @@ fn llm_holds_head(
 /// tripping, a bot seat with no selection, and a refused selection are each an
 /// `Err`. The legitimate exits are the session leaving `Drafting` and no bot
 /// seat holding a head the engine drafts.
+///
+/// Returns every delta the batch commits, in commit order.
 fn drive_local_fifo_bot_batch(
     session: &mut DraftSession,
     settings: &LocalBotSettings<'_>,
     rng: &mut ChaCha20Rng,
     now_ms: u64,
     bound: usize,
-) -> Result<(), String> {
+) -> Result<Vec<DraftDelta>, String> {
     let mut applied = 0usize;
+    let mut deltas = Vec::new();
     while session.status == DraftStatus::Drafting {
         // THE ONLY INPUT the bot gets: the projection a person in that seat
         // would see. It is built once per seat holding a head, and the same
@@ -3492,18 +3495,23 @@ fn drive_local_fifo_bot_batch(
                 )
             })
             .ok_or_else(|| format!("no FIFO selection for bot seat {seat}"))?;
-        session::apply_at(session, action, None, now_ms)
-            .map_err(|e| format!("bot seat {seat} selection refused: {e}"))?;
+        deltas.extend(
+            session::apply_at(session, action, None, now_ms)
+                .map_err(|e| format!("bot seat {seat} selection refused: {e}"))?,
+        );
         *rng = trial;
     }
-    Ok(())
+    Ok(deltas)
 }
 
 /// [`drive_local_fifo_bot_batch`] over the runtime's difficulty, pick
 /// enhancement, LLM drafting, random state and card database, with the derived
 /// bound. The random state goes back on every exit, an error included: it then
 /// holds the state after the last committed application.
-fn run_local_fifo_bot_batch(session: &mut DraftSession, now_ms: u64) -> Result<(), String> {
+fn run_local_fifo_bot_batch(
+    session: &mut DraftSession,
+    now_ms: u64,
+) -> Result<Vec<DraftDelta>, String> {
     let difficulty = DIFFICULTY.with(|cell| cell.get());
     let enhancement = PICK_ENHANCEMENT.with(|cell| cell.get());
     let drafting = LOCAL_LLM_DRAFTING.with(Cell::get);
@@ -3778,7 +3786,18 @@ fn local_fifo_booster_pack_pool_for_game_inner(
 }
 
 /// Dispatch an explicit-time action against the active local FIFO session
-/// through `session::apply_at`, returning the emitted deltas.
+/// through `session::apply_at`, then run the engine's bot seats to quiescence
+/// as every local selection does, returning every delta committed: the
+/// action's first, then each bot selection's group. The step follows every
+/// accepted action, `Control` included, because the batch exits at once unless
+/// the session is `Drafting`: a pause drafts nothing, and a resume drafts the
+/// heads a pause left.
+///
+/// CR 905.1a: each player drafts a card from the booster pack passed to them
+/// and passes the remaining cards on. CR 905.2a: there is no priority during a
+/// draft, so a bot seat holding a pack drafts at once. A refused action leaves
+/// the session unchanged; a bot step failing partway is the batch's loud
+/// invariant failure, with the commits before it kept.
 fn apply_prepared_action_inner(
     owner: LocalOwner,
     action: DraftAction,
@@ -3808,12 +3827,18 @@ fn apply_prepared_action_inner(
         }
     }
     with_local_fifo_mut_inner(owner, |session| {
-        session::apply_at(session, action, None, now_ms).map_err(|error| error.to_string())
+        let mut deltas =
+            session::apply_at(session, action, None, now_ms).map_err(|error| error.to_string())?;
+        deltas.extend(run_local_fifo_bot_batch(session, now_ms)?);
+        Ok(deltas)
     })
 }
 
 /// Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`)
-/// at `now_ms`, returning the deltas produced by core.
+/// at `now_ms`, then run the engine's bot seats to quiescence as a local
+/// selection does, returning every delta committed: core's for the action,
+/// then each bot selection's group in commit order. A head an LLM seat holds
+/// waits for its drafter.
 #[wasm_bindgen]
 pub fn apply_draft_action_at(
     owner: u32,
@@ -3837,7 +3862,8 @@ fn apply_draft_action_at_inner(
 }
 
 /// Advance the active local FIFO session's core clock to `now_ms`, expiring
-/// prompts and review timers due at entry of the sweep.
+/// prompts and review timers due at entry of the sweep, then run the engine's
+/// bot seats to quiescence. Returns every delta committed, the bots' included.
 #[wasm_bindgen]
 pub fn advance_draft_clock(owner: u32, now_ms: u64) -> Result<JsValue, JsValue> {
     advance_draft_clock_inner(LocalOwner::from_raw(owner), now_ms)
@@ -3877,7 +3903,8 @@ fn freeze_draft_clock_inner(
 }
 
 /// Resume the active local FIFO session's core clock at `now_ms`, restoring
-/// frozen deadlines relative to `now_ms`.
+/// frozen deadlines relative to `now_ms`, then run the engine's bot seats to
+/// quiescence. Returns every delta committed, the bots' included.
 #[wasm_bindgen]
 pub fn resume_draft_clock(owner: u32, now_ms: u64) -> Result<JsValue, JsValue> {
     resume_draft_clock_inner(LocalOwner::from_raw(owner), now_ms)
@@ -3921,23 +3948,11 @@ fn legal_draft_auto_selection_inner(
             .clock_reading(now_ms)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| NOT_A_LOCAL_FIFO_SESSION.to_string())?;
-        let prompt = session
-            .fifo
-            .as_ref()
-            .and_then(|fifo| fifo.seats.get(usize::from(seat)))
-            .and_then(|seat_state| seat_state.prompt.as_ref());
-        let clock_open = match prompt
-            .and_then(|p| p.clock.as_ref())
-            .map(|clock| clock.state)
-        {
-            None => true,
-            Some(DraftClockState::Running { deadline_ms }) => deadline_ms > observed_now,
-            Some(DraftClockState::Frozen { .. }) => false,
-        };
-        if !clock_open {
-            return Ok(None);
-        }
-        Ok(draft_core::pick_pass::legal_auto_selection(session, seat))
+        Ok(draft_core::pick_pass::legal_auto_selection_at(
+            session,
+            seat,
+            observed_now,
+        ))
     })
 }
 
@@ -10286,6 +10301,43 @@ mod local_fifo_runtime_tests {
             }) && seat_holds_a_head(usize::from(LOCAL_HUMAN_SEAT)))
     }
 
+    /// Every card in any seat's pool, by instance id.
+    fn drafted_ids(session: &DraftSession) -> std::collections::BTreeSet<String> {
+        session
+            .pools
+            .iter()
+            .flatten()
+            .map(|card| card.instance_id.clone())
+            .collect()
+    }
+
+    /// The seat of every `SelectionAccepted`, in the order the deltas commit.
+    fn accepted_seats(deltas: &[DraftDelta]) -> Vec<u8> {
+        deltas
+            .iter()
+            .filter_map(|delta| match delta {
+                DraftDelta::SelectionAccepted { seat, .. } => Some(*seat),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An untimed two-seat Quick draft of three 3-card boosters, started at
+    /// 1000 ms under `drafting`: the human is seat 0 and a bot is seat 1.
+    fn start_untimed_two_seat(drafting: LocalLlmDrafting) -> LocalOwner {
+        start_local_fifo_draft(
+            local_quick_config(set_source(), 2, 3, 0),
+            local_quick_seats(2),
+            "quick-draft".to_string(),
+            &fixture_source(),
+            AiDifficulty::Medium,
+            drafting,
+            1_000,
+        )
+        .expect("the untimed two-seat shape starts")
+        .owner
+    }
+
     /// Every bot seat's completed steps, as the view publishes them.
     fn bot_steps(view: &DraftPlayerView) -> u64 {
         view.seats
@@ -12693,7 +12745,8 @@ mod local_fifo_runtime_tests {
             .expect("advance before deadline succeeds")
             .is_empty());
 
-        // Exactly one SelectionAccepted at 6_800, burning 1 card into fifo.removed (absent from pool).
+        // Seat 0's expiry at 6_800 burns 1 card into fifo.removed (absent from pool);
+        // the engine bot seat then drafts the pack that pass exposed, in the same call.
         let expired =
             advance_draft_clock_inner(owner, 6_800).expect("advance at deadline expires prompt");
         let accepted: Vec<&DraftDelta> = expired
@@ -12702,9 +12755,10 @@ mod local_fifo_runtime_tests {
             .collect();
         assert_eq!(
             accepted.len(),
-            1,
-            "expected 1 expiry delta, got {expired:?}"
+            2,
+            "expected the expiry and the bot's selection, got {expired:?}"
         );
+        assert_eq!(accepted_seats(&expired), vec![0, 1]);
         if let DraftDelta::SelectionAccepted {
             seat,
             picked_card_instance_ids,
@@ -12806,13 +12860,14 @@ mod local_fifo_runtime_tests {
             advance_draft_clock_inner(batch_owner, 5_000).expect("captured sweep succeeds");
         let sweep_accepts: Vec<&DraftDelta> = sweep_deltas
             .iter()
-            .filter(|d| matches!(d, DraftDelta::SelectionAccepted { .. }))
+            .filter(|d| matches!(d, DraftDelta::SelectionAccepted { seat: 0, .. }))
             .collect();
         assert_eq!(
             sweep_accepts.len(),
             1,
             "newly exposed head must not expire in the same sweep: {sweep_deltas:?}"
         );
+        assert_eq!(accepted_seats(&sweep_deltas), vec![0, 1]);
         let exposed_clock = installed().fifo.as_ref().unwrap().seats[0]
             .prompt
             .as_ref()
@@ -12894,11 +12949,13 @@ mod local_fifo_runtime_tests {
             review_duration_ms: 2_000,
         };
         let session = core_session(config, local_quick_seats(3), CANONICAL_ID);
+        // LLM seats hold their heads, so the bot seats this test drives by hand
+        // through core stay where it leaves them.
         let owner_a = install_local_fifo(
             session,
             AiDifficulty::Medium,
             ChaCha20Rng::seed_from_u64(5),
-            LocalLlmDrafting::EngineBots,
+            LocalLlmDrafting::LlmSeats,
         );
 
         // Positive reach: open prompt before deadline returns Some(Select) with 1 burn, accepted by apply_draft_action_at.
@@ -13019,6 +13076,291 @@ mod local_fifo_runtime_tests {
             STALE_LOCAL_OWNER
         );
 
+        reset();
+    }
+
+    /// A timed local configuration: one burn per pick, a 1 s pick clock and a
+    /// 2 s review.
+    fn timed_local_config(pod_size: u8, cards_per_pack: u8, pack_count: u8) -> DraftConfig {
+        let mut config = local_quick_config(set_source(), pod_size, cards_per_pack, 1);
+        config.pack_count = pack_count;
+        config.clock_policy = DraftClockPolicy {
+            pick: PickClockPolicy::Fixed { duration_ms: 1_000 },
+            review_duration_ms: 2_000,
+        };
+        config
+    }
+
+    /// CR 905.1a: each player drafts a card from the booster pack passed to
+    /// them. With one human and one engine bot, the human's selection through
+    /// the explicit-time exports alone must leave the bot's pack drafted, or the
+    /// draft stalls once the human drains the packs already queued.
+    #[test]
+    fn explicit_time_selections_alone_complete_an_untimed_two_seat_draft() {
+        reset();
+        let owner = start_untimed_two_seat(LocalLlmDrafting::EngineBots);
+
+        let mut selections = 0;
+        while let Some(action) = legal_draft_auto_selection_inner(owner, 0, 1_000)
+            .expect("the live owner reads the query")
+        {
+            assert!(selections < 100, "the draft did not finish");
+            let before = drafted_ids(&installed());
+            let deltas =
+                apply_draft_action_at_inner(owner, &serde_json::to_string(&action).unwrap(), 1_000)
+                    .expect("the legal selection applies");
+            let after = installed();
+            assert!(
+                bots_quiescent(&after),
+                "selection {selections}: a bot still holds a head"
+            );
+
+            // Every committed selection is reported, the human's first.
+            let reported: std::collections::BTreeSet<String> = deltas
+                .iter()
+                .flat_map(|delta| match delta {
+                    DraftDelta::SelectionAccepted {
+                        picked_card_instance_ids,
+                        ..
+                    } => picked_card_instance_ids.clone(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert_eq!(
+                reported,
+                drafted_ids(&after).difference(&before).cloned().collect()
+            );
+            assert_eq!(accepted_seats(&deltas).first(), Some(&0));
+            assert!(
+                matches!(deltas.last(), Some(DraftDelta::SelectionAccepted { .. })),
+                "selection {selections}: a group ends with its selection: {deltas:?}"
+            );
+            if selections == 0 {
+                assert_eq!(accepted_seats(&deltas), vec![0, 1]);
+            }
+            selections += 1;
+        }
+
+        let session = installed();
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        assert_eq!(selections, 9);
+        assert_eq!(session.pools[0].len(), 9);
+        assert_eq!(session.pools[1].len(), 9);
+        reset();
+    }
+
+    /// CR 905.1c: a seat sees and drafts only the pack it is drafting from. An
+    /// LLM seat's head is answered by its provider, so an explicit-time
+    /// selection must not draft it.
+    #[test]
+    fn an_llm_seat_keeps_its_head_through_an_explicit_time_selection() {
+        reset();
+        let owner = start_untimed_two_seat(LocalLlmDrafting::LlmSeats);
+
+        let action = legal_draft_auto_selection_inner(owner, 0, 1_000)
+            .expect("the live owner reads the query")
+            .expect("the human holds an open prompt");
+        let deltas =
+            apply_draft_action_at_inner(owner, &serde_json::to_string(&action).unwrap(), 1_000)
+                .expect("the legal selection applies");
+
+        assert_eq!(accepted_seats(&deltas), vec![0]);
+        assert!(installed().head_pack(1).is_some());
+        assert_eq!(
+            local_fifo_build_llm_requests_inner(owner, ENDPOINT, "{}")
+                .expect("the owner builds the requests")
+                .len(),
+            1
+        );
+        assert_eq!(legal_draft_auto_selection_inner(owner, 0, 1_000), Ok(None));
+        reset();
+    }
+
+    /// The explicit-time route leaves the session where the local selection
+    /// does: the same status and pools after every selection.
+    #[test]
+    fn explicit_time_selection_matches_the_local_selection() {
+        reset();
+        let drive = |explicit: bool| {
+            let owner = start_untimed_two_seat(LocalLlmDrafting::EngineBots);
+            let mut trace = Vec::new();
+            while let Some(action) = legal_draft_auto_selection_inner(owner, 0, 1_000)
+                .expect("the live owner reads the query")
+            {
+                assert!(trace.len() < 100, "the draft did not finish");
+                if explicit {
+                    apply_draft_action_at_inner(
+                        owner,
+                        &serde_json::to_string(&action).unwrap(),
+                        1_000,
+                    )
+                    .expect("the legal selection applies");
+                } else {
+                    let DraftAction::Select {
+                        prompt_id,
+                        picked_card_instance_ids,
+                        burned_card_instance_ids,
+                        effect_card_instance_ids,
+                        ..
+                    } = action
+                    else {
+                        panic!("the fallback is a selection");
+                    };
+                    local_fifo_select_inner(
+                        owner,
+                        &selection_json(
+                            &prompt_id,
+                            &picked_card_instance_ids,
+                            &burned_card_instance_ids,
+                            &effect_card_instance_ids,
+                        ),
+                        1_000,
+                    )
+                    .expect("the legal selection applies");
+                }
+                let session = installed();
+                trace.push((session.status, session.pools.clone()));
+            }
+            trace
+        };
+
+        let local = drive(false);
+        assert!(local.len() > 1, "reach: the draft takes several selections");
+        assert_eq!(drive(true), local);
+        reset();
+    }
+
+    /// An engine bot seat is drafted for after every explicit-time clock
+    /// action: a pick expiry, and a review's end that opens the next round.
+    #[test]
+    fn a_timed_expiry_and_a_review_exit_leave_no_bot_holding_a_head() {
+        reset();
+        let owner = start(
+            timed_local_config(4, 3, 2),
+            local_quick_seats(4),
+            &fixture_source(),
+            AiDifficulty::Medium,
+        )
+        .expect("timed local FIFO session starts")
+        .owner;
+
+        let mut now = 2_000;
+        while installed().status == DraftStatus::Drafting {
+            assert!(now < 20_000, "the round did not end");
+            let deltas = advance_draft_clock_inner(owner, now).expect("the sweep applies");
+            assert_eq!(
+                accepted_seats(&deltas).first(),
+                Some(&0),
+                "expiry at {now} drafts the human's head first"
+            );
+            assert!(
+                bots_quiescent(&installed()),
+                "expiry at {now}: a bot still holds a head"
+            );
+            now += 1_000;
+        }
+        assert_eq!(installed().status, DraftStatus::Review);
+
+        let Some(DraftClockState::Running { deadline_ms }) = installed()
+            .fifo
+            .as_ref()
+            .unwrap()
+            .review
+            .as_ref()
+            .map(|review| review.clock.state)
+        else {
+            panic!("the review clock runs");
+        };
+        let deltas = advance_draft_clock_inner(owner, deadline_ms).expect("the review ends");
+        assert!(deltas.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Drafting
+        }));
+        assert_eq!(installed().status, DraftStatus::Drafting);
+        assert!(
+            bots_quiescent(&installed()),
+            "the new round's packs are drafted"
+        );
+        reset();
+    }
+
+    /// A resume drafts the heads a pause left: a mode change made while paused
+    /// cannot draft, and the resume is the next action that can.
+    #[test]
+    fn a_resume_drafts_a_bot_head_a_paused_mode_change_left() {
+        reset();
+        let owner = start_untimed_two_seat(LocalLlmDrafting::LlmSeats);
+
+        freeze_draft_clock_inner(owner, r#""PausedByHost""#, 1_100).expect("the clock freezes");
+        local_fifo_set_llm_drafting_inner(owner, r#""EngineBots""#, 1_100)
+            .expect("the mode changes while paused");
+        assert_eq!(installed().status, DraftStatus::Paused);
+        assert!(
+            installed().head_pack(1).is_some(),
+            "reach: the bot seat still holds its head"
+        );
+
+        resume_draft_clock_inner(owner, 1_200).expect("the clock resumes");
+        assert_eq!(installed().status, DraftStatus::Drafting);
+        assert!(bots_quiescent(&installed()));
+        reset();
+    }
+
+    /// The query and the selection read one admission rule: a prompt is open
+    /// while observed time is before its deadline, due at the deadline, and
+    /// closed while paused.
+    #[test]
+    fn the_query_and_the_selection_agree_on_when_a_prompt_is_open() {
+        reset();
+        let start_timed = || {
+            start(
+                timed_local_config(3, 3, 2),
+                local_quick_seats(3),
+                &fixture_source(),
+                AiDifficulty::Medium,
+            )
+            .expect("timed local FIFO session starts")
+            .owner
+        };
+        let json = |action: &DraftAction| serde_json::to_string(action).unwrap();
+
+        for (now, open) in [(1_999, true), (2_000, false), (2_001, false)] {
+            let owner = start_timed();
+            let action = legal_draft_auto_selection_inner(owner, 0, 1_500)
+                .expect("the live owner reads the query")
+                .expect("reach: the prompt is open at 1500");
+            assert_eq!(
+                legal_draft_auto_selection_inner(owner, 0, now)
+                    .unwrap()
+                    .is_some(),
+                open,
+                "query at {now}"
+            );
+            let applied = apply_draft_action_at_inner(owner, &json(&action), now);
+            if open {
+                applied.expect("an open prompt admits the selection");
+            } else {
+                assert_eq!(
+                    applied.unwrap_err(),
+                    DraftError::ExpiredPrompt.to_string(),
+                    "selection at {now}"
+                );
+            }
+        }
+
+        let owner = start_timed();
+        let action = legal_draft_auto_selection_inner(owner, 0, 1_500)
+            .unwrap()
+            .expect("reach: the prompt is open at 1500");
+        freeze_draft_clock_inner(owner, r#""PausedByHost""#, 1_600).expect("the clock freezes");
+        assert_eq!(legal_draft_auto_selection_inner(owner, 0, 1_700), Ok(None));
+        assert_eq!(
+            apply_draft_action_at_inner(owner, &json(&action), 1_700).unwrap_err(),
+            DraftError::InvalidTransition {
+                from: DraftStatus::Paused,
+                action: "Select".into(),
+            }
+            .to_string()
+        );
         reset();
     }
 }
