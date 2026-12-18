@@ -966,7 +966,10 @@ fn choice_default(
 ) -> Option<AutoMayChoice> {
     match question {
         ChoiceQuestion::Generic { .. } | ChoiceQuestion::PayLifeForEntry { .. } => None,
-        ChoiceQuestion::DiscardLandForEntry { .. } => Some(AutoMayChoice::Accept),
+        ChoiceQuestion::DiscardLandForEntry { .. } => outcomes
+            .iter()
+            .find(|o| o.answer == AutoMayChoice::Accept && o.tone == ChoiceOutcomeTone::Safe)
+            .map(|o| o.answer),
         ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
             outcomes
                 .iter()
@@ -982,7 +985,7 @@ fn entry_payment_presentation(
     filtered: &GameState,
     viewer: PlayerId,
 ) -> Option<ChoicePresentation> {
-    use super::replacement::EntryPayment;
+    use super::replacement::{EntryBranch, EntryPayment};
     use crate::types::game_state::ReplacementChoiceKind;
     let WaitingFor::ReplacementChoice {
         player,
@@ -1070,23 +1073,36 @@ fn entry_payment_presentation(
                 rows,
             )
         }
-        EntryPayment::DiscardLand { paid, declined } => (
-            ChoiceQuestion::DiscardLandForEntry { destination: paid },
-            [
-                outcome(
-                    AutoMayChoice::Accept,
-                    ChoiceOutcomeLabel::DiscardLandForEntry { destination: paid },
-                    ChoiceOutcomeTone::Safe,
-                ),
-                outcome(
-                    AutoMayChoice::Decline,
-                    ChoiceOutcomeLabel::DiscardLandForEntry {
-                        destination: declined,
-                    },
-                    ChoiceOutcomeTone::Discards,
-                ),
-            ],
-        ),
+        EntryPayment::DiscardLand {
+            paid,
+            eligible_lands,
+            declined,
+        } => {
+            let (destination, tone) = match paid {
+                EntryBranch::Proven(zone) => (Some(zone), ChoiceOutcomeTone::Safe),
+                EntryBranch::Unknown if eligible_lands > 1 => (None, ChoiceOutcomeTone::Safe),
+                EntryBranch::Unknown | EntryBranch::Refused | EntryBranch::BlockedBeforePayment => {
+                    (None, ChoiceOutcomeTone::Discards)
+                }
+            };
+            (
+                ChoiceQuestion::DiscardLandForEntry { destination },
+                [
+                    outcome(
+                        AutoMayChoice::Accept,
+                        ChoiceOutcomeLabel::DiscardLandForEntry { destination },
+                        tone,
+                    ),
+                    outcome(
+                        AutoMayChoice::Decline,
+                        ChoiceOutcomeLabel::DiscardLandForEntry {
+                            destination: declined,
+                        },
+                        ChoiceOutcomeTone::Discards,
+                    ),
+                ],
+            )
+        }
     };
     let default_answer = choice_default(&question, &outcomes);
     Some(ChoicePresentation {

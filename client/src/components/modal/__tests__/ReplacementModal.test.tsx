@@ -482,6 +482,32 @@ describe("entry payments", () => {
     }
   });
 
+  it("warns and guards Accept without focusing either answer when entry is refused", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      payment({
+        ...discard,
+        default_answer: null,
+        question: { type: "DiscardLandForEntry", destination: null },
+        outcomes: discard.outcomes.map((row) => row.answer.type === "Accept"
+          ? { ...row, tone: "discards", label: { type: "DiscardLandForEntry", destination: null } }
+          : row),
+      });
+      render(<ReplacementModal />);
+      const accept = screen.getByRole("button", { name: "Discard a land" });
+      expect(accept).toHaveClass("bg-amber-500/15");
+      expect(accept).not.toHaveFocus();
+      expect(screen.getByRole("button", { name: /graveyard/ })).not.toHaveFocus();
+      fireEvent.click(accept, { detail: 1 });
+      expect(dispatchMock).not.toHaveBeenCalled();
+      clock.mockReturnValue(CONFIRM_ACTIVATION_GUARD_MS);
+      fireEvent.click(accept, { detail: 1 });
+      expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "ChooseReplacement", data: { index: 0 } });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("keeps the destination-independent warning and restores focus after peek", async () => {
     payment({ ...discard, question: { type: "DiscardLandForEntry", destination: null },
       outcomes: discard.outcomes.map((row) => ({ ...row, label: { type: "DiscardLandForEntry", destination: null } })) });

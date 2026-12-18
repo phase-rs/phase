@@ -2472,6 +2472,8 @@ mod entry_payment {
         bind_interaction_authority(r.state_mut(), InteractionSessionId("mox".into())).unwrap();
         let before = serde_json::to_value(r.state()).unwrap();
         let v = choice(&r, P0);
+        assert_eq!(v["default_answer"], json!({"type":"Accept"}));
+        assert_eq!(v["outcomes"][0]["tone"], "safe");
         assert_eq!(v["question"]["destination"], "Battlefield");
         assert_eq!(
             v["outcomes"][0]["label"],
@@ -2488,15 +2490,18 @@ mod entry_payment {
 
     #[test]
     fn reclamation_discard_entry_respects_weathered_runestone() {
-        for (blocker, destination, final_zone) in [
-            (Some("Weathered Runestone"), Value::Null, Zone::Graveyard),
-            (None, json!("Battlefield"), Zone::Battlefield),
+        for (blocker, lands, destination, final_zone) in [
+            (Some("Weathered Runestone"), 1, Value::Null, Zone::Graveyard),
+            (None, 1, json!("Battlefield"), Zone::Battlefield),
+            (Some("Weathered Runestone"), 2, Value::Null, Zone::Graveyard),
+            (None, 2, Value::Null, Zone::Battlefield),
         ] {
             let mut s = GameScenario::new();
             s.at_phase(Phase::PreCombatMain);
             mana(&mut s, ManaType::White, 3);
             let spell = card(&mut s, P0, "Sevinne's Reclamation", Zone::Hand);
             let land = card(&mut s, P0, "Island", Zone::Hand);
+            let other = (lands == 2).then(|| card(&mut s, P0, "Island", Zone::Hand));
             let mox = card(&mut s, P0, "Mox Diamond", Zone::Graveyard);
             if let Some(name) = blocker {
                 card(&mut s, P1, name, Zone::Battlefield);
@@ -2505,12 +2510,32 @@ mod entry_payment {
             r.cast(spell).target_object(mox).resolve();
             let v = prompt(&mut r, mox);
             assert_eq!(v["question"]["type"], "DiscardLandForEntry");
-            assert_eq!(v["question"]["destination"], destination);
+            assert_eq!(v["question"].get("destination"), Some(&destination));
             assert_eq!(
                 v["outcomes"][0]["label"],
                 json!({"type":"DiscardLandForEntry","destination":destination})
             );
+            let (default, tone) = if blocker.is_some() {
+                (Value::Null, "discards")
+            } else {
+                (json!({"type":"Accept"}), "safe")
+            };
+            assert_eq!(
+                (v.get("default_answer"), &v["outcomes"][0]["tone"]),
+                (Some(&default), &json!(tone)),
+                "{lands} land(s), blocker = {blocker:?}"
+            );
             r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+            if let Some(other) = other {
+                assert!(matches!(
+                    &r.state().waiting_for,
+                    WaitingFor::DiscardChoice { player: P0, count: 1, cards, .. }
+                        if cards.len() == 2 && cards.contains(&land) && cards.contains(&other)
+                ));
+                r.act(GameAction::SelectCards { cards: vec![land] })
+                    .unwrap();
+                assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+            }
             complete(&r);
             assert_eq!(r.state().objects[&mox].zone, final_zone);
             assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);

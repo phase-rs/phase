@@ -2694,6 +2694,17 @@ fn replacement_order_choice_player(
     }
 }
 
+/// CR 614.17d: only a proven move carries a destination. A prohibition
+/// observed before payment warns the payer without predicting the final move.
+pub(super) enum EntryBranch<T> {
+    Proven(T),
+    /// The dry run reached a battlefield move and admission failed.
+    Refused,
+    /// The dry run was inconclusive, but entry is currently prohibited.
+    BlockedBeforePayment,
+    Unknown,
+}
+
 /// CR 614.12: facts established for this specific entry proposal, before delivery.
 pub(super) enum EntryPayment {
     /// CR 119.4 + CR 118.11: paying life loses that much, but an effect can change
@@ -2706,7 +2717,8 @@ pub(super) enum EntryPayment {
     },
     /// CR 701.9a: a chosen land card from hand, with independently proven destinations.
     DiscardLand {
-        paid: Option<Zone>,
+        paid: EntryBranch<Zone>,
+        eligible_lands: usize,
         declined: Option<Zone>,
     },
 }
@@ -2735,7 +2747,7 @@ fn entry_life_totals(state: &GameState, payer: PlayerId, amount: i32) -> Option<
 
 /// CR 616.1f + CR 616.2: run the actual answer, including payment and rediscovery.
 /// A second prompt (including a discard selection) proves no final destination.
-fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> Option<ProposedEvent> {
+fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBranch<ProposedEvent> {
     let mut probe = state.clone();
     let ReplacementResult::Execute(
         event @ ProposedEvent::ZoneChange {
@@ -2748,9 +2760,10 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> Option<P
         },
     ) = continue_replacement(&mut probe, index, &mut Vec::new())
     else {
-        return None;
+        return EntryBranch::Unknown;
     };
     if object_id != rid.source
+        || probe.entering_or_live_object(object_id).is_none()
         || !event.already_applied(&rid)
         || probe.pending_replacement.is_some()
         || probe.has_active_post_replacement_drain()
@@ -2760,13 +2773,13 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> Option<P
         || super::effects::life::ingress_window_has_failed(&probe)
         || !find_applicable_replacements(&probe, &event, replacement_registry()).is_empty()
     {
-        return None;
+        return EntryBranch::Unknown;
     }
     // CR 614.17d: Finishing replacements does not guarantee admission.
     if to == Zone::Battlefield && !super::zones::can_enter_battlefield(&probe, object_id, false) {
-        return None;
+        return EntryBranch::Refused;
     }
-    Some(event)
+    EntryBranch::Proven(event)
 }
 
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
@@ -2880,9 +2893,11 @@ pub(super) fn entry_payment(
         && battlefield_entry_current_tapped(&pending.proposed).is_some()
         && find_applicable_replacements(state, &pending.proposed, replacement_registry()) == [*rid];
     let prove = |index| {
-        singleton
-            .then(|| entry_branch(state, *rid, index))
-            .flatten()
+        if singleton {
+            entry_branch(state, *rid, index)
+        } else {
+            EntryBranch::Unknown
+        }
     };
     match cost {
         AbilityCost::PayLife {
@@ -2894,16 +2909,15 @@ pub(super) fn entry_payment(
             ) =>
         {
             let tap = |index| {
-                let event = prove(index)?;
-                if !matches!(
-                    event,
-                    ProposedEvent::ZoneChange {
+                let EntryBranch::Proven(
+                    event @ ProposedEvent::ZoneChange {
                         to: Zone::Battlefield,
                         ..
-                    }
-                ) {
+                    },
+                ) = prove(index)
+                else {
                     return None;
-                }
+                };
                 // CR 110.5b: the ordinary entry default is untapped.
                 Some(if battlefield_entry_current_tapped(&event)? {
                     EtbTapState::Tapped
@@ -2922,7 +2936,7 @@ pub(super) fn entry_payment(
             count: QuantityExpr::Fixed { value: 1 },
             selection: CardSelectionMode::Chosen,
             self_scope: DiscardSelfScope::FromHand,
-            filter: Some(TargetFilter::Typed(filter)),
+            filter: Some(target @ TargetFilter::Typed(filter)),
         } if *filter == TypedFilter::land() => {
             let Effect::ChangeZone {
                 origin: None,
@@ -2947,13 +2961,46 @@ pub(super) fn entry_payment(
             if !enter_with_counters.is_empty() || !conditional_enter_with_counters.is_empty() {
                 return None;
             }
-            let destination = |index, expected| match prove(index)? {
-                ProposedEvent::ZoneChange { to, .. } if to == expected => Some(to),
-                _ => None,
+            let paid = match prove(0) {
+                EntryBranch::Proven(ProposedEvent::ZoneChange {
+                    to: Zone::Battlefield,
+                    ..
+                }) => EntryBranch::Proven(Zone::Battlefield),
+                EntryBranch::Refused => EntryBranch::Refused,
+                // CR 614.17d: while discard selection is pending, the source
+                // is still in its origin zone for zone-based prohibitions.
+                EntryBranch::Unknown
+                    if !super::zones::can_enter_battlefield(state, source, false) =>
+                {
+                    EntryBranch::BlockedBeforePayment
+                }
+                EntryBranch::BlockedBeforePayment => EntryBranch::BlockedBeforePayment,
+                EntryBranch::Proven(_) | EntryBranch::Unknown => EntryBranch::Unknown,
             };
+            let declined = match prove(1) {
+                EntryBranch::Proven(ProposedEvent::ZoneChange {
+                    to: Zone::Graveyard,
+                    ..
+                }) => Some(Zone::Graveyard),
+                EntryBranch::Proven(_)
+                | EntryBranch::Refused
+                | EntryBranch::BlockedBeforePayment
+                | EntryBranch::Unknown => None,
+            };
+            // CR 701.9b: with more than one eligible card, accepting still
+            // leaves the payer a selection before any land is discarded.
+            let eligible_lands = super::casting::find_eligible_discard_targets(
+                state,
+                payer,
+                source,
+                None,
+                Some(target),
+            )
+            .len();
             Some(EntryPayment::DiscardLand {
-                paid: destination(0, Zone::Battlefield),
-                declined: destination(1, Zone::Graveyard),
+                paid,
+                eligible_lands,
+                declined,
             })
         }
         _ => None,
