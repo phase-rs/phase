@@ -146,6 +146,7 @@ import { TriggerOrderModal } from "../components/modal/TriggerOrderModal.tsx";
 import { CostReductionOrderModal } from "../components/modal/CostReductionOrderModal.tsx";
 import { PeekTab } from "../components/modal/DialogShell.tsx";
 import { PeekRestoreTab } from "../components/modal/DialogHost.tsx";
+import { PEEK_RESTORE_LANE } from "../components/modal/peekTabGeometry.ts";
 import { useModalPeek } from "../components/modal/useModalPeek.ts";
 import { BattleProtectorModal } from "../components/modal/BattleProtectorModal.tsx";
 import { AssistChoosePlayerModal } from "../components/modal/AssistChoosePlayerModal.tsx";
@@ -953,6 +954,7 @@ export function GamePage() {
       serverUrl={serverParam}
       pile={pileParam}
       launchDeck={location.state?.launchDeck}
+      launchAiSeats={location.state?.aiSeats}
       freshAiLaunch={navigationType === "PUSH" && locationState?.freshAiGameId === gameId}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
@@ -1979,11 +1981,12 @@ function GamePageContent({
 
       <FlexEditOverlay bandHeight={plan.bandHeight} bandLimits={plan.bandLimits} />
       {/* The log, safe edges, banners and edit toolbar are outside this frame.
-          Only its allocated tracks, never its children, size the board. */}
+          Only its allocated tracks, never its children, size the board. A
+          short screen's left-edge restore tab takes a lane off its width. */}
       <div
         ref={layout.root}
         data-board-scrollport={plan.frameScroll ? "" : undefined}
-        className={`relative min-h-0 min-w-0 flex-1${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
+        className={`relative min-h-0 min-w-0 flex-1 ${PEEK_RESTORE_LANE}${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
       >
       <div
         data-board-grid=""

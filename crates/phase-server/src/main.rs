@@ -55223,6 +55223,7 @@ mod auto_pass_refusal_wire_tests {
         let ponder = scenario.add_real_card(P0, "Ponder", engine::types::zones::Zone::Hand, &db);
         scenario.add_basic_land(P0, engine::types::mana::ManaColor::Blue);
         let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), std::sync::Arc::new(db));
         runner.cast(ponder).commit();
         runner.advance_until_stack_empty();
         let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for else {
@@ -55249,6 +55250,8 @@ mod auto_pass_refusal_wire_tests {
             prompt["later_steps"],
             serde_json::json!([{"type":"Draw","player":{"type":"You"},"count":1}])
         );
+        assert_eq!(prompt["rules_text"]["highlighted"], "You may shuffle.");
+        assert!(!wire.to_string().contains("printed_clause"));
         assert_eq!(prompt["default_answer"]["type"], "Decline");
         assert_eq!(prompt["outcomes"][0]["tone"], "safe");
         assert_eq!(prompt["outcomes"][1]["tone"], "discards");
@@ -55261,6 +55264,7 @@ mod auto_pass_refusal_wire_tests {
             serde_json::to_value(&choice.later_steps).unwrap(),
             prompt["later_steps"]
         );
+        assert_eq!(choice.rules_text.unwrap().highlighted, "You may shuffle.");
         assert_eq!(choice.default_answer, Some(AutoMayChoice::Decline));
         assert_eq!(choice.outcomes[0].tone, ChoiceOutcomeTone::Safe);
         assert_eq!(choice.outcomes[1].tone, ChoiceOutcomeTone::Discards);

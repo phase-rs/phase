@@ -2748,7 +2748,14 @@ export interface ChoiceSourceView {
 export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
 export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
 
+export interface ChoiceRulesText {
+  before: string;
+  highlighted: string;
+  after: string;
+}
+
 export interface ChoicePresentation {
+  rules_text?: ChoiceRulesText;
   interaction_id?: InteractionId;
   source: ChoiceSourceView | null;
   trigger_events: TriggerContextDisplay[];

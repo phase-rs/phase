@@ -731,6 +731,8 @@ pub struct TurnView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoicePresentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_text: Option<ChoiceRulesText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_id: Option<InteractionId>,
     pub source: Option<ChoiceSourceView>,
     pub trigger_events: Vec<TriggerContextDisplay>,
@@ -828,6 +830,105 @@ pub enum ChoiceOutcomeLabel {
     Decline,
     AlwaysAccept,
     AlwaysDecline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceRulesText {
+    pub before: String,
+    pub highlighted: String,
+    pub after: String,
+}
+
+impl ChoiceRulesText {
+    fn locate(text: &str, fragment: &str) -> Option<Self> {
+        let (before, after) = text.split_once(fragment)?;
+        if fragment.is_empty() || text.rfind(fragment)? != before.len() {
+            return None;
+        }
+        Some(Self {
+            before: before.into(),
+            highlighted: fragment.into(),
+            after: after.into(),
+        })
+    }
+}
+
+fn printed_shuffle_text(
+    state: &GameState,
+    source: &GameObject,
+    ability: &crate::types::ability::ResolvedAbility,
+) -> Option<ChoiceRulesText> {
+    use crate::types::ability::{
+        CharacteristicSetRef, PrintedProducer, TriggerDefinitionOccurrenceRef,
+    };
+    let binding = ability.printed_clause.get().as_deref()?;
+    let printed = source.printed_ref.as_ref()?;
+    // CR 708.2: even a viewer allowed to inspect a face-down card must
+    // not see its underlying instructions attributed to the current face.
+    if source.face_down
+        || source.is_copy
+        || source.is_token
+        || source.characteristic_set() != CharacteristicSetRef::Own
+        || source.base_printed_ref.as_ref() != Some(printed)
+        || printed.face_name != binding.face_name
+        || source.name != binding.face_name
+    {
+        return None;
+    }
+    let face = state
+        .card_db
+        .as_ref()
+        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
+        .or_else(|| {
+            state
+                .card_face_registry
+                .get(&printed.face_name.to_lowercase())
+                .filter(|face| {
+                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
+                })
+        })?;
+    let mut node = match binding.producer {
+        PrintedProducer::Spell(index) => {
+            let cast = ability.cast_occurrence?;
+            if source.zone != crate::types::zones::Zone::Stack
+                || ability.trigger_source.is_some()
+                || ability.trigger_definition_ref.is_some()
+                || source.cast_occurrence != Some(cast)
+                || !super::ledger::cast_occurrence_is_current(state, cast, source.id)
+            {
+                return None;
+            }
+            face.abilities.get(index)?
+        }
+        PrintedProducer::Trigger(index) => {
+            // CR 113.7a + CR 400.7: the trigger survives departure, but
+            // neither a successor nor a copied slot proves printed ownership.
+            let reference = ability.trigger_definition_ref.as_ref()?;
+            let TriggerDefinitionOccurrenceRef::Printed { printed_index, .. } =
+                reference.occurrence
+            else {
+                return None;
+            };
+            if ability.trigger_source.is_none() || !source.carries_trigger_definition(reference) {
+                return None;
+            }
+            let origin = crate::types::game_state::printed_trigger_origin(source, printed_index)?;
+            if origin.printed_ref != *printed || origin.printed_occurrence != index {
+                return None;
+            }
+            face.triggers.get(index)?.execute.as_deref()?
+        }
+    };
+    for _ in 0..binding.depth {
+        node = node.sub_ability.as_deref()?;
+    }
+    if node.printed_clause.get().as_deref() != Some(binding)
+        || *node.effect != ability.effect
+        || !node.optional
+    {
+        return None;
+    }
+    ChoiceRulesText::locate(face.oracle_text.as_deref()?, &binding.fragment)
 }
 
 fn choice_presentation(
@@ -960,6 +1061,7 @@ fn choice_presentation(
                 .answer,
         ),
     };
+    let mut rules_text = None;
     let mut done_steps = Vec::new();
     let mut later_steps = Vec::new();
     if let (
@@ -976,9 +1078,12 @@ fn choice_presentation(
                 });
             }
         }
+        rules_text =
+            object.and_then(|visible| printed_shuffle_text(state, visible, &frame.ability));
         later_steps.extend(direct_draw(state, &frame.ability, viewer));
     }
     Some(ChoicePresentation {
+        rules_text,
         interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
         source,
         trigger_events,
@@ -1758,7 +1863,8 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     if let Some(pending) = projected_state.pending_replacement.as_mut() {
         pending.redact_terminal_spell_report();
     }
-    let mut value = serde_json::to_value(&projected_state)?;
+    let mut value =
+        crate::types::ability::without_printed_clauses(|| serde_json::to_value(&projected_state))?;
     let Some(root) = value.as_object_mut() else {
         return Ok(value);
     };
@@ -4503,6 +4609,26 @@ fn zone_label(zone: Option<Zone>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_segments_require_one_exact_match_and_reproduce_unicode() {
+        let text = "Épreuve 🂠. You may shuffle.\nDraw a card.";
+        let segments = ChoiceRulesText::locate(text, "You may shuffle.").unwrap();
+        assert_eq!(segments.before, "Épreuve 🂠. ");
+        assert_eq!(segments.after, "\nDraw a card.");
+        assert_eq!(
+            format!(
+                "{}{}{}",
+                segments.before, segments.highlighted, segments.after
+            ),
+            text
+        );
+        for fragment in ["", "you may shuffle.", "~", "a"] {
+            assert!(ChoiceRulesText::locate(text, fragment).is_none());
+        }
+        assert!(ChoiceRulesText::locate("aaa", "aa").is_none());
+    }
+
     use crate::game::combat::CombatState;
     use crate::game::game_object::ObjectIncarnationRefExt;
     use crate::game::scenario::{GameScenario, P0, P1};
