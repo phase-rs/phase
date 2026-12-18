@@ -77,22 +77,6 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
 
-/** Grid points inside Undo that land on a hand card, as "i,j". */
-async function handCardsUnderUndo(page: Page): Promise<string[]> {
-  const box = (await page.locator("[data-undo-button]").boundingBox())!;
-  return page.evaluate(({ x, y, width, height }) => {
-    const hits: string[] = [];
-    for (let i = 0; i < 5; i++) {
-      for (let j = 0; j < 3; j++) {
-        const overCard = document.elementsFromPoint(x + width * i / 4, y + height * j / 2)
-          .some((element) => element.closest("[data-hand-card]") != null);
-        if (overCard) hits.push(`${i},${j}`);
-      }
-    }
-    return hits;
-  }, { x: box.x + 0.5, y: box.y + 0.5, width: box.width - 1, height: box.height - 1 });
-}
-
 /** The row's centre less the resting hand fan's centre, in px. */
 function centreOffset(page: Page) {
   return page.evaluate(() => {
@@ -254,36 +238,6 @@ for (const [width, height, log, seats] of [
     await buttons.first().click();
     await expect(buttons).toHaveCount(0);
   });
-}
-
-/** Sample painted frames, not only the final layout: a temporary lift is a jump
- *  too. Include each chip and card as well as their enclosing surfaces. */
-function chromeBoxes(page: Page, frames = 30) {
-  return page.evaluate((frames) => {
-    const { promise, resolve } = Promise.withResolvers<Record<string, number[][]>[]>();
-    const seen: Record<string, number[][]>[] = [];
-    const tick = () => {
-      const selectors = {
-        bar: "[data-player-bar-layout]",
-        hand: "[data-player-hand]",
-        cards: "[data-hand-card]",
-        actions: '[data-testid="action-column"]',
-        status: '[data-testid="action-rail-status-row"]',
-        chips: '[data-testid="action-rail-status-row"] > *',
-        hints: "[data-rail-nudge]",
-      };
-      seen.push(Object.fromEntries(Object.entries(selectors).map(([name, selector]) => [
-        name, Array.from(document.querySelectorAll(selector), (node) => {
-          const { x, y, width, height } = node.getBoundingClientRect();
-          return [x, y, width, height];
-        }),
-      ])));
-      if (seen.length < frames) requestAnimationFrame(tick);
-      else resolve(seen);
-    };
-    requestAnimationFrame(tick);
-    return promise;
-  }, frames);
 }
 
 // Slice 2 pinned where Undo docks (the rail's top, or above the bar) and that nothing moves when it
