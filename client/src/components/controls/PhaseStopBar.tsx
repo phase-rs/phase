@@ -373,8 +373,10 @@ export function CombatPhaseIndicator() {
   );
 }
 
-/** Where the last tick was painted, in screen px from its widget's corner: the
- *  tick undoes its tile's scale, so its flight is measured in screen px too. */
+/** Where the last tick was painted, from its widget's corner in the widget's own
+ *  px: a resized widget changes its scale without changing its observed size, so a
+ *  flight converts the spot with the scale it has when it starts. The tick undoes
+ *  its tile's scale, so the flight itself is in screen px. */
 type TickAnchor = { phase: Phase; x: number; y: number };
 const TickContext = createContext<RefObject<TickAnchor | null> | null>(null);
 
@@ -401,14 +403,19 @@ function PhaseTickMark({ phase, speed }: { phase: Phase; speed: number }) {
   useLayoutEffect(() => {
     const tile = marker.current?.parentElement;
     if (!tile || !prior) return;
-    const widget = tile.closest("[data-flex-zone]");
+    const widget = tile.closest<HTMLElement>("[data-flex-zone]");
+    const scaleOf = () => {
+      const drawn = widget?.getBoundingClientRect().width ?? 0;
+      return widget?.offsetWidth && drawn ? drawn / widget.offsetWidth : 1;
+    };
     // Saved while the tile is current: the commit that moves the turn on also
     // resizes its siblings, which is too late to read where this one was.
     const remember = () => {
       const rect = tile.getBoundingClientRect();
       const origin = widget?.getBoundingClientRect();
+      const scale = scaleOf();
       prior.current = rect.width > 0
-        ? { phase, x: rect.left + rect.width / 2 - (origin?.left ?? 0), y: rect.top - (origin?.top ?? 0) }
+        ? { phase, x: (rect.left + rect.width / 2 - (origin?.left ?? 0)) / scale, y: (rect.top - (origin?.top ?? 0)) / scale }
         : null;
       return prior.current;
     };
@@ -420,8 +427,9 @@ function PhaseTickMark({ phase, speed }: { phase: Phase; speed: number }) {
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let flight: Animation | undefined;
     if (previous && next && previous.phase !== phase && speed > 0 && !reduced?.matches) {
-      const x = previous.x - next.x;
-      const y = previous.y - next.y;
+      const scale = scaleOf();
+      const x = (previous.x - next.x) * scale;
+      const y = (previous.y - next.y) * scale;
       flight = marker.current?.animate?.([
         { transform: `translate(${x}px, ${y}px)` },
         { transform: `translate(${x / 2}px, ${Math.min(y, 0) - 26}px)`, offset: 0.5 },

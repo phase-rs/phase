@@ -132,6 +132,77 @@ for (const [width, height] of [[375, 812], [812, 375]] as const) {
   });
 }
 
+// A plate the player moved up until it sits just above the choices, where the row has stopped
+// following it (the prompt caps it): every choice still takes 44px, and the plate's own face,
+// right down to its bottom edge, still takes the tap.
+test.describe("phone 375x812, a plate moved to just above the choices", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
+  test("every choice keeps 44px and the plate keeps its own taps", async ({ page }) => {
+    await loadTargetChoice(page);
+    const row = page.locator(actionRow);
+    const plateBox = async () => (await page.locator(bottomHud).boundingBox())!;
+    // The plate moved as a layout drag moves it, but to an exact spot (at this size a drag stops at
+    // the screen's top edge first): the row reads the plate's drawn box each frame.
+    let offset = 0;
+    const move = (dy: number) => page.evaluate((offset) => {
+      const style = document.getElementById("moved-plate") ?? document.head.appendChild(Object.assign(document.createElement("style"), { id: "moved-plate" }));
+      style.textContent = `[data-flex-zone='playerHud'] { translate: 0 ${offset}px !important; }`;
+    }, offset += dy);
+    const settle = () => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    // First up across the prompt, so the row stops following it; then its bottom edge one pixel
+    // above where the row rests.
+    const prompt = (await page.locator("[data-targeting-prompt] > div").boundingBox())!;
+    await move(prompt.y + 16 - (await plateBox()).y);
+    // Read where the row rests once it has stopped moving.
+    let resting = NaN;
+    await expect.poll(async () => {
+      await settle();
+      const last = resting;
+      resting = (await row.boundingBox())!.y;
+      return Math.abs(resting - last) < 0.25;
+    }).toBe(true);
+    const plate = await plateBox();
+    await move(resting - 1 - (plate.y + plate.height));
+    await expect(row.getByRole("button", { name: choiceName })).toHaveCount(4);
+    const read = () => page.evaluate(({ actionRow, bottomHud }) => {
+      const plate = document.querySelector(bottomHud)!;
+      const face = plate.getBoundingClientRect();
+      const top = document.querySelector(actionRow)!.getBoundingClientRect().top;
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>(`${actionRow} > button`));
+      const choices = buttons.map((button) => {
+        const box = button.getBoundingClientRect();
+        const before = getComputedStyle(button, "::before");
+        const drawn = before.content !== "none" && before.position === "absolute";
+        const up = drawn ? -Math.min(0, parseFloat(before.top) || 0) : 0;
+        const down = drawn ? -Math.min(0, parseFloat(before.bottom) || 0) : 0;
+        const x = box.left + box.width / 2;
+        const reaches = (y: number) => button.contains(document.elementFromPoint(x, y));
+        const overPlate = x > face.left && x < face.right;
+        return {
+          overPlate,
+          tall: box.height + up + down >= 43.5,
+          hits: reaches(box.top - up + 1) && reaches(box.bottom + down - 1),
+          // The plate's bottom edge above this choice is the plate's.
+          plateEdge: !overPlate || plate.contains(document.elementFromPoint(x, face.bottom - 0.5)),
+        };
+      });
+      return { plateBottom: face.bottom, gap: top - face.bottom, reach: Math.max(...buttons.map((button) => 44 - button.getBoundingClientRect().height)), choices };
+    }, { actionRow, bottomHud });
+    // The plate sits over the row's resting place, 1px above it, and the row has moved clear of
+    // the whole reach the choices' tap areas grow upward.
+    await expect.poll(async () => {
+      const state = await read();
+      return {
+        placed: Math.abs(state.plateBottom - (resting - 1)) < 0.5,
+        reach: state.reach > 1,
+        clear: state.gap >= state.reach - 0.5,
+        overPlate: state.choices.some((choice) => choice.overPlate),
+        failing: state.choices.filter((choice) => !choice.tall || !choice.hits || !choice.plateEdge),
+      };
+    }).toEqual({ placed: true, reach: true, clear: true, overPlate: true, failing: [] });
+  });
+});
+
 test("player choice buttons scale with the screen above 1080p", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadTargetChoice(page);

@@ -1168,8 +1168,9 @@ function GamePageContent({
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
-  // The same landscape the rail's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the tick.
-  const isLandscape = useMediaQuery("(orientation: landscape)");
+  // The query the rail strip's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the
+  // tick at any default font size (`lg` is 64rem, which is 1024px only at a 16px default).
+  const railStripShown = useMediaQuery("(width < 64rem) and (orientation: landscape)");
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
@@ -2439,7 +2440,7 @@ function GamePageContent({
               On a short screen the strip hides itself (its steps are the status
               row's chip), so only a strip that shows carries the tick. */}
           <div data-tap-through className="hidden max-lg:landscape:block">
-            <PhaseTickTrack enabled={isMobile && isLandscape && !isCompactHeight}><CombatPhaseIndicator /></PhaseTickTrack>
+            <PhaseTickTrack enabled={railStripShown && !isCompactHeight}><CombatPhaseIndicator /></PhaseTickTrack>
           </div>
           {isSpectatorMode ? (
             <div data-tap-through className="flex flex-row items-center gap-1.5">

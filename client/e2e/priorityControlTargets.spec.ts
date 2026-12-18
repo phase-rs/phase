@@ -52,7 +52,7 @@ const database = {
   },
 };
 
-async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed", phase?: string, railScale = 1): Promise<Locator> {
+async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed", phase?: string, railScale = 1, chip = true): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -75,7 +75,9 @@ async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | 
   await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const control = page.getByTestId("bar-mode-chip").filter({ visible: true });
-  await expect(control).toBeVisible();
+  // A screen whose chip shows elsewhere waits for the board instead.
+  if (chip) await expect(control).toBeVisible();
+  else await expect(page.locator("[data-phase-current='true']").first()).toBeAttached();
   return control;
 }
 
@@ -283,6 +285,29 @@ for (const { name, width, height, strip, railScale } of [
   });
 }
 
+// The strips show by CSS breakpoints in rem; at another default font size those differ from the
+// 1024px a width check in script reads. The one tick still sits on the current tile that shows, or
+// there is none. 900x740: the rail's strip; 1100x450 (a short desktop): the stacked row.
+for (const [width, height, fontSize] of [[900, 740, 16], [900, 740, 12], [1100, 450, 16], [1100, 450, 20]] as const) {
+  test(`at ${width}x${height} with a ${fontSize}px default font, the only tick is on the current tile that shows`, async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: fontSize, fixed: fontSize } });
+    await page.setViewportSize({ width, height });
+    await loadControl(page, 2, "closed", "BeginCombat", 1, false);
+    // The breakpoint really moved: 64rem is 1024px only at a 16px default.
+    expect(await page.evaluate(() => matchMedia("(width < 64rem)").matches)).toBe(width < 64 * fontSize);
+    const placed = () => page.locator(".phase-tick").evaluateAll((marks) => marks.map((mark) =>
+      mark.closest("[data-phase-current='true']")?.checkVisibility() ?? false));
+    if (fontSize === 16) await expect.poll(placed).toEqual([true]);
+    else {
+      await page.waitForTimeout(300);
+      const now = await placed();
+      expect(now.filter((shown) => !shown), "a tick on a hidden tile").toEqual([]);
+      expect(now.length).toBeLessThanOrEqual(1);
+    }
+  });
+}
+
 // A portrait phone shows no strip; a landscape phone is a short screen, where the rail's
 // strip hides itself and the status row's chip names the step. Neither keeps a tick.
 for (const [width, height] of [[390, 844], [812, 375]] as const) {
@@ -307,6 +332,10 @@ test("the bar and the priority controls stay mounted while the inline stops give
     await page.setViewportSize({ width, height: 1080 });
     await expect(stops).toHaveCount(inline ? 11 : 0);
     await expect.poll(async () => (await ticks(page)).length).toBe(1);
+    // The one tick is on the current tile that shows, not on the arrangement the resize hid.
+    const shown = bar.locator("[data-phase-current='true']").filter({ visible: true });
+    await expect(shown).toHaveCount(1);
+    await expect(shown.locator(".phase-tick")).toHaveCount(1);
     for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");
     await pass.click({ trial: true });
     await chip.click();

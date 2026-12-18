@@ -146,6 +146,7 @@ function useBoardChoiceAnchor(
     let left = -1;
     let right = -1;
     let clearance = -1;
+    let nudge = 0;
     const measure = () => {
       const board = column.getBoundingClientRect();
       const hud = plate?.getBoundingClientRect();
@@ -169,6 +170,20 @@ function useBoardChoiceAnchor(
         if (prompt) prompt.style.right = `${nextRight}px`;
       }
       if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
+      // A phone grows each choice's tap area upward to 44px (index.css), so the row is placed with
+      // that reach counted: where it has stopped following a moved plate and the plate's bottom edge
+      // sits within the reach above it, the row moves down by the overlap (a few px at most), so the
+      // plate keeps every tap on its own face.
+      // Only where the tap area is drawn (a touch phone).
+      const reach = Math.max(0, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
+        getComputedStyle(choice, "::before").position === "absolute" ? 44 - choice.offsetHeight : 0));
+      const row = actions.getBoundingClientRect();
+      const restingTop = row.top - nudge;
+      const overlap = hud?.height && hud.left < row.right && hud.right > row.left && hud.bottom <= restingTop
+        ? hud.bottom - (restingTop - reach) : 0;
+      const nextNudge = Math.max(0, Math.ceil(overlap));
+      if (nextNudge !== nudge) actions.style.translate = nextNudge ? `0 ${nextNudge}px` : "";
+      nudge = nextNudge;
       left = nextLeft;
       right = nextRight;
       clearance = nextClearance;

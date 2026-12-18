@@ -478,6 +478,41 @@ describe("PhaseTickTrack", () => {
     }
   });
 
+  it("starts a flight where the tick was drawn after its widget is rescaled with no resize to observe", () => {
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    // A widget 200px wide drawn at `scale`: tiles keep their layout spots and are drawn scaled.
+    let scale = 1;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-flex-zone") ? 200 : 20;
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-flex-zone")) return new DOMRect(0, 0, 200 * scale, 50 * scale);
+      const left = this.getAttribute("aria-label")?.includes("Draw step") ? 120 : 20;
+      return new DOMRect(left * scale, 10 * scale, 40 * scale, 30 * scale);
+    });
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+      useGameStore.setState({ gameState: buildGameState({ phase: "Upkeep" }) });
+      render(<div data-flex-zone="actionRail"><PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack></div>);
+      // The rail is shrunk by a transform: nothing a ResizeObserver sees changes.
+      scale = 0.5;
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) }));
+      // The upkeep tile is now drawn at 20px (its centre, 40, at half size) and the draw tile at 70px:
+      // the tick starts 50px left of its new tile, where it was last drawn, not 30px (the old scale).
+      expect(animate).toHaveBeenLastCalledWith([
+        { transform: "translate(-50px, 0px)" },
+        expect.anything(),
+        { transform: "translate(0, 0)" },
+      ], expect.anything());
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
   it("reads no document-wide tile and starts no timer", () => {
     vi.useFakeTimers();
     try {

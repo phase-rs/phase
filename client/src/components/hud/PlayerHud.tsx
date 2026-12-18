@@ -8,6 +8,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -135,6 +136,8 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
   const isMobile = useIsMobile();
+  // The query the stacked row's CSS reads (`lg:flex`), so its tick shows only where the row does.
+  const stackedRowShown = useMediaQuery("(width >= 64rem)");
   const isCompactHeight = useIsCompactHeight();
   const lifeBarFits = useLifeBarFits();
   // Decided from the model, not the element: a seat with no bar (∞, Horde, no published
@@ -303,7 +306,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
               className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex`}
             >
               <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
-                <PhaseTickTrack>
+                <PhaseTickTrack enabled={stackedRowShown}>
                   <PhaseIndicatorLeft />
                   <CombatPhaseIndicator />
                   <PhaseIndicatorRight />
