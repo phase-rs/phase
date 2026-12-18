@@ -21,10 +21,11 @@ const nativePlayer = asRecord(playersContract[0], "player");
 // overlap between two of them is a real collision rather than a stagger.
 let handCount = 7;
 const BASICS = ["forest", "island", "swamp", "mountain", "plains"] as const;
-const landEntry = (name: string, type: string) => ({
+const DISTINCT_LANDS = [...BASICS, "snow-covered forest", "snow-covered island"] as const;
+const landEntry = (name: string, type: string, supertypes: string[] = ["Basic"], oracle = `({T}: Add {${type[0]}}.)`) => ({
   name, mana_cost: { type: "NoCost" },
-  card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [type] },
-  power: null, toughness: null, loyalty: null, defense: null, oracle_text: `({T}: Add {${type[0]}}.)`,
+  card_type: { supertypes, core_types: ["Land"], subtypes: [type] },
+  power: null, toughness: null, loyalty: null, defense: null, oracle_text: oracle,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 });
 const SUPPORT = [
@@ -46,6 +47,14 @@ const database = {
   swamp: landEntry("Swamp", "Swamp"),
   mountain: landEntry("Mountain", "Mountain"),
   plains: landEntry("Plains", "Plains"),
+  "snow-covered forest": landEntry("Snow-Covered Forest", "Forest", ["Basic", "Snow"], "({T}: Add {G}.)"),
+  "snow-covered island": landEntry("Snow-Covered Island", "Island", ["Basic", "Snow"], "({T}: Add {U}.)"),
+  isamaru: {
+    name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Hound"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
     card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
@@ -54,15 +63,15 @@ const database = {
   },
 };
 
-type CardKey = (typeof BASICS)[number] | "grizzly bears";
-function object(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Hand" | "Library", tapped = false, variant = 0) {
+type CardKey = (typeof DISTINCT_LANDS)[number] | "grizzly bears" | "isamaru";
+function object(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Hand" | "Library" | "Command" | "Stack", tapped = false, variant = 0) {
   const card = database[key];
   const power = card.power === null ? null : Number(card.power) + variant;
   const toughness = card.toughness === null ? null : Number(card.toughness);
-  const color = key === "grizzly bears" ? ["Green"] : [];
+  const color = key === "grizzly bears" ? ["Green"] : key === "isamaru" ? ["White"] : [];
   return {
     ...nativeObject,
-    id, card_id: key === "grizzly bears" ? 2 : 10 + BASICS.indexOf(key as (typeof BASICS)[number]), owner, controller: owner, zone, tapped,
+    id, card_id: key === "grizzly bears" ? 2 : key === "isamaru" ? 3 : 10 + DISTINCT_LANDS.indexOf(key as (typeof DISTINCT_LANDS)[number]), owner, controller: owner, zone, tapped,
     name: card.name, base_name: card.name,
     card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
@@ -76,14 +85,17 @@ function object(key: CardKey, id: number, owner: number, zone: "Battlefield" | "
   };
 }
 
-function boardState(seats: number, creatures: number, lands: number) {
+function boardState(seats: number, creatures: number, lands: number, crowdedViewer = false) {
   let next = 1000;
   const objects: ReturnType<typeof object>[] = [];
   const library: number[][] = [];
+  const stack: unknown[] = [];
+  let commanderId: number | null = null;
   for (let seat = 0; seat < seats; seat++) {
     // The first creature stands as the commander: its badge and frame take their own room.
-    for (let i = 0; i < creatures; i++) objects.push({ ...object("grizzly bears", next++, seat, "Battlefield", i % 3 === 1, i), is_commander: i === 0 });
-    for (let i = 0; i < lands; i++) objects.push(object(BASICS[i % BASICS.length], next++, seat, "Battlefield", i % 4 === 2));
+    // A crowded viewer instead puts the viewer's commander in the command zone.
+    for (let i = 0; i < creatures; i++) objects.push({ ...object("grizzly bears", next++, seat, "Battlefield", i % 3 === 1, i), is_commander: i === 0 && !(crowdedViewer && seat === 0) });
+    for (let i = 0; i < lands; i++) objects.push(object(DISTINCT_LANDS[i % DISTINCT_LANDS.length], next++, seat, "Battlefield", i % 4 === 2));
     for (const entry of SUPPORT) {
       const card = supportEntry(entry);
       objects.push({
@@ -95,6 +107,24 @@ function boardState(seats: number, creatures: number, lands: number) {
     library.push([]);
     for (let i = 0; i < 6; i++) { const card = object("forest", next++, seat, "Library"); library[seat].push(card.id); objects.push(card); }
   }
+  if (crowdedViewer) {
+    commanderId = next++;
+    objects.push({
+      ...object("isamaru", commanderId, 0, "Command"),
+      is_commander: true, commander_tax: 0, entered_battlefield_turn: null,
+    });
+    const spellId = next++;
+    const spellTypes = { supertypes: [], core_types: ["Sorcery"], subtypes: [] };
+    const spellCost = { type: "Cost", generic: 2, shards: ["Green", "Green"] };
+    objects.push({
+      ...object("forest", spellId, 0, "Stack"),
+      name: "Harmonize", base_name: "Harmonize",
+      card_types: spellTypes, base_card_types: spellTypes,
+      mana_cost: spellCost, base_mana_cost: spellCost,
+      color: ["Green"], base_color: ["Green"], card_id: 20,
+    });
+    stack.push({ id: spellId, source_id: spellId, controller: 0, kind: { type: "Spell", data: { card_id: 20, actual_mana_spent: 4 } } });
+  }
   const hand = Array.from({ length: handCount }, () => object("forest", next++, 0, "Hand"));
   objects.push(...hand);
   return {
@@ -105,7 +135,8 @@ function boardState(seats: number, creatures: number, lands: number) {
     objects: Object.fromEntries(objects.map((o) => [o.id, o])),
     battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
     next_object_id: next,
-    stack: [],
+    stack,
+    command_zone: commanderId === null ? [] : [commanderId],
     waiting_for: { type: "Priority", data: { player: 0 } },
     turn_number: 2, priority_passing_modes: { 0: "FullControl" },
   };
@@ -118,8 +149,8 @@ const SPELLS = [
   ["crested sunmare", "Crested Sunmare", 3, ["White", "White"], "Creature", "5/5"],
 ] as const;
 
-function handState(seats: number) {
-  const state = boardState(seats, 3, 3);
+function handState(seats: number, crowdedViewer = false) {
+  const state = crowdedViewer ? boardState(seats, 4, 7, true) : boardState(seats, 3, 3);
   const objects = state.objects as unknown as Record<number, Record<string, unknown>>;
   state.players[0].hand.forEach((id: number, i: number) => {
     const spell = i === handCount - 1 ? undefined : SPELLS[i % SPELLS.length];
@@ -139,7 +170,8 @@ const OUTLINE_PX = 3;
 const SIZES = [[1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1366, 768, false], [1180, 820, true], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false]] as const;
 
 async function open(page: Page, seats: number, cards: number, log: boolean,
-  motion: { reduced: boolean; speed: number } = { reduced: true, speed: 0 }) {
+  motion: { reduced: boolean; speed: number } = { reduced: true, speed: 0 },
+  crowdedViewer = false) {
   handCount = cards;
   await page.emulateMedia({ reducedMotion: motion.reduced ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -158,7 +190,7 @@ async function open(page: Page, seats: number, cards: number, log: boolean,
   }, { choice: log ? "open" : "closed", speed: motion.speed });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats, crowdedViewer)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
   await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible();
@@ -225,6 +257,20 @@ for (const [width, height, touch] of SIZES) {
   });
 }
 
+
+test.describe("1024x768 crowded viewer board", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+  test("a crowded viewer board shows nothing cut off at 1024x768", async ({ page }) => {
+    for (const log of [false, true]) {
+      await open(page, 2, 7, log, undefined, true);
+      await expect(async () => {
+        const read = await measure(page);
+        expect(read.count).toBeGreaterThan(0);
+        expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
+      }).toPass({ timeout: 10_000 });
+    }
+  });
+});
 // The lands and support row shrinks only where it would otherwise be cut off.
 for (const [width, height, fitted] of [[1024, 768, true], [1366, 768, false], [1920, 1080, false]] as const) {
   test.describe(`${width}x${height} fit`, () => {

@@ -52,6 +52,9 @@ const MIN_WRAPPED_ROW_ZOOM = 0.5;
 /** The smallest scale at which the viewer's lands and support are shrunk to
  *  share one line; below it they wrap as before. */
 const MIN_ONE_LINE_FIT = 0.75;
+/** The smallest scale the crowded viewer middle row shrinks to when wrapping
+ *  still overflows the seat; anything past it is clipped by design. */
+const MIN_HEIGHT_FIT = 0.55;
 /** Longer than the cards' layout and tap springs take to settle. */
 const ROW_SETTLE_MS = 900;
 
@@ -593,7 +596,10 @@ export function PlayerArea({
       middle.style.setProperty("--middle-row-fit", String(fit));
       // The width fit reads the lands after they have wrapped, so it cannot see
       // them stacking into a column too tall for the seat. Where that cuts the
-      // board off, shrink the cards until lands and support share one line.
+      // board off, first try shrinking the cards until lands and support share
+      // one line; when that fit is below the readable floor, keep the natural
+      // wrap and shrink the whole row until the seat's height fits. Below
+      // MIN_HEIGHT_FIT the remainder is clipped by design.
       const scroller = middle.closest<HTMLElement>("[data-seat-rows-scroller]");
       const landCard = landCell.querySelector<HTMLElement>("[data-permanent-card]");
       if (besideRail && scroller && landCard
@@ -607,6 +613,26 @@ export function PlayerArea({
         } else {
           landCell.style.minWidth = "";
           supportCell.style.minWidth = supportWidth;
+          middle.style.setProperty("--middle-row-fit", String(fit));
+          if (scroller.scrollHeight > scroller.clientHeight + 1) {
+            const fitsHeight = (value: number) => {
+              middle.style.setProperty("--middle-row-fit", String(value));
+              return scroller.scrollHeight <= scroller.clientHeight + 1;
+            };
+            // Never grow past the width fit: it already bounds how wide the
+            // wrapped row may be. If even the floor overflows, stay at it and
+            // leave the remainder clipped by design.
+            let low = Math.min(fit, MIN_HEIGHT_FIT);
+            let high = fit;
+            if (fitsHeight(low)) {
+              for (let i = 0; i < 8; i++) {
+                const mid = (low + high) / 2;
+                if (fitsHeight(mid)) low = mid;
+                else high = mid;
+              }
+            }
+            fit = low;
+          }
         }
         middle.style.setProperty("--middle-row-fit", String(fit));
       }
