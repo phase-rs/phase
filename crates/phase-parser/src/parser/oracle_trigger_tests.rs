@@ -52783,7 +52783,10 @@ fn runescale_stormbrood_cast_trigger_disjoins_noncreature_and_dragon_spells() {
     assert_eq!(
         noncreature_leg,
         &TargetFilter::Typed(TypedFilter {
-            type_filters: vec![TypeFilter::Non(Box::new(TypeFilter::Creature))],
+            type_filters: vec![
+                TypeFilter::Card,
+                TypeFilter::Non(Box::new(TypeFilter::Creature)),
+            ],
             controller: None,
             properties: vec![],
         }),
