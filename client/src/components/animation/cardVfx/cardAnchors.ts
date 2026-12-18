@@ -528,7 +528,12 @@ function measureDrawHandPoses(ownerId: PlayerId, anonymous: boolean): ReadonlyMa
     left: "0",
     right: "0",
     ...(local
-      ? { bottom: `${(parseFloat(containerStyle.paddingBottom) || 0) - topShift}px` }
+      // The real hand grows to its card row, but an empty hand's container is
+      // still collapsed to its min-height and the player row is top-anchored.
+      // Anchor the prediction to the same top + padding the grown container
+      // will share, with the row's own height, so the empty container's
+      // collapsed bottom never pulls the predicted slot upward.
+      ? { top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px`, height: `var(${heightVar})` }
       : { top: containerStyle.paddingTop || "0" }),
     transform: liftStyle?.transform || "none",
     visibility: "hidden",

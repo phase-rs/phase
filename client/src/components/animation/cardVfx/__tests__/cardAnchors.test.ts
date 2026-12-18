@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../../adapter/types.ts";
+import { useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
-import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
+import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../../stores/uiStore.ts";
+import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
+import { buildGameState, buildPlayers } from "../../../../test/factories/gameStateFactory.ts";
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
 import {
   faceImages,
   faceImagesSettled,
   measureCardPose,
+  measureDrawHand,
   measureDrawHandCard,
   measureSurface,
   ownNode,
@@ -48,6 +53,7 @@ function mount(attributes: Record<string, string>, box: Box | null = { left: 0, 
 
 afterEach(() => {
   useGameStore.setState({ gameState: null });
+  useAnimationStore.getState().setAnimationNewState(null);
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
@@ -274,6 +280,57 @@ describe("zone-scoped anchors", () => {
     });
 
     expect(measureDrawHandCard(card).pose).toEqual({ x: 180, y: 284, w: 120, h: 168, angleDeg: 0 });
+  });
+
+  it("predicts an empty hand's draw slot from the grown hand row, not the collapsed container", () => {
+    const CARD_H = 227.36;
+    const CONTAINER_TOP = 700;
+    const EMPTY_H = 113.68;
+    const PADDING = 4;
+    const card = buildGameObject({ id: 50, owner: 0, zone: "Hand" });
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(card),
+      players: buildPlayers([{ id: 0, hand: [50] }, { id: 1 }]),
+    }));
+    usePreferencesStore.setState({ handSort: "none" });
+    useUiStore.setState({ handFilter: "none" });
+
+    // An empty hand whose container is still collapsed to its min-height.
+    const container = document.createElement("div");
+    container.setAttribute("data-player-hand", "");
+    container.setAttribute("data-draw-hand", "0");
+    container.style.paddingTop = `${PADDING}px`;
+    container.style.paddingBottom = `${PADDING}px`;
+    Object.defineProperty(container, "offsetWidth", { configurable: true, value: 1000 });
+    container.getBoundingClientRect = () => new DOMRect(0, CONTAINER_TOP, 1000, EMPTY_H);
+    const lift = document.createElement("div");
+    lift.setAttribute("data-hand-lift", "");
+    lift.style.top = "0px";
+    lift.style.transform = "none";
+    container.append(lift);
+    document.body.append(container);
+
+    // Lay the probe row out the way a browser would: its slot bottom lands on
+    // the row's bottom, and the hand container is top-anchored, so a taller
+    // real hand pushes the row's bottom down.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === container) {
+        const rowTop = row.style.top
+          ? CONTAINER_TOP + parseFloat(row.style.top)
+          : CONTAINER_TOP + EMPTY_H - parseFloat(row.style.bottom) - CARD_H;
+        const shift = /translateY\((-?[\d.]+)px\)/.exec(this.style.transform)?.[1];
+        Object.defineProperty(this, "offsetWidth", { configurable: true, value: 156.8 });
+        Object.defineProperty(this, "offsetHeight", { configurable: true, value: CARD_H });
+        return new DOMRect(0, rowTop + (shift ? parseFloat(shift) : 0), 156.8, CARD_H);
+      }
+      return new DOMRect(0, CONTAINER_TOP, 1000, EMPTY_H);
+    });
+
+    const pose = measureDrawHand(0).get(50);
+
+    expect(pose).toBeDefined();
+    expect(pose!.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
   });
 
   it("V16-4: the separate rotate and scale properties a slam or knockback sets count too", () => {
