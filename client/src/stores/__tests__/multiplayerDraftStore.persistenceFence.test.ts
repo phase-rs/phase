@@ -2457,27 +2457,49 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       ["aborts in the gap", true],
       ["has nothing arrive in the gap but the replacement", false],
     ] as const)("opens a replacement hostDraft after the ended host's teardown when the stale start %s", async (_name, abort) => {
-      const { entered, release } = holdFirstHostWrite();
-      const controller = new AbortController();
-      const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
-      await entered;
-      if (abort) controller.abort();
-      const replacement = useMultiplayerDraftStore.getState().hostDraft({ ...config, hostDisplayName: "Replacement" });
-      await flush();
-      expect(hostRoom).toHaveBeenCalledOnce();
-
-      release();
-      await expect(stale).resolves.toEqual({ status: "superseded" });
-      await expect(replacement).resolves.toEqual({ status: "opened" });
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "lobby" });
-      expect(hostRoom).toHaveBeenCalledTimes(2);
-      expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
-      expect((await roomResult(1)).destroy).not.toHaveBeenCalled();
-      expect(inspectActiveDraftPod()).toMatchObject({
-        type: "present",
-        meta: expect.objectContaining({ hostDisplayName: "Replacement" }),
+      // The ended host's draft host closes only when released, so a replacement
+      // that built its host before that settled would show as a second hostRoom call.
+      let settleDispose!: () => void;
+      const disposed = new Promise<void>((resolve) => { settleDispose = resolve; });
+      const originalDispose = P2PDraftHost.prototype.dispose;
+      let disposeCalls = 0;
+      const disposeSpy = vi.spyOn(P2PDraftHost.prototype, "dispose").mockImplementation(async function (this: P2PDraftHost) {
+        const drain = originalDispose.call(this);
+        if (++disposeCalls === 1) await disposed;
+        return drain;
       });
-      expect(idbState.store.get(hostKey)).toMatchObject({ hostDisplayName: "Replacement" });
+      try {
+        const { entered, release } = holdFirstHostWrite();
+        const controller = new AbortController();
+        const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+        await entered;
+        if (abort) controller.abort();
+        const replacement = useMultiplayerDraftStore.getState().hostDraft({ ...config, hostDisplayName: "Replacement" });
+        await flush();
+        expect(hostRoom).toHaveBeenCalledOnce();
+
+        release();
+        await vi.waitFor(() => { expect(disposeCalls).toBe(1); });
+        await flush();
+        expect((await roomResult(0)).destroy).not.toHaveBeenCalled();
+        expect(hostRoom).toHaveBeenCalledOnce();
+
+        settleDispose();
+        await expect(stale).resolves.toEqual({ status: "superseded" });
+        await expect(replacement).resolves.toEqual({ status: "opened" });
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "lobby" });
+        expect(hostRoom).toHaveBeenCalledTimes(2);
+        expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+        expect((await roomResult(1)).destroy).not.toHaveBeenCalled();
+        expect(inspectActiveDraftPod()).toMatchObject({
+          type: "present",
+          meta: expect.objectContaining({ hostDisplayName: "Replacement" }),
+        });
+        expect(idbState.store.get(hostKey)).toMatchObject({ hostDisplayName: "Replacement" });
+      } finally {
+        settleDispose();
+        disposeSpy.mockRestore();
+      }
     });
 
     it("resumes a replacement recovery after the ended host's teardown when the stale start aborts in the gap", async () => {
