@@ -148,7 +148,8 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       const menuBox = (await menu.boundingBox())!;
       expect(Math.abs(menuBox.width - Math.min(304 * modeBox.width / 28, layout.viewport.width - 16))).toBeLessThan(1);
       const triggerIcon = (await chip.locator("svg").boundingBox())!, menuIcon = (await rows.first().locator("svg").boundingBox())!;
-      expect(Math.abs(triggerIcon.width - menuIcon.width)).toBeLessThan(1);
+      // The bar's edge icons are drawn 1.2x their menu size (Howard: they scale up a little to match the bar).
+      expect(Math.abs(triggerIcon.width - menuIcon.width * 1.2)).toBeLessThan(1);
       await menu.getByRole("menuitemradio", { name: "Normal", exact: true }).click();
       await expect(menu).toHaveCount(0);
       await expect(chip).toHaveAccessibleName("Priority control: Normal");
@@ -287,14 +288,18 @@ test("the bar and the priority controls stay mounted while the inline stops give
   for (const node of [bar, chip, pass]) await node.evaluate((element) => element.setAttribute("data-same-node", ""));
   for (const [width, inline] of [[1920, true], [1024, false], [1920, true]] as const) {
     await page.setViewportSize({ width, height: 1080 });
-    await expect(stops).toHaveCount(inline ? 11 : 0);
+    // Every step is its own button while the row fits (11 on the bar, none in the popover); folded,
+    // the bar shows none and the popover of tiles holds all eleven. Old bar: 11 only at 1500px and up.
+    await expect.poll(async () => [0, 11].includes(await stops.count())).toBe(true);
+    const folded = (await stops.count()) === 0;
+    if (inline) expect(folded).toBe(false);
     await expect(page.locator(".phase-tick")).toHaveCount(0);
     for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");
     await pass.click({ trial: true });
     await chip.click();
     await expect(page.getByRole("menu").getByRole("menuitemradio")).toHaveCount(4);
     await page.keyboard.press("Escape");
-    if (!inline) {
+    if (folded) {
       await bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true }).first().click();
       await expect(page.locator('[data-testid="bar-phase-stops"]').getByRole("button")).toHaveCount(11);
       await expect(page.locator(".phase-tick")).toHaveCount(0);
