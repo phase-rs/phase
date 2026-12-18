@@ -1267,7 +1267,7 @@ impl ClauseIr {
 }
 
 impl ClauseDisposition {
-    fn is_plain_emit(&self) -> bool {
+    pub(crate) fn is_plain_emit(&self) -> bool {
         matches!(
             self,
             Self::Emit {

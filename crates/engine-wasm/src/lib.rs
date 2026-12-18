@@ -4430,6 +4430,42 @@ mod codec_bridge_tests {
     }
 
     #[test]
+    fn viewer_codec_never_emits_private_printed_clauses() {
+        use engine::types::ability::{
+            AbilityDefinition, AbilityKind, Effect, PrintedClause, PrintedProducer,
+        };
+        let (mut state, _) = install_hidden_state();
+        let id = engine::game::zones::create_object(
+            &mut state,
+            CardId(903),
+            PlayerId(0),
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+        child.printed_clause =
+            engine::types::display_only::DisplayOnly::new(Some(Box::new(PrintedClause {
+                face_name: "Public".into(),
+                producer: PrintedProducer::Spell(0),
+                depth: 1,
+                fragment: "private sentinel".into(),
+            })));
+        let root = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp).sub_ability(child);
+        std::sync::Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(root);
+        assert!(state_codec::WireState::from_game_state(&state)
+            .unwrap()
+            .as_json()
+            .contains("private sentinel"));
+        GAME_STATE.with(|cell| cell.set(Some(state)));
+        for viewer in [None, Some(0), Some(1), Some(255)] {
+            let json = live_handle(viewer).json_inner();
+            assert!(json.contains("Public"));
+            assert!(!json.contains("printed_clause") && !json.contains("private sentinel"));
+        }
+        clear_game_state();
+    }
+
+    #[test]
     fn codec_uninitialized_viewer_returns_no_handle_without_installing_game() {
         clear_game_state();
         assert!(state_codec_for_viewer_inner(None).unwrap().is_none());
