@@ -7,6 +7,24 @@ thread_local! {
     static PT_PUBLICATION_SCANS: Cell<u64> = const { Cell::new(0) };
     static PASS_TURN_RESPONSE_PROBES: Cell<u64> = const { Cell::new(0) };
     static PASS_AUTHORIZATION_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
+    static UNTAP_WITNESS_ROOT_SCOPE_ENTRIES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// CR 601.2g: count a top-level shared untap-witness budget/memo scope entry.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_untap_witness_root_scope_entry() {
+    UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(|count| count.set(count.get() + 1));
+}
+
+/// CR 601.2g: top-level untap-witness scopes entered on this thread.
+#[cfg(feature = "test-support")]
+pub fn untap_witness_root_scope_entries() -> u64 {
+    UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_untap_witness_root_scope_entries() {
+    UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(|count| count.set(0));
 }
 
 #[cfg(feature = "test-support")]
@@ -2136,6 +2154,8 @@ pub fn reset() {
     reset_prior_target_binding_counters();
     #[cfg(feature = "test-support")]
     reset_declared_life_charge_counters();
+    #[cfg(feature = "test-support")]
+    reset_untap_witness_root_scope_entries();
     #[cfg(feature = "test-support")]
     SELECTION_COMBINATION_COUNTERS
         .with(|counters| counters.set(SelectionCombinationCounters::default()));

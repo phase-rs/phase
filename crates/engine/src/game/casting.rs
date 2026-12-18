@@ -2406,6 +2406,15 @@ pub(in crate::game) fn priority_activate_ability_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
 ) -> Vec<PriorityActivateAbilityAnnouncement> {
+    with_untap_witness_search_scope(|| {
+        priority_activate_ability_announcements_inner(state, principal)
+    })
+}
+
+fn priority_activate_ability_announcements_inner(
+    state: &GameState,
+    principal: &PriorityPrincipal,
+) -> Vec<PriorityActivateAbilityAnnouncement> {
     let player = principal.semantic_holder();
     let gates = restrictions::ActivationRestrictionStaticGates::compute(state);
     let gates = &gates;
@@ -35011,6 +35020,24 @@ pub(crate) fn activation_offer_payment_mode(
     ability_index: usize,
     restriction_gates: &restrictions::ActivationRestrictionStaticGates,
 ) -> Option<CastPaymentMode> {
+    with_untap_witness_search_scope(|| {
+        activation_offer_payment_mode_inner(
+            state,
+            player,
+            source_id,
+            ability_index,
+            restriction_gates,
+        )
+    })
+}
+
+fn activation_offer_payment_mode_inner(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    restriction_gates: &restrictions::ActivationRestrictionStaticGates,
+) -> Option<CastPaymentMode> {
     if can_activate_ability_now_with_restriction_gates(
         state,
         player,
@@ -35134,9 +35161,11 @@ std::thread_local! {
         RefCell::new(UntapWitnessSearchContext::default());
 }
 
-/// CR 601.2g: install one shared witness budget/memo scope around a snapshot's
-/// legal-action computation. Nested scopes reuse the outer budget; the first
-/// entry clears stale results and restores a fresh bounded allowance.
+/// CR 601.2g: install one shared witness budget/memo scope around any snapshot
+/// entry point that can reach an untap-cost witness query (legal-action
+/// enumeration, direct candidate validation, display read-out, or direct
+/// activation). Nested scopes reuse the outer budget; the first entry clears
+/// stale results and restores a fresh bounded allowance.
 pub(crate) fn with_untap_witness_search_scope<R>(action: impl FnOnce() -> R) -> R {
     struct ScopeGuard;
     impl Drop for ScopeGuard {
@@ -35156,6 +35185,8 @@ pub(crate) fn with_untap_witness_search_scope<R>(action: impl FnOnce() -> R) -> 
         if context.depth == 0 {
             context.memo.clear();
             context.remaining_work = MAX_UNTAP_WITNESS_SCOPE_WORK;
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_untap_witness_root_scope_entry();
         }
         context.depth += 1;
     });
@@ -35208,6 +35239,18 @@ fn untap_witness_memo_key(
 /// Only used when the current board already cannot cover the leg's count, so
 /// a pure mana shortfall keeps its normal verdict.
 fn manual_activation_untap_window_witness(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+) -> Option<GameState> {
+    with_untap_witness_search_scope(|| {
+        manual_activation_untap_window_witness_scoped(state, player, source_id, ability_index, cost)
+    })
+}
+
+fn manual_activation_untap_window_witness_scoped(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -36329,6 +36372,28 @@ pub(crate) fn split_second_prevents_activation(
 /// `payment_mode` decides how the cost's life is judged (one
 /// [`ActivationLifeWindow`] for the whole evaluation).
 pub(crate) fn activation_verdict(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    restriction_gates: &restrictions::ActivationRestrictionStaticGates,
+    query: ActivationQuery,
+    payment_mode: CastPaymentMode,
+) -> ActivationVerdict {
+    with_untap_witness_search_scope(|| {
+        activation_verdict_inner(
+            state,
+            player,
+            source_id,
+            ability_index,
+            restriction_gates,
+            query,
+            payment_mode,
+        )
+    })
+}
+
+fn activation_verdict_inner(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -38185,6 +38250,31 @@ pub(crate) fn lock_activation_cost_at_x(
 /// carries the announcement.
 #[allow(clippy::too_many_arguments)]
 fn activate_with_cost_carrier(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    carrier: Option<Box<ActivationCostSnapshot>>,
+    payment_mode: CastPaymentMode,
+    phyrexian_intent: Option<ActivationPhyrexianIntent>,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    with_untap_witness_search_scope(|| {
+        activate_with_cost_carrier_inner(
+            state,
+            player,
+            source_id,
+            ability_index,
+            carrier,
+            payment_mode,
+            phyrexian_intent,
+            events,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activate_with_cost_carrier_inner(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,

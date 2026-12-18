@@ -4763,6 +4763,16 @@ pub(crate) fn priority_actions_with_probe(
     player: PlayerId,
     probe: Option<&casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        priority_actions_with_probe_inner(state, player, probe)
+    })
+}
+
+fn priority_actions_with_probe_inner(
+    state: &GameState,
+    player: PlayerId,
+    probe: Option<&casting::PriorityCastProbe>,
+) -> Vec<CandidateAction> {
     let mut actions = Vec::new();
     // CR 732.2c + CR 723.5: the pass is issued only where the reducer's own pass guard admits it.
     if crate::game::priority::pass_priority_legality(state, player).is_ok() {

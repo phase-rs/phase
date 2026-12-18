@@ -37,7 +37,7 @@
 //! - Benthic Explorers: `{T}, Untap a tapped land an opponent controls: Add
 //!   one mana of any type that land could produce.`
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{activation_block_reasons, legal_actions, validated_candidate_actions};
 use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
@@ -3603,12 +3603,14 @@ fn halo_fountain_manual_window_uses_hand_mana_ability_for_untap_route() {
 /// Perf regression for the untap-cost witness: Halo Fountain on a board with
 /// many non-creature mana lands cannot produce a new tapped creature, so the
 /// cheap precheck must skip the BFS and neither one refresh nor a repeated
-/// refresh may clone a whole state per mana source.
+/// refresh may clone a whole state per mana source. The same bounded scope
+/// covers the direct candidate-validation path and the `activation_block_reasons`
+/// display read-out, which both reach the witness outside `legal_actions`.
 #[test]
 fn halo_fountain_many_lands_witness_work_is_bounded() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    add_halo(&mut scenario);
+    let halo = add_halo(&mut scenario);
     for color in [
         ManaColor::White,
         ManaColor::Blue,
@@ -3621,8 +3623,14 @@ fn halo_fountain_many_lands_witness_work_is_bounded() {
         }
     }
     let runner = scenario.build();
+    let root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
     let before = engine::game::perf_counters::snapshot().state_clone_for_legality;
     let _ = engine::ai_support::legal_actions_full(runner.state());
+    assert_eq!(
+        engine::game::perf_counters::untap_witness_root_scope_entries() - root_before,
+        1,
+        "one legal-action refresh must install exactly one shared witness scope"
+    );
     let first_delta = engine::game::perf_counters::snapshot().state_clone_for_legality - before;
     let mid = engine::game::perf_counters::snapshot().state_clone_for_legality;
     let _ = engine::ai_support::legal_actions_full(runner.state());
@@ -3634,6 +3642,38 @@ fn halo_fountain_many_lands_witness_work_is_bounded() {
     assert!(
         second_delta <= 16,
         "repeated legal-actions refresh must stay cheap: {second_delta}"
+    );
+    let direct_root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
+    let before_direct = engine::game::perf_counters::snapshot().state_clone_for_legality;
+    let _ = validated_candidate_actions(runner.state());
+    assert_eq!(
+        engine::game::perf_counters::untap_witness_root_scope_entries() - direct_root_before,
+        1,
+        "direct candidate generation + validation must share one witness scope"
+    );
+    let direct_delta =
+        engine::game::perf_counters::snapshot().state_clone_for_legality - before_direct;
+    assert!(
+        direct_delta <= 16,
+        "direct candidate validation must share the bounded witness scope: {direct_delta}"
+    );
+    let display_root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
+    let before_display = engine::game::perf_counters::snapshot().state_clone_for_legality;
+    let blocked = activation_block_reasons(runner.state());
+    assert_eq!(
+        engine::game::perf_counters::untap_witness_root_scope_entries() - display_root_before,
+        1,
+        "the display read-out must install one shared witness scope for all three Halo abilities"
+    );
+    let display_delta =
+        engine::game::perf_counters::snapshot().state_clone_for_legality - before_display;
+    assert!(
+        blocked.get(&halo).is_some_and(|entries| entries.len() == 3),
+        "reach-guard: the display traversal judged all three Halo abilities, got {blocked:?}"
+    );
+    assert!(
+        display_delta <= 16,
+        "the display read-out must share the bounded witness scope: {display_delta}"
     );
 }
 
@@ -3671,6 +3711,7 @@ fn order_of_whiteclay_q_mana_cost_manual_window_can_tap_source() {
         )),
         "Springleaf Drum is a legal CR 601.2g route to tap Order of Whiteclay; legal actions: {actions:?}"
     );
+    let direct_root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
     let result = runner
         .act(GameAction::ActivateAbility {
             source_id: order,
@@ -3678,6 +3719,11 @@ fn order_of_whiteclay_q_mana_cost_manual_window_can_tap_source() {
             payment_mode: CastPaymentMode::Manual,
         })
         .expect("Manual Order of Whiteclay activation is accepted");
+    assert_eq!(
+        engine::game::perf_counters::untap_witness_root_scope_entries() - direct_root_before,
+        1,
+        "the direct Manual activation path must share one witness scope across its early and {{Q}} gates"
+    );
     let mut waiting = result.waiting_for;
     if matches!(waiting, WaitingFor::TargetSelection { .. }) {
         waiting = runner
