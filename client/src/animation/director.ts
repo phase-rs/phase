@@ -238,7 +238,7 @@ function presented(
   if (!drawsFlew) {
     timing.skipDraw = true;
     timing.durationMs = timing.withoutDrawMs;
-  } else if (drawWaitMs !== undefined) {
+  } else if (!timing.skipDraw && drawWaitMs !== undefined) {
     timing.durationMs = Math.max(timing.withoutDrawMs, drawWaitMs);
   }
   startDrawCues(timing.skipDraw ? 0 : timing.pace);

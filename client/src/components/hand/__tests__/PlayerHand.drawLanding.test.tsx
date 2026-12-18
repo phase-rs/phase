@@ -15,15 +15,24 @@ import { PlayerHand } from "../PlayerHand.tsx";
 
 const imageState = vi.hoisted(() => ({ src: null as string | null, isLoading: true }));
 
-vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: () => ({
-    src: imageState.src,
-    isLoading: imageState.isLoading,
-    isRotated: false,
-    isFlip: false,
-  }),
-  useCardBackImage: () => ({ src: "back.png", isLoading: false }),
-}));
+vi.mock("../../../hooks/useCardImage.ts", async () => {
+  // The factory is hoisted above the file's static imports.
+  const { useState } = await import("react");
+  return {
+    useCardImage: () => {
+      const [failed, setFailed] = useState(false);
+      return {
+        src: failed ? null : imageState.src,
+        isLoading: imageState.isLoading,
+        isRotated: false,
+        isFlip: false,
+        advanceFailedSource: () => setFailed(true),
+      };
+    },
+    useCardBackImage: () => ({ src: "back.png", isLoading: false }),
+  };
+});
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({ useEngineCardData: () => null }));
 
 const HAND_CARD = 302;
 const CAST: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
@@ -76,7 +85,7 @@ afterEach(() => {
 describe.each([
   { state: "pending", src: null, isLoading: true },
   { state: "failed", src: "missing.png", isLoading: false },
-])("a drawn hand card whose art is $state", ({ src, isLoading }) => {
+])("a drawn hand card whose art is $state", ({ state, src, isLoading }) => {
   it("becomes visible and playable as soon as its flight lands", async () => {
     imageState.src = src;
     imageState.isLoading = isLoading;
@@ -124,6 +133,12 @@ describe.each([
       const art = target.querySelector("img");
       if (art) {
         Object.defineProperties(art, { offsetWidth: { value: 60 }, offsetHeight: { value: 84 } });
+      }
+      if (state === "failed") {
+        expect(art).not.toBeNull();
+        fireEvent.error(art!);
+        expect(target.querySelector("img")).toBeNull();
+        expect(target.querySelector('[data-testid="card-art-fallback"]')).not.toBeNull();
       }
       // happy-dom rejects framer-motion's authored transform strings in DOMMatrix.
       for (let node: HTMLElement | null = target; node && node !== document.body; node = node.parentElement) {

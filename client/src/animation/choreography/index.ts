@@ -14,6 +14,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { libraryBack, objectBack } from "../../services/sleeves.ts";
 import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
+import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
@@ -68,7 +69,7 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
   const post = useAnimationStore.getState().animationNewState;
   const id = event.data.object_id;
   const ownerId = effect.drawFlight?.ownerId ?? drawOwner(post, pre, id);
-  if (ownerId === undefined) return;
+  if (ownerId === undefined || ownerId !== getPlayerId()) return;
   const timing = effect.drawFlight ?? (() => {
     const slot = planCardDrawSlots(stepEventsOf(context.stepEffects), (object) => drawOwner(post, pre, object)).get(event);
     return slot && cardDrawFlight(slot, 1);

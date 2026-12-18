@@ -70,73 +70,81 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function playDivinationDraw(order: readonly [number, number], flightEndMs: number) {
+  vi.useFakeTimers();
+  const divination = gameObjectFactory.sorcery().withId(9).named("Divination").inGraveyard().build();
+  const elvesInLibrary = {
+    ...gameObjectFactory.creature(1, 1).withId(11).named("Llanowar Elves").inLibrary().build(),
+    display_visible_to_viewer: false,
+  };
+  const forestInLibrary = {
+    ...gameObjectFactory.land().withId(12).named("Forest").inLibrary().build(),
+    display_visible_to_viewer: false,
+  };
+  const elvesInHand = {
+    ...gameObjectFactory.creature(1, 1).withId(11).named("Llanowar Elves").inHand().build(),
+    display_visible_to_viewer: true,
+  };
+  const forestInHand = {
+    ...gameObjectFactory.land().withId(12).named("Forest").inHand().build(),
+    display_visible_to_viewer: true,
+  };
+  const pre = stateWith([], [...order], { 9: divination, 11: elvesInLibrary, 12: forestInLibrary });
+  const post = stateWith([...order], [], { 9: divination, 11: elvesInHand, 12: forestInHand });
+  const steps = normalizeEvents(drawEvents(order[0], order[1]), { preEventState: pre, postEventState: post });
+  expect(steps).toHaveLength(1);
+  const step = steps[0];
+  expect(step.effects.map((effect) => effect.drawSound)).toEqual([true, true]);
+  expect(step.effects.map((effect) => effect.drawFlight?.delayMs)).toEqual([0, 120]);
+  expect(step.duration).toBe(570);
+
+  const hand = document.createElement("div");
+  hand.setAttribute("data-player-hand", "");
+  hand.setAttribute("data-draw-hand", "0");
+  Object.defineProperty(hand, "offsetWidth", { configurable: true, value: 1000 });
+  hand.getBoundingClientRect = () => new DOMRect(0, 500, 1000, 227);
+  document.body.append(hand);
+  // Lay out the inert prediction row the way the real fan lays out its slots.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this === hand) return new DOMRect(0, 500, 1000, 227);
+    const row = this.parentElement;
+    if (row?.style.position === "absolute" && row.parentElement === hand) {
+      Object.defineProperty(this, "offsetWidth", { configurable: true, value: 64 });
+      Object.defineProperty(this, "offsetHeight", { configurable: true, value: 90 });
+      return new DOMRect(420, 520, 64, 90);
+    }
+    return new DOMRect(0, 0, 0, 0);
+  });
+
+  const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+  const drawCues = () => sfx.mock.calls.filter(([kind]) => kind === "CardDrawn");
+  act(() => {
+    useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+  });
+  const { unmount } = render(<AnimationOverlay containerRef={containerRef} />);
+  try {
+    let run!: Promise<void>;
+    await act(async () => {
+      run = director.play({ steps, snapshotSeq: 1, state: post });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    expect(drawCues(), "both draws sound, including the filtered Forest").toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(flightEndMs - 1 - 120); });
+    expect(useAnimationStore.getState().activeStep, `active at ${flightEndMs - 1} ms`).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(useAnimationStore.getState().activeStep, `ended at ${flightEndMs} ms`).toBeNull();
+    await act(async () => { await run; });
+  } finally {
+    unmount();
+  }
+}
+
 describe("AnimationOverlay draw wait", () => {
   it("ends the Divination draw beat with the creature's flight when the hand filter hides the Forest", async () => {
-    vi.useFakeTimers();
-    const divination = gameObjectFactory.sorcery().withId(9).named("Divination").inGraveyard().build();
-    const elvesInLibrary = {
-      ...gameObjectFactory.creature(1, 1).withId(11).named("Llanowar Elves").inLibrary().build(),
-      display_visible_to_viewer: false,
-    };
-    const forestInLibrary = {
-      ...gameObjectFactory.land().withId(12).named("Forest").inLibrary().build(),
-      display_visible_to_viewer: false,
-    };
-    const elvesInHand = {
-      ...gameObjectFactory.creature(1, 1).withId(11).named("Llanowar Elves").inHand().build(),
-      display_visible_to_viewer: true,
-    };
-    const forestInHand = {
-      ...gameObjectFactory.land().withId(12).named("Forest").inHand().build(),
-      display_visible_to_viewer: true,
-    };
-    const pre = stateWith([], [11, 12], { 9: divination, 11: elvesInLibrary, 12: forestInLibrary });
-    const post = stateWith([11, 12], [], { 9: divination, 11: elvesInHand, 12: forestInHand });
-    const steps = normalizeEvents(drawEvents(11, 12), { preEventState: pre, postEventState: post });
-    expect(steps).toHaveLength(1);
-    const step = steps[0];
-    expect(step.effects.map((effect) => effect.drawSound)).toEqual([true, true]);
-    expect(step.effects.map((effect) => effect.drawFlight?.delayMs)).toEqual([0, 120]);
-    expect(step.duration).toBe(570);
+    await playDivinationDraw([11, 12], 450);
+  });
 
-    const hand = document.createElement("div");
-    hand.setAttribute("data-player-hand", "");
-    hand.setAttribute("data-draw-hand", "0");
-    Object.defineProperty(hand, "offsetWidth", { configurable: true, value: 1000 });
-    hand.getBoundingClientRect = () => new DOMRect(0, 500, 1000, 227);
-    document.body.append(hand);
-    // Lay out the inert prediction row the way the real fan lays out its slots.
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      if (this === hand) return new DOMRect(0, 500, 1000, 227);
-      const row = this.parentElement;
-      if (row?.style.position === "absolute" && row.parentElement === hand) {
-        Object.defineProperty(this, "offsetWidth", { configurable: true, value: 64 });
-        Object.defineProperty(this, "offsetHeight", { configurable: true, value: 90 });
-        return new DOMRect(420, 520, 64, 90);
-      }
-      return new DOMRect(0, 0, 0, 0);
-    });
-
-    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
-    const drawCues = () => sfx.mock.calls.filter(([kind]) => kind === "CardDrawn");
-    act(() => {
-      useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
-    });
-    const { unmount } = render(<AnimationOverlay containerRef={containerRef} />);
-    try {
-      let run!: Promise<void>;
-      await act(async () => {
-        run = director.play({ steps, snapshotSeq: 1, state: post });
-      });
-      await act(async () => { await vi.advanceTimersByTimeAsync(120); });
-      expect(drawCues(), "both draws sound, including the filtered Forest").toHaveLength(2);
-      await act(async () => { await vi.advanceTimersByTimeAsync(329); });
-      expect(useAnimationStore.getState().activeStep).not.toBeNull();
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(useAnimationStore.getState().activeStep).toBeNull();
-      await act(async () => { await run; });
-    } finally {
-      unmount();
-    }
+  it("keeps the beat for the creature's delayed flight when the hidden Forest is drawn first", async () => {
+    await playDivinationDraw([12, 11], 570);
   });
 });

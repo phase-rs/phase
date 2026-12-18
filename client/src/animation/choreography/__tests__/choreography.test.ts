@@ -405,9 +405,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("reuses the measured destination and public back when WebGL declines a draw", () => {
+it("reuses the measured destination and public back when WebGL declines the viewer's draw", () => {
   const card = buildGameObject({
-    id: X, name: "Llanowar Elves", owner: 1, zone: "Hand", display_visible_to_viewer: false,
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Hand", display_visible_to_viewer: false,
   });
   seed(gameState({ ...card, zone: "Library" }), gameState(card));
   const effect = effectFor({ type: "ZoneChanged", data: { from: "Library", to: "Hand", object_id: X } });
@@ -426,8 +426,48 @@ it("reuses the measured destination and public back when WebGL declines a draw",
   });
   expect(layer.specs).toHaveLength(1);
   expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    objectId: X, ownerId: 1, snapshotSeq: 8, from: null, to, snapshot: null, delayMs: 0,
+    objectId: X, ownerId: 0, snapshotSeq: 8, from: null, to, snapshot: null, delayMs: 0,
   }));
+});
+
+it("flies only the viewer's own draw, not an opponent's disclosed draw", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const ownCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: true,
+  });
+  const opponentCard = buildGameObject({
+    id: Y, name: "Grizzly Bears", owner: 1, zone: "Library", display_visible_to_viewer: true,
+  });
+  seed(
+    gameState(ownCard, opponentCard),
+    gameState({ ...ownCard, zone: "Hand" }, { ...opponentCard, zone: "Hand" }),
+  );
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[X, to], [Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const classic = { ...recordingClassic([]), measureDrawHand, spawnHandDraw };
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic,
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  const ownMove = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } });
+  const ownMarker = effectFor({ type: "CardDrawn", data: { object_id: X, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } });
+  const opponentMove = effectFor({ type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } });
+  const opponentMarker = effectFor({ type: "CardDrawn", data: { object_id: Y, player_id: 1, nth_in_turn: 1, nth_in_step: 1 } });
+
+  const opponentEffects = [opponentMove, opponentMarker];
+  expect(presentEffect(opponentMove, contextFor(opponentEffects))).toBe(false);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(0);
+
+  const ownEffects = [ownMove, ownMarker];
+  expect(presentEffect(ownMove, contextFor(ownEffects))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: X, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(1);
 });
 
 describe("event choreographies under both presenters", () => {

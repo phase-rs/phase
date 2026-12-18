@@ -19,7 +19,6 @@ import {
   playerHandFanSizingStyle,
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
-import { cardImageDecoded } from "../../card/DecodedCardImage.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
@@ -374,13 +373,6 @@ export function measureDrawHandCard(el: HTMLElement, origin = viewportOrigin) {
   return measured;
 }
 
-/** A real card back or art fallback is enough; loading or failed faces cannot
- * replace the projection until their actual selected image has decoded. */
-export function drawFaceReady(el: HTMLElement): boolean {
-  if (el.querySelector(".animate-pulse, [data-card-image-pending]")) return false;
-  return faceImages(el).every(cardImageDecoded);
-}
-
 function measureReviewHand(ownerId: PlayerId, ids: readonly ObjectId[], poses: Map<ObjectId, CardPose>): boolean {
   const live = firstRendered(reviewHandSelector(ownerId));
   const sample = live?.querySelector<HTMLElement>("[data-draw-hand-card]");
@@ -598,7 +590,7 @@ export function resolveDrawAim(
   const own = committed ? drawHandSurface(id, route.ownerId) : null;
   if (own) {
     const measured = measureDrawHandCard(own, origin);
-    return { kind: "own", el: own, ...measured, faceImagesSettled: drawFaceReady(own) };
+    return { kind: "own", el: own, ...measured, faceImagesSettled: faceImagesSettled(own) };
   }
   return { kind: "provisional", el: null, pose: { ...to, x: to.x - origin.left, y: to.y - origin.top } };
 }
