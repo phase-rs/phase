@@ -5022,9 +5022,13 @@ fn event_visible_to_viewer(
                 )
         }),
         // A hidden search can move its selected card out of Exile again while
-        // the same resolution is still producing events.  The record's
-        // event-time source context is the only durable marker; the live object
-        // has already cleared its exile face-down designation on zone exit.
+        // the same resolution is still producing events.  The record is the only
+        // durable marker; the live object has already cleared its exile
+        // face-down designation on zone exit. CR 406.3 + CR 708.3: an Exile
+        // departure reads the record's departure face, not the source context a
+        // face-down battlefield entry pre-flags, so a card that left a face-up
+        // exile (Shorecrasher Elemental) stays public while one leaving a
+        // face-down pile (Ghastly Conscription) stays gated.
         // CR 708.5 + CR 406.3: a face-down move out of the hand reaches only
         // the viewers who may look at the card, unless the hidden-search
         // audience already decides it.
@@ -5034,11 +5038,13 @@ fn event_visible_to_viewer(
             to,
             record,
             ..
-        } if record
-            .trigger_source_context
-            .as_ref()
-            .is_some_and(|context| context.face_down)
-            && (*from == Zone::Exile || search_audience(record).is_none()) =>
+        } if (*from == Zone::Exile && record.departed_face_down())
+            || (*from == Zone::Hand
+                && record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|context| context.face_down)
+                && search_audience(record).is_none()) =>
         {
             // Once a hidden-search card arrives face-up in a public zone, the
             // departure is public even when its source incarnation was learned
@@ -7462,6 +7468,7 @@ mod tests {
         state
             .sacrificed_permanents_this_turn
             .push_back(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Ledger Sentinel".to_string(),
                 ..ZoneChangeRecord::test_minimal(secret, Some(Zone::Battlefield), Zone::Graveyard)
             });

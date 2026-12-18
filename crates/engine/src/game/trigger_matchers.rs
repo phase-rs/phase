@@ -10764,6 +10764,7 @@ mod tests {
             from: Some(from),
             to,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Object".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -10893,6 +10894,7 @@ mod tests {
             from: None,
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 ..ZoneChangeRecord::test_minimal(ObjectId(9), None, Zone::Graveyard)
             }),
@@ -11037,6 +11039,7 @@ mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Artifact],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -11065,6 +11068,7 @@ mod tests {
             from: None,
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Munitions".to_string(),
                 core_types: vec![CoreType::Artifact],
                 controller: PlayerId(0),
@@ -11413,6 +11417,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![AttachmentSnapshot {
                     object_id: skullclamp,
                     identity: Some(skullclamp_identity),
@@ -11502,6 +11507,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![AttachmentSnapshot {
                     object_id: aura,
                     identity: Some(aura_identity),
@@ -11629,6 +11635,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
@@ -11651,6 +11658,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
                 arrival: crate::types::game_state::ArrivalIdentity {
@@ -11680,6 +11688,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -11781,6 +11790,7 @@ mod tests {
                 from,
                 to,
                 record: Box::new(ZoneChangeRecord {
+                    departed_face_down: None,
                     power: (Some(5)).into(),
                     toughness: (Some(5)).into(),
                     ..*record
@@ -11801,6 +11811,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 power: (Some(2)).into(),
                 toughness: (Some(2)).into(),
@@ -20094,6 +20105,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20122,6 +20134,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20151,6 +20164,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -20183,6 +20197,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -20468,6 +20483,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20495,6 +20511,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -21688,6 +21705,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 owner: pile_owner,
                 arrival: crate::types::game_state::ArrivalIdentity {
