@@ -44522,8 +44522,9 @@ pub enum TriggerCondition {
     /// CR 701.26 + CR 603.4: True iff the triggering object (the permanent that
     /// became tapped) has become tapped exactly once so far this turn — i.e. this
     /// is the first time. Read from `GameState.object_tap_count_this_turn` against
-    /// the tapped object's id. Per CR 603.4 it is checked at both trigger time and
-    /// resolution; the count model lets the resolution-time re-check stay correct.
+    /// the tapped incarnation the event carries (CR 400.7). Per CR 603.4 it is
+    /// checked at both trigger time and resolution; the count model lets the
+    /// resolution-time re-check stay correct.
     FirstTimeObjectTappedThisTurn,
 
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that

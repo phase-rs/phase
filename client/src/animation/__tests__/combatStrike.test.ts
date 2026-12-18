@@ -151,6 +151,46 @@ describe("normalizeEvents combat strike timing", () => {
     }
   });
 
+  function combatState() {
+    const state = preState(5, 1);
+    state.combat = {
+      attackers: [{ object_id: ATTACKER, defending_player: PLAYER, attack_target: { type: "Player", data: PLAYER } }],
+      blocker_assignments: { [ATTACKER]: [DEFENDER] },
+      blocker_to_attacker: { [DEFENDER]: [ATTACKER] },
+      blockers_declared_by: [PLAYER], pending_blocker_declaration_events: [],
+      damage_assignments: {}, pending_damage: [], first_strike_done: false,
+      damage_step_index: null, regular_damage_done: false,
+    };
+    return { ...state, combat: state.combat };
+  }
+
+  it("keeps report order for reciprocal damage between two attackers", () => {
+    const state = combatState();
+    state.combat.attackers.push({ object_id: DEFENDER, defending_player: PLAYER, attack_target: { type: "Player", data: PLAYER } });
+    state.combat.blocker_assignments = {};
+    state.combat.blocker_to_attacker = {};
+    const events = [combatHit(DEFENDER, { Object: ATTACKER }), combatHit(ATTACKER, { Object: DEFENDER })];
+    const [step] = normalizeEvents(events, { preEventState: state });
+    expect(step.effects.map((effect) => effect.event)).toEqual(events);
+    expect(step.effects[1].strikeBand).toEqual(COMBAT_STRIKE_BANDS.light);
+  });
+
+  it("leads with the declared attacker when the blocker deals damage first", () => {
+    const state = combatState();
+    const block = combatHit(DEFENDER, { Object: ATTACKER });
+    const attack = combatHit(ATTACKER, { Object: DEFENDER });
+    const events = [block, attack];
+    const [step] = normalizeEvents(events, { preEventState: state });
+    expect(step.effects.map((effect) => effect.event)).toEqual([attack, block]);
+    expect(events).toEqual([block, attack]);
+    for (const hit of step.effects) {
+      expect(hit.strikeBand).toEqual(COMBAT_STRIKE_BANDS.heavy);
+      expect(hit.duration).toBe(durationFor(COMBAT_STRIKE_BANDS.heavy));
+    }
+    expect(step.duration).toBe(durationFor(COMBAT_STRIKE_BANDS.heavy));
+    expect(compileStepsToBeats([step])[0].impactAtMs).toBe(COMBAT_STRIKE_BANDS.heavy.flightMs);
+  });
+
   it("paired blocker damage keeps the slamming direction's band and duration", () => {
     const steps = normalizeEvents(
       [

@@ -6,6 +6,16 @@ vi.mock("../../../components/animation/ScreenShake.tsx", () => ({
 }));
 
 import { audioManager } from "../../../audio/AudioManager.ts";
+import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
+import { applyCardSlam, cancelCardSlams, swingSprite } from "../../../components/animation/CardSlamAnimation.tsx";
+import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { presentEffect } from "../../choreography/index.ts";
+import { stepLandings } from "../../stepLandings.ts";
+import type { StepEffect } from "../../types.ts";
+import { createCardVfxPresenter } from "../cardVfx.ts";
 import { createClassicPresenter } from "../classic.ts";
 
 function presenter(reduceMotion: boolean | null = false, board?: DOMRect) {
@@ -47,6 +57,8 @@ function nodeAt(
   // `cardAnchors` only accepts a laid-out surface.
   Object.defineProperty(element, "offsetWidth", { configurable: true, value: width });
   Object.defineProperty(element, "offsetHeight", { configurable: true, value: height });
+  Object.defineProperty(element, "clientWidth", { configurable: true, value: width });
+  Object.defineProperty(element, "clientHeight", { configurable: true, value: height });
   document.body.appendChild(element);
   return element;
 }
@@ -59,6 +71,155 @@ beforeEach(() => {
 afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
+});
+
+describe("combat on a focused board", () => {
+  afterEach(() => useGameStore.getState().reset());
+
+  it("aims at the battlefield summary ahead of the seat and ignores other zones", () => {
+    const walker = buildGameObject({ id: 200, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: walker } }) });
+    nodeAt("data-player-hud", "1", 528, 104, 256, 58);
+    for (const zone of ["hand-card", "stack-entry", "graveyard-pile"]) {
+      const pile = nodeAt(`data-${zone}`, "1", 20, 50);
+      pile.dataset.groupedIds = "200";
+      pile.dataset.objectId = "200";
+    }
+    const summary = nodeAt("data-zone-summary", "", 200, 300);
+    const button = document.createElement("button");
+    button.dataset.groupedIds = "199 200";
+    button.getBoundingClientRect = () => new DOMRect(220, 320, 60, 40);
+    Object.defineProperty(button, "offsetWidth", { value: 60 });
+    summary.append(button);
+    const classic = presenter();
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 250, y: 340 });
+    expect(classic.cardElement(200, true)).toBeNull();
+    summary.remove();
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 532, y: 133 });
+  });
+
+  it("clips combat to the creature grid before falling back to the controller", () => {
+    const creature = buildGameObject({ id: 200, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: creature } }) });
+    nodeAt("data-player-hud", "1", 528, 104, 256, 58);
+    const grid = nodeAt("data-card-swing-clip", "", 200, 200, 300, 100);
+    const card = nodeAt("data-permanent-card", "200", 210, 280, 80, 80);
+    grid.append(card);
+    const classic = presenter();
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 250, y: 290 });
+    card.getBoundingClientRect = () => new DOMRect(210, 320, 80, 80);
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 532, y: 133 });
+    expect(classic.cardElement(200, true)).toBeNull();
+  });
+
+  it("aims at the controller's visible tab when the opponent's card is off screen", () => {
+    const creature = buildGameObject({ id: 200, owner: 0, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: creature } }) });
+    nodeAt("data-player-hud", "0", 50, 600);
+    nodeAt("data-player-hud", "1", 0, 0, 0, 0);
+    const tab = nodeAt("data-player-hud", "1", 528, 104, 256, 58);
+    const classic = presenter();
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 532, y: 133 });
+    expect(classic.playerHudPosition(1)).toEqual({ x: 656, y: 133 });
+    const pile = nodeAt("data-permanent-card", "199", 400, 250);
+    pile.dataset.groupedIds = "199 200";
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 420, y: 280 });
+    pile.remove();
+    tab.remove();
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toBeNull();
+  });
+
+  it("aims inside the part of a split board's seat tab that its scrollport shows", () => {
+    const creature = buildGameObject({ id: 200, owner: 0, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: creature } }) });
+    // The seats scroll between two side tracks of one wider board column.
+    const seats = nodeAt("data-split-seats", "", 200, 80, 600, 400);
+    const tab = nodeAt("data-player-hud", "1", 100, 104, 256, 58);
+    seats.append(tab);
+    const classic = presenter(false, new DOMRect(0, 0, 1000, 800));
+
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 204, y: 133 });
+
+    // Only 6px of the tab still shows: the aim stays inside that strip.
+    tab.getBoundingClientRect = () => new DOMRect(794, 104, 256, 58);
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 797, y: 133 });
+
+    // Scrolled out, its raw box still lies over the column's side track.
+    tab.getBoundingClientRect = () => new DOMRect(820, 104, 160, 58);
+    expect(classic.damageTargetPosition({ Object: 200 }, true)).toBeNull();
+  });
+
+  it("settles a hit on a wholly clipped seat tab with its sound and no impact", () => {
+    const creature = buildGameObject({ id: 200, owner: 0, controller: 1, zone: "Battlefield" });
+    useGameStore.setState({ gameState: buildGameState({ objects: { 200: creature } }) });
+    const seats = nodeAt("data-split-seats", "", 200, 80, 600, 400);
+    seats.append(nodeAt("data-player-hud", "1", 820, 104, 160, 58));
+    const classic = presenter(false, new DOMRect(0, 0, 1000, 800));
+    const impacts = [
+      vi.spyOn(classic, "landDamageHit"),
+      vi.spyOn(classic, "spawnFloat"),
+      vi.spyOn(classic.particles, "slamImpact"),
+    ];
+    const effect: StepEffect = {
+      event: { type: "DamageDealt", data: { source_id: 100, target: { Object: 200 }, amount: 2, is_combat: true } },
+      duration: 400,
+    };
+    const stepEffects = [effect];
+
+    presentEffect(effect, {
+      stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+      classic, cardVfx: createCardVfxPresenter(() => null),
+    });
+
+    expect(audioManager.playSfx).toHaveBeenCalledExactlyOnceWith("DamageDealt");
+    expect(stepLandings(stepEffects).isPending(effect)).toBe(false);
+    for (const impact of impacts) expect(impact).not.toHaveBeenCalled();
+  });
+
+  it("keeps the return hit at the pile's home while its representative swings", () => {
+    const pile = nodeAt("data-permanent-card", "199", 400, 250);
+    pile.dataset.groupedIds = "199 200";
+    const classic = presenter();
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    try {
+      nodeAt("data-permanent-card", "100", 400, 500);
+      expect(applyCardSlam(pile, 420, 530, 1, vi.fn(), performance.now(), COMBAT_STRIKE_BANDS.medium)).toBe(true);
+      // At fast combat pacing a second blocker's hit starts during the return.
+      vi.advanceTimersByTime(510);
+      pile.getBoundingClientRect = () => new DOMRect(400, 500, 40, 60);
+      expect(classic.damageTargetPosition({ Object: 100 }, true)).toEqual({ x: 420, y: 530 });
+      expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 420, y: 280 });
+      vi.advanceTimersByTime(500);
+      expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 420, y: 530 });
+    } finally {
+      cancelCardSlams();
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows a stationary target scrolled into and out of the grid after capture", () => {
+    const board = nodeAt("data-board-grid", "", 0, 0, 1024, 768);
+    const grid = nodeAt("data-card-swing-clip", "", 200, 200, 300, 100);
+    board.append(grid);
+    const card = nodeAt("data-permanent-card", "200", 210, 240, 80, 80);
+    grid.append(card);
+    const classic = presenter();
+    currentSnapshot.set(200, new DOMRect(210, 320, 80, 80));
+    try {
+      expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 250, y: 270 });
+      expect(classic.cardElement(200, true)).toBe(card);
+      expect(applyCardSlam(card, 50, 80, 1, vi.fn(), performance.now())).toBe(true);
+      expect(swingSprite(card)?.parentElement).toBe(board);
+      expect(classic.damageTargetPosition({ Object: 200 }, true)).toEqual({ x: 250, y: 270 });
+      currentSnapshot.set(200, card.getBoundingClientRect());
+      card.getBoundingClientRect = () => new DOMRect(210, 320, 80, 80);
+      expect(classic.damageTargetPosition({ Object: 200 }, true)).toBeNull();
+      expect(classic.cardElement(200, true)).toBeNull();
+    } finally {
+      cancelCardSlams();
+      currentSnapshot.delete(200);
+    }
+  });
 });
 
 describe("screen shake under reduced motion", () => {

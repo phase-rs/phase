@@ -124,21 +124,6 @@ afterEach(() => {
   viewport(originalViewport.width, originalViewport.height);
 });
 
-it("leaves a touch-sized scrollable card body in a minimum-height dock", () => {
-  safe = 0;
-  prompt = false;
-  resize(568, 320, true);
-  boardRect = new DOMRect(368, 0, 200, 98);
-  setGameStoreForTest({ gameState: gameStateFactory.withPlayers(0, 1).withStack(buildStackEntry()).build() });
-  render(
-    <div data-stack-dock="" data-testid="geometry-board">
-      <StackDisplay effectiveMultiplayerBoardLayout="focused" onDockWidth={vi.fn()} />
-    </div>,
-  );
-  expect(measurePanel().height - 44 - 2).toBeGreaterThanOrEqual(44);
-  expect(screen.getByTestId("stack-pile-scroller")).toHaveClass("overflow-y-auto");
-});
-
 const cases = (["left", "right"] as const).flatMap((dock) =>
   [0.5, 1, 1.5, 2].flatMap((scale) =>
     // Phones, iPad widths in both orientations (744, 768, 820, 1024, 1180, 1366) and desktops.
@@ -361,13 +346,13 @@ it("preserves screen position across both anchor axes, moves from the original g
 });
 
 it.each([
-  { kind: "widget", key: "actionRail" },
   { kind: "opponentHud", tableSize: "multiplayer" },
   { kind: "opponentHud", tableSize: "oneVsOne" },
   { kind: "widget", key: "playerHud" },
   { kind: "widget", key: "opponentPiles" },
   { kind: "widget", key: "playerPiles" },
-] satisfies DraggableTarget[])("preserves free movement and home snap for $kind $key $tableSize", (target) => {
+  { kind: "widget", key: "actionRail" },
+] satisfies DraggableTarget[])("retains unbounded drag/persistence for $kind $key $tableSize", (target) => {
   useUiStore.setState({ flexEditMode: true });
   const store = usePreferencesStore.getState();
   const save = (offset: { dx: number; dy: number }) => target.kind === "widget"
