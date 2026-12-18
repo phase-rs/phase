@@ -25,7 +25,7 @@ use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
 };
-use crate::game::effects::deal_damage::DamageContext;
+use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
@@ -647,16 +647,16 @@ pub enum UnlessDrawPaymentStage {
 }
 
 /// CR 510.1a + CR 702.4b + CR 120.3a/b: display-only projection, at the current
-/// state, of what a creature that may attack would do to a player if it attacks
+/// state, of what an attacker would do to an eligible target if it attacks
 /// and is not blocked. Computed before replacement and prevention effects
 /// (CR 614.1 / CR 615.1), which apply only as the damage event happens.
 /// Not a game action; recomputed on every snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnblockedAttackPreview {
     /// CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in.
     pub damage: u32,
-    /// CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect).
-    pub life_loss: u32,
+    /// CR 120.3: projected life loss keyed by attack target (for example, Player-1).
+    pub life_loss_by_target: BTreeMap<String, u32>,
 }
 
 /// CR 117.4: what consecutive passes would do, not a promise that the
@@ -3365,26 +3365,57 @@ fn storm_count(state: &GameState) -> u32 {
 /// declaration prompt lets attack; empty in every other state (just-in-time).
 fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAttackPreview> {
     let WaitingFor::DeclareAttackers {
-        valid_attacker_ids, ..
+        valid_attacker_ids,
+        valid_attack_targets,
+        valid_attack_targets_by_attacker,
+        ..
     } = &state.waiting_for
     else {
         return HashMap::new();
     };
+    let mut forecast = CombatDamageForecast::new(state);
     valid_attacker_ids
         .iter()
         .filter_map(|&id| {
-            // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps — the
-            // shared authority.
-            let damage = combat_damage_to_defender(state, id, &[]).max(0) as u32;
-            let has_infect = DamageContext::from_source(state, id)?.has_infect;
-            let life_loss = if has_infect {
-                // CR 120.3b: infect damage to a player is poison counters, not life loss.
-                0
-            } else {
-                // CR 120.3a: damage to a player without infect is that much life loss.
-                damage
+            state.objects.get(&id)?;
+            // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps.
+            let damage = combat_damage_to_defender(state, id, &[])?.max(0) as u32;
+            let targets = match valid_attack_targets_by_attacker {
+                Some(by_attacker) => by_attacker.get(&id).map_or(&[][..], Vec::as_slice),
+                None => valid_attack_targets.as_slice(),
             };
-            Some((id, UnblockedAttackPreview { damage, life_loss }))
+            let life_loss_by_target = targets
+                .iter()
+                .map(|target| {
+                    let (key, life_loss) = match *target {
+                        // CR 120.3a + CR 120.3b: damage to a player results in life loss or poison.
+                        AttackTarget::Player(player) => {
+                            let loss = if forecast.results_in_counters(
+                                id,
+                                &TargetRef::Player(player),
+                                None,
+                            )? {
+                                0
+                            } else {
+                                damage
+                            };
+                            (format!("Player-{}", player.0), loss)
+                        }
+                        // CR 120.3c + CR 120.3h: damage removes loyalty or defense.
+                        AttackTarget::Planeswalker(id) => (format!("Planeswalker-{}", id.0), 0),
+                        AttackTarget::Battle(id) => (format!("Battle-{}", id.0), 0),
+                    };
+                    Some((key, life_loss))
+                })
+                // Omit an unknown projection instead of publishing partial life loss.
+                .collect::<Option<BTreeMap<_, _>>>()?;
+            Some((
+                id,
+                UnblockedAttackPreview {
+                    damage,
+                    life_loss_by_target,
+                },
+            ))
         })
         .collect()
 }
