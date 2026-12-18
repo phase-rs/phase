@@ -1189,11 +1189,17 @@ async function startLaneRecorder(page: Page): Promise<number> {
     const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
     const frames: number[] = [grid.getBoundingClientRect().left];
     w.__laneFrames = frames;
+    const channel = new MessageChannel();
     const sample = () => {
-      frames.push(grid.getBoundingClientRect().left);
-      requestAnimationFrame(sample);
+      requestAnimationFrame(() => channel.port2.postMessage(null));
     };
-    requestAnimationFrame(sample);
+    // Read after paint: a read inside rAF lays out before ResizeObserver starts the glide,
+    // so it would record a spot that is never drawn.
+    channel.port1.onmessage = () => {
+      frames.push(grid.getBoundingClientRect().left);
+      sample();
+    };
+    sample();
     return frames[0]!;
   });
 }
