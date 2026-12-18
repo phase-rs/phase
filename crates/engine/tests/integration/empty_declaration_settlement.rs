@@ -467,7 +467,7 @@ fn block_tax_sacrifice_trigger_leaves_priority_with_the_active_player() {
     assert_trigger_on_stack(&runner, demon);
 }
 
-/// CR 508.1j + CR 508.2: the same for an attack declaration.
+/// CR 508.1j + CR 508.2 + CR 603.3b: the same for an attack declaration.
 #[test]
 fn attack_tax_sacrifice_trigger_leaves_priority_with_the_active_player() {
     let mut scenario = GameScenario::new_n_player(2, 42);
@@ -491,12 +491,22 @@ fn attack_tax_sacrifice_trigger_leaves_priority_with_the_active_player() {
     runner
         .act(GameAction::PayCombatTax { accept: true })
         .expect("the Blood Pets pay");
-    for _ in 0..2 {
-        if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
-            runner
-                .act(GameAction::OrderTriggers { order: vec![0, 1] })
-                .expect("P1 orders the two triggers");
+    let waiting = runner.state().waiting_for.clone();
+    match waiting {
+        WaitingFor::OrderTriggers { player, triggers } => {
+            assert_eq!(player, P1, "P1 controls both Extractor Demons triggers");
+            assert_eq!(
+                triggers.len(),
+                2,
+                "both Blood Pets' departures are one ordering group"
+            );
         }
+        other => panic!("expected P1 to order the two triggers, got {other:?}"),
+    }
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P1 orders the two triggers");
+    for _ in 0..2 {
         choose_player_target(&mut runner, P0);
     }
 
