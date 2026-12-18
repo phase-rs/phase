@@ -23,10 +23,10 @@ describe("CommanderBracket constants", () => {
   it("BRACKET_LABEL uses the WotC names", () => {
     const expected: Record<CommanderBracket, string> = {
       1: "Exhibition",
-      2: "Core",
-      3: "Upgraded",
-      4: "Optimized",
-      5: "cEDH",
+      2: "Battlecruiser",
+      3: "Clash",
+      4: "High-Power",
+      5: "Unlimited",
     };
     expect(BRACKET_LABEL).toEqual(expected);
   });
@@ -44,7 +44,7 @@ describe("effectiveBracket", () => {
   it("returns the manual tag when one exists, even above the estimate", () => {
     // A 0-Game Changer deck the pilot calls B3: the pilot's word is final.
     expect(effectiveBracket(3, "core")).toBe(3);
-    // A B4 estimate the pilot calls cEDH.
+    // A B4 estimate the pilot declares B5.
     expect(effectiveBracket(5, "optimized")).toBe(5);
   });
 

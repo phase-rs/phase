@@ -48,10 +48,13 @@ export {
 } from "./bracketEstimate";
 
 /**
- * WotC Commander bracket tiers (1 Exhibition → 5 cEDH). Used only as
- * pre-game metadata for filtering the AI random deck pool and for an
- * optional descriptive tag on user-saved Commander decks. The value
- * never reaches the Rust engine.
+ * WotC Commander bracket tiers (1 Exhibition → 5 Unlimited). Used as
+ * pre-game metadata for filtering the AI random deck pool and as an
+ * optional declared tag on Commander decks. A seat's declared tag also
+ * reaches the Rust engine: `bracketToEngineTier` converts it to
+ * `PlayerDeckList.bracket_tier` when the seat's deck is submitted (AI seats
+ * through `candidateDeclarations`, which sends the candidate's
+ * `declaredBracket`, never its pool-filter `bracket`).
  */
 export type CommanderBracket = 1 | 2 | 3 | 4 | 5;
 
@@ -59,10 +62,10 @@ export const COMMANDER_BRACKETS: readonly CommanderBracket[] = [1, 2, 3, 4, 5] a
 
 export const BRACKET_LABEL: Record<CommanderBracket, string> = {
   1: "Exhibition",
-  2: "Core",
-  3: "Upgraded",
-  4: "Optimized",
-  5: "cEDH",
+  2: "Battlecruiser",
+  3: "Clash",
+  4: "High-Power",
+  5: "Unlimited",
 };
 
 /** Type guard for arbitrary persisted/external values. */
@@ -84,7 +87,7 @@ export const BRACKET_NUMERIC_TIER: Record<CommanderBracket, CommanderBracketTier
  * human-declared tag always wins over the engine's computed estimate, and
  * untagged decks fall back to the estimate. The estimate is a floor — a
  * pilot declaring *above* it (a 0-Game Changer deck they call B3, a B4
- * estimate they call cEDH) is expected, not a conflict — so the manual
+ * estimate they declare B5) is expected, not a conflict — so the manual
  * tag is returned as-is in both directions. Under-reporting (manual
  * below the estimate) is flagged by the engine's `DeclarationVerdict` in the
  * audit panel, but the declared tag remains the effective value: the pilot's

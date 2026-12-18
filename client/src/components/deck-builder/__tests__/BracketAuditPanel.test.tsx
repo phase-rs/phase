@@ -159,10 +159,16 @@ const tab = (name: string | RegExp) => screen.getByRole("tab", { name });
 describe("BracketAuditPanel", () => {
   it("opens on Why with the estimate in large type", () => {
     renderPanel(makeEstimate());
-    expect(screen.getByText("B4 Optimized")).toBeInTheDocument();
+    expect(screen.getByText("B4 High-Power")).toBeInTheDocument();
     expect(tab("Why B4")).toHaveAttribute("aria-selected", "true");
     expect(tab("Bring it down")).toHaveAttribute("aria-selected", "false");
     expect(screen.getByText("Early two-card combo")).toBeInTheDocument();
+  });
+
+  it("names the declared bracket with its WotC label", () => {
+    renderPanel(makeEstimate(), 5);
+    expect(screen.getByText("B4 High-Power")).toBeInTheDocument();
+    expect(screen.getByText("Declared: B5 Unlimited")).toBeInTheDocument();
   });
 
   it("switches to Bring it down and back with the arrow keys", () => {
