@@ -1,4 +1,5 @@
 import type { GameEvent, GameState } from "../adapter/types";
+import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
 import { damageCauseOf } from "./damageCause";
 
@@ -69,12 +70,20 @@ export type GroupedDamageFlurryEvent = {
   };
 };
 
-export type AnimationEvent = GameEvent | GroupedDamageFlurryEvent;
+export type AnonymousDrawEvent = {
+  type: "AnonymousDraw";
+  data: { player_id: number; handIndex: number };
+};
+
+export type AnimationEvent = GameEvent | GroupedDamageFlurryEvent | AnonymousDrawEvent;
 
 export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  drawFlight?: CardDrawFlight;
+  /** Cue a reported draw/deal or a count-inferred draw. */
+  drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
    *  Presentation metadata only; never part of the event payload. */
   sourceEventOrder?: number;

@@ -161,10 +161,9 @@ export function isAuthorityRemote(mode: GameMode | null): boolean {
  * are safe when false â€” there is nobody else's game to disturb and no hidden
  * info to leak across a wire.
  *
- * **First and only production consumer: `GamePage`'s `takebackAudience`.**
- * `GamePage` passes `hasRemoteHumans(storeGameMode) ? "table" : "solo"` to
- * `GameMenu`, which is what makes the desktop solo-vs-AI menu entry read "Undo
- * Last Action" rather than "Request Takeback". That gate is the company
+ * GamePage uses this for the takeback audience, and presentation uses it to
+ * opt into inferring anonymous draws on viewer-filtered multiplayer boards.
+ * The takeback audience is a company
  * question, not the authority one: `native-ai` is `authority: "wire"` (the
  * sidecar owns the state) but has no other human at the table, and asking
  * `isAuthorityRemote` there would label a solo undo as a request to somebody.

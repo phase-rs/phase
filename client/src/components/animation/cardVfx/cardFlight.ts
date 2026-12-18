@@ -21,6 +21,9 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
+import { DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../../animation/cardFlightTiming.ts";
+import { CARD_ASPECT } from "../../../constants/ui.ts";
+import { CARD_IMAGE_REVEAL_MAX_MS } from "../../card/DecodedCardImage.tsx";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, FlightDestination, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
@@ -36,7 +39,7 @@ export type FlightRelease = "land" | "abandon";
 
 export const CAST_FLIGHT_MS = 440;
 export const RESOLVE_FLIGHT_MS = 420;
-export const DRAW_FLIGHT_MS = 340;
+export { DRAW_FLIGHT_MS } from "../../../animation/cardFlightTiming.ts";
 export const SETTLE_MS = 150;
 /** A rebased leg lasts at least this fraction of the route's flight time. */
 export const REBASE_MIN_FRACTION = 0.6;
@@ -59,8 +62,6 @@ export const ABANDON_FADE_MS = 150;
 export const LANDING_CROSSFADE_MS = 150;
 /** Frames after the engine commit on which a missing own node abandons. */
 export const ABSENT_FRAMES_AFTER_COMMIT = 2;
-/** Card width over height (63 × 88 mm). */
-export const CARD_ASPECT = 63 / 88;
 /** A target within this of the card aspect is a full-card slot. */
 export const FULL_CARD_ASPECT_TOLERANCE = 0.05;
 
@@ -403,6 +404,8 @@ export interface CardFlightParams {
   /** Whether the engine has committed the state this flight moves to. */
   committed: () => boolean;
   onRelease: (reason: FlightRelease) => void;
+  /** Draws wait at the projected fan for commit; disposal settles their tail. */
+  draw?: { cancelled: () => boolean; faceWithdrawn?: () => boolean; dispose: (cancelled: boolean) => void };
 }
 
 export interface CardFlight extends SceneEffect {
@@ -546,6 +549,11 @@ class CardFlightEffect implements CardFlight {
   }
 
   update(nowMs: number): boolean {
+    if (this.params.draw?.cancelled()) return false;
+    if (this.params.front && this.params.draw?.faceWithdrawn?.()) {
+      this.params.front.dispose();
+      this.params.front = null;
+    }
     this.flightStartMs ??= nowMs + this.params.delayMs;
     this.applyWash(nowMs);
     this.updateBack();
@@ -590,17 +598,17 @@ class CardFlightEffect implements CardFlight {
   }
 
   private fly(nowMs: number, flightStartMs: number): boolean {
-    const { pace } = this.params;
+    const { pace, draw } = this.params;
     const aim = this.params.aim(this.host.canvasOrigin());
     const key = aimKey(aim);
-    const target = aim.kind === "hold" ? this.holdPose : fitCardAspect(aim.pose);
+    const target = aim.kind === "hold" ? this.holdPose : draw ? aim.pose : fitCardAspect(aim.pose);
     const flightMs = this.profile.durationMs;
     if (!this.leg) {
       this.leg = { start: this.state, startMs: nowMs, durationMs: flightMs * pace, aimKey: key };
     } else if (key !== this.leg.aimKey) {
       // A new target element: a fresh leg from where the card is now.
       const elapsed = (nowMs - flightStartMs) / pace;
-      const legMs = Math.max(REBASE_MIN_FRACTION * flightMs, flightMs - elapsed) * pace;
+      const legMs = (draw ? DRAW_LANDING_MS : Math.max(REBASE_MIN_FRACTION * flightMs, flightMs - elapsed)) * pace;
       this.leg = { start: this.state, startMs: nowMs, durationMs: legMs, aimKey: key };
     }
     const t = clamp01((nowMs - this.leg.startMs) / this.leg.durationMs);
@@ -622,7 +630,7 @@ class CardFlightEffect implements CardFlight {
     this.absentAfterCommit = committed && aim.kind !== "own" ? this.absentAfterCommit + 1 : 0;
     if (
       this.absentAfterCommit >= ABSENT_FRAMES_AFTER_COMMIT ||
-      nowMs - flightStartMs >= CARD_FLIGHT_MAX_AWAIT_MS * pace
+      (!draw && nowMs - flightStartMs >= CARD_FLIGHT_MAX_AWAIT_MS * pace)
     ) {
       this.release("abandon", {
         kind: "fading",
@@ -643,13 +651,19 @@ class CardFlightEffect implements CardFlight {
       (previous?.key === key &&
         previous.opacity !== null &&
         poseMoved(previous.pose, aim.pose) < LAND_STATIONARY_PX &&
+        (!draw || Math.abs(previous.pose.angleDeg - aim.pose.angleDeg) < LAND_STATIONARY_PX) &&
         Math.abs(previous.opacity - aim.opacity) < LAND_STATIONARY_OPACITY) ||
       nowMs - this.arrivedMs >= LAND_STATIONARY_WAIT_MAX_MS * pace;
+    if (draw && !aim.faceImagesSettled && nowMs - this.arrivedMs < CARD_IMAGE_REVEAL_MAX_MS) return true;
     if (stationary) this.land(nowMs, aim.pose, frame);
     return true;
   }
 
   private land(nowMs: number, slot: CardPose, frame: FlightFrame) {
+    if (this.params.draw) {
+      this.release("land", { kind: "revealing", sinceMs: nowMs, then: "dispose", baseOpacity: null });
+      return;
+    }
     const fullCard = Math.abs(slot.w / slot.h - CARD_ASPECT) <= FULL_CARD_ASPECT_TOLERANCE;
     if (!fullCard) {
       // The GL card cannot cover a differently shaped slot, so it releases
@@ -675,9 +689,10 @@ class CardFlightEffect implements CardFlight {
     if (aim.kind !== "own") return false;
     // At t = 1 every leg term that depends on its start is zero, so the
     // endpoint is the same whatever `from` is; the card sits on the node's pose.
-    const frame = flightPose(this.profile.curve, 1, this.state, fitCardAspect(aim.pose), this.targetFlip);
+    const frame = flightPose(this.profile.curve, 1, this.state, this.params.draw ? aim.pose : fitCardAspect(aim.pose), this.targetFlip);
     this.state = frame;
     this.draw(frame, 1, 1);
+    if (this.params.draw) return false; // The copy covered the unveiling frame.
     // The first revealing frame's opacity is the baseline: the node was
     // stationary in opacity at release, so a later fall means it is fading out.
     const baseOpacity = phase.baseOpacity ?? aim.opacity;
@@ -728,7 +743,7 @@ class CardFlightEffect implements CardFlight {
     shadowUniforms.uAlpha.value = alpha * 0.5 * smooth(1, 18, pose.z) * (1 - smooth(160, 520, pose.z));
   }
 
-  dispose() {
+  dispose(cancelled = false) {
     this.leaveRest();
     this.host.scene.remove(this.card);
     this.card.material.dispose();
@@ -737,6 +752,7 @@ class CardFlightEffect implements CardFlight {
       this.host.scene.remove(this.shadow);
       this.shadow.material.dispose();
     }
+    this.params.draw?.dispose(cancelled);
   }
 }
 

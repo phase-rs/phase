@@ -18,6 +18,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import type * as Motion from "framer-motion";
 import { createElement, type HTMLAttributes } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { InteractionId } from "../../adapter/generated/interaction";
 
 import type {
   EngineAdapter,
@@ -30,6 +31,7 @@ import type {
 import { nextSnapshotSeq } from "../../adapter/types";
 import { COMBAT_STRIKE_BANDS } from "../../animation/combatStrike";
 import { normalizeEvents } from "../../animation/eventNormalizer";
+import { trackFlight } from "../../animation/presentationTail";
 import { audioManager } from "../../audio/AudioManager";
 import { useAnimationStore } from "../../stores/animationStore";
 import { useGameStore } from "../../stores/gameStore";
@@ -37,14 +39,16 @@ import { useUiStore } from "../../stores/uiStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { getPlayerId } from "../../hooks/usePlayerId";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import {
   buildGameState,
   buildLegalActionsResult,
+  buildPlayers,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { buildObjectMap, gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { PermanentCard } from "../../components/board/PermanentCard";
-import { dispatchAction, isDispatchIdle, processRemoteUpdate } from "../dispatch";
+import { dispatchAction, dispatchInteraction, isDispatchIdle, processRemoteUpdate } from "../dispatch";
 
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof Motion>();
@@ -229,6 +233,113 @@ describe("processRemoteUpdate queue coalescing", () => {
       useMultiplayerStore.setState({ isSpectator: multiplayer.isSpectator });
       usePreferencesStore.setState({ pacingMultipliers: preferences.pacingMultipliers });
     }
+  });
+
+  function drawSnapshots() {
+    const before = snapshot(2);
+    const after = snapshot(2);
+    const players = buildPlayers([0, 1, 2]);
+    players[2].library = [21, 22, 23];
+    players[2].hand = [24];
+    before.state.players = players;
+    after.state.players = [players[0], players[1], { ...players[2], hand: [24, 21, 22], library: [23] }];
+    return { before, after };
+  }
+
+  it.each(["remote update", "modal response"])("presents two redacted online draws on a %s", async (path) => {
+    useGameStore.setState({ gameMode: "online" });
+    const { before, after } = drawSnapshots();
+    // The draw sequence reports this public action once on completion; the
+    // opponent projection strips both per-card event types.
+    const events: GameEvent[] = [{ type: "PlayerPerformedAction", data: { player_id: 2, action: "Draw" } }];
+    await processRemoteUpdate(before, []);
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    let pending: Promise<unknown>;
+    if (path === "remote update") {
+      pending = processRemoteUpdate(after, events);
+    } else {
+      useGameStore.setState({
+        adapter: buildEngineAdapterMock(after.state, {
+          submitInteraction: async () => ({ events }),
+          getSnapshot: async () => after,
+        }),
+      });
+      pending = dispatchInteraction({
+        interactionId: "arrange" as InteractionId,
+        response: { type: "libraryTopArrangement", data: { arrangements: [] } },
+      }, 0);
+    }
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(sfx.mock.calls.filter(([cue]) => cue === "CardDrawn")).toHaveLength(2);
+    expect(useGameStore.getState().gameState).toBe(after.state);
+    expect(useGameStore.getState().eventHistory).toEqual(events);
+  });
+
+  it("reports a modal response as applied when a newer update commits for both", async () => {
+    useGameStore.setState({ gameMode: "online" });
+    const { before, after } = drawSnapshots();
+    await processRemoteUpdate(before, []);
+    // One update animates and four wait, so the next ones merge into the last.
+    const waiting = [1, 2, 3, 4, 5].map((amount) => processRemoteUpdate(snapshot(1), lifeEvent(-amount)));
+    const answered = { ...after, seq: nextSnapshotSeq() };
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(answered.state, {
+        submitInteraction: async () => ({
+          events: [{ type: "PlayerPerformedAction", data: { player_id: 2, action: "Draw" } }],
+        }),
+        getSnapshot: async () => answered,
+      }),
+    });
+    const response = dispatchInteraction({
+      interactionId: "arrange" as InteractionId,
+      response: { type: "libraryTopArrangement", data: { arrangements: [] } },
+    }, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useGameStore.getState().gameState).toBe(before.state);
+    const newer = snapshot(9);
+    const merged = processRemoteUpdate(newer, []);
+    await vi.runAllTimersAsync();
+    await Promise.all([...waiting, merged]);
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
+    expect(await response).toEqual({ status: "applied" });
+  });
+
+  it("commits a queued update while a drawn card's art still owns the previous handoff", async () => {
+    useGameStore.setState({ gameMode: "online" });
+    usePreferencesStore.setState({ pacingMultipliers: { effects: 1, combat: 1, banners: 1 } });
+    const { before, after } = drawSnapshots();
+    await processRemoteUpdate(before, []);
+    const cancel = vi.fn();
+    const releaseVeil = useAnimationStore.getState().holdDrawVeil(21);
+    const finishTail = trackFlight(after.seq, cancel);
+    const draw = processRemoteUpdate(after, [{ type: "PlayerPerformedAction", data: { player_id: 2, action: "Draw" } }]);
+    const following = snapshot(3);
+    const next = processRemoteUpdate(following, []);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useGameStore.getState().gameState).toBe(following.state);
+      expect(isDispatchIdle()).toBe(true);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().drawVeils.has(21)).toBe(true);
+    } finally {
+      releaseVeil();
+      finishTail();
+      await Promise.all([draw, next]);
+    }
+  });
+
+  it("commits a same-turn undo with draw-like counts without a flight or cue", async () => {
+    useGameStore.setState({ gameMode: "online" });
+    const { before, after: rewind } = drawSnapshots();
+    await processRemoteUpdate(before, []);
+    const play = vi.spyOn(audioManager, "playSfxForStep");
+    const pending = processRemoteUpdate(rewind, [], [], []);
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(play).not.toHaveBeenCalled();
+    expect(useGameStore.getState().gameState).toBe(rewind.state);
   });
 
   it("(a) coalesces 50 background updates behind an in-flight animation", async () => {

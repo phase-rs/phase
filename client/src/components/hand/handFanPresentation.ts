@@ -3,6 +3,7 @@ import { useState, type CSSProperties } from "react";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
 import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
+import type { FilterKey, SortKey } from "../modal/cardChoice/gridSelection.ts";
 
 export function useFanCardLayer(
   { phase, refusing }: Pick<CardGestureBindings, "phase" | "refusing">,
@@ -58,6 +59,17 @@ const COMPACT_HEIGHT_VERTICAL_SCALE = 0.5;
 /** Opponent cards render at 0.78x the base card while the standard hand renders
  *  at 1.4x. Scale the mirrored vertical depth by the same 0.78 / 1.4 ratio. */
 export const OPPONENT_HAND_VERTICAL_SCALE = OPPONENT_CARD_SCALE / HAND_CARD_HEIGHT_SCALE;
+export const OPPONENT_HAND_BADGE_THRESHOLD = 5;
+export const OPPONENT_HAND_BADGE_CLASS = "ml-2 rounded bg-gray-700 px-1.5 py-0.5 text-xs font-medium text-gray-300";
+export const MULLIGAN_REVIEW_OVERLAP = "clamp(-26px, -3vw, -16px)";
+/** Shared by the drawer's button and its inert draw destination. */
+export const DRAWER_CARD_BOX_CLASS = "aspect-[5/7] w-full";
+export const DRAWER_REORDER_STRIP_CLASS = "mt-1 flex flex-wrap items-center justify-center gap-1";
+export const DRAWER_REORDER_BUTTON_BOX_CLASS = "min-h-11 min-w-11";
+
+export function drawerOrderIsEditable(sort: SortKey, filter: FilterKey, displayedCount: number): boolean {
+  return sort === "none" && filter === "none" && displayedCount > 1;
+}
 
 export interface HandFanVerticalMetrics {
   arcScale: number;

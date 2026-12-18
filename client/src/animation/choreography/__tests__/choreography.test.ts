@@ -86,6 +86,8 @@ function recordingClassic(
     spawnDeathClone: () => calls.push("deathClone"),
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
+    spawnHandDraw: () => calls.push("handDraw"),
+    measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
     spawnMeldForge: () => calls.push("meldForge"),
@@ -401,6 +403,31 @@ afterEach(() => {
   useGameStore.getState().reset();
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+it("reuses the measured destination and public back when WebGL declines a draw", () => {
+  const card = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 1, zone: "Hand", display_visible_to_viewer: false,
+  });
+  seed(gameState({ ...card, zone: "Library" }), gameState(card));
+  const effect = effectFor({ type: "ZoneChanged", data: { from: "Library", to: "Hand", object_id: X } });
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 183 };
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  presentEffect(effect, {
+    stepEffects: [effect],
+    owningStepMs: 450,
+    snapshotSeq: 8,
+    pace: 1,
+    vfxQuality: "full",
+    reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand: () => new Map([[X, to]]), spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  expect(layer.specs).toHaveLength(1);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    objectId: X, ownerId: 1, snapshotSeq: 8, from: null, to, snapshot: null, delayMs: 0,
+  }));
 });
 
 describe("event choreographies under both presenters", () => {

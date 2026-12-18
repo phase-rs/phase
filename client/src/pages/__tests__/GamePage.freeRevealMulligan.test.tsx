@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import type { GameAction, WaitingFor } from "../../adapter/types.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory, playerFactory } from "../../test/factories/gameStateFactory.ts";
 import { GamePage } from "../GamePage.tsx";
 
 const { dispatchMock } = vi.hoisted(() => ({ dispatchMock: vi.fn() }));
@@ -174,6 +176,27 @@ describe("GamePage free-reveal mulligan", () => {
 
     expect(dispatchMock).toHaveBeenCalledTimes(1);
     expect(dispatchMock).toHaveBeenCalledWith(FREE_REVEAL);
+  });
+
+  it("keeps the buttons locked for a card still entering beside one that flew in", async () => {
+    const cards = [7, 9].map((id) => gameObjectFactory.creature().withId(id).named(`Card ${id}`).inHand().build());
+    const state = gameStateFactory
+      .withPlayers(playerFactory.withId(0).withHand(7, 9).build(), 1)
+      .withObjects(...cards)
+      .waitingFor(OPEN_ROUND)
+      .build();
+    // The last card flew in; only the first one has an entrance of its own.
+    const land = useAnimationStore.getState().holdDrawVeil(9);
+    act(() => {
+      useGameStore.setState({
+        gameId: "free-reveal", gameMode: "online", gameState: state, waitingFor: OPEN_ROUND, legalActions: [KEEP, MULLIGAN],
+      });
+    });
+    renderGamePage();
+    act(land);
+
+    expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Keep Hand" }, { timeout: 3_000 })).toBeInTheDocument();
   });
 
   it("derives no free-reveal button when the engine issued none", async () => {

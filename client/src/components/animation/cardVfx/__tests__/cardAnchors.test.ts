@@ -8,6 +8,7 @@ import {
   faceImages,
   faceImagesSettled,
   measureCardPose,
+  measureDrawHandCard,
   measureSurface,
   ownNode,
   provisionalNode,
@@ -254,6 +255,25 @@ describe("zone-scoped anchors", () => {
     expect(pose.w).toBeCloseTo(60 * 1.5, 6);
     expect(pose.h).toBeCloseTo(80 * 1.5, 6);
     expect(pose.angleDeg).toBeCloseTo(30, 2);
+  });
+
+  it("sizes a mulligan-review landing in zoomed viewport pixels without scaling its measured center again", () => {
+    const panel = mount({ "data-mulligan-panel": "open" }, null);
+    const review = mount({ "data-draw-review-hand": "0" }, null, panel);
+    const card = mount({ "data-draw-hand-card": String(X) }, { left: 120, top: 200, width: 120, height: 168 }, review);
+    Object.defineProperties(card, { offsetWidth: { value: 160 }, offsetHeight: { value: 224 } });
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+      const style = real(el);
+      if (el !== review) return style;
+      return new Proxy(style, {
+        get: (target, key) => key === "getPropertyValue"
+          ? (name: string) => name === "zoom" ? "0.75" : target.getPropertyValue(name)
+          : Reflect.get(target, key),
+      });
+    });
+
+    expect(measureDrawHandCard(card).pose).toEqual({ x: 180, y: 284, w: 120, h: 168, angleDeg: 0 });
   });
 
   it("V16-4: the separate rotate and scale properties a slam or knockback sets count too", () => {
