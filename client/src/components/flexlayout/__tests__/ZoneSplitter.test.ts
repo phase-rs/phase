@@ -2,7 +2,7 @@ import { act, createElement } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ratioFromPointerX, resizeBand } from "../gridBandMath.ts";
+import { landSupportShareFromPointerX, ratioFromPointerX, resizeBand } from "../gridBandMath.ts";
 import { ZoneSplitter } from "../ZoneSplitter.tsx";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../../../hooks/useResolvedGridRows.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -78,6 +78,26 @@ describe("resizeBand", () => {
     const next = resizeBand({ pct: 12, pxCap: 100 }, 51, 1440, undefined, 4 / 3);
     expect(next).toEqual({ pct: 12.9, pxCap: 138 });
     expect(next.pct / 100 * 1440).toBeGreaterThanOrEqual(next.pxCap * 4 / 3);
+  });
+});
+
+describe("landSupportShareFromPointerX", () => {
+  // lands 500 wide (8px padding-left + half of the 984px grow room), then an 8px gap, then support 492 wide.
+  const lands = { left: 0, right: 500 };
+  const support = { left: 508, right: 1000 };
+  it("returns the share whose lands right edge is under the pointer", () => {
+    expect(landSupportShareFromPointerX(500, lands, support, 8)).toBeCloseTo(0.5, 5);
+    expect(landSupportShareFromPointerX(746, lands, support, 8)).toBeCloseTo(0.75, 5);
+    expect(landSupportShareFromPointerX(8, lands, support, 8)).toBeCloseTo(0, 5);
+  });
+  it("flips when support is the left cell", () => {
+    const supportLeft = { left: 0, right: 492 };
+    const landsRight = { left: 500, right: 1000 };
+    expect(landSupportShareFromPointerX(492, landsRight, supportLeft, 8)).toBeCloseTo(0.5, 5);
+    expect(landSupportShareFromPointerX(738, landsRight, supportLeft, 8)).toBeCloseTo(0.25, 5);
+  });
+  it("falls back to an even split for a degenerate region", () => {
+    expect(landSupportShareFromPointerX(500, { left: 0, right: 0 }, { left: 0, right: 0 }, 8)).toBe(0.5);
   });
 });
 
