@@ -845,7 +845,11 @@ jobs:
     name: Deploy Lobby Worker (Cloudflare)
     needs: [resolve-release-ref]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The wasm build compiles phase-engine at opt-level z, and that alone grows
+    # with the engine: 10 minutes for v0.146.0, past 17 for v0.146.1, which
+    # this job's old 20-minute limit cut off mid-compile. The preview lobby
+    # in deploy.yml builds the same wasm under a 30-minute limit.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
