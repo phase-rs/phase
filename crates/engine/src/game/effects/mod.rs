@@ -15738,22 +15738,7 @@ fn stamp_parent_target_iteration_members(child: &mut ResolvedAbility) {
     );
 }
 
-/// CR 608.2c: Whether `condition` contains a `Not(OptionalEffectPerformed)`
-/// decline selector as a sufficient disjunct of an `Or` (or is that bare
-/// `Not`). An `And` conjunct is not sufficient — its sibling conjunct may stay
-/// false after the decline. A bare `Not` over any other predicate is not this
-/// class.
-fn condition_contains_not_optional_effect_performed(condition: &AbilityCondition) -> bool {
-    match condition {
-        AbilityCondition::Not { condition } => condition.is_optional_effect_performed(),
-        AbilityCondition::Or { conditions } => conditions
-            .iter()
-            .any(condition_contains_not_optional_effect_performed),
-        _ => false,
-    }
-}
-
-/// CR 608.2c: Locate a `Not(OptionalEffectPerformed)` decline clause anywhere
+/// CR 608.2c: Locate a bare `Not(OptionalEffectPerformed)` clause anywhere
 /// in an `IfYouDo` head's accept-body sub-chain. A parent optional ability has a
 /// single `sub_ability` link, so the accept body ("If you do, A and B") and the
 /// decline continuation ("If you don't, C") form one linked chain: when the
@@ -15764,9 +15749,7 @@ fn condition_contains_not_optional_effect_performed(condition: &AbilityCondition
 /// lets the resolver run ONLY it on decline — never the accept-only instructions
 /// gated by "if you do" (CR 608.2c: follow the instructions in the order
 /// written). The immediate independent sibling can also be selected by a
-/// sufficient negative disjunct (Springheart Nantuko). Only a bare negative
-/// node or a negative disjunct of an `Or` is sufficient; an `And` conjunct
-/// requires its sibling conjunct to hold after the decline too.
+/// sufficient negative disjunct (Springheart Nantuko).
 fn nested_optional_decline_clause(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     let first = ability.sub_ability.as_deref()?;
     let mut current = Some(first);
@@ -15774,7 +15757,7 @@ fn nested_optional_decline_clause(ability: &ResolvedAbility) -> Option<&Resolved
         if node
             .condition
             .as_ref()
-            .is_some_and(condition_contains_not_optional_effect_performed)
+            .is_some_and(AbilityCondition::is_not_optional_effect_performed)
         {
             return Some(node);
         }
@@ -15785,7 +15768,7 @@ fn nested_optional_decline_clause(ability: &ResolvedAbility) -> Option<&Resolved
             first.condition.as_ref(),
             Some(AbilityCondition::Or { conditions }) if conditions
                 .iter()
-                .any(condition_contains_not_optional_effect_performed)
+                .any(AbilityCondition::is_not_optional_effect_performed)
         )
     {
         return Some(first);
