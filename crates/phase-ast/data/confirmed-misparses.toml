@@ -717,7 +717,6 @@ face = [
   { key = "flesh reaver", class = "dropped_qualifier", clauses = ["Whenever this creature deals damage to a creature or opponent, this creature deals that much damage to you."] },
   { key = "flitterwing nuisance", class = "wrong_duration", clauses = ["{2}{U}, Remove a counter from this creature: Whenever a creature you control deals combat damage to a player or planeswalker this turn, draw a card."] },
   { key = "flourishing bloom-kin", class = "wrong_zone", clauses = ["Put one of them onto the battlefield tapped and the other into your hand, then shuffle."] },
-  { key = "flourishing grapple", class = "target_wrong", clauses = ["Target creature you control deals damage equal to its power to that permanent."] },
   { key = "flower", class = "dropped_qualifier", clauses = ["Search your library for a basic Forest or Plains card, reveal it, put it into your hand, then shuffle."] },
   { key = "flowstone salamander", class = "dropped_qualifier", clauses = ["{R}: This creature deals 1 damage to target creature blocking it."] },
   { key = "foggy swamp visions", class = "wrong_count", clauses = ["At the beginning of your next end step, sacrifice those tokens."] },

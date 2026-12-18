@@ -268,6 +268,7 @@ mod fleeting_effigy_end_step_return;
 mod flickerwisp_delayed_return;
 mod fling;
 mod floodpits_drowner;
+mod flourishing_grapple;
 mod flowstone_surge_mixed_anthem;
 mod foil_alternative_cost;
 mod fold_into_aether_counter_put;
