@@ -14,10 +14,19 @@ export function useHandBandFloor(active: boolean): void {
   useLayoutEffect(() => {
     if (!active) return;
     const root = document.documentElement;
-    const measure = () => {
+    const watched = new Set<Element>();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
+    function measure() {
       const probe = document.querySelector<HTMLElement>("[data-hand-peek-probe]");
       const row = document.querySelector<HTMLElement>('[data-flex-zone="player-row"]');
       const plate = document.querySelector<HTMLElement>("[data-player-bar-slot] [data-player-bar-layout]");
+      // The hand and the plate mount after this page does: watch each once it exists.
+      for (const node of [probe, row, plate?.closest("[data-player-bar-slot]") ?? null]) {
+        if (node && !watched.has(node)) {
+          watched.add(node);
+          observer?.observe(node);
+        }
+      }
       if (!probe || !row || !plate) {
         root.style.removeProperty("--hand-band-floor");
         return;
@@ -25,16 +34,15 @@ export function useHandBandFloor(active: boolean): void {
       const rise = Math.max(0, row.getBoundingClientRect().bottom - plate.getBoundingClientRect().top);
       const peek = probe.getBoundingClientRect().height;
       root.style.setProperty("--hand-band-floor", `${Math.ceil(rise + peek + HAND_CLEAR_PX)}px`);
-    };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    for (const selector of ["[data-hand-peek-probe]", '[data-flex-zone="player-row"]', "[data-player-bar-slot]"]) {
-      const node = document.querySelector(selector);
-      if (node) observer?.observe(node);
     }
+    measure();
+    // Mounting or unmounting the hand or the plate changes nothing that resizes by itself.
+    const mounts = new MutationObserver(measure);
+    mounts.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();
+      mounts.disconnect();
       window.removeEventListener("resize", measure);
       root.style.removeProperty("--hand-band-floor");
     };
