@@ -2312,6 +2312,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -4890,6 +4891,7 @@ fn walk_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for: _,
@@ -5099,6 +5101,7 @@ fn walk_definition(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // read or write — creates no resolution-time dependency.
+        printed_clause: _,
         grant_chain: _,
     } = a;
 
@@ -8208,12 +8211,15 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         StaticCondition::PlayerAttackedPlayer { .. } => {
             reads_player_of(StateKind::TurnStructure)
         }
-        // CR 500.8 + CR 506.1: the phase-occurrence gate reads whether the
-        // turn's first combat phase is the one in progress — the same
-        // sequencing channel `Effect::AdditionalPhase` writes (an added combat
-        // phase changes the answer), so the profile records the `TurnStructure`
-        // kind rather than staying empty.
-        StaticCondition::FirstCombatPhaseOfTurn => reads_player_of(StateKind::TurnStructure),
+        // CR 500.1: `CurrentPhaseIs` reads which phase or step is live.
+        // CR 500.8 + CR 506.1: `FirstCombatPhaseOfTurn` reads whether the
+        // turn's first combat phase is the one in progress. Both answers move
+        // with the turn's sequencing — the channel `Effect::AdditionalPhase`
+        // writes — so the profile records the `TurnStructure` kind rather than
+        // staying empty.
+        StaticCondition::CurrentPhaseIs { phases: _ } | StaticCondition::FirstCombatPhaseOfTurn => {
+            reads_player_of(StateKind::TurnStructure)
+        }
         StaticCondition::SourceMatchesFilter { filter: _ } => {
             let mut p = reads_src_of(StateKind::ObjectPt);
             p.current_pt_reads.add(PtReadScope::Source);

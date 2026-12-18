@@ -2772,6 +2772,19 @@ impl GameObject {
         }
     }
 
+    /// True only for the same live source and materialized trigger occurrence.
+    pub(crate) fn carries_trigger_definition(
+        &self,
+        reference: &crate::types::ability::TriggerDefinitionRef,
+    ) -> bool {
+        self.id == reference.source.object_id
+            && self.incarnation == reference.source.incarnation
+            && self
+                .trigger_definitions
+                .iter_all()
+                .any(|entry| self.trigger_definition_ref(entry) == *reference)
+    }
+
     /// Validates the object-local portion of trigger occurrence provenance.
     pub fn validate_trigger_definitions(&self) -> Result<(), &'static str> {
         if !self.base_trigger_printed_origins.is_empty()

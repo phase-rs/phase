@@ -2958,6 +2958,14 @@ fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
     }
 }
 
+fn fmt_phase_set(phases: &[Phase]) -> String {
+    phases
+        .iter()
+        .map(fmt_phase)
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 fn fmt_phase(p: &Phase) -> &'static str {
     match p {
         Phase::Untap => "untap",
@@ -5712,14 +5720,8 @@ fn fmt_trigger_condition(
             format!("defending player controls no {}", fmt_target(filter))
         }
         TC::TributeNotPaid => "tribute was not paid".into(),
-        TC::CastDuringPhase { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("cast during {}", parts.join(" or "))
-        }
-        TC::CurrentPhaseIs { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("during {}", parts.join(" or "))
-        }
+        TC::CastDuringPhase { phases } => format!("cast during {}", fmt_phase_set(phases)),
+        TC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         TC::CastTimingPermission { .. } => "cast with timing permission".into(),
         TC::ManaColorSpent { color, minimum } => {
             format!("{}+ {} spent", minimum, fmt_mana_color_full(&color.color()))
@@ -6037,6 +6039,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::UnlessPay { .. } => "unless a cost is paid".into(),
         SC::Unrecognized { .. } => "unrecognized".into(),
         SC::DuringYourTurn => "during your turn".into(),
+        SC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         SC::DuringOpponentsTurn => "during an opponent's turn".into(),
         SC::SharesColorWithMostCommonColorAmongPermanents => {
             "shares a color with the most common color among all permanents".into()
@@ -13531,6 +13534,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         }
         StaticCondition::ClassLevelGE { .. } => ("ClassLevelGE", Handled),
         StaticCondition::DuringYourTurn => ("DuringYourTurn", Handled),
+        StaticCondition::CurrentPhaseIs { .. } => ("CurrentPhaseIs", Handled),
         StaticCondition::FirstCombatPhaseOfTurn => ("FirstCombatPhaseOfTurn", Handled),
         StaticCondition::DuringOpponentsTurn => ("DuringOpponentsTurn", Handled),
         StaticCondition::DayNightIs { .. } => ("DayNightIs", Handled),

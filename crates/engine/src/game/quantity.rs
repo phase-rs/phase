@@ -1299,6 +1299,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity — cannot make a definition cast-unstable.
+        printed_clause: _,
         grant_chain: _,
     } = definition;
 
@@ -1447,6 +1448,7 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity payload.
+        printed_clause: _,
         grant_chain: _,
     } = definition
     else {
@@ -2897,6 +2899,7 @@ pub(crate) fn static_condition_uses_unspent_mana(condition: &StaticCondition) ->
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
         | StaticCondition::PlayerAttackedPlayer { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }

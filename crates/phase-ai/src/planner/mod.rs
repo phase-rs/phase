@@ -6799,6 +6799,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn planner_keys_ignore_nested_printed_clause() {
+        use engine::types::ability::{
+            AbilityDefinition, AbilityKind, PrintedClause, PrintedProducer, ReplacementDefinition,
+            TargetFilter,
+        };
+        use engine::types::replacements::ReplacementEvent;
+        let make = |present: bool| {
+            let mut state = printing_carrier_fixture(None, [2, 2, 2]);
+            let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            child.printed_clause = DisplayOnly::new(present.then(|| {
+                Box::new(PrintedClause {
+                    face_name: "Sentinel".into(),
+                    producer: PrintedProducer::Spell(0),
+                    depth: 0,
+                    fragment: "private".into(),
+                })
+            }));
+            state
+                .active_optional_effect_frame_mut()
+                .unwrap()
+                .ability
+                .effect = Effect::AddTargetReplacement {
+                replacement: Box::new(
+                    ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
+                ),
+                target: TargetFilter::Any,
+            };
+            state
+        };
+        let (plain, shown) = (make(false), make(true));
+        assert_ne!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&shown).unwrap()
+        );
+        assert_eq!(planner_keys(&plain), planner_keys(&shown));
+    }
+
+    #[test]
     fn planner_keys_ignore_private_look_at_every_handoff() {
         use engine::types::resolution::LookEvidence;
 
