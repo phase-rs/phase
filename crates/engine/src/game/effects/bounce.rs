@@ -472,7 +472,7 @@ pub fn resolve(
                                 destination,
                             }
                         } else {
-                            PausedZonePublication::LedgerOnly
+                            PausedZonePublication::LedgerOnly { destination }
                         },
                         settled_records: None,
                     },

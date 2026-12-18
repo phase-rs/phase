@@ -3104,10 +3104,19 @@ impl ZoneChangeRecord {
     /// CR 400.7j + CR 730.3c: The prior identity supplies the successor pin
     /// for an ordinary move or an absorbed component's originless arrival.
     pub(crate) fn recorded_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
+        if !self.to_zone.is_public() {
+            return None;
+        }
+        self.publication_zone_change_successor()
+    }
+
+    /// CR 400.7j + CR 730.3c: As [`Self::recorded_zone_change_successor`],
+    /// including hidden destination zones so publication can retain a merged
+    /// permanent's component cards that arrived in a hand or library.
+    pub(crate) fn publication_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
         let identity = self.trigger_source_context()?.identity;
         let departure = identity.reference;
         if !self.departure.is_moved()
-            || !self.to_zone.is_public()
             || self
                 .from_zone
                 .is_some_and(|zone| zone != identity.expected_zone)
@@ -12093,7 +12102,9 @@ pub(crate) fn settle_batch_delivery_outcome(
                 settled_records.is_none(),
                 "paused zone result settled twice"
             );
-            *settled_records = Some(settled_logical_zone_change_records(group));
+            *settled_records = Some(settled_logical_zone_change_records_with_merge_components(
+                state, group,
+            ));
         }
         BatchCompletion::RevealRestPile {
             delivery_stage: DigDeliveryStage::Kept,
@@ -12134,6 +12145,44 @@ pub(crate) fn settled_logical_zone_change_records(
             Some((**record).clone())
         })
         .collect()
+}
+
+/// CR 400.7j + CR 614.6 + CR 730.3c/e: The final records of a settled logical
+/// zone-change group plus any absorbed component cards that arrived as their
+/// own originless events. A merged permanent can produce component arrivals
+/// with a different destination, so publishing only the announced permanents
+/// would drop them from arrivals and "this way" results.
+pub(crate) fn settled_logical_zone_change_records_with_merge_components(
+    state: &GameState,
+    group: &LogicalZoneChangeGroup,
+) -> Vec<ZoneChangeRecord> {
+    let mut records = settled_logical_zone_change_records(group);
+    let announced_successors: HashSet<_> = records
+        .iter()
+        .filter_map(|record| record.publication_zone_change_successor())
+        .collect();
+    records.extend(
+        group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| {
+                let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
+                    return None;
+                };
+                if record.from_zone.is_some() {
+                    return None;
+                }
+                let successor = record.publication_zone_change_successor()?;
+                let object = state.objects.get(&successor.object_id)?;
+                let survivor = object.split_from_merge_survivor?;
+                (!announced_successors.contains(&successor)
+                    && announced_successors.contains(&survivor)
+                    && object.incarnation == successor.incarnation
+                    && object.zone == record.to_zone)
+                    .then(|| (**record).clone())
+            }),
+    );
+    records
 }
 
 fn zone_change_record_at(
@@ -12368,15 +12417,16 @@ pub struct DigSecondKeepPrompt {
     pub library_owner: PlayerId,
 }
 
-/// CR 608.2c: What a replacement-paused zone-change instruction publishes
-/// once its whole batch has settled.
+/// CR 608.2c + CR 614.6: What a replacement-paused zone-change instruction
+/// publishes once its whole batch has settled. Both variants name the declared
+/// destination because the paused ledger and tracked set describe only members
+/// that actually arrived there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PausedZonePublication {
-    /// Publish only the final zone-change ledger.
-    LedgerOnly,
-    /// Publish the ledger and the chain tracked set of members that arrived in
-    /// `destination`, stamped with the action that destination names for
-    /// `effect_kind`.
+    /// Publish only the final zone-change ledger of destination arrivals.
+    LedgerOnly { destination: Zone },
+    /// Publish the destination arrivals as the ledger and the chain tracked
+    /// set, stamped with the action that destination names for `effect_kind`.
     TrackedSet {
         effect_kind: EffectKind,
         destination: Zone,

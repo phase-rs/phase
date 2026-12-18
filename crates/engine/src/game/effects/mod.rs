@@ -21440,27 +21440,24 @@ pub(crate) fn publish_tracked_set_with_causes(
 
 /// CR 608.2c + CR 614.6: Publish the terminal "this way" outcome of a
 /// replacement-paused zone-change instruction once its whole batch has settled,
-/// mirroring the un-paused post-effect publication. The zone-change ledger
-/// records every object that actually moved; when the following instruction
-/// consumes the tracked set, only members that arrived in the declared
-/// destination join it, stamped with the producer action the destination names.
+/// mirroring the un-paused post-effect publication. Both the zone-change ledger
+/// and (when consumed) the chain tracked set name only members that actually
+/// arrived in the declared destination, so a redirected move — a commander sent
+/// to the command zone instead of the hand — is not "returned this way".
 pub(crate) fn publish_paused_zone_change_outcome(
     state: &mut GameState,
     publication: crate::types::game_state::PausedZonePublication,
     records: &[ZoneChangeRecord],
 ) {
     use crate::types::game_state::PausedZonePublication;
-    state.last_zone_changed_ids = records.iter().map(|record| record.object_id).collect();
-    state.supersede_discard_zone_change_ledger();
-    let PausedZonePublication::TrackedSet {
-        effect_kind,
-        destination,
-    } = publication
-    else {
-        return;
+    let (destination, tracked_effect_kind) = match publication {
+        PausedZonePublication::LedgerOnly { destination } => (destination, None),
+        PausedZonePublication::TrackedSet {
+            effect_kind,
+            destination,
+        } => (destination, Some(effect_kind)),
     };
-    let cause = this_way_cause_for_action(effect_kind, Some(destination));
-    let arrivals = records
+    let arrivals: Vec<ObjectId> = records
         .iter()
         .filter(|record| {
             state
@@ -21468,9 +21465,15 @@ pub(crate) fn publish_paused_zone_change_outcome(
                 .get(&record.object_id)
                 .is_some_and(|object| object.zone == destination)
         })
-        .map(|record| (record.object_id, cause))
+        .map(|record| record.object_id)
         .collect();
-    publish_tracked_set_with_causes(state, arrivals);
+    state.last_zone_changed_ids = arrivals.clone();
+    state.supersede_discard_zone_change_ledger();
+    let Some(effect_kind) = tracked_effect_kind else {
+        return;
+    };
+    let cause = this_way_cause_for_action(effect_kind, Some(destination));
+    publish_tracked_set_with_causes(state, arrivals.into_iter().map(|id| (id, cause)).collect());
 }
 
 /// CR 608.2c: stamp each member's producer action into the published row so an
