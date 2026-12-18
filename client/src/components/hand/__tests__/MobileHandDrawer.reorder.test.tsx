@@ -91,7 +91,7 @@ it("settles a draw still in flight when the drawer covers or uncovers the fan it
   }
 });
 
-/** CR 504.1: the turn's draw of a Forest during upkeep. */
+/** CR 504.1: the active player draws a Forest at the start of the draw step. */
 function forestDraw() {
   const forestLibrary = {
     ...gameObjectFactory.land().withId(41).named("Forest").inLibrary().build(),
