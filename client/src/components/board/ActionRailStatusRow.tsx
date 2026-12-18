@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from "react";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
-import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
+import { useIsSlimBar } from "../../hooks/useIsSlimBar.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
@@ -34,8 +34,8 @@ interface ActionRailStatusRowProps {
  */
 export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
-  // A tablet draws the phase row and the mode chips on the bar; only a phone keeps them here.
-  const phone = useIsPhoneScreen();
+  // The slim bar draws the phase row and the mode chips; a phone, or a screen under 1024px wide, keeps them here.
+  const phone = !useIsSlimBar();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
   // on the left), so there a compact height is a short landscape screen.

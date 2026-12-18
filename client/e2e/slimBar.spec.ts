@@ -1358,7 +1358,8 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
       const hues = ["bg-amber-400", "bg-emerald-400", "bg-rose-400"];
       for (let index = 0; index < 11; index++) {
         const step = steps.nth(index);
-        const phase = (await step.getAttribute("data-phase"))!;
+        // Main's own tiles, in the menu, carry no data-phase: they run in the steps' order.
+        const phase = (await step.getAttribute("data-phase")) ?? ["Upkeep", "Draw", "PreCombatMain", "BeginCombat", "DeclareAttackers", "DeclareBlockers", "CombatDamage", "EndCombat", "PostCombatMain", "End", "Cleanup"][index];
         for (const [round, scope] of scopes.entries()) {
           await press(step, phase);
           expect(await saved()).toEqual([{ phase, scope }]);
