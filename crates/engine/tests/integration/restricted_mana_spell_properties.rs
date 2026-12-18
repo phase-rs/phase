@@ -2020,6 +2020,151 @@ fn live_kicker_prompt_offers_modal_inscription_on_empty_board() {
     assert_eq!(runner.state().objects[&inscription].zone, Zone::Graveyard);
 }
 
+const ILLUMINATE_ORACLE: &str = "Kicker {2}{R} and/or {3}{U} (You may pay an additional {2}{R} and/or {3}{U} as you cast this spell.)\n\
+Illuminate deals X damage to target creature. If this spell was kicked with its {2}{R} kicker, it deals X damage to that creature's controller. If this spell was kicked with its {3}{U} kicker, you draw X cards.";
+
+/// CR 104.3a + CR 601.2b + CR 601.2c + CR 608.2b: this engine declares
+/// Illuminate's base creature target before its later kicker re-prompt. When
+/// P1 concedes at the first kicker prompt, their Grizzly Bears leave the
+/// battlefield, but the already-declared-target cast must still be offered the
+/// remaining blue kicker (CR 608.2b checks target legality at resolution).
+#[test]
+fn concede_between_kicker_prompts_keeps_remaining_kicker_offered() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let illuminate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Illuminate", false, ILLUMINATE_ORACLE)
+        .from_oracle_text_with_keywords(&["Kicker"], ILLUMINATE_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let lands: Vec<ObjectId> = [
+        ManaColor::Red,
+        ManaColor::Red,
+        ManaColor::Blue,
+        ManaColor::Green,
+        ManaColor::Green,
+        ManaColor::Green,
+    ]
+    .into_iter()
+    .map(|color| scenario.add_basic_land(P0, color))
+    .collect();
+    let mut runner = scenario.build();
+    for land in lands {
+        activate_fixed(&mut runner, land, 0);
+    }
+    let card_id = runner.state().objects[&illuminate].card_id;
+
+    runner
+        .act(GameAction::CastSpell {
+            object_id: illuminate,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("start the Illuminate cast");
+    let mut selected_target = false;
+    loop {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ChooseXValue { .. } => {
+                runner
+                    .act(GameAction::ChooseX { value: 1 })
+                    .expect("announce X=1");
+            }
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(bears)],
+                    })
+                    .expect("target P1's Grizzly Bears");
+                selected_target = true;
+            }
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Kicker { .. },
+                pending_cast,
+                ..
+            } => {
+                assert!(
+                    selected_target || !pending_cast.ability.targets.is_empty(),
+                    "the target must already be declared before the kicker prompt"
+                );
+                break;
+            }
+            other => panic!("unexpected prompt before the first kicker choice: {other:?}"),
+        }
+    }
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the first kicker prompt");
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Kicker { .. },
+                ..
+            }
+        ),
+        "the first kicker prompt remains open after P1 concedes, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Exile,
+        "concession removes P1's Grizzly Bears from the battlefield"
+    );
+
+    let result = runner
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("decline the first kicker");
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Kicker { .. },
+                ..
+            }
+        ),
+        "the remaining blue kicker must still be offered after the target leaves, got {:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("accept the blue kicker");
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::ChooseXValue { max, .. } => {
+                runner
+                    .act(GameAction::ChooseX { value: max })
+                    .expect("announce X for the kicked cast");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay for the kicked cast");
+            }
+            other => panic!("unexpected prompt while completing the kicked cast: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the kicked cast completes, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&illuminate].zone, Zone::Stack);
+    assert!(
+        runner.state().objects[&illuminate]
+            .kickers_paid
+            .contains(&KickerVariant::Second),
+        "the blue kicker was actually paid: {:?}",
+        runner.state().objects[&illuminate].kickers_paid
+    );
+}
+
 /// CR 400.7 + CR 702.33d: a released v0.145.0 save taken after a kicked Kavu
 /// Titan was bounced to hand kept its stale `kickers_paid` stamp. Restore must
 /// clear that stamp because the bounced card is a new object, so Elfhame

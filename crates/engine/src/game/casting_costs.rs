@@ -3319,9 +3319,16 @@ pub(crate) enum KickerOfferContext {
     /// Castability probes payment alone; its caller checks the declaration's
     /// targets separately against the projected cast state.
     PaymentProbe,
-    /// A live announcement prompt may offer only a kicker whose resulting
-    /// declaration can also declare its required targets (CR 702.33g).
+    /// A live announcement prompt before its targets are declared may offer
+    /// only a kicker whose resulting declaration can also declare its required
+    /// targets (CR 702.33g).
     Announcement,
+    /// A live prompt reached outside the deferred-target path: the spell's
+    /// targets are already declared, or the spell is modal with its modes and
+    /// targets still ahead (the modal guard above skips this check), so target
+    /// existence must not reject the kicker here; CR 608.2b checks legality at
+    /// resolution.
+    TargetsDeclared,
 }
 
 pub(crate) fn next_offerable_kicker_option(
@@ -4348,7 +4355,7 @@ pub(crate) fn finish_pending_cost_or_cast(
             state,
             player,
             &mut pending,
-            KickerOfferContext::Announcement,
+            KickerOfferContext::TargetsDeclared,
         )? {
             // CR 702.33c/d: present the live Kicker cost (not a laundered Optional)
             // so the frontend renders the kicker re-prompt with the running kick count.
