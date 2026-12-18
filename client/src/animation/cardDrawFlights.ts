@@ -1,6 +1,6 @@
 import type { GameState, ObjectId, PlayerId } from "../adapter/types.ts";
 import { CARD_DRAW_FLIGHT_STAGGER_MS, CARD_DRAW_MAX_STAGGER_MS } from "./cardFlightTiming.ts";
-import type { AnimationEvent } from "./types.ts";
+import type { AnimationEvent, StepEffect } from "./types.ts";
 
 type DrawMove = Extract<AnimationEvent, { type: "ZoneChanged" }> & {
   data: { from: "Library"; to: "Hand" };
@@ -8,6 +8,15 @@ type DrawMove = Extract<AnimationEvent, { type: "ZoneChanged" }> & {
 
 export function isCardDrawMove(event: AnimationEvent): event is DrawMove {
   return event.type === "ZoneChanged" && event.data.from === "Library" && event.data.to === "Hand";
+}
+
+/** CR 121.5: a library-to-hand move is a draw only when the engine reports the
+ *  draw (its CardDrawn marker paired the move in the normalizer). A tutor's
+ *  search move is an ordinary zone change. */
+export function isDrawEffect(
+  effect: StepEffect,
+): effect is StepEffect & { event: DrawMove; drawSound: true } {
+  return isCardDrawMove(effect.event) && effect.drawSound === true;
 }
 
 export interface CardDrawSlot {
@@ -22,15 +31,18 @@ export interface CardDrawFlight extends CardDrawSlot {
   pace: number;
 }
 
-/** Each hand starts its own stagger at zero, even when seats share a library. */
+/** Each hand starts its own stagger at zero, even when seats share a library.
+ *  Only moves paired with a CardDrawn are draws (CR 121.5). */
 export function planCardDrawSlots(
-  events: Iterable<AnimationEvent>,
+  effects: Iterable<StepEffect>,
   ownerOf: (id: ObjectId) => PlayerId | undefined,
 ): Map<AnimationEvent, CardDrawSlot> {
   const slots = new Map<AnimationEvent, CardDrawSlot>();
   const counts = new Map<PlayerId, number>();
-  for (const event of events) {
-    const ownerId = isCardDrawMove(event) ? ownerOf(event.data.object_id) : undefined;
+  for (const effect of effects) {
+    const event = effect.event;
+    if (!isDrawEffect(effect) || !isCardDrawMove(event)) continue;
+    const ownerId = ownerOf(event.data.object_id);
     if (ownerId === undefined) continue;
     const slotIndex = counts.get(ownerId) ?? 0;
     counts.set(ownerId, slotIndex + 1);

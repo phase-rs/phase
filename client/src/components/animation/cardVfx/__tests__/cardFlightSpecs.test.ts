@@ -147,7 +147,7 @@ describe("cardFlightSpecFor", () => {
     expect(cardFlightSpecFor(zoneChanged("Stack", "Battlefield"), context(pre, facedown))?.endColors).toBeNull();
   });
 
-  it("V5-1: a draw flies from the owner's library to their hand, face up only when the engine shows it", () => {
+  it("V5-1: a library-to-hand move flies from the library to the hand, face up only when the engine shows it", () => {
     const pre = stateWith(hidden(card.params({ zone: "Library" }).build()));
     const own = cardFlightSpecFor(zoneChanged("Library", "Hand"), context(pre, stateWith(visible(card.inHand().build()))));
     expect(own).toMatchObject({ route: { from: "Library", to: "Hand", ownerId: 0 }, startFace: null, delayMs: 0 });
@@ -172,16 +172,29 @@ describe("cardFlightSpecFor", () => {
 
   it("V5-2: each owner's draws use their own full stagger at the Director's pace", () => {
     const owners = [0, 1, 0, 3, 1, 3, 3];
-    const draws = owners.map((_, i): AnimationEvent => ({
-      type: "ZoneChanged",
-      data: { object_id: 100 + i, from: "Library", to: "Hand" },
-    }));
-    const stepEvents = [draws[0], zoneChanged("Stack", "Graveyard"), ...draws.slice(1)];
+    const events: GameEvent[] = owners.flatMap((owner, i) => [
+      { type: "ZoneChanged", data: { object_id: 100 + i, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id: 100 + i, player_id: owner, nth_in_turn: 1, nth_in_step: 1 } },
+    ]);
+    const [step] = normalizeEvents(events);
+    const stepEvents = step.effects.map(({ event }) => event);
     const post = stateWith(...owners.map((owner, i) => hidden(
       gameObjectFactory.withId(100 + i).named("Llanowar Elves").ownedBy(owner).inHand().build(),
     )));
     for (const pace of [1, 2]) {
-      const delays = draws.map((draw) => cardFlightSpecFor(draw, context(null, post, pace, stepEvents))?.delayMs);
+      const delays = step.effects.map((effect) => {
+        const spec = cardFlightSpecFor(effect.event, {
+          ...context(null, post, pace, stepEvents),
+          draw: {
+            anchors: { from: null, to: { x: 0, y: 0, w: 0, h: 0, angleDeg: 0 }, layer: "board" },
+            timing: effect.drawFlight!,
+            snapshot: null,
+            projectionEpoch: 0,
+            startsFaceUp: false,
+          },
+        });
+        return spec?.delayMs;
+      });
       expect(delays).toEqual([0, 0, 120, 0, 120, 120, 240].map((delay) => delay * pace));
     }
   });

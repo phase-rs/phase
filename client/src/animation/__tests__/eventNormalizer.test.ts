@@ -133,6 +133,24 @@ describe("normalizeEvents", () => {
     expect(normalizeEvents([event])).toEqual([{ effects: [{ event, duration: 0 }], duration: 0 }]);
   });
 
+  it("treats only a CardDrawn-reported move as a draw, not a tutor's library-to-hand search (CR 121.5)", () => {
+    // Demonic Tutor: "Search your library for a card, put that card into your hand."
+    const tutor: GameEvent = { type: "ZoneChanged", data: { object_id: 7, from: "Library", to: "Hand" } };
+    const [tutorStep] = normalizeEvents([tutor]);
+    expect(tutorStep.effects).toHaveLength(1);
+    expect(tutorStep.effects[0].drawFlight).toBeUndefined();
+    expect(tutorStep.effects[0].drawSound).toBeUndefined();
+    expect(tutorStep.effects[0].duration).toBe(EVENT_DURATIONS.ZoneChanged);
+
+    // Opt: "Scry 1. Draw a card." — its move is paired with the draw marker.
+    const [optStep] = normalizeEvents([
+      { type: "ZoneChanged", data: { object_id: 8, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id: 8, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+    ]);
+    expect(optStep.effects[0].drawFlight).toBeDefined();
+    expect(optStep.effects[0].drawSound).toBe(true);
+  });
+
   it("keeps one flight and cue for a local draw with full events and matching counts", () => {
     const players = buildPlayers([0, 1]);
     players[1].library = [88, 89];

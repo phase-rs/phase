@@ -6,7 +6,7 @@
 import { audioManager } from "../../audio/AudioManager.ts";
 import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
-import { cardDrawFlight, drawOwner, isCardDrawMove, planCardDrawSlots } from "../cardDrawFlights.ts";
+import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -62,16 +62,16 @@ function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
 const drawHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyMap<number, CardPose>>>();
 
 function drawPresentation(effect: StepEffect, context: ChoreographyContext): DrawPresentation | undefined {
-  const { event } = effect;
-  if (!isCardDrawMove(event) || context.reduceMotion || skipsDrawMotion() || context.pace <= 0
+  if (!isDrawEffect(effect) || context.reduceMotion || skipsDrawMotion() || context.pace <= 0
       || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return;
+  const { event } = effect;
   const { gameState: pre, engineCommitEpoch: projectionEpoch } = useGameStore.getState();
   const post = useAnimationStore.getState().animationNewState;
   const id = event.data.object_id;
   const ownerId = effect.drawFlight?.ownerId ?? drawOwner(post, pre, id);
   if (ownerId === undefined || ownerId !== getPlayerId()) return;
   const timing = effect.drawFlight ?? (() => {
-    const slot = planCardDrawSlots(stepEventsOf(context.stepEffects), (object) => drawOwner(post, pre, object)).get(event);
+    const slot = planCardDrawSlots(context.stepEffects, (object) => drawOwner(post, pre, object)).get(event);
     return slot && cardDrawFlight(slot, 1);
   })();
   if (!timing || timing.pace <= 0) return;
@@ -106,7 +106,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const landings = stepLandings(context.stepEffects);
   const offeredAtMs = performance.now();
   const draw = drawPresentation(effect, context);
-  if (isCardDrawMove(event) && !draw) return false;
+  if (isDrawEffect(effect) && !draw) return false;
   const classic = () => {
     if (context.presentationLifetime?.aborted) return;
     if (draw && (skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return;

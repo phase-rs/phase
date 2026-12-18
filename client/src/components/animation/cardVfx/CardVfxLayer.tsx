@@ -885,53 +885,59 @@ class CardVfxController {
       finishTail();
     };
     if (draw) releaseDraw = useAnimationStore.getState().holdDrawVeil(objectId);
-    const started = scene.startCardFlight({
-      departureLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.startBack?.seat, viewer),
-      arrivalLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.endBack?.seat, viewer),
-      departureBack: spec.startBack,
-      arrivalBack: spec.endBack,
-      viewer,
-      showOpponentsSleeves,
-      objectId,
-      route,
-      from,
-      front,
-      flip: flipFor(spec),
-      pace: spec.pace,
-      delayMs: Math.max(0, presentedMs + spec.delayMs - performance.now()),
-      wash: wash && { startMs: presentedMs + wash.atMs, durationMs: wash.durationMs, look: wash.look },
-      rest,
-      tier: this.tier,
-      landingColors: spec.endColors,
-      aim: (origin) => draw
-        ? resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to)
-        : this.aim(route, objectId, origin),
-      committed: () => committed(snapshotSeq),
-      // A pile stands in for its card before the commit moves it there, so
-      // the card's old surface stays veiled until then.
-      onRelease: () => {
-        if (!draw) this.releaseAfterCommit(objectId, "flight", holder, snapshotSeq);
-        else {
-          landed = true;
-          releaseDraw();
-        }
-      },
-      ...(projection && { draw: {
-        cancelled: () => stopped,
-        faceWithdrawn: () => drawFaceWithdrawn(useGameStore.getState(), projection),
-        dispose: (cancelled: boolean) => {
-          if (!cancelled || landed || stopped) {
-            finishDraw();
-            return;
+    let started: boolean;
+    try {
+      started = scene.startCardFlight({
+        departureLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.startBack?.seat, viewer),
+        arrivalLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.endBack?.seat, viewer),
+        departureBack: spec.startBack,
+        arrivalBack: spec.endBack,
+        viewer,
+        showOpponentsSleeves,
+        objectId,
+        route,
+        from,
+        front,
+        flip: flipFor(spec),
+        pace: spec.pace,
+        delayMs: Math.max(0, presentedMs + spec.delayMs - performance.now()),
+        wash: wash && { startMs: presentedMs + wash.atMs, durationMs: wash.durationMs, look: wash.look },
+        rest,
+        tier: this.tier,
+        landingColors: spec.endColors,
+        aim: (origin) => draw
+          ? resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to)
+          : this.aim(route, objectId, origin),
+        committed: () => committed(snapshotSeq),
+        // A pile stands in for its card before the commit moves it there, so
+        // the card's old surface stays veiled until then.
+        onRelease: () => {
+          if (!draw) this.releaseAfterCommit(objectId, "flight", holder, snapshotSeq);
+          else {
+            landed = true;
+            releaseDraw();
           }
-          // Context loss is reported just after the scene disposes its effects.
-          queueMicrotask(() => {
-            if (!stopped && this.state === "lost") runAll(classics);
-            finishDraw();
-          });
         },
-      } }),
-    });
+        ...(projection && { draw: {
+          cancelled: () => stopped,
+          faceWithdrawn: () => drawFaceWithdrawn(useGameStore.getState(), projection),
+          dispose: (cancelled: boolean) => {
+            if (!cancelled || landed || stopped) {
+              finishDraw();
+              return;
+            }
+            // Context loss is reported just after the scene disposes its effects.
+            queueMicrotask(() => {
+              if (!stopped && this.state === "lost") runAll(classics);
+              finishDraw();
+            });
+          },
+        } }),
+      });
+    } catch (error) {
+      releaseDraw();
+      throw error;
+    }
     if (!started) {
       releaseDraw();
       front?.dispose();

@@ -78,7 +78,6 @@ export function OpponentSeatPane({
     "--card-w": "calc(clamp(30px, 2.7vw, 58px) * var(--screen-scale))",
     "--card-h": "calc(clamp(42px, 3.8vw, 81px) * var(--screen-scale))",
     "--game-seat-header-height": "3.5rem",
-    "--game-seat-hand-top": "calc(0.25rem + var(--game-seat-header-height) * var(--split-chrome-scale, var(--screen-scale)))",
     "--game-seat-hand-peek": "calc(var(--card-h) * 0.56)",
     borderColor: turnChrome ? turnChrome.border : `${seatColor}55`,
     boxShadow: turnChrome
@@ -130,10 +129,7 @@ export function OpponentSeatPane({
           so the preview never opens. The container stays pointer-events-none and
           only the card <img>s re-enable pointer events, so gaps between cards
           still fall through to the header (click-to-target, life, kick). */}
-      <div
-        className="pointer-events-none absolute inset-x-0 z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden"
-        style={{ top: "var(--game-seat-hand-top)", clipPath: "inset(0)" }}
-      >
+      <div className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale)))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
         <div className="flex min-w-0 items-center justify-start pl-1.5">
           {waitingReasonText && (
             <span

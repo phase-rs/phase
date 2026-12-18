@@ -1,6 +1,6 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
-import { cardDrawFlight, drawOwner, isCardDrawMove, planCardDrawSlots } from "./cardDrawFlights.ts";
+import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import {
   type CombatStrikeBand,
@@ -1272,16 +1272,18 @@ export function normalizeEvents(
 
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
   for (const step of steps) {
-    if (!step.effects.some(({ event }) => isCardDrawMove(event))) continue;
+    for (const effect of step.effects) {
+      if (isCardDrawMove(effect.event) && drawCueMoves.has(effect.event)) effect.drawSound = true;
+    }
+    if (!step.effects.some(isDrawEffect)) continue;
     const slots = planCardDrawSlots(
-      step.effects.map(({ event }) => event),
+      step.effects,
       (id) => drawOwner(options?.postEventState, options?.preEventState, id) ?? drawPlayers.get(id),
     );
     for (const effect of step.effects) {
-      if (!isCardDrawMove(effect.event)) continue;
+      if (!isDrawEffect(effect)) continue;
       const slot = slots.get(effect.event);
       if (slot) effect.drawFlight = cardDrawFlight(slot, drawPace);
-      if (drawCueMoves.has(effect.event)) effect.drawSound = true;
       effect.duration = Math.round(CLASSIC_DRAW_FLIGHT_MS * drawPace) + (effect.drawFlight?.delayMs ?? 0);
     }
     step.duration = stepDuration(step.effects);

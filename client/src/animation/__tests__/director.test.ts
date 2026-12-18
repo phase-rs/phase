@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { GameEvent } from "../../adapter/types";
 import { audioManager } from "../../audio/AudioManager";
 import { useAnimationStore } from "../../stores/animationStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -137,6 +138,29 @@ describe("director", () => {
     expect(useAnimationStore.getState().activeStep).toBeNull();
     expect(useAnimationStore.getState().queue).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("plays all four CardDrawn cues of a 4-card draw when only slot 0 is shown", async () => {
+    const detach = director.attachPresenter();
+    try {
+      const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+      const events: GameEvent[] = [7, 8, 9, 10].flatMap((object_id, index) => [
+        { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+        { type: "CardDrawn", data: { object_id, player_id: 0, nth_in_turn: index + 1, nth_in_step: index + 1 } },
+      ]);
+      const [step] = normalizeEvents(events);
+      const run = director.play({ steps: [step], snapshotSeq: 1, state: stateWithStack() });
+      const active = useAnimationStore.getState().activeStep!;
+      // Only slot 0 flies, so the beat ends at 300 ms, before the fourth
+      // hidden draw's 360 ms cue.
+      director.presented(active, { drawsFlew: true, drawWaitMs: 300 });
+      await vi.advanceTimersByTimeAsync(300);
+      await run;
+      expect(sfx.mock.calls.filter(([kind]) => kind === "CardDrawn"))
+        .toEqual([["CardDrawn", 1], ["CardDrawn", 1], ["CardDrawn", 1], ["CardDrawn", 1]]);
+    } finally {
+      detach();
+    }
   });
 
   it("starts draw cues with the presenter and follows the paced launch times", async () => {

@@ -3,7 +3,7 @@ import { libraryBack, objectBack, type BackPresentation } from "../../../service
 import { batchDelayMs } from "../../../animation/batchTiming.ts";
 import { resolvingEntry } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
-import { cardDrawFlight, drawOwner, isCardDrawMove, planCardDrawSlots } from "../../../animation/cardDrawFlights.ts";
+import { isCardDrawMove } from "../../../animation/cardDrawFlights.ts";
 import type { DrawPresentation } from "../../../animation/presenters/types.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import {
@@ -284,11 +284,8 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   if (pace <= 0) return null;
   const routed = routedObjectFor(event, pre, post);
   if (!routed) return null;
-  const drawEvent = isCardDrawMove(event);
-  const slot = drawEvent && !context.draw
-    ? planCardDrawSlots(stepEvents, (id) => drawOwner(post, pre, id)).get(event)
-    : undefined;
-  const drawTiming = context.draw?.timing ?? (slot && cardDrawFlight(slot, 1));
+  const drawEvent = context.draw !== undefined && isCardDrawMove(event);
+  const drawTiming = drawEvent ? context.draw?.timing : undefined;
   const batch = drawTiming ? null : batchIndex(event, stepEvents);
   if ((drawTiming?.slotIndex ?? batch?.index ?? 0) >= FLIGHT_BATCH_MAX || drawTiming?.pace === 0) return null;
   const { objectId } = routed;

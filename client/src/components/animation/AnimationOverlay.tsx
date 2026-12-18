@@ -12,7 +12,7 @@ import {
 // The Director owns the one step clock that advances animationStore's active
 // step; the overlay only reports when it has presented a step.
 import { director } from "../../animation/director.ts";
-import { isCardDrawMove } from "../../animation/cardDrawFlights.ts";
+import { isDrawEffect } from "../../animation/cardDrawFlights.ts";
 import { cancelPresentationTails, trackFlight } from "../../animation/presentationTail.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
@@ -341,7 +341,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     let waitMs = 0;
     for (const effect of activeStep.effects) {
       const shown = presentEffect(effect, capturedContext);
-      if (isCardDrawMove(effect.event)) {
+      if (isDrawEffect(effect)) {
         offered++;
         if (shown) {
           flew++;

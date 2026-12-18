@@ -13,9 +13,6 @@ import {
   handFanGeometry,
   handFanVerticalMetrics,
   MULLIGAN_REVIEW_OVERLAP,
-  OPPONENT_HAND_BADGE_CLASS,
-  OPPONENT_HAND_BADGE_THRESHOLD,
-  OPPONENT_HAND_VERTICAL_SCALE,
   playerHandFanSizingStyle,
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
@@ -368,9 +365,7 @@ export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | 
 }
 
 export function measureDrawHandCard(el: HTMLElement, origin = viewportOrigin) {
-  const measured = measureSurface(el, origin);
-  if (el.hasAttribute("data-opponent-hand-card")) measured.pose.angleDeg += 180;
-  return measured;
+  return measureSurface(el, origin);
 }
 
 function measureReviewHand(ownerId: PlayerId, ids: readonly ObjectId[], poses: Map<ObjectId, CardPose>): boolean {
@@ -448,21 +443,18 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   if (!post || !player || measureReviewHand(ownerId, player.hand, poses)) return poses;
   const drawer = drawerHand(ownerId);
   const container = drawer ?? firstRendered(`[data-draw-hand="${ownerId}"]`);
-  if (!container || !onScreen(container)) return poses;
-  const local = drawer !== null || container.hasAttribute("data-player-hand");
+  if (!container || !onScreen(container) || (!drawer && !container.hasAttribute("data-player-hand"))) return poses;
   const waiting = post.waiting_for;
   const casting = waiting?.type === "TargetSelection" ? waiting.data.pending_cast.object_id : null;
   const sort = usePreferencesStore.getState().handSort;
   const filter = useUiStore.getState().handFilter;
-  const ids = local
-    ? organizeCards(player.hand.filter((id) => post.objects[id] && id !== casting), post.objects, {
-        sort,
-        filter,
-        group: "none",
-        query: "",
-        playableIds: new Set(Object.keys(actions ?? {}).map(Number)),
-      }).ordered
-    : player.hand;
+  const ids = organizeCards(player.hand.filter((id) => post.objects[id] && id !== casting), post.objects, {
+    sort,
+    filter,
+    group: "none",
+    query: "",
+    playableIds: new Set(Object.keys(actions ?? {}).map(Number)),
+  }).ordered;
   if (drawer) {
     let reorderStrip: HTMLElement | null = null;
     if (!post.has_pending_cast && casting === null && drawerOrderIsEditable(sort, filter, ids.length)) {
@@ -480,49 +472,44 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   const handCount = ids.length;
   if (handCount === 0) return poses;
   const wings = [
-    local ? selectCastableZoneObjects(post, actions, "exile", ownerId).length : 0,
+    selectCastableZoneObjects(post, actions, "exile", ownerId).length,
     handCount,
-    local ? selectCastableZoneObjects(post, actions, "graveyard", ownerId).length : 0,
-    local && player.companion && !player.companion.used ? 1 : 0,
+    selectCastableZoneObjects(post, actions, "graveyard", ownerId).length,
+    player.companion && !player.companion.used ? 1 : 0,
   ];
   const total = wings.reduce((sum, count) => sum + count, 0);
   const sections = wings.filter((count) => count > 0).length;
-  const widthVar = local ? "--hand-card-w" : "--opponent-hand-card-w";
-  const heightVar = local ? "--hand-card-h" : "--opponent-hand-card-h";
-  const metrics = handFanVerticalMetrics(isCompactHeightViewport(), local ? 1 : OPPONENT_HAND_VERTICAL_SCALE);
+  const metrics = handFanVerticalMetrics(isCompactHeightViewport());
   // Main lays the slim-bar hand out with the same resting fan as any other.
   // The peeking hand's per-card drop and --hand-card-peek probe return with #12132.
-  const fan = handFanGeometry(total, widthVar, metrics.arcScale, sections);
+  const fan = handFanGeometry(total, "--hand-card-w", metrics.arcScale, sections);
   const row = document.createElement("div");
   row.inert = true;
   row.setAttribute("aria-hidden", "true");
   const containerStyle = getComputedStyle(container);
-  const lift = local ? container.querySelector<HTMLElement>("[data-hand-lift]") : null;
+  const lift = container.querySelector<HTMLElement>("[data-hand-lift]");
   const liftStyle = lift && getComputedStyle(lift);
   const topShift = parseFloat(liftStyle?.top ?? "") || 0;
   Object.assign(row.style, {
     display: "flex",
-    alignItems: local ? "end" : "start",
+    alignItems: "end",
     justifyContent: "center",
     position: "absolute",
     left: "0",
     right: "0",
-    ...(local
-      // The real hand grows to its card row, but an empty hand's container is
-      // still collapsed to its min-height and the player row is top-anchored.
-      // Anchor the prediction to the same top + padding the grown container
-      // will share, with the row's own height, so the empty container's
-      // collapsed bottom never pulls the predicted slot upward.
-      ? { top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px`, height: `var(${heightVar})` }
-      : { top: containerStyle.paddingTop || "0" }),
+    // The real hand grows to its card row, but an empty hand's container is
+    // still collapsed to its min-height and the player row is top-anchored.
+    // Anchor the prediction to the same top + padding the grown container
+    // will share, with the row's own height, so the empty container's
+    // collapsed bottom never pulls the predicted slot upward.
+    top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px`,
+    height: "var(--hand-card-h)",
     transform: liftStyle?.transform || "none",
     visibility: "hidden",
     pointerEvents: "none",
   });
-  if (local) {
-    for (const [key, value] of Object.entries(playerHandFanSizingStyle(total, sections))) {
-      row.style.setProperty(key, String(value));
-    }
+  for (const [key, value] of Object.entries(playerHandFanSizingStyle(total, sections))) {
+    row.style.setProperty(key, String(value));
   }
   const slots: { el: HTMLElement; position: number }[] = [];
   let position = 0;
@@ -531,19 +518,13 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
       const slot = document.createElement("div");
       Object.assign(slot.style, {
         flexShrink: "0",
-        width: `var(${widthVar})`,
-        height: `var(${heightVar})`,
+        width: "var(--hand-card-w)",
+        height: "var(--hand-card-h)",
         marginLeft: i === 0 ? "0" : fan.overlap,
       });
       row.append(slot);
       if (section === 1) slots.push({ el: slot, position });
     }
-  }
-  if (!local && handCount > OPPONENT_HAND_BADGE_THRESHOLD) {
-    const badge = document.createElement("span");
-    badge.className = OPPONENT_HAND_BADGE_CLASS;
-    badge.textContent = String(handCount);
-    row.append(badge);
   }
   container.append(row);
   try {
@@ -551,9 +532,8 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
       const id = ids[i];
       const rotation = fan.rotation(position);
       const y = metrics.restingY + fan.arc(position);
-      slot.style.transform = `translateY(${local ? y : -y}px) rotate(${local ? rotation : -rotation}deg)`;
+      slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;
       const pose = measureCardPose(slot, viewportOrigin);
-      if (!local) pose.angleDeg += 180;
       if (pose.w > 0 && pose.h > 0) poses.set(id, pose);
     }
   } finally {

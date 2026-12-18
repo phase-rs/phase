@@ -244,7 +244,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     return { before, after };
   }
 
-  it("commits a queued update while a drawn card's art still owns the previous handoff", async () => {
+  it("commits a queued update while the hand holds the drawn card's veil (art no longer holds anything)", async () => {
     useGameStore.setState({ gameMode: "online" });
     usePreferencesStore.setState({ pacingMultipliers: { effects: 1, combat: 1, banners: 1 } });
     const { before, after } = ownDrawSnapshots();

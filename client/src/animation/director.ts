@@ -4,7 +4,7 @@ import { useAnimationStore, type AnimationStore } from "../stores/animationStore
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { pressureMultiplier } from "../utils/stackPressure";
 import { effectiveStackPressure } from "../utils/stackThroughput";
-import { isCardDrawMove } from "./cardDrawFlights.ts";
+import { isDrawEffect } from "./cardDrawFlights.ts";
 import { drawMotionPreference } from "./cardFlightTiming.ts";
 import { compileBeat } from "./compileStepsToBeats";
 import type { AnimationStep } from "./types";
@@ -156,15 +156,15 @@ function handleStepChange(): void {
   stopWatchingDrawMotion = undefined;
   activeTiming = undefined;
   dropActiveDraw = undefined;
-  cancelDrawCues();
+  flushDrawCues();
 
   const step = state.activeStep;
   if (!step) return;
 
-  const draw = step.effects.some(({ event }) => isCardDrawMove(event));
+  const draw = step.effects.some(isDrawEffect);
   const query = draw ? drawMotionPreference() : undefined;
   const withoutDraw = draw
-    ? step.effects.reduce((duration, effect) => isCardDrawMove(effect.event) ? duration : Math.max(duration, effect.duration), 0)
+    ? step.effects.reduce((duration, effect) => isDrawEffect(effect) ? duration : Math.max(duration, effect.duration), 0)
     : step.duration;
   const skipDraw = query?.matches ?? false;
   const timing = activeTiming = {
@@ -267,6 +267,7 @@ function armPresentedStep(step: AnimationStep, delayMs: number): void {
 function handleVisibilityChange(): void {
   if (!isDocumentHidden()) return;
   cancelPresentationTails();
+  cancelDrawCues();
   // Keep an idle store's flight veils and landed life totals: those have
   // independent owners. Presentation tails can outlive the last queued step.
   const state = useAnimationStore.getState();
@@ -349,6 +350,7 @@ async function play(input: DirectorInput): Promise<void> {
 // be drawing flights; un-veiling here would show a card beside its own flight.
 function skip(scope: "block" | "all"): void {
   cancelPresentationTails();
+  cancelDrawCues();
   if (scope === "all") useAnimationStore.getState().clearQueue({ keepFlightVeils: true });
   else {
     useAnimationStore.getState().cancelPresentation();
@@ -359,6 +361,7 @@ function skip(scope: "block" | "all"): void {
 // An abandoned action never commits, so its flights must not wait for it.
 function abandon(): void {
   cancelPresentationTails();
+  cancelDrawCues();
   const store = useAnimationStore.getState();
   store.abandonPendingSnapshotCommits();
   store.clearQueue({ keepFlightVeils: true });
