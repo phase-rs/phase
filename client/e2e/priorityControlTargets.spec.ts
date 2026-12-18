@@ -106,8 +106,8 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       expect(await chip.textContent()).toBe("");
       const rail = page.locator('[data-flex-zone="actionRail"]');
       await expect(rail.getByRole("button", { name: /^(Full control|Normal|Fewer stops|Auto-pass)$/ })).toHaveCount(0);
-      // A tablet portrait width now draws the same row as a desktop; only phones keep the chip beside the rail.
-      if (layout.viewport.width >= 1024 || (layout.viewport.width >= 600 && layout.viewport.height >= 500)) {
+      // From 1024px wide the row draws the chips; narrower screens keep main's chip beside the rail.
+      if (layout.viewport.width >= 1024) {
         const host = layout.viewport.height < 500 ? page.getByTestId("action-column") : page.locator("[data-player-bar-layout]");
         await expect(host.getByTestId("bar-mode-chip")).toBeVisible();
         if (layout.viewport.height >= 500) {
