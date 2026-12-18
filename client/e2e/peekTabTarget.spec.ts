@@ -1281,6 +1281,24 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
       });
       expect(first, "Restore cancels the first glide").toBe("idle");
       expect(drawn, "the second glide starts where the board was drawn").toBeCloseTo(beforeRestore, 0);
+      const rewind = await page.evaluate(() => {
+        const w = window as unknown as LaneGlideWindow;
+        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
+        const glide = w.__laneGlides![1]!;
+        const lefts = [50, 100, 150, 200].map((time) => {
+          glide.currentTime = time;
+          return grid.getBoundingClientRect().left;
+        });
+        glide.currentTime = 0;
+        return lefts;
+      });
+      for (const left of rewind) {
+        expect(left, "the second glide moves back without overshooting either end").toBeGreaterThanOrEqual(start - 1);
+        expect(left, "the second glide moves back without overshooting either end").toBeLessThanOrEqual(beforeRestore + 1);
+      }
+      for (const [index, left] of rewind.entries()) {
+        if (index > 0) expect(left, "the second glide only moves back").toBeLessThanOrEqual(rewind[index - 1]! + 0.5);
+      }
       await page.evaluate(() => {
         (window as unknown as LaneGlideWindow).__laneGlides![1]!.play();
       });
