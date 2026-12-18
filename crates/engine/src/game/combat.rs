@@ -1,5 +1,5 @@
 use crate::game::object_reads::Reader;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -4177,9 +4177,11 @@ impl BlockDeclarationConstraints {
     }
 
     fn first_tax_free_declaration(&self, state: &GameState) -> Option<Vec<(ObjectId, ObjectId)>> {
+        let memo = RefCell::new(CompletionMemo::default());
         self.first_declaration(state, |candidate| {
-            validate_blockers_core(state, self.player, candidate).is_ok()
-                && compute_block_tax(state, candidate).is_none()
+            let core_valid =
+                validate_blockers_core_memo(state, self.player, candidate, &mut memo.borrow_mut());
+            core_valid.is_ok() && compute_block_tax(state, candidate).is_none()
         })
     }
 
@@ -4198,9 +4200,10 @@ impl BlockDeclarationConstraints {
         let declaration = |picked: &[usize]| -> Vec<(ObjectId, ObjectId)> {
             picked.iter().map(|&index| pairs[index]).collect()
         };
+        let mut memo = CompletionMemo::default();
         let search = model.solve(MAX_REQUIREMENT_SOLVER_STEPS, |picked| {
             let candidate = declaration(picked);
-            validate_blockers_core(state, self.player, &candidate).is_ok()
+            validate_blockers_core_memo(state, self.player, &candidate, &mut memo).is_ok()
                 && compute_block_tax(state, &candidate).is_none()
         });
         #[cfg(feature = "test-support")]
@@ -4413,8 +4416,16 @@ impl BlockDeclarationConstraints {
         if validate_blockers_core(state, self.player, &free).is_ok() {
             return free;
         }
+        let memo = RefCell::new(CompletionMemo::default());
         self.first_declaration(state, |proposed| {
-            blocker_proposal_is_accepted(state, self, required, proposed, CombatTaxPosture::Accept)
+            blocker_proposal_is_accepted_memo(
+                state,
+                self,
+                required,
+                proposed,
+                CombatTaxPosture::Accept,
+                &mut memo.borrow_mut(),
+            )
         })
         .unwrap_or(free)
     }
@@ -4805,7 +4816,19 @@ fn blocker_proposal_is_accepted(
     proposed: &[(ObjectId, ObjectId)],
     posture: CombatTaxPosture,
 ) -> bool {
-    validate_blockers_core(state, constraints.player, proposed).is_ok()
+    let mut memo = CompletionMemo::default();
+    blocker_proposal_is_accepted_memo(state, constraints, required, proposed, posture, &mut memo)
+}
+
+fn blocker_proposal_is_accepted_memo(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    required: u32,
+    proposed: &[(ObjectId, ObjectId)],
+    posture: CombatTaxPosture,
+    memo: &mut CompletionMemo,
+) -> bool {
+    validate_blockers_core_memo(state, constraints.player, proposed, memo).is_ok()
         && constraints.score_with_state(state, proposed) >= required
         && !block_tax_rejects(state, constraints.player, proposed, posture)
 }
@@ -5891,6 +5914,40 @@ fn remaining_defenders_after(state: &GameState, player: PlayerId) -> Vec<PlayerI
         .collect()
 }
 
+/// Memo of the CR 805.10d completion queries `validate_blockers_core` makes,
+/// keyed by the asked defender and the declaring player's sorted, deduplicated
+/// assignments. Valid only for one fixed `state` and declaring `player`, and
+/// only for `cover == None` queries: those are the inputs of
+/// `defender_has_legal_completion` the key does not carry. Order and repeated
+/// copies of a pair do not change the future combat state the query judges.
+#[derive(Default)]
+struct CompletionMemo {
+    completions: HashMap<(PlayerId, Vec<(ObjectId, ObjectId)>), bool>,
+}
+
+impl CompletionMemo {
+    fn defender_has_completion(
+        &mut self,
+        state: &GameState,
+        player: PlayerId,
+        assignments: &[(ObjectId, ObjectId)],
+        defender: PlayerId,
+    ) -> bool {
+        let mut key_assignments = assignments.to_vec();
+        key_assignments.sort_unstable();
+        key_assignments.dedup();
+        let key = (defender, key_assignments);
+        if let Some(&completion) = self.completions.get(&key) {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_completion_memo_hit();
+            return completion;
+        }
+        let completion = defender_has_legal_completion(state, player, assignments, defender, None);
+        self.completions.insert(key, completion);
+        completion
+    }
+}
+
 /// The hard-restriction half of declaring blockers. Requirements are deliberately
 /// excluded here: CR 509.1c compares a declaration with the maximum number of
 /// requirements obtainable by *a whole declaration*, not with each requirement
@@ -5899,6 +5956,19 @@ fn validate_blockers_core(
     state: &GameState,
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
+) -> Result<(), String> {
+    let mut memo = CompletionMemo::default();
+    validate_blockers_core_memo(state, player, assignments, &mut memo)
+}
+
+/// Memoized implementation of [`validate_blockers_core`]. `memo` must belong to
+/// one fixed `state` and declaring `player`; every completion query it records
+/// has `cover == None`.
+fn validate_blockers_core_memo(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    memo: &mut CompletionMemo,
 ) -> Result<(), String> {
     // CR 509.1b: Block restrictions make the declaration illegal if disobeyed.
     if let Some(max) = max_blockers_each_combat(state) {
@@ -6388,9 +6458,9 @@ fn validate_blockers_core(
         // Requirement coverage is enforced separately by the score check
         // in validate_blockers_for_player, so no cover condition is
         // needed here.
-        let completable = remaining_defenders.iter().any(|defender| {
-            defender_has_legal_completion(state, player, assignments, *defender, None)
-        });
+        let completable = remaining_defenders
+            .iter()
+            .any(|defender| memo.defender_has_completion(state, player, assignments, *defender));
         if !completable {
             let (attacker_id, required, _) = shortfalls[0];
             return Err(floor_error(attacker_id, required));
@@ -6421,7 +6491,7 @@ fn validate_blockers_core(
             // that is itself a legal declaration in the future combined
             // state — the shared completion check every deferral uses.
             let can_still_add = remaining_defenders.iter().any(|defender| {
-                defender_has_legal_completion(state, player, assignments, *defender, None)
+                memo.defender_has_completion(state, player, assignments, *defender)
             });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));
@@ -6555,7 +6625,7 @@ fn validate_blockers_core(
         // declaration is judged strictly on the final combined block.
         if scope_unmet {
             let completable = remaining_defenders.iter().any(|defender| {
-                defender_has_legal_completion(state, player, assignments, *defender, None)
+                memo.defender_has_completion(state, player, assignments, *defender)
             });
             if !completable {
                 return Err(format!(

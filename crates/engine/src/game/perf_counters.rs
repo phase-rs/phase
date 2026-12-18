@@ -71,6 +71,21 @@ pub fn blocker_requirement_search_nodes() -> u64 {
 
 #[cfg(feature = "test-support")]
 thread_local! {
+    static BLOCK_COMPLETION_MEMO_HITS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_completion_memo_hit() {
+    BLOCK_COMPLETION_MEMO_HITS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn block_completion_memo_hits() -> u64 {
+    BLOCK_COMPLETION_MEMO_HITS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
     static PREFERRED_BLOCKER_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
 }
 
