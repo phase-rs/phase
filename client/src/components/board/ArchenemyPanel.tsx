@@ -35,13 +35,16 @@ function SchemeThumbnail({
       // Enter / Space activate this button natively; they must not also reach
       // the window shortcuts (pass priority, arm pass-turn).
       onKeyDown={keepActivationKeysLocal}
-      onClick={() => {
+      onClick={(event) => {
+        // A keyboard activation (Enter / Space) is a click with no pointer
+        // press behind it (`detail` 0): it always opens the dialog, even when
+        // a hold that no click followed left the long-press flag set.
+        const fromKeyboard = event.detail === 0;
         // A long-press already opened the sticky preview; don't also open the
-        // dialog. Consume the flag so the next activation opens it.
-        if (firedRef.current) {
-          firedRef.current = false;
-          return;
-        }
+        // dialog for the click that ends it. Consume the flag either way.
+        const afterHold = firedRef.current;
+        firedRef.current = false;
+        if (afterHold && !fromKeyboard) return;
         onOpen();
       }}
       className={`block cursor-pointer rounded-md ring-purple-400/0 transition-shadow hover:ring-2 hover:ring-purple-400/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${thumbClassName}`}

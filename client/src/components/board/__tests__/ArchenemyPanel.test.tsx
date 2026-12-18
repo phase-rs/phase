@@ -301,14 +301,31 @@ describe("ArchenemyPanel scheme viewer", () => {
     fireEvent.pointerDown(thumb, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 1 });
     act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 10));
     fireEvent.pointerUp(thumb, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 1 });
-    fireEvent.click(thumb);
+    // The click that ends a pointer press carries a non-zero `detail`.
+    fireEvent.click(thumb, { detail: 1 });
 
     expect(useUiStore.getState().inspectedObjectId).toBe(77);
     expect(useUiStore.getState().schemesDialogOpen).toBe(false);
 
-    // A keyboard activation is a click with no pointer press before it.
+    // A keyboard activation is a click with no pointer press (`detail` 0).
     fireEvent.keyDown(thumb, { key: "Enter" });
-    fireEvent.click(thumb);
+    fireEvent.click(thumb, { detail: 0 });
+    expect(useUiStore.getState().schemesDialogOpen).toBe(true);
+  });
+
+  it("a touch hold that no click follows does not swallow the next keyboard activation", () => {
+    vi.useFakeTimers();
+    seed();
+    mountPage();
+    const thumb = opener();
+
+    fireEvent.pointerDown(thumb, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 10));
+    fireEvent.pointerUp(thumb, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 1 });
+    expect(useUiStore.getState().inspectedObjectId).toBe(77);
+
+    fireEvent.keyDown(thumb, { key: "Enter" });
+    fireEvent.click(thumb, { detail: 0 });
     expect(useUiStore.getState().schemesDialogOpen).toBe(true);
   });
 
