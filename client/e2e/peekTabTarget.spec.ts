@@ -1180,180 +1180,6 @@ test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
   }
 });
 
-type LaneWindow = { __laneFrames?: number[] };
-type LaneGlideWindow = { __laneGlides?: Animation[] };
-
-/** Start recording the board grid's left edge every animation frame, and return its current left. */
-async function startLaneRecorder(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const w = window as unknown as LaneWindow;
-    const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
-    const frames: number[] = [grid.getBoundingClientRect().left];
-    w.__laneFrames = frames;
-    const channel = new MessageChannel();
-    const sample = () => {
-      requestAnimationFrame(() => channel.port2.postMessage(null));
-    };
-    // Read after paint: a read inside rAF lays out before ResizeObserver starts the glide,
-    // so it would record a spot that is never drawn.
-    channel.port1.onmessage = () => {
-      frames.push(grid.getBoundingClientRect().left);
-      sample();
-    };
-    sample();
-    return frames[0]!;
-  });
-}
-
-// On a screen 499px tall or less the restore tab takes a lane on the board's left. The board frame
-// glides into the lane and back out instead of jumping; reduced motion or Animation Speed Instant
-// moves it at once.
-for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
-  test.describe(`coarse ${size.width}x${size.height} board glides beside the restore tab`, () => {
-    test.use({ viewport: size, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
-
-    test("the board glides into its lane beside the restore tab", async ({ page }) => {
-      const panics = await load(page, {
-        ...fullBoard(2),
-        preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
-      });
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      const start = await startLaneRecorder(page);
-      await page.getByLabel(PEEK).click();
-      await expect(page.getByLabel(RESTORE)).toBeVisible();
-      await page.waitForTimeout(800);
-      const peeked = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
-      await page.getByLabel(RESTORE).click();
-      await page.waitForTimeout(800);
-      const restored = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
-      const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
-      expect(peeked - start, "the board settles one lane further right").toBeCloseTo(45, 0);
-      expect(restored, "and returns to where it started").toBeCloseTo(start, 0);
-      const steps = frames.slice(1).map((x, index) => x - frames[index]!);
-      // Slow test hosts draw a frame every 60-80ms; 40 leaves room for that and still fails the old
-      // one-frame 45px jump.
-      expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(40);
-      expect(steps.filter((step) => step > 0.01).length, "the board glides right over several frames").toBeGreaterThanOrEqual(2);
-      expect(steps.filter((step) => step < -0.01).length, "and back left over several frames").toBeGreaterThanOrEqual(2);
-      expect(panics, "the engine accepts the scene's state").toEqual([]);
-    });
-
-    test("tapping Restore mid-glide reverses without a jump", async ({ page }) => {
-      const panics = await load(page, {
-        ...fullBoard(2),
-        preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
-      });
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      const start = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
-      // The glides are paused by the test, so the interruption lands at a known point however slow the frames are.
-      await page.evaluate(() => {
-        const w = window as unknown as LaneGlideWindow;
-        w.__laneGlides = [];
-        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
-        const original = HTMLElement.prototype.animate;
-        HTMLElement.prototype.animate = function (keyframes, options) {
-          const animation = original.call(this, keyframes, options);
-          const first = Array.isArray(keyframes) ? keyframes[0] : null;
-          const transform = (first as Keyframe | undefined)?.transform;
-          if (this.contains(grid) && typeof transform === "string" && transform.startsWith("translateX(")) {
-            w.__laneGlides!.push(animation);
-            animation.pause();
-          }
-          return animation;
-        };
-      });
-      await page.getByLabel(PEEK).click();
-      await page.waitForFunction(() => (window as unknown as LaneGlideWindow).__laneGlides?.length === 1);
-      const beforeRestore = await page.evaluate(() => {
-        const w = window as unknown as LaneGlideWindow;
-        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
-        w.__laneGlides![0]!.currentTime = 100;
-        return grid.getBoundingClientRect().left;
-      });
-      expect(beforeRestore, "the first glide is half way").toBeGreaterThan(start + 5);
-      expect(beforeRestore, "the first glide is half way").toBeLessThan(start + 40);
-      await page.getByLabel(RESTORE).click();
-      await page.waitForFunction(() => (window as unknown as LaneGlideWindow).__laneGlides?.length === 2);
-      const { first, drawn } = await page.evaluate(() => {
-        const w = window as unknown as LaneGlideWindow;
-        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
-        return { first: w.__laneGlides![0]!.playState, drawn: grid.getBoundingClientRect().left };
-      });
-      expect(first, "Restore cancels the first glide").toBe("idle");
-      expect(drawn, "the second glide starts where the board was drawn").toBeCloseTo(beforeRestore, 0);
-      const rewind = await page.evaluate(() => {
-        const w = window as unknown as LaneGlideWindow;
-        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
-        const glide = w.__laneGlides![1]!;
-        const lefts = [50, 100, 150, 200].map((time) => {
-          glide.currentTime = time;
-          return grid.getBoundingClientRect().left;
-        });
-        glide.currentTime = 0;
-        return lefts;
-      });
-      for (const left of rewind) {
-        expect(left, "the second glide moves back without overshooting either end").toBeGreaterThanOrEqual(start - 1);
-        expect(left, "the second glide moves back without overshooting either end").toBeLessThanOrEqual(beforeRestore + 1);
-      }
-      for (const [index, left] of rewind.entries()) {
-        if (index > 0) expect(left, "the second glide only moves back").toBeLessThanOrEqual(rewind[index - 1]! + 0.5);
-      }
-      await page.evaluate(() => {
-        (window as unknown as LaneGlideWindow).__laneGlides![1]!.play();
-      });
-      await page.waitForTimeout(500);
-      const end = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
-      expect(end, "and ends where the board started").toBeCloseTo(start, 0);
-      expect(panics, "the engine accepts the scene's state").toEqual([]);
-    });
-  });
-}
-
-test.describe("coarse 812x375 board beside the restore tab with reduced motion", () => {
-  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
-
-  test("with reduced motion the board moves at once", async ({ page }) => {
-    // `load` emulates reduced motion; speed 1 leaves that the only thing holding the glide back.
-    const panics = await load(page, {
-      ...fullBoard(2),
-      preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
-    });
-    await startLaneRecorder(page);
-    await page.getByLabel(PEEK).click();
-    await expect(page.getByLabel(RESTORE)).toBeVisible();
-    await page.waitForTimeout(800);
-    await page.getByLabel(RESTORE).click();
-    await page.waitForTimeout(800);
-    const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
-    const steps = frames.slice(1).map((x, index) => x - frames[index]!);
-    expect(Math.max(...steps.map(Math.abs)), "the lane change is a single jump").toBeGreaterThanOrEqual(40);
-    expect(panics, "the engine accepts the scene's state").toEqual([]);
-  });
-});
-
-test.describe("coarse 812x375 board beside the restore tab with Animation Speed Instant", () => {
-  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
-
-  test("with Animation Speed at Instant the board moves at once", async ({ page }) => {
-    const panics = await load(page, {
-      ...fullBoard(2),
-      preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 0 },
-    });
-    await page.emulateMedia({ reducedMotion: "no-preference" });
-    await startLaneRecorder(page);
-    await page.getByLabel(PEEK).click();
-    await expect(page.getByLabel(RESTORE)).toBeVisible();
-    await page.waitForTimeout(800);
-    await page.getByLabel(RESTORE).click();
-    await page.waitForTimeout(800);
-    const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
-    const steps = frames.slice(1).map((x, index) => x - frames[index]!);
-    expect(Math.max(...steps.map(Math.abs)), "the lane change is a single jump").toBeGreaterThanOrEqual(40);
-    expect(panics, "the engine accepts the scene's state").toEqual([]);
-  });
-});
-
 /** The discard choice with one spell on the stack, so the board behind it draws the stack panel. */
 function withStack(scene: Scene): Scene {
   const state = JSON.parse(scene.save) as { objects: Record<string, unknown>; stack: unknown[] };
@@ -1384,11 +1210,7 @@ test.describe("stacked log Restore clear of the board", () => {
     await page.getByLabel(PEEK).tap();
     await openLog(page);
     await page.addStyleTag({ content: "html { font-size: 40px }" });
-    // At this font size the board's tracks outgrow the half the log leaves it, so the board
-    // scrolls: bring the pile into view as a player would before touching it.
-    const graveyard = page.locator('[data-graveyard-pile="0"]');
-    await graveyard.scrollIntoViewIfNeeded();
-    const pile = (await graveyard.boundingBox())!;
+    const pile = (await page.locator('[data-graveyard-pile="0"]').boundingBox())!;
     await page.touchscreen.tap(pile.x + pile.width / 2, pile.y + pile.height / 2);
     await expect(page.getByRole("dialog").filter({ hasText: /Graveyard/i })).toBeVisible();
     await expect(page.getByLabel(RESTORE)).toHaveCount(1);
@@ -1951,11 +1773,7 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
       expect(tab.tall, "and that height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
-      // The open log leaves the board too short for its tracks, so the board scrolls: bring the
-      // pile's count into view before touching it.
-      const expand = page.getByRole("button", { name: "Expand Mountain group", exact: true });
-      await expand.scrollIntoViewIfNeeded();
-      const count = (await expand.boundingBox())!;
+      const count = (await page.getByRole("button", { name: "Expand Mountain group", exact: true }).boundingBox())!;
       await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
       await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
       if (width === 568) {
@@ -2005,9 +1823,6 @@ test.describe("log filter space", () => {
       const land = handCard(id);
       // The mobile fan takes the gesture on its hand surface. Lift the land
       // while the filter still hides the list, without resizing to desktop.
-      // The open log leaves the board short enough to scroll, so bring the
-      // hand into view first.
-      await land.scrollIntoViewIfNeeded();
       const from = await land.evaluate((card) => {
         const box = card.getBoundingClientRect();
         const x = box.left + box.width / 2;

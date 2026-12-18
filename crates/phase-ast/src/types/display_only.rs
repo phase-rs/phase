@@ -14,7 +14,7 @@ pub const DISPLAY_ONLY_MARKER: &str = "$phase_engine::private::DisplayOnly";
 /// Placement rule: keep optionality or collection membership inside `DisplayOnly`. An outer
 /// option or set would be visible to derived equality and to the rules projection. Use
 /// `#[serde(default, skip_serializing_if = "...")]` to omit empty carriers from the wire,
-/// with `DisplayOnly::is_none` for options and `DisplayOnly::is_empty` for sets.
+/// with `DisplayOnly::is_none` for options and `DisplayOnly::is_empty` for sets and sequences.
 /// A carrier is a named struct or struct-variant field only: never `#[serde(flatten)]`, never
 /// a map value, a sequence or tuple element, an enum newtype payload or the root. A map
 /// value's entry is dropped by the projection, so map membership would become invisible;
@@ -41,18 +41,50 @@ impl<T> DisplayOnly<T> {
     }
 }
 
-impl<T: Ord> DisplayOnly<std::collections::BTreeSet<T>> {
-    /// The absent-when-empty predicate for `skip_serializing_if` on a set carrier field.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
+/// A collection a [`DisplayOnly`] carrier field may hold, so one
+/// `DisplayOnly::is_empty` path serves every collection carrier.
+pub trait DisplayCollection: private::Sealed {
+    fn collection_is_empty(&self) -> bool;
+}
 
+mod private {
+    pub trait Sealed {}
+    impl<T> Sealed for std::collections::BTreeSet<T> {}
+    impl<T: Clone> Sealed for im::Vector<T> {}
+}
+
+impl<T> DisplayCollection for std::collections::BTreeSet<T> {
+    fn collection_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<T: Clone> DisplayCollection for im::Vector<T> {
+    fn collection_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<C: DisplayCollection> DisplayOnly<C> {
+    /// The absent-when-empty predicate for `skip_serializing_if` on a collection carrier field.
+    pub fn is_empty(&self) -> bool {
+        self.0.collection_is_empty()
+    }
+}
+
+impl<T: Ord> DisplayOnly<std::collections::BTreeSet<T>> {
     pub fn insert(&mut self, value: T) {
         self.0.insert(value);
     }
 
     pub fn remove(&mut self, value: &T) {
         self.0.remove(value);
+    }
+}
+
+impl<T: Clone> DisplayOnly<im::Vector<T>> {
+    pub fn push_back(&mut self, value: T) {
+        self.0.push_back(value);
     }
 }
 

@@ -37,7 +37,7 @@ interface CommandDockProps {
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
  *  emblems → --art-crop-*). The dock establishes its own scale context because
  *  it lives outside PlayerArea's support-column `zoneStyle`. */
-function dockStyle(scale: number | string): React.CSSProperties {
+function dockStyle(scale: number): React.CSSProperties {
   return {
     "--art-crop-w": `calc(var(--art-crop-base) * var(--card-size-scale) * ${scale})`,
     "--art-crop-h": `calc(var(--art-crop-base) * var(--card-size-scale) * ${scale} * 0.85)`,
@@ -119,7 +119,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(`${splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE} * var(--middle-row-fit, 1)`)}
+        style={dockStyle(splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >

@@ -152,9 +152,9 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * threshold) the right edge is crowded at that height: the status row wraps the
  * hand button up into it, the stack collapses to a tab there, and the board's
  * last cards end beside it. So there the tab is on the left edge instead, flush
- * with the safe area (the board frame keeps a lane for its touch width,
- * `PEEK_RESTORE_LANE`, so an open left-docked stack's card and a row's first
- * card start past it), 44px tall with its top 200px above the bottom edge (and any bottom
+ * with the safe area (so that its 44px of touch width ends before an open
+ * left-docked stack's card, and before a full row's first card on a 640px
+ * screen), 44px tall with its top 200px above the bottom edge (and any bottom
  * safe-area inset), never above the piles at the top, its chevron turned into the
  * board. A stack docked and collapsed on the left has its own tab on that edge,
  * at a height that follows the stack panel (the open game log or an enlarged
@@ -193,17 +193,6 @@ export const PEEK_RESTORE_TAB = [
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,
-].join(" ");
-
-/** The board frame's side of the left-edge restore tab (`PEEK_RESTORE_TAB` at 499px of height or
- * less): the frame starts past the tab's reach, 36px plus its 9px of added touch area on a coarse
- * pointer, so the layout plan lays the board's rows and an open left-docked stack out beside the tab
- * rather than under it. The board's rows start at the frame's edge, so no fixed height for the tab
- * can stay clear of them. A left-docked stack collapsed to its tab already holds that edge and the
- * restore tab stands past it, so no lane is kept then. */
-export const PEEK_RESTORE_LANE = [
-  "[body:has([data-peek-restore]:not([data-peek-tab=square]):not([data-restore-beside-menu])):not(:has([data-testid=stack-collapsed-tab][data-dock=left]))_&]:[@media(max-height:499px)]:ml-9",
-  "[body:has([data-peek-restore]:not([data-peek-tab=square]):not([data-restore-beside-menu])):not(:has([data-testid=stack-collapsed-tab][data-dock=left]))_&]:[@media(max-height:499px)]:pointer-coarse:ml-[45px]",
 ].join(" ");
 
 /** For a restore tab inside a size container as tall as the board column (the attack picker's): where

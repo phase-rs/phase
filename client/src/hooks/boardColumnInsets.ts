@@ -1,8 +1,7 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-/** The horizontal offset a transform adds to the element (a screen shake, a
- *  lane glide), so a box measured from it follows the board's layout, not a
- *  frame of its motion. */
+/** The horizontal offset a transform adds to the element (a screen shake), so
+ *  a box measured from it follows the board's layout, not a frame of its shake. */
 function translateX(element: HTMLElement): number {
   const transform = getComputedStyle(element).transform;
   if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
@@ -11,17 +10,14 @@ function translateX(element: HTMLElement): number {
 
 /**
  * The board column's left and right edges as insets from the viewport's, from
- * its layout box rather than a frame of its motion: the column shakes, and the
- * board frame inside it glides (useLaneGlide). A column with no box (not laid
- * out yet) reports no inset, so the caller falls back to the whole screen.
+ * its layout box rather than a frame of its shake. A column with no box (not
+ * laid out yet) reports no inset, so the caller falls back to the whole screen.
  * The game log docked beside the board narrows it from the right.
  */
 export function boardColumnInsets(element: HTMLElement): { left: number; right: number } {
   const box = element.getBoundingClientRect();
   if (!box.width) return { left: 0, right: 0 };
-  const column = element.closest<HTMLElement>("[data-game-board-column]") ?? element;
-  let shift = translateX(column);
-  for (let node = element; node !== column; node = node.parentElement!) shift += translateX(node);
+  const shift = translateX(element);
   return { left: box.left - shift, right: window.innerWidth - (box.right - shift) };
 }
 
@@ -40,9 +36,6 @@ export function boardColumnInsets(element: HTMLElement): { left: number; right: 
 export function usePublishBoardInsets(
   boardRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<HTMLElement | null>,
-  // Publish in the same commit as a track change. A ResizeObserver alone
-  // misses an origin-only swap and runs after animation frame readers.
-  gridColumns?: string,
 ) {
   useLayoutEffect(() => {
     let frame = 0;
@@ -79,5 +72,5 @@ export function usePublishBoardInsets(
       cancelAnimationFrame(frame);
       detach();
     };
-  }, [boardRef, targetRef, gridColumns]);
+  }, [boardRef, targetRef]);
 }

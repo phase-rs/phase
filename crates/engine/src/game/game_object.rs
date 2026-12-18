@@ -4626,6 +4626,11 @@ impl GameObject {
         // runs (zones.rs: exit seam → snapshot → reset), so latched trigger
         // contexts keep the payment record of the departing incarnation.
         self.clear_cast_payment_stamps();
+        // CR 400.7 + CR 702.33d: kicker declarations belong to the cast that
+        // produced this permanent; the object that leaves the battlefield is a
+        // new object, so a later unkicked recast of the card must not inherit
+        // the previous incarnation's kicked stamp.
+        self.kickers_paid.clear();
         // CR 400.7 + CR 702.174a: Gift recipient is the same cast-link class as
         // kickers_paid / payment stamps — a blinked or reanimated permanent must
         // not deliver (or condition on) a prior incarnation's Gift promise.

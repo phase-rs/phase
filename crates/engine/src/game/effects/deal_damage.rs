@@ -48,6 +48,7 @@ use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::ResolvedObjectStatus;
+use crate::types::statics::{DamageResultKeyword, StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 
 /// Source attributes needed for damage application (CR 120.3).
@@ -343,35 +344,37 @@ fn resolve_effect_recipients(
 /// creatures, neither of them fights or deals damage"). A one-sided fight is
 /// half a fight and must gate identically.
 fn target_damage_source(state: &GameState, ability: &ResolvedAbility) -> Option<DamageContext> {
-    let bound_id = match ability.context.target_damage_source {
+    match ability.context.target_damage_source {
         // CR 608.2b: the chain descent saw the declared subject pruned.
-        Some(TargetDamageSourceBinding::Illegal) => return None,
-        // The descent prepended the subject, so the positional contract holds:
-        // `targets[0]` IS the subject.
-        Some(TargetDamageSourceBinding::Bound) => match ability.targets.first() {
-            Some(TargetRef::Object(id)) => *id,
-            _ => return None,
-        },
+        Some(TargetDamageSourceBinding::Illegal) => None,
+        Some(TargetDamageSourceBinding::Bound) => {
+            DamageContext::from_source(state, bound_damage_source_id(state, ability)?)
+        }
         // No binding means this clause's target subject is local to the node,
         // rather than inherited from an earlier effect. It is not subject to
         // the battlefield-creature precondition used for a source bound through
         // chain descent; this arm keeps the local-target lookup — first object
         // anywhere in the list, ability source as the last resort — unchanged.
-        None => {
-            return Some(
-                ability
-                    .targets
-                    .iter()
-                    .find_map(|t| match t {
-                        TargetRef::Object(id) => DamageContext::from_source(state, *id),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| {
-                        DamageContext::fallback(ability.source_id, ability.controller)
-                    }),
-            )
-        }
+        None => Some(
+            ability
+                .targets
+                .iter()
+                .find_map(|target| match target {
+                    TargetRef::Object(id) => DamageContext::from_source(state, *id),
+                    TargetRef::Player(_) => None,
+                })
+                .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
+        ),
+    }
+}
+
+fn bound_damage_source_id(state: &GameState, ability: &ResolvedAbility) -> Option<ObjectId> {
+    // The descent prepended the subject, so targets[0] is the subject.
+    let Some(TargetRef::Object(bound_id)) = ability.targets.first() else {
+        return None;
     };
+
+    let bound_id = *bound_id;
 
     // CR 400.7 + CR 608.2b: a pinned referent that became a new object is not
     // the object that was chosen, so it deals nothing.
@@ -388,7 +391,7 @@ fn target_damage_source(state: &GameState, ability: &ResolvedAbility) -> Option<
         return None;
     }
 
-    DamageContext::from_source(state, bound_id)
+    Some(bound_id)
 }
 
 /// CR 120.1 + CR 701.14b + CR 702.26b: whether an object named as the SUBJECT of
@@ -696,6 +699,75 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
     }
 }
 
+/// CR 120.4b + CR 614.6: a gated or replaceable event does not guarantee
+/// delivery of the proposed amount to this recipient.
+pub(crate) fn damage_is_not_fixed(
+    replacements: &replacement::PreparedDamageReplacements<'_>,
+    context: &DamageContext,
+    target: &TargetRef,
+    amount: u32,
+    is_combat: bool,
+) -> bool {
+    if amount == 0 {
+        return false;
+    }
+
+    let DamageGateOutcome::Proposed(proposed) =
+        pre_replacement_damage_gate(replacements.board(), context, target, amount, is_combat)
+    else {
+        return true;
+    };
+
+    replacements.damage_has_replacement(&proposed)
+}
+
+fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
+    !replacement::find_applicable_replacements(state, proposed, replacement::replacement_registry())
+        .is_empty()
+}
+
+/// CR 120.4b + CR 614.6 + CR 616.1: run a noncombat hit through the
+/// resolver's replacements without consuming shields or answering choices.
+/// Return the final recipient and amount, or no forecast for a choice or
+/// a substitute event whose results cannot be valued as damage.
+fn forecast_damage_delivery(
+    replacements: &mut replacement::PreparedDamageReplacements<'_>,
+    probes_left: &mut usize,
+    source: &DamageContext,
+    target: &TargetRef,
+    amount: u32,
+) -> Option<(TargetRef, u32)> {
+    let state = replacements.board();
+    let DamageGateOutcome::Proposed(proposed) =
+        pre_replacement_damage_gate(state, source, target, amount, false)
+    else {
+        return Some((target.clone(), 0));
+    };
+    if !replacements.damage_has_replacement(&proposed) {
+        return Some((target.clone(), amount));
+    }
+    // try_forecast admits an uncached hit only with a probe in reserve.
+    *probes_left -= 1;
+    let mut events = Vec::new();
+    match replacements.probe(proposed, &mut events) {
+        ReplacementResult::Execute(ProposedEvent::Damage { target, amount, .. }) => {
+            Some((target, amount))
+        }
+        // CR 615.6: prevention leaves no damage. Cross-event substitutions
+        // also stop the pipeline, but do not emit a prevention event.
+        ReplacementResult::Prevented
+            if events
+                .iter()
+                .any(|event| matches!(event, GameEvent::DamagePrevented { .. })) =>
+        {
+            Some((target.clone(), 0))
+        }
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => None,
+    }
+}
+
 pub(crate) fn apply_damage_to_target(
     state: &mut GameState,
     ctx: &DamageContext,
@@ -917,6 +989,7 @@ pub(crate) fn apply_damage_after_replacement(
         return DamageResult::Applied(0);
     };
 
+    let counter_result = damage_results_in_counters(state, ctx, t);
     let recipient = match t {
         TargetRef::Object(object) => state.objects.get(object),
         TargetRef::Player(_) => None,
@@ -981,7 +1054,7 @@ pub(crate) fn apply_damage_after_replacement(
                 );
             }
 
-            if is_creature && (ctx.has_wither || ctx.has_infect) {
+            if counter_result {
                 // CR 120.3d + CR 702.80a / CR 702.90c: Wither and infect
                 // damage causes the source's controller to PUT -1/-1 counters
                 // on the creature — a put-counters event, so it routes
@@ -1108,7 +1181,7 @@ pub(crate) fn apply_damage_after_replacement(
             {
                 return DamageResult::Applied(0);
             }
-            if ctx.has_infect {
+            if counter_result {
                 // CR 120.3b + CR 614.17: Infect deals damage to players as poison
                 // counters. Route through the player-counter replacement pipeline
                 // so "players can't get poison counters" / poison-doublers apply;
@@ -1362,6 +1435,207 @@ pub(crate) fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_comb
     }
 }
 
+/// CR 609.4 + CR 120.3b + CR 120.3d: predict whether damage to this recipient
+/// produces poison or -1/-1 counters. A projected object supplies hypothetical
+/// characteristics when it is the source or recipient, as for an animated land.
+pub fn damage_would_result_in_counters(
+    state: &GameState,
+    source: ObjectId,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+) -> bool {
+    damage_would_result_in_counters_with_statics(state, source, target, projected_object, None)
+}
+
+fn damage_would_result_in_counters_with_statics(
+    state: &GameState,
+    source: ObjectId,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    let projected_source = projected_object.filter(|object| object.id == source);
+    classify_damage_result(state, target, projected_object, statics, |keyword| {
+        let kind = match keyword {
+            DamageResultKeyword::Infect => KeywordKind::Infect,
+            DamageResultKeyword::Wither => KeywordKind::Wither,
+        };
+        projected_source.map_or_else(
+            || keywords::object_has_effective_keyword_kind(state, source, kind),
+            |object| keywords::has_keyword_kind(object, kind),
+        )
+    })
+}
+
+/// CR 120.2b + CR 608.2h: capture the bound dealer as resolution would read it.
+pub(super) fn bound_stack_damage_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<DamageContextSnapshot> {
+    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+        return None;
+    };
+    let context = match damage_source {
+        Some(DamageSource::Target) => match ability.context.target_damage_source {
+            Some(TargetDamageSourceBinding::Illegal) => None,
+            Some(TargetDamageSourceBinding::Bound) => bound_damage_source_id(state, ability),
+            None => ability
+                .targets
+                .iter()
+                .enumerate()
+                .find_map(|(index, target)| match *target {
+                    TargetRef::Object(id) => Some((index, id)),
+                    TargetRef::Player(_) => None,
+                })
+                .filter(|&(index, id)| {
+                    state.objects.contains_key(&id)
+                        && ability.target_pin_is_current(id, state)
+                        && ability.target_occurrence_is_current(index, state)
+                })
+                .map(|(_, id)| id),
+        }
+        .and_then(|id| DamageContext::from_source(state, id)),
+        Some(DamageSource::EachTarget) => None,
+        // The resolution board has bound this entry's event and referents.
+        None
+        | Some(
+            DamageSource::TriggeringSource
+            | DamageSource::EventTarget
+            | DamageSource::Referent { .. },
+        ) => single_damage_source(state, ability, *damage_source),
+    }?;
+    Some(DamageContextSnapshot::from(&context))
+}
+
+/// CR 120.3d: classify pending damage. An unknown dealer supplies no source
+/// keywords, but statics can still change the result for the recipient.
+pub fn stack_damage_would_result_in_counters(
+    state: &GameState,
+    source: Option<DamageContextSnapshot>,
+    target: &TargetRef,
+) -> bool {
+    stack_damage_with_statics(state, source, target, None)
+}
+
+fn stack_damage_with_statics(
+    state: &GameState,
+    source: Option<DamageContextSnapshot>,
+    target: &TargetRef,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    source.map_or_else(
+        || classify_damage_result(state, target, None, statics, |_| false),
+        |snapshot| {
+            damage_results_in_counters_with_statics(state, &snapshot.into(), target, statics)
+        },
+    )
+}
+
+pub(crate) fn damage_results_in_counters(
+    state: &GameState,
+    ctx: &DamageContext,
+    target: &TargetRef,
+) -> bool {
+    damage_results_in_counters_with_statics(state, ctx, target, None)
+}
+
+fn damage_results_in_counters_with_statics(
+    state: &GameState,
+    ctx: &DamageContext,
+    target: &TargetRef,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    classify_damage_result(state, target, None, statics, |kind| match kind {
+        DamageResultKeyword::Infect => ctx.has_infect,
+        DamageResultKeyword::Wither => ctx.has_wither,
+    })
+}
+
+/// CR 120.3a + CR 120.3b + CR 120.3d: only infect can replace player
+/// life loss with poison. Wither changes damage results only for creatures.
+fn damage_result_static_may_apply(state: &GameState, target: &TargetRef) -> bool {
+    let presence = &state.static_mode_presence;
+    presence.contains_damage_keyword(DamageResultKeyword::Infect)
+        || (matches!(target, TargetRef::Object(_))
+            && presence.contains_damage_keyword(DamageResultKeyword::Wither))
+}
+
+/// CR 609.4 + CR 120.3b + CR 120.3d: read functioning statics against the
+/// final recipient, using each static's own source to anchor its filter.
+fn classify_damage_result(
+    state: &GameState,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+    source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
+) -> bool {
+    let projected_recipient =
+        projected_object.filter(|object| *target == TargetRef::Object(object.id));
+    // CR 120.3c + CR 120.3e: a noncreature permanent never takes counters here.
+    let creature = match target {
+        TargetRef::Object(id)
+            if !projected_recipient
+                .or_else(|| state.objects.get(id))
+                .is_some_and(|object| {
+                    object.card_types.core_types.contains(&CoreType::Creature)
+                }) =>
+        {
+            return false;
+        }
+        TargetRef::Object(_) => true,
+        TargetRef::Player(_) => false,
+    };
+    if source_has_keyword(DamageResultKeyword::Infect)
+        || (creature && source_has_keyword(DamageResultKeyword::Wither))
+    {
+        return true;
+    }
+    if !damage_result_static_may_apply(state, target) {
+        return false;
+    }
+
+    replacement::any_damage_static(
+        state,
+        statics,
+        StaticModeKind::DamageAsThoughSourceHad,
+        |(source, definition)| {
+            let StaticMode::DamageAsThoughSourceHad { keyword } = definition.mode else {
+                return false;
+            };
+            let changes_result = match keyword {
+                DamageResultKeyword::Wither => creature,
+                DamageResultKeyword::Infect => true,
+            };
+            if !changes_result {
+                return false;
+            }
+            definition
+                .affected
+                .as_ref()
+                .is_none_or(|affected| match target {
+                    TargetRef::Object(id) => {
+                        let ctx = filter::FilterContext::from_source(state, source.id);
+                        projected_recipient.map_or_else(
+                            || filter::matches_target_filter(state, *id, affected, &ctx),
+                            |object| {
+                                filter::matches_target_filter_on_object(
+                                    state, object, affected, &ctx,
+                                )
+                            },
+                        )
+                    }
+                    TargetRef::Player(player) => filter::player_matches_target_filter_in_state(
+                        state,
+                        affected,
+                        *player,
+                        Some(source.controller),
+                        Some(source.id),
+                    ),
+                })
+        },
+    )
+}
+
 /// CR 120.3d + CR 120.4c: infect or wither damage to a creature
 /// proposes a counter placement by the damage source's controller.
 fn creature_damage_counter_proposal(
@@ -1371,23 +1645,247 @@ fn creature_damage_counter_proposal(
     amount: u32,
     cause: CounterCause,
 ) -> Option<ProposedEvent> {
-    if amount == 0 || !(ctx.has_infect || ctx.has_wither) {
+    if amount == 0 || !damage_results_in_counters(state, ctx, &TargetRef::Object(object_id)) {
         return None;
     }
-    let object = state.objects.get(&object_id)?;
-    if !object.card_types.core_types.contains(&CoreType::Creature) {
-        return None;
-    }
-    Some(ProposedEvent::AddCounter {
+    Some(damage_counter_placement(
+        ctx.controller,
+        object_id,
+        amount,
+        cause,
+    ))
+}
+
+fn damage_counter_placement(
+    actor: PlayerId,
+    object_id: ObjectId,
+    count: u32,
+    cause: CounterCause,
+) -> ProposedEvent {
+    ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
-            actor: ctx.controller,
+            actor,
             object_id,
             counter_type: CounterType::Minus1Minus1,
             cause,
         },
-        count: amount,
+        count,
         applied: HashSet::new(),
-    })
+    }
+}
+
+/// CR 120.3d + CR 614.1 + CR 614.17: can a replacement or prohibition
+/// alter the proposed placement of damage's -1/-1 counters?
+pub fn damage_counter_placement_can_change(
+    state: &GameState,
+    actor: Option<PlayerId>,
+    object_id: ObjectId,
+    count: u32,
+    cause: CounterCause,
+) -> bool {
+    if count == 0 {
+        return false;
+    }
+    let has_candidate = |actor| {
+        let event = damage_counter_placement(actor, object_id, count, cause);
+        !replacement::find_applicable_replacements(
+            state,
+            &event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    };
+    match actor {
+        Some(actor) => has_candidate(actor),
+        None => state.players.iter().any(|player| has_candidate(player.id)),
+    }
+}
+
+/// Bound expensive misses across all passes of one combat decision. Small
+/// static lists and empty placement buckets need neither a probe nor a memo.
+const MAX_COMBAT_PROBES: usize = 32;
+
+/// The stack entry binds the resolution context, including last-known information.
+/// Two instructions on it may deal different amounts to the same recipient.
+#[derive(Hash, PartialEq, Eq)]
+struct StackHit {
+    entry: ObjectId,
+    dealer: Option<ObjectId>,
+    recipient: ObjectId,
+    amount: u32,
+}
+
+/// Independent combat hits on one immutable board. Only costly queries are
+/// cached, so storage stays bounded even for a full attacker × blocker matrix.
+pub struct CombatDamageForecast<'a> {
+    replacements: replacement::PreparedDamageReplacements<'a>,
+    probes_left: usize,
+    stack_hits: HashMap<StackHit, CreatureDamageForecast>,
+    results: HashMap<(ObjectId, TargetRef), bool>,
+    placements: HashMap<(PlayerId, ObjectId, u32), bool>,
+}
+
+impl<'a> CombatDamageForecast<'a> {
+    pub fn new(state: &'a GameState) -> Self {
+        Self {
+            replacements: replacement::PreparedDamageReplacements::new(state),
+            probes_left: MAX_COMBAT_PROBES,
+            stack_hits: HashMap::new(),
+            results: HashMap::new(),
+            placements: HashMap::new(),
+        }
+    }
+
+    pub fn original(&self) -> &'a GameState {
+        self.replacements.original()
+    }
+
+    pub(crate) fn prepare(&mut self) -> &replacement::PreparedDamageReplacements<'a> {
+        self.replacements.prepare();
+        &self.replacements
+    }
+
+    /// Charge a hypothetical board before cloning it for animation or combat resolution.
+    pub fn reserve_projection(&mut self) -> Option<()> {
+        self.probes_left = self.probes_left.checked_sub(1)?;
+        Some(())
+    }
+
+    /// CR 608.2h + CR 702.16e + CR 120.3d: use the bound dealer, including
+    /// last-known keywords. One miss covers prevention, result and placement.
+    /// Exhaustion returns `None`; prevented damage is a known zero hit.
+    pub fn stack_hit(
+        &mut self,
+        entry: ObjectId,
+        source: Option<DamageContextSnapshot>,
+        recipient: ObjectId,
+        amount: u32,
+    ) -> Option<CreatureDamageForecast> {
+        let object = self.original().objects.get(&recipient)?;
+        let target = TargetRef::Object(recipient);
+        let deathtouch = source.is_some_and(|dealer| dealer.has_deathtouch);
+        // CR 120.3e: ordinary marked damage needs no discovery or memo, even
+        // after all probes have been spent on other hits.
+        if keywords::protection_qualities(object).next().is_none()
+            && !damage_result_static_may_apply(self.original(), &target)
+            && !stack_damage_with_statics(self.original(), source, &target, Some(&[]))
+        {
+            return Some(CreatureDamageForecast {
+                marked: amount,
+                minus_counters: Some(0),
+                deathtouch: amount > 0 && deathtouch,
+            });
+        }
+        let key = StackHit {
+            entry,
+            dealer: source.map(|dealer| dealer.source_id),
+            recipient,
+            amount,
+        };
+        if let Some(&hit) = self.stack_hits.get(&key) {
+            return Some(hit);
+        }
+        self.reserve_projection()?;
+        let statics = Some(self.replacements.damage_statics());
+        let prevented = replacement::protection_prevents_stack_damage_with_statics(
+            self.original(),
+            source.map(|dealer| dealer.source_id),
+            object,
+            statics,
+        );
+        let delivered = if prevented { 0 } else { amount };
+        let counters =
+            delivered > 0 && stack_damage_with_statics(self.original(), source, &target, statics);
+        let uncertain = counters
+            && damage_counter_placement_can_change(
+                self.replacements.prepare(),
+                source.map(|dealer| dealer.controller),
+                recipient,
+                delivered,
+                CounterCause::ResolvingEffect,
+            );
+        let hit = CreatureDamageForecast {
+            marked: if counters { 0 } else { delivered },
+            minus_counters: (!uncertain).then_some(if counters { delivered } else { 0 }),
+            deathtouch: delivered > 0 && deathtouch,
+        };
+        self.stack_hits.insert(key, hit);
+        Some(hit)
+    }
+
+    /// CR 609.4 + CR 120.3b + CR 120.3d: hypothetical characteristics are
+    /// specific to this exchange and must never alias a live-object memo.
+    pub fn results_in_counters(
+        &mut self,
+        source: ObjectId,
+        target: &TargetRef,
+        projected: Option<&crate::game::game_object::GameObject>,
+    ) -> Option<bool> {
+        let statics = if damage_result_static_may_apply(self.replacements.board(), target) {
+            self.replacements.damage_statics()
+        } else {
+            &[]
+        };
+        let costly = statics.len() > MAX_COMBAT_PROBES;
+        let key = (costly && projected.is_none()).then(|| (source, target.clone()));
+        if let Some(&result) = key.as_ref().and_then(|key| self.results.get(key)) {
+            return Some(result);
+        }
+        if costly {
+            self.probes_left = self.probes_left.checked_sub(1)?;
+        }
+        let result = damage_would_result_in_counters_with_statics(
+            self.replacements.board(),
+            source,
+            target,
+            projected,
+            Some(statics),
+        );
+        if let Some(key) = key {
+            self.results.insert(key, result);
+        }
+        Some(result)
+    }
+
+    /// CR 120.3d + CR 120.4c: the actor, recipient and amount fully specify
+    /// a combat -1/-1 placement. An exhausted miss is unknown, never a veto
+    /// or a guarantee that the counters land.
+    pub fn counter_placement_can_change(
+        &mut self,
+        actor: PlayerId,
+        recipient: ObjectId,
+        count: u32,
+    ) -> Option<bool> {
+        use crate::types::replacements::ReplacementEvent;
+
+        if count == 0 {
+            return Some(false);
+        }
+        let board = self.replacements.prepare();
+        // CR 702.150a: the only virtual AddCounter candidate modifies loyalty counters.
+        if !board
+            .replacement_index
+            .by_event
+            .contains_key(&ReplacementEvent::AddCounter)
+            && board.pending_damage_replacements.is_empty()
+        {
+            return Some(false);
+        }
+        let key = (actor, recipient, count);
+        if let Some(&result) = self.placements.get(&key) {
+            return Some(result);
+        }
+        self.probes_left = self.probes_left.checked_sub(1)?;
+        let result = damage_counter_placement_can_change(
+            board,
+            Some(actor),
+            recipient,
+            count,
+            CounterCause::Other,
+        );
+        self.placements.insert(key, result);
+        Some(result)
+    }
 }
 
 /// CR 616.1 + CR 120.3d: ordering replacements for combat damage's creature
@@ -1485,7 +1983,7 @@ fn damage_result_may_prompt(
         count,
         applied: HashSet::new(),
     };
-    let result_may_prompt = if ctx.has_infect {
+    let result_may_prompt = if damage_results_in_counters(state, ctx, target) {
         may_prompt(&poison(amount))
     } else {
         super::life::life_loss_may_prompt(state, player_id, amount)
@@ -1804,22 +2302,279 @@ fn emit_damage_dealt_at_recipient(
 /// the game can bring into play has a static condition for which `reads` holds.
 /// Every object in any zone counts, and so does every card outside the game that
 /// an effect can fetch (a Wish from the sideboard, a companion): those live as
-/// `DeckEntry`s in `deck_pools`, not in `state.objects`.
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`. Reads the saved faces
+/// only (`outside: None`): the decode-time restore runs before any card
+/// database exists, and the loop-analysis caller keeps its earlier behaviour.
 pub(crate) fn game_has_damage_history_reader(
     state: &GameState,
     reads: fn(&crate::types::ability::StaticCondition) -> bool,
 ) -> bool {
-    let def_reads =
-        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
-    state.objects.values().any(|obj| {
-        obj.static_definitions.iter_all().any(def_reads)
-            || obj.base_static_definitions.iter().any(def_reads)
-    }) || state.deck_pools.iter().any(|pool| {
+    game_has_history_reader(
+        state,
+        HistoryReaderProbe {
+            static_condition: Some(reads),
+            trigger_condition: None,
+            outside: None,
+        },
+    )
+}
+
+/// The live game's authorities for cards it can bring in from outside it
+/// (CR 400.11b), read after card-database rehydration. A recovery checkpoint
+/// board is probed with the live game's authorities, since its own are not
+/// rebuilt until the restore finishes.
+#[derive(Clone, Copy)]
+pub(crate) struct OutsideCards<'a> {
+    /// Where an outside card's current faces are looked up; `None` reads only
+    /// the faces the cards were saved with.
+    pub(crate) db: Option<&'a crate::database::CardDatabase>,
+    /// The sealed-booster stock `Effect::OpenBoosterPack` takes cards from.
+    pub(crate) shelf: &'a crate::types::game_state::BoosterShelf,
+    /// The faces conjure-style effects create cards from.
+    pub(crate) registry: &'a HashMap<String, crate::types::card::CardFace>,
+}
+
+/// The conditions that read one recorded history, one optional predicate per
+/// condition kind. [`game_has_history_reader`] looks for a condition the set
+/// predicate holds for; an unset kind is not looked for.
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryReaderProbe<'a> {
+    /// Holds for a static condition that reads the history.
+    pub(crate) static_condition: Option<fn(&crate::types::ability::StaticCondition) -> bool>,
+    /// Holds for a trigger condition LEAF that reads the history; it is tested
+    /// against every leaf of a trigger's condition tree.
+    pub(crate) trigger_condition: Option<fn(&crate::types::ability::TriggerCondition) -> bool>,
+    /// The outside-card authorities to read besides the pool entries' saved
+    /// faces; `None` reads only `deck_pools` as saved.
+    pub(crate) outside: Option<OutsideCards<'a>>,
+}
+
+/// CR 611.3a + CR 707.2a + CR 400.11b: whether anything the game can bring
+/// into play has a condition that reads the history `probe` names. Every
+/// object in any zone counts, and so does every card outside the game that an
+/// effect can fetch (a Wish from the sideboard, a companion): those live as
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`. A pool entry is read
+/// as its saved face, plus its current faces when `probe.outside` carries a
+/// database; with `probe.outside` set, the unused revealed companions, the
+/// pending outside-game choices, the booster shelf and the conjure registry
+/// are read the same way.
+///
+/// Static conditions are read from each object's static definitions and the
+/// outside cards' static abilities. Trigger conditions are read from every
+/// definition an object, an outside card or an active continuous effect
+/// carries (both faces, granted definitions included), through the one
+/// definition walk (`ability_visit::granter_symbols::each_node`), so a trigger
+/// granted by a static ability ("Creatures you control have ...") is found.
+/// With a database in `probe.outside`, an ability that creates a random copy
+/// from the database's pool counts as a trigger reader.
+pub(crate) fn game_has_history_reader(state: &GameState, probe: HistoryReaderProbe<'_>) -> bool {
+    probe
+        .static_condition
+        .is_some_and(|reads| game_has_static_history_reader(state, reads, probe.outside))
+        || probe
+            .trigger_condition
+            .is_some_and(|reads| game_has_trigger_history_reader(state, reads, probe.outside))
+}
+
+/// CR 400.11b: calls `visit` with every face of every card the game can bring
+/// in from outside it, each read through
+/// [`crate::game::printed_cards::outside_card_faces`]. Without `outside`, only
+/// the `deck_pools` entries' saved faces.
+fn for_each_outside_card_face(
+    state: &GameState,
+    outside: Option<OutsideCards<'_>>,
+    visit: &mut impl FnMut(&crate::types::card::CardFace),
+) {
+    use crate::game::printed_cards::outside_card_faces;
+    use crate::types::game_state::{BoosterShelf, OutsideGameChoiceSource, WaitingFor};
+
+    let db = outside.and_then(|outside| outside.db);
+    let mut read = |saved: &crate::types::card::CardFace| {
+        for face in outside_card_faces(saved, db) {
+            visit(face);
+        }
+    };
+    // CR 400.11a: cards in a sideboard are outside the game, where a Wish
+    // searches. The companion list is read as well, so the scan is conservative.
+    for entry in state.deck_pools.iter().flat_map(|pool| {
         pool.current_sideboard
             .iter()
             .chain(pool.current_companion.iter())
-            .any(|entry| entry.card.static_abilities.iter().any(def_reads))
-    })
+    }) {
+        read(&entry.card);
+    }
+    let Some(outside) = outside else {
+        return;
+    };
+    // CR 702.139a + CR 702.139c: a revealed companion stays outside the game
+    // until it is put into its owner's hand.
+    for companion in state
+        .players
+        .iter()
+        .filter_map(|player| player.companion.as_ref())
+        .filter(|companion| !companion.used)
+    {
+        read(&companion.card.card);
+    }
+    if let WaitingFor::OutsideGameChoice { choices, .. } = &state.waiting_for {
+        for choice in choices {
+            match &choice.source {
+                // CR 400.11b: an opened pack's cards remain selectable.
+                OutsideGameChoiceSource::BoosterPack { card, .. }
+                | OutsideGameChoiceSource::Companion { card } => read(card),
+                // Selecting a sideboard choice takes the pool entry, read
+                // above; a face-up exiled card is an object.
+                OutsideGameChoiceSource::Sideboard { .. }
+                | OutsideGameChoiceSource::FaceUpExile { .. } => {}
+            }
+        }
+    }
+    // CR 400.11b: `Effect::OpenBoosterPack` takes a card from the shelf.
+    match outside.shelf {
+        BoosterShelf::Cube(cards) => cards.iter().for_each(&mut read),
+        BoosterShelf::Products(products) => {
+            for product in products {
+                product
+                    .commons
+                    .iter()
+                    .chain(&product.uncommons)
+                    .chain(&product.rares)
+                    .chain(&product.mythics)
+                    .for_each(&mut read);
+            }
+        }
+    }
+    outside.registry.values().for_each(read);
+}
+
+fn game_has_static_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+    outside: Option<OutsideCards<'_>>,
+) -> bool {
+    let def_reads =
+        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
+    if state.objects.values().any(|obj| {
+        obj.static_definitions.iter_all().any(def_reads)
+            || obj.base_static_definitions.iter().any(def_reads)
+    }) {
+        return true;
+    }
+    let mut found = false;
+    for_each_outside_card_face(state, outside, &mut |face| {
+        found |= face.static_abilities.iter().any(def_reads);
+    });
+    found
+}
+
+fn game_has_trigger_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::TriggerCondition) -> bool,
+    outside: Option<OutsideCards<'_>>,
+) -> bool {
+    use crate::types::ability::CardSelectionMode;
+    use crate::types::ability_visit::{granter_symbols, DefinitionNode};
+
+    // CR 707.2a: a random pool producer (the Momir emblem) creates a copy of a
+    // card the database admits, and the copy acquires that card's abilities.
+    // No index of the database's history readers exists, so with a database
+    // the producer counts as a reader.
+    let random_pool = outside.and_then(|outside| outside.db).is_some();
+    let mut found = false;
+    let mut visit = |node: DefinitionNode<'_>| match node {
+        DefinitionNode::Trigger(def) => {
+            found |= def
+                .condition
+                .as_ref()
+                .is_some_and(|condition| condition.any_leaf(reads));
+        }
+        DefinitionNode::Ability(def) => {
+            found |= random_pool
+                && matches!(
+                    *def.effect,
+                    Effect::CreateTokenCopyFromPool {
+                        selection: CardSelectionMode::Random,
+                        ..
+                    }
+                );
+        }
+        DefinitionNode::Static(_) | DefinitionNode::Replacement(_) => {}
+    };
+    for obj in state.objects.values() {
+        let roots = obj
+            .abilities
+            .iter()
+            .chain(obj.base_abilities.iter())
+            .map(DefinitionNode::Ability)
+            .chain(
+                obj.trigger_definitions
+                    .iter_all()
+                    .map(|entry| DefinitionNode::Trigger(&entry.definition)),
+            )
+            .chain(
+                obj.base_trigger_definitions
+                    .iter()
+                    .map(DefinitionNode::Trigger),
+            )
+            .chain(
+                obj.static_definitions
+                    .iter_all()
+                    .chain(obj.base_static_definitions.iter())
+                    .map(DefinitionNode::Static),
+            )
+            .chain(
+                obj.replacement_definitions
+                    .iter_all()
+                    .chain(obj.base_replacement_definitions.iter())
+                    .map(DefinitionNode::Replacement),
+            );
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+        // CR 712.1: a double-faced card's other face is part of the same card.
+        if let Some(face) = &obj.back_face {
+            let roots = face
+                .abilities
+                .iter()
+                .map(DefinitionNode::Ability)
+                .chain(
+                    face.trigger_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Trigger),
+                )
+                .chain(
+                    face.static_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Static),
+                )
+                .chain(
+                    face.replacement_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Replacement),
+                );
+            for root in roots {
+                granter_symbols::each_node(root, &mut visit);
+            }
+        }
+    }
+    for effect in state.transient_continuous_effects.iter() {
+        for modification in &effect.modifications {
+            granter_symbols::each_node_in(modification, &mut visit);
+        }
+    }
+    for_each_outside_card_face(state, outside, &mut |card| {
+        let roots = card
+            .abilities
+            .iter()
+            .map(DefinitionNode::Ability)
+            .chain(card.triggers.iter().map(DefinitionNode::Trigger))
+            .chain(card.static_abilities.iter().map(DefinitionNode::Static))
+            .chain(card.replacements.iter().map(DefinitionNode::Replacement));
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+    });
+    found
 }
 
 /// Restore-time reconstruction of `GameObject::dealt_damage_kinds` for a save
@@ -6874,16 +7629,49 @@ fn collect_deal_damage_portions(
     recipients: Vec<TargetRef>,
     amount: u32,
 ) -> Vec<DamagePortion> {
-    match &ability.distribution {
-        Some(distribution) => distribution
-            .iter()
-            .map(|(target, amount)| (ctx.clone(), target.clone(), *amount))
-            .collect(),
-        None => recipients
-            .into_iter()
-            .map(|target| (ctx.clone(), target, amount))
-            .collect(),
+    damage_shares(ability, &recipients, Some(amount))
+        .map(|(target, share)| (ctx.clone(), target, share))
+        .collect()
+}
+
+/// CR 601.2d + CR 608.2d: a committed division supplies both the recipients
+/// and their shares, even when the undivided amount is unknown to a forecast.
+fn damage_shares<'a>(
+    ability: &'a ResolvedAbility,
+    recipients: &'a [TargetRef],
+    uniform: Option<u32>,
+) -> impl Iterator<Item = (TargetRef, u32)> + 'a {
+    let uniform = uniform.filter(|_| ability.distribution.is_none());
+    ability
+        .distribution
+        .iter()
+        .flatten()
+        .cloned()
+        .chain(uniform.into_iter().flat_map(|amount| {
+            recipients
+                .iter()
+                .cloned()
+                .map(move |target| (target, amount))
+        }))
+}
+
+/// CR 601.2d: retain the prepared node's amounts before the resolution board
+/// is dropped. Undivided nonconstant quantities remain unknown.
+pub(super) fn pending_damage_shares(
+    ability: &ResolvedAbility,
+    recipients: &[TargetRef],
+) -> Vec<(TargetRef, u32)> {
+    let Effect::DealDamage { amount, .. } = &ability.effect else {
+        return Vec::new();
+    };
+    if recipients.is_empty() {
+        return Vec::new();
     }
+    let uniform = match amount {
+        QuantityExpr::Fixed { value } => Some((*value).max(0) as u32),
+        _ => None,
+    };
+    damage_shares(ability, recipients, uniform).collect()
 }
 
 /// CR 120.3 + CR 120.4b: Resume applying a damage event that already completed
@@ -7223,44 +8011,502 @@ fn single_damage_source(
     }
 }
 
-/// CR 608.2d + CR 702.2b + CR 704.5h: does the source dealing a paused
-/// resolution-time division have deathtouch? With deathtouch, any nonzero share
-/// destroys a creature recipient, so the question decides which divisions are
-/// lethal.
-///
-/// The answer binds the source exactly as the resume path does: it asks
-/// [`single_damage_source`] about the same stored node that
-/// [`resume_resolution_division`] resolves, so the prompt-time fact cannot
-/// diverge from the damage actually dealt (a node whose subject is gone deals
-/// no damage and has no deathtouch; a fallback source carries none). Keywords
-/// are read live (CR 702.2d: deathtouch functions from any zone); no player acts
-/// between the prompt and its answer, so the source cannot change in between.
-///
-/// `AnnouncedTargets` answers `false`: the announce-time source lives on the
-/// pending cast or trigger, not on the prompt.
-pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
-    match scope {
-        DistributionScope::ResolutionCandidates { pending_effect } => {
-            let Effect::DealDamage { damage_source, .. } = &pending_effect.effect else {
-                return false;
-            };
-            match damage_source {
-                // CR 120.1: a multi-source node never pauses for a division (it
-                // resolves through `resolve_each_target_power_damage`); a
-                // deserialized prompt carrying one has no single source.
-                Some(DamageSource::EachTarget) => false,
-                Some(
-                    DamageSource::Target
-                    | DamageSource::TriggeringSource
-                    | DamageSource::EventTarget
-                    | DamageSource::Referent { .. },
+/// Candidate generation and resolution-time ranking each own one prompt
+/// scope. Bound replacement pipeline probes independently of the pool and
+/// recipient count. Unmodified hits need no pipeline work.
+pub const MAX_DIVISION_PROBES: usize = 32;
+
+/// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
+/// division. Bind once per prompt, using the same live or last-known source
+/// characteristics as resolution (CR 608.2h).
+pub struct DivisionDamage<'a> {
+    source: Option<DamageContext>,
+    replacements: replacement::PreparedDamageReplacements<'a>,
+    probes_left: usize,
+    // The board and dealer are fixed for this scope. Cache even unresolved
+    // hits so a follow-up certainty check never replays replacements.
+    forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
+    // Only for proven unmodified hits, keyed by live toughness and marked damage.
+    marked_damage_thresholds: HashMap<(i32, u32), u32>,
+}
+
+/// CR 120.3d + CR 120.3e: contributions of one hit to a creature.
+/// A prohibited or unresolved counter placement gives no reliable counter
+/// count, but the delivered hit can still carry deathtouch (CR 702.2b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreatureDamageForecast {
+    pub marked: u32,
+    pub minus_counters: Option<u32>,
+    pub deathtouch: bool,
+}
+
+/// CR 120.4c: guaranteed results at the announced recipient. A permanent
+/// can be both a creature and a planeswalker.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DivisionDamageForecast {
+    pub creature_damage: Option<CreatureDamageForecast>,
+    pub kills_creature: bool,
+    pub kills_planeswalker: bool,
+    pub lethal_to_player: bool,
+    pub loyalty_loss: u32,
+    pub life_loss: u32,
+}
+
+impl<'a> DivisionDamage<'a> {
+    pub(crate) fn new(state: &'a GameState, source: Option<DamageContext>) -> Self {
+        Self {
+            source,
+            replacements: replacement::PreparedDamageReplacements::new(state),
+            probes_left: MAX_DIVISION_PROBES,
+            forecasts: HashMap::new(),
+            marked_damage_thresholds: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn prepared_replacements(&mut self) -> &GameState {
+        self.replacements.prepare()
+    }
+
+    /// Bind a live dealer while its spell or ability is selecting targets.
+    pub fn from_source(state: &'a GameState, source_id: ObjectId) -> Self {
+        Self::new(state, DamageContext::from_source(state, source_id))
+    }
+
+    pub fn pending(state: &'a GameState, scope: &DistributionScope) -> Self {
+        let ability = match scope {
+            DistributionScope::DamageReplacement { .. } => None,
+            DistributionScope::AnnouncedTargets => state
+                .pending_cast
+                .as_ref()
+                .map(|cast| cast.ability.as_ref())
+                .or_else(|| {
+                    state
+                        .pending_trigger
+                        .as_ref()
+                        .map(|trigger| trigger.ability.as_ref())
+                }),
+            DistributionScope::ResolutionCandidates { pending_effect } => {
+                Some(pending_effect.as_ref())
+            }
+        };
+        Self::new(
+            state,
+            ability.and_then(|ability| {
+                let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+                    return None;
+                };
+                // Multi-source damage never pauses for a division.
+                if matches!(damage_source, Some(DamageSource::EachTarget)) {
+                    return None;
+                }
+                single_damage_source(state, ability, *damage_source)
+            }),
+        )
+    }
+
+    /// CR 120.3d + CR 120.3e + CR 120.4c: forecast a positive share of damage
+    /// dealt to a creature, accounting for replacements of the resulting counters.
+    pub fn kills(&mut self, target: &TargetRef, share: u32) -> bool {
+        self.forecast(target, share).kills_creature
+    }
+
+    /// CR 704.5f + CR 704.5g + CR 704.5h: assess combined hits on the
+    /// same board as the individual forecasts, reusing its replacement index.
+    pub fn aggregate_kills(&mut self, id: ObjectId, damage: CreatureDamageForecast) -> bool {
+        let state = self.replacements.prepare();
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| damage.kills(state, object))
+    }
+
+    /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
+    /// each independent result. Credit only damage reaching this recipient.
+    pub fn forecast(&mut self, target: &TargetRef, share: u32) -> DivisionDamageForecast {
+        self.try_forecast(target, share).unwrap_or_default()
+    }
+
+    pub(crate) fn probe_budget_spent(&self) -> bool {
+        self.probes_left == 0
+            || (self.forecasts.len() >= MAX_DIVISION_PROBES && self.has_costly_discovery())
+    }
+
+    fn has_costly_discovery(&self) -> bool {
+        use crate::game::functioning_abilities::static_kind_present;
+        use crate::types::replacements::ReplacementEvent;
+
+        // CR 120.4b + CR 120.4c: even a miss scans the relevant damage,
+        // life-loss and counter buckets, plus floating replacements. After
+        // the first hit, discovery always uses this scope's prepared index.
+        let board = self.replacements.board();
+        // Keep the cap when other static checks can still walk the board,
+        // or the prepared candidate list itself would take unbounded work.
+        static_kind_present(board, StaticModeKind::Other)
+            || static_kind_present(board, StaticModeKind::LethalDamageDeterminedByPower)
+            || self.replacements.damage_statics().len() > MAX_DIVISION_PROBES
+            || !board.pending_damage_replacements.is_empty()
+            || board.replacement_index.by_event.keys().any(|event| {
+                matches!(
+                    event,
+                    ReplacementEvent::DamageDone
+                        | ReplacementEvent::DealtDamage
+                        | ReplacementEvent::Destroy
+                        | ReplacementEvent::LoseLife
+                        | ReplacementEvent::LifeReduced
+                        | ReplacementEvent::PayLife
+                        | ReplacementEvent::AddCounter
+                        | ReplacementEvent::RemoveCounter
                 )
-                | None => single_damage_source(state, pending_effect, *damage_source)
-                    .is_some_and(|ctx| ctx.has_deathtouch),
+            })
+    }
+
+    /// A memo hit is free. A missing result after exhaustion must not be
+    /// interpreted as a nonlethal hit partway through a threshold search.
+    pub fn try_forecast(
+        &mut self,
+        target: &TargetRef,
+        share: u32,
+    ) -> Option<DivisionDamageForecast> {
+        let Some(source) = &self.source else {
+            return Some(DivisionDamageForecast::default());
+        };
+        let key = (target.clone(), share);
+        if let Some(hit) = self.forecasts.get(&key) {
+            return Some(*hit);
+        }
+        if self.probe_budget_spent() {
+            return None;
+        }
+        // Life locks and loyalty removal have separate static discovery.
+        if self.forecasts.len() >= MAX_DIVISION_PROBES {
+            let board = self.replacements.board();
+            match target {
+                TargetRef::Player(_) => return None,
+                TargetRef::Object(id)
+                    if board.objects.get(id).is_some_and(|object| {
+                        object
+                            .card_types
+                            .core_types
+                            .contains(&CoreType::Planeswalker)
+                    }) =>
+                {
+                    return None
+                }
+                TargetRef::Object(_) => {}
             }
         }
-        DistributionScope::AnnouncedTargets | DistributionScope::DamageReplacement { .. } => false,
+        // One-off targeting hits with no replacement need no scratch copy.
+        // Prepare before repeat discovery, even if the first hit was clear.
+        if !self.forecasts.is_empty() {
+            self.replacements.prepare();
+        }
+        let hit = Self::forecast_uncached(
+            &mut self.replacements,
+            &mut self.probes_left,
+            source,
+            target,
+            share,
+        )?;
+        self.forecasts.insert(key, hit);
+        Some(hit)
     }
+
+    fn forecast_uncached(
+        replacements: &mut replacement::PreparedDamageReplacements<'_>,
+        probes_left: &mut usize,
+        source: &DamageContext,
+        target: &TargetRef,
+        share: u32,
+    ) -> Option<DivisionDamageForecast> {
+        let mut result = DivisionDamageForecast::default();
+        let Some((recipient, delivered)) =
+            forecast_damage_delivery(replacements, probes_left, source, target, share)
+        else {
+            return Some(result);
+        };
+        if recipient != *target {
+            return Some(result);
+        }
+        let state = replacements.board();
+        match target {
+            TargetRef::Player(player) => {
+                // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
+                if delivered == 0
+                    || damage_results_in_counters_with_statics(
+                        state,
+                        source,
+                        target,
+                        Some(replacements.damage_statics()),
+                    )
+                {
+                    return Some(result);
+                }
+                let Some(pool) = crate::game::players::LossPool::life(state, *player) else {
+                    return Some(result);
+                };
+                if super::life::proposed_damage_life_loss(
+                    state,
+                    *player,
+                    source.source_id,
+                    delivered,
+                )
+                .is_some_and(|loss| !event_has_replacement(state, &loss))
+                {
+                    result.life_loss = delivered;
+                    // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
+                    // the applicable life total and honor can't-lose effects.
+                    result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
+                        && !crate::game::sba::player_has_cant_lose(state, *player);
+                }
+            }
+            TargetRef::Object(id) => {
+                let Some(object) = state.objects.get(id) else {
+                    return Some(result);
+                };
+                if object.card_types.core_types.contains(&CoreType::Creature) {
+                    let hit = Self::creature_damage(
+                        replacements,
+                        source,
+                        object,
+                        delivered,
+                        probes_left,
+                    )?;
+                    result.kills_creature = hit.kills(state, object);
+                    result.creature_damage = Some(hit);
+                }
+                if delivered == 0 {
+                    return Some(result);
+                }
+                // CR 120.3c + CR 704.5i: only actual loyalty removal can
+                // reduce a planeswalker to zero.
+                if object
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Planeswalker)
+                    && !counters::counter_removal_blocked(state, *id, &CounterType::Loyalty)
+                    && !event_has_replacement(
+                        state,
+                        &ProposedEvent::RemoveCounter {
+                            object_id: *id,
+                            counter_type: CounterType::Loyalty,
+                            count: delivered,
+                            loyalty_cost_root: None,
+                            applied: HashSet::new(),
+                        },
+                    )
+                {
+                    let loyalty = object.loyalty(Reader::Outside).unwrap_or(0);
+                    result.loyalty_loss = delivered.min(loyalty);
+                    result.kills_planeswalker = loyalty > 0 && delivered >= loyalty;
+                }
+            }
+        }
+        Some(result)
+    }
+
+    fn creature_damage(
+        replacements: &replacement::PreparedDamageReplacements<'_>,
+        source: &DamageContext,
+        object: &crate::game::game_object::GameObject,
+        delivered: u32,
+        probes_left: &mut usize,
+    ) -> Option<CreatureDamageForecast> {
+        let state = replacements.board();
+        let deathtouch = delivered > 0 && source.has_deathtouch;
+        if delivered == 0
+            || !damage_results_in_counters_with_statics(
+                state,
+                source,
+                &TargetRef::Object(object.id),
+                Some(replacements.damage_statics()),
+            )
+        {
+            return Some(CreatureDamageForecast {
+                marked: delivered,
+                minus_counters: Some(0),
+                deathtouch,
+            });
+        }
+
+        let actor = source.controller;
+        let cause = CounterCause::ResolvingEffect;
+        let minus_counters =
+            if damage_counter_placement_can_change(state, Some(actor), object.id, delivered, cause)
+            {
+                use counters::CounterAdditionPreview;
+                // CR 120.4c: replacing the resulting counters needs its own
+                // probe, even when delivery already used the last one.
+                *probes_left = probes_left.checked_sub(1)?;
+                match counters::preview_counter_addition(
+                    state,
+                    actor,
+                    ObjectIncarnationRef::from_object(object),
+                    CounterType::Minus1Minus1,
+                    delivered,
+                    cause,
+                ) {
+                    Some(
+                        CounterAdditionPreview::Applied { count }
+                        | CounterAdditionPreview::Transformed { count },
+                    ) => Some(count),
+                    Some(
+                        CounterAdditionPreview::Prevented
+                        | CounterAdditionPreview::ChoiceRequired { .. }
+                        | CounterAdditionPreview::Unsupported,
+                    )
+                    | None => None,
+                }
+            } else {
+                Some(delivered)
+            };
+
+        Some(CreatureDamageForecast {
+            marked: 0,
+            minus_counters,
+            deathtouch,
+        })
+    }
+
+    /// CR 120.3e + CR 704.5g + CR 702.12b: for a fixed dealer, ordinary
+    /// marked damage has the same lethal boundary on destructible creatures
+    /// with the same toughness and damage already marked.
+    fn marked_damage_key(&mut self, target: &TargetRef) -> Option<(i32, u32)> {
+        let source = self.source.as_ref()?;
+        if source.has_infect || source.has_wither || self.probe_budget_spent() {
+            return None;
+        }
+        self.replacements.prepare();
+        if self.has_costly_discovery() || !self.replacements.damage_statics().is_empty() {
+            return None;
+        }
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let state = self.replacements.board();
+        let object = state.objects.get(id)?;
+        if !object.card_types.core_types.contains(&CoreType::Creature)
+            || object
+                .card_types
+                .core_types
+                .contains(&CoreType::Planeswalker)
+            || object.has_keyword(&Keyword::Indestructible)
+        {
+            return None;
+        }
+        // CR 120.4b: even with empty indexed and floating replacement lists,
+        // protection and shield counters can still prevent any positive hit.
+        let DamageGateOutcome::Proposed(proposed) =
+            pre_replacement_damage_gate(state, source, target, 1, false)
+        else {
+            return None;
+        };
+        if self.replacements.damage_has_replacement(&proposed)
+            || crate::game::sba::lethal_destruction_replaced(state, *id)
+        {
+            return None;
+        }
+        Some((
+            object.toughness(Reader::Outside)?,
+            object.damage_marked(Reader::Outside),
+        ))
+    }
+
+    pub(crate) fn shared_lethal_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        let Some(key) = self.marked_damage_key(target) else {
+            return self.lethal_share(target, budget);
+        };
+        if let Some(&needed) = self.marked_damage_thresholds.get(&key) {
+            return (needed <= budget).then_some(needed);
+        }
+        let needed = self.lethal_share(target, budget)?;
+        self.marked_damage_thresholds.insert(key, needed);
+        Some(needed)
+    }
+
+    /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
+    /// as for pricing the offered shares.
+    pub fn lethal_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let object = self.replacements.board().objects.get(id)?;
+        if !object.card_types.core_types.contains(&CoreType::Creature) {
+            return None;
+        }
+        self.minimum_share(target, budget, |hit| hit.kills_creature)
+    }
+
+    /// CR 120.3a + CR 704.5a: only delivered life loss that would eliminate
+    /// this player qualifies for an opposing-player top-up.
+    pub(crate) fn lethal_player_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        if !matches!(target, TargetRef::Player(_)) {
+            return None;
+        }
+        self.minimum_share(target, budget, |hit| hit.lethal_to_player)
+    }
+
+    fn minimum_share(
+        &mut self,
+        target: &TargetRef,
+        budget: u32,
+        lethal: impl Fn(DivisionDamageForecast) -> bool,
+    ) -> Option<u32> {
+        // Search the affordable range. Partial prevention can raise the
+        // lethal threshold, and amplification can lower it.
+        if budget == 0 || !lethal(self.try_forecast(target, budget)?) {
+            return None;
+        }
+        let (mut low, mut high) = (1, budget);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if lethal(self.try_forecast(target, mid)?) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        Some(low)
+    }
+}
+
+impl CreatureDamageForecast {
+    /// CR 704.5f + CR 613.11: exclude creatures already at zero toughness
+    /// and use the live rule for determining lethal marked damage.
+    pub fn kills(&self, state: &GameState, object: &crate::game::game_object::GameObject) -> bool {
+        let toughness = object.toughness(Reader::Outside).unwrap_or(0);
+        if toughness <= 0 {
+            return false;
+        }
+        // CR 122.1a + CR 704.5f: zero toughness bypasses indestructible.
+        let count = self.minus_counters.unwrap_or(0);
+        if count == 0 && self.marked == 0 && !self.deathtouch {
+            return false;
+        }
+        if count >= toughness as u32 {
+            return true;
+        }
+        // CR 704.5g + CR 704.5h: shrinking can make marked damage lethal.
+        // Deathtouch still applies if the counters cannot land.
+        let marked = object
+            .damage_marked(Reader::Outside)
+            .saturating_add(self.marked);
+        (marked > 0 || self.deathtouch)
+            && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
+                state,
+                object,
+                marked.saturating_add(count),
+                self.deathtouch,
+                &[],
+            )
+            && !crate::game::sba::lethal_destruction_replaced(state, object.id)
+    }
+}
+
+/// CR 702.2b: read the same dealer as the division's damage forecast.
+pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
+    DivisionDamage::pending(state, scope)
+        .source
+        .is_some_and(|source| source.has_deathtouch)
 }
 
 /// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
@@ -9019,6 +10265,232 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn combat_forecast_bounds_placement_misses_and_keeps_cached_answers() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let target = scenario.add_creature(P1, "Watchwolf", 3, 3).id();
+        scenario.add_creature_from_oracle(
+            P1, "Vizier of Remedies", 2, 1,
+            "If one or more -1/-1 counters would be put on a creature you control, that many -1/-1 counters minus one are put on it instead.",
+        );
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut forecast = CombatDamageForecast::new(state);
+        for count in 1..=MAX_COMBAT_PROBES as u32 {
+            assert_eq!(
+                forecast.counter_placement_can_change(P0, target, count),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 1),
+            Some(true)
+        );
+        assert_eq!(forecast.counter_placement_can_change(P1, target, 1), None);
+        assert_eq!(forecast.counter_placement_can_change(P0, source, 1), None);
+        assert_eq!(forecast.reserve_projection(), None);
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 0),
+            Some(false)
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &TargetRef::Object(target), None),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn combat_forecast_bounds_large_static_lists_without_aliasing_projections() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let target = scenario.add_creature(P1, "Watchwolf", 3, 3).id();
+        for _ in 0..=MAX_COMBAT_PROBES {
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        }
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut forecast = CombatDamageForecast::new(state);
+        let recipient = TargetRef::Object(target);
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, None),
+            Some(true)
+        );
+        for _ in 1..MAX_COMBAT_PROBES {
+            forecast.reserve_projection().unwrap();
+        }
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, None),
+            Some(true)
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, Some(&state.objects[&target])),
+            None
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &TargetRef::Player(P1), None),
+            Some(false)
+        );
+        let (defender, work) = replacement::measure_replacement_work(|| {
+            crate::game::combat_damage::forecast_defender_damage(state, source, &[], P1)
+        });
+        let defender = defender.expect("ordinary unblocked damage is determinate");
+        assert_eq!((defender.life_loss, defender.poison), (2, 0));
+        assert_eq!(work.static_walks, 0);
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn division_reuses_a_verified_lethal_boundary() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let dealer = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let [first, second] = std::array::from_fn(|_| {
+            TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id())
+        });
+        let protected = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let aura = scenario.add_enchantment_from_oracle(
+            P1, "Spider Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has reach. (It can block creatures with flying.)\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)",
+        ).with_subtypes(vec!["Aura"]).id();
+        let mut runner = scenario.build();
+        crate::game::effects::attach::attach_to(runner.state_mut(), aura, protected);
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        assert_eq!(
+            runner.state().objects[&protected].toughness(Reader::Outside),
+            Some(3)
+        );
+        let mut damage = DivisionDamage::from_source(runner.state(), dealer);
+        assert_eq!(damage.shared_lethal_share(&first, 67), Some(3));
+        let prior = damage.forecasts.len();
+        assert!(prior > 0);
+        assert_eq!(damage.shared_lethal_share(&second, 65), Some(3));
+        assert_eq!(damage.shared_lethal_share(&second, 2), None);
+        assert_eq!(damage.forecasts.len(), prior);
+        assert_eq!(damage.probes_left, MAX_DIVISION_PROBES);
+        // CR 702.89a: the same toughness and damage are insufficient for
+        // reuse when umbra armor can replace this creature's destruction.
+        assert_eq!(
+            damage.shared_lethal_share(&TargetRef::Object(protected), 65),
+            None
+        );
+    }
+
+    #[test]
+    fn division_forecasts_bound_unrelated_replacement_discovery() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        for with_phytohydra in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+            );
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Flame Slash",
+                    false,
+                    "Flame Slash deals 4 damage to target creature.",
+                )
+                .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+                .id();
+            if with_phytohydra {
+                scenario.add_creature_from_oracle(
+                    P1, "Phytohydra", 1, 1,
+                    "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+                );
+            }
+            let bears: Vec<_> = (0..=MAX_DIVISION_PROBES)
+                .map(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
+                .collect();
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let mut damage = DivisionDamage::from_source(runner.state(), spell);
+            let (_, work) = replacement::measure_replacement_work(|| {
+                for &bear in &bears[..MAX_DIVISION_PROBES] {
+                    assert!(damage.kills(&TargetRef::Object(bear), 4));
+                }
+                assert_eq!(
+                    damage
+                        .try_forecast(&TargetRef::Object(bears[MAX_DIVISION_PROBES]), 4)
+                        .is_some(),
+                    !with_phytohydra,
+                );
+                assert!(damage.kills(&TargetRef::Object(bears[0]), 4));
+            });
+            assert_eq!(work.index_rebuilds, 1);
+            assert_eq!(work.pipeline_entries, 0);
+            // CR 704.5g: four marked damage destroys the targeted Bears.
+            let outcome = runner.cast(spell).target_objects(&[bears[0]]).resolve();
+            assert_eq!(outcome.zone_of(bears[0]), Zone::Graveyard);
+            assert!(outcome.state().stack.is_empty());
+            assert!(matches!(
+                outcome.final_waiting_for(),
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn division_forecasts_reuse_amplified_and_substituted_hits() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        for substitute in [false, true] {
+            let mut scenario = GameScenario::new();
+            let dealer = scenario.add_creature(P0, "Dealer", 2, 2).id();
+            let target = if substitute {
+                scenario.add_creature_from_oracle(
+                    P1, "Phytohydra", 1, 1,
+                    "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+                ).id()
+            } else {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Furnace of Rath",
+                    "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+                );
+                scenario.add_creature(P1, "Recipient", 3, 5).id()
+            };
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let state = runner.state();
+            let mut damage = DivisionDamage::from_source(state, dealer);
+            let recipient = TargetRef::Object(target);
+            let lethal = if substitute { None } else { Some(3) };
+            assert_eq!(damage.lethal_share(&recipient, 4), lethal);
+            let entries = damage.forecasts.len();
+            assert_eq!(entries, if substitute { 1 } else { 3 });
+            for amount in [4, 2, 3, 4] {
+                let expected = DivisionDamage::from_source(state, dealer)
+                    .try_forecast(&recipient, amount)
+                    .expect("fresh probe budget");
+                assert_eq!(
+                    expected.creature_damage.map(|hit| hit.marked),
+                    (!substitute).then_some(2 * amount)
+                );
+                assert_eq!(damage.forecast(&recipient, amount), expected);
+            }
+            assert_eq!(damage.lethal_share(&recipient, 4), lethal);
+            assert_eq!(damage.forecasts.len(), 3);
+        }
+    }
 
     #[test]
     fn damage_origins_round_trip_and_omit_single_origin_defaults() {
@@ -15466,6 +16938,104 @@ mod tests {
             0,
             "no damage before the choice"
         );
+    }
+
+    /// CR 608.2d + CR 120.4c + CR 702.2b: the target creature deals the
+    /// return damage. Solemnity blocks the counters, but not deathtouch.
+    #[test]
+    fn division_lethal_share_under_solemnity_tracks_the_actual_dealer() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::phase::Phase;
+
+        for deathtouch in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let master = scenario.add_creature_from_oracle(
+                P0, "Master of the Wild Hunt", 3, 3,
+                "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+            ).id();
+            let wolves = [(); 2].map(|()| {
+                scenario
+                    .add_creature(P0, "Watchwolf", 3, 3)
+                    .with_subtypes(vec!["Wolf"])
+                    .id()
+            });
+            let dealer = if deathtouch {
+                scenario.add_creature(P1, "Pestilent Spirit", 3, 2)
+                    .from_oracle_text_with_keywords(&["Menace", "Deathtouch"],
+                        "Menace, deathtouch\nInstant and sorcery spells you control have deathtouch. (Any amount of damage they deal to a creature is enough to destroy it.)")
+                    .id()
+            } else {
+                scenario.add_creature(P1, "Kalonian Tusker", 3, 3).id()
+            };
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+            scenario.add_enchantment_from_oracle(
+                P1, "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+            );
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: master,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .expect("activate Master");
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(dealer)),
+                })
+                .expect("choose the return damage source");
+            runner.resolve_top();
+            let state = runner.state();
+            let WaitingFor::DistributeAmong {
+                player: P1,
+                total: 3,
+                unit: DistributionUnit::Damage,
+                targets,
+                scope: scope @ DistributionScope::ResolutionCandidates { .. },
+            } = &state.waiting_for
+            else {
+                panic!("expected the dealer's controller to divide three damage")
+            };
+            assert_eq!(targets.len(), 2);
+            let mut damage = DivisionDamage::pending(state, scope);
+            for wolf in wolves {
+                let target = TargetRef::Object(wolf);
+                assert!(targets.contains(&target));
+                assert_eq!(damage.lethal_share(&target, 3), deathtouch.then_some(1));
+            }
+            let spread = vec![(targets[0].clone(), 1), (targets[1].clone(), 2)];
+            let offers_spread = crate::ai_support::build_decision_context(state).candidates.iter().any(|candidate| {
+                matches!(&candidate.action, GameAction::DistributeAmong { distribution } if distribution.len() == 2)
+            });
+            assert_eq!(
+                offers_spread, deathtouch,
+                "only deathtouch makes a lethal spread"
+            );
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: spread,
+                })
+                .expect("divide the damage");
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            for wolf in wolves {
+                assert_eq!(
+                    state.objects[&wolf].zone,
+                    if deathtouch {
+                        Zone::Graveyard
+                    } else {
+                        Zone::Battlefield
+                    }
+                );
+            }
+        }
     }
 
     /// CR 608.2d + CR 702.2b + CR 704.5h: `division_source_has_deathtouch` reads

@@ -296,6 +296,7 @@ mod taigam_master_opportunist_exiles_cast_spell_749;
 mod taii_wakeen;
 mod tajuru_paragon_shares_quality;
 mod talaras_battalion_cast_another;
+mod tale_of_katara_toph_first_tap;
 mod tales_of_the_ancestors_catch_up_draw;
 mod talon_gates_from_hand_activation;
 mod tam_the_possibility;

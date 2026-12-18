@@ -97,6 +97,10 @@ fn finish(runner: &mut GameRunner, mut events: Vec<GameEvent>, answers: &[usize]
                 candidates,
                 ..
             } => {
+                crate::support::assert_legacy_replacement(
+                    runner.state(),
+                    engine::types::game_state::ReplacementChoiceKind::OptionalBranch,
+                );
                 let commander = candidates
                     .first()
                     .expect("the replacement names its commander")
