@@ -1583,7 +1583,15 @@ export interface DraftEngineSessionOwner {
 
 type DraftEngineRuntime =
   | { type: "legacy"; difficulty: number }
-  | { type: "local-fifo"; owner: LocalFifoOwner; difficulty: number };
+  | {
+      type: "local-fifo";
+      owner: LocalFifoOwner;
+      /** The owner callers were issued; it keeps naming this session after a restore re-issues `owner`. */
+      issuedOwner: LocalFifoOwner;
+      difficulty: number;
+      /** The drafting the engine was last told for this session. */
+      drafting: LocalFifoLlmDrafting;
+    };
 
 type DraftEngineCheckpoint =
   | { type: "none" }
@@ -1711,6 +1719,7 @@ export class DraftEngineOperationLease {
   private active = true;
   private installation: DraftEngineInstallation | null = null;
   private installationMutated = false;
+  private latestInstallation: DraftEngineInstallation | null = null;
 
   constructor(private readonly wasm: typeof DraftWasm) {}
 
@@ -1728,6 +1737,11 @@ export class DraftEngineOperationLease {
     if (engineBlocked) {
       throw new Error("Draft engine authority blocked");
     }
+  }
+
+  private engineOwner(owner: LocalFifoOwner): LocalFifoOwner {
+    const runtime = engineSession?.runtime;
+    return runtime?.type === "local-fifo" && runtime.issuedOwner === owner ? runtime.owner : owner;
   }
 
   currentOwner(): DraftEngineSessionOwner | null {
@@ -1765,13 +1779,20 @@ export class DraftEngineOperationLease {
         checkpoint.json,
         checkpoint.runtime.difficulty,
       ) as LocalFifoSession;
+      this.wasm.local_fifo_set_llm_drafting(
+        restored.owner,
+        JSON.stringify(checkpoint.runtime.drafting),
+        BigInt(Date.now()),
+      );
       const owner = mintEngineSessionOwner();
       engineSession = {
         owner,
         runtime: {
           type: "local-fifo",
           owner: restored.owner,
+          issuedOwner: checkpoint.runtime.issuedOwner,
           difficulty: checkpoint.runtime.difficulty,
+          drafting: checkpoint.runtime.drafting,
         },
       };
       engineBlocked = false;
@@ -1835,6 +1856,10 @@ export class DraftEngineOperationLease {
         }
       },
       block: () => {
+        this.assertActive();
+        if (this.latestInstallation !== installation) {
+          throw new Error("Draft engine installation superseded");
+        }
         engineBlocked = true;
         settled = true;
         this.installation = null;
@@ -1842,6 +1867,7 @@ export class DraftEngineOperationLease {
       },
     });
     this.installation = installation;
+    this.latestInstallation = installation;
     return installation;
   }
 
@@ -1916,7 +1942,13 @@ export class DraftEngineOperationLease {
     nowMs: number,
   ): LocalFifoSession {
     return this.replace(
-      (result) => ({ type: "local-fifo", owner: result.owner, difficulty }),
+      (result) => ({
+        type: "local-fifo",
+        owner: result.owner,
+        issuedOwner: result.owner,
+        difficulty,
+        drafting,
+      }),
       () => this.wasm.start_quick_draft(
         setPoolJson,
         difficulty,
@@ -1976,7 +2008,13 @@ export class DraftEngineOperationLease {
     nowMs: number,
   ): LocalFifoSession {
     return this.replace(
-      (result) => ({ type: "local-fifo", owner: result.owner, difficulty }),
+      (result) => ({
+        type: "local-fifo",
+        owner: result.owner,
+        issuedOwner: result.owner,
+        difficulty,
+        drafting,
+      }),
       () => this.wasm.start_quick_cube_draft(
         cubeListText,
         cubeName,
@@ -2324,7 +2362,13 @@ export class DraftEngineOperationLease {
   /** Restore a local FIFO draft from its export; the engine issues a new owner. */
   importLocalFifoSession(json: string, difficulty: number): LocalFifoSession {
     return this.replace(
-      (result) => ({ type: "local-fifo", owner: result.owner, difficulty }),
+      (result) => ({
+        type: "local-fifo",
+        owner: result.owner,
+        issuedOwner: result.owner,
+        difficulty,
+        drafting: "EngineBots",
+      }),
       () => this.wasm.import_local_fifo_session(json, difficulty) as LocalFifoSession,
     );
   }
@@ -2333,21 +2377,29 @@ export class DraftEngineOperationLease {
   localFifoSelect(owner: LocalFifoOwner, selection: LocalFifoSelection, nowMs: number): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_select(owner, JSON.stringify(selection), BigInt(nowMs)) as DraftPlayerView;
+    return this.wasm.local_fifo_select(
+      this.engineOwner(owner),
+      JSON.stringify(selection),
+      BigInt(nowMs),
+    ) as DraftPlayerView;
   }
 
   /** Let the engine make the local human's selection on `promptId` at `nowMs`. */
   localFifoAutoSelect(owner: LocalFifoOwner, promptId: FifoPromptId, nowMs: number): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_auto_select(owner, JSON.stringify(promptId), BigInt(nowMs)) as DraftPlayerView;
+    return this.wasm.local_fifo_auto_select(
+      this.engineOwner(owner),
+      JSON.stringify(promptId),
+      BigInt(nowMs),
+    ) as DraftPlayerView;
   }
 
   /** The local draft's current view: seat 0's projection. */
   localFifoView(owner: LocalFifoOwner): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_view(owner) as DraftPlayerView;
+    return this.wasm.local_fifo_view(this.engineOwner(owner)) as DraftPlayerView;
   }
 
   /** Declare whether the bot seats are LLM drafters at `nowMs`; the engine runs the bots it leaves to itself. */
@@ -2358,11 +2410,16 @@ export class DraftEngineOperationLease {
   ): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_set_llm_drafting(
-      owner,
+    const view = this.wasm.local_fifo_set_llm_drafting(
+      this.engineOwner(owner),
       JSON.stringify(drafting),
       BigInt(nowMs),
     ) as DraftPlayerView;
+    const session = engineSession;
+    if (session?.runtime.type === "local-fifo" && session.runtime.issuedOwner === owner) {
+      engineSession = { ...session, runtime: { ...session.runtime, drafting } };
+    }
+    return view;
   }
 
   /** Engine-built LLM requests for every head an LLM seat's drafter is answering. Read-only. */
@@ -2374,7 +2431,7 @@ export class DraftEngineOperationLease {
     this.assertActive();
     this.assertNotBlocked();
     return this.wasm.local_fifo_build_llm_requests(
-      owner,
+      this.engineOwner(owner),
       endpointJson,
       JSON.stringify(setNames),
     ) as LocalFifoLlmPickRequest[];
@@ -2389,7 +2446,7 @@ export class DraftEngineOperationLease {
     this.assertActive();
     this.assertNotBlocked();
     return this.wasm.local_fifo_resolve_llm_pick(
-      owner,
+      this.engineOwner(owner),
       JSON.stringify(resolution),
       BigInt(nowMs),
     ) as { view: DraftPlayerView; llmOutcome: LlmDraftOutcome };
@@ -2407,7 +2464,7 @@ export class DraftEngineOperationLease {
     this.assertNotBlocked();
     if (copySelection !== undefined) {
       return this.wasm.local_fifo_submit_deck(
-        owner,
+        this.engineOwner(owner),
         JSON.stringify(mainDeck),
         JSON.stringify(commanders),
         BigInt(nowMs),
@@ -2417,7 +2474,7 @@ export class DraftEngineOperationLease {
     }
     if (companion !== undefined && companion !== null) {
       return this.wasm.local_fifo_submit_deck(
-        owner,
+        this.engineOwner(owner),
         JSON.stringify(mainDeck),
         JSON.stringify(commanders),
         BigInt(nowMs),
@@ -2425,7 +2482,7 @@ export class DraftEngineOperationLease {
       ) as DraftPlayerView;
     }
     return this.wasm.local_fifo_submit_deck(
-      owner,
+      this.engineOwner(owner),
       JSON.stringify(mainDeck),
       JSON.stringify(commanders),
       BigInt(nowMs),
@@ -2435,31 +2492,34 @@ export class DraftEngineOperationLease {
   localFifoSuggestDeck(owner: LocalFifoOwner): SuggestedDeck {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_suggest_deck(owner) as SuggestedDeck;
+    return this.wasm.local_fifo_suggest_deck(this.engineOwner(owner)) as SuggestedDeck;
   }
 
   localFifoSuggestLands(owner: LocalFifoOwner, spells: string[]): Record<string, number> {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_suggest_lands(owner, JSON.stringify(spells)) as Record<string, number>;
+    return this.wasm.local_fifo_suggest_lands(
+      this.engineOwner(owner),
+      JSON.stringify(spells),
+    ) as Record<string, number>;
   }
 
   localFifoBotDeck(owner: LocalFifoOwner, botSeat: number): SuggestedDeck {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_bot_deck(owner, botSeat) as SuggestedDeck;
+    return this.wasm.local_fifo_bot_deck(this.engineOwner(owner), botSeat) as SuggestedDeck;
   }
 
   localFifoBoosterPackPoolForGame(owner: LocalFifoOwner): string[] | null {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.local_fifo_booster_pack_pool_for_game(owner) as string[] | null;
+    return this.wasm.local_fifo_booster_pack_pool_for_game(this.engineOwner(owner)) as string[] | null;
   }
 
   exportLocalFifoSession(owner: LocalFifoOwner): string {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.export_local_fifo_session(owner);
+    return this.wasm.export_local_fifo_session(this.engineOwner(owner));
   }
 
   /**
@@ -2474,7 +2534,7 @@ export class DraftEngineOperationLease {
     this.assertActive();
     this.assertNotBlocked();
     return this.wasm.apply_draft_action_at(
-      owner,
+      this.engineOwner(owner),
       JSON.stringify(action),
       encodeDraftTime(nowMs),
     ) as DraftDelta[];
@@ -2487,7 +2547,10 @@ export class DraftEngineOperationLease {
   advanceDraftClock(owner: LocalFifoOwner, nowMs: number): DraftDelta[] {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.advance_draft_clock(owner, encodeDraftTime(nowMs)) as DraftDelta[];
+    return this.wasm.advance_draft_clock(
+      this.engineOwner(owner),
+      encodeDraftTime(nowMs),
+    ) as DraftDelta[];
   }
 
   /** Freeze the active local FIFO session's core clock at `nowMs`. */
@@ -2499,7 +2562,7 @@ export class DraftEngineOperationLease {
     this.assertActive();
     this.assertNotBlocked();
     return this.wasm.freeze_draft_clock(
-      owner,
+      this.engineOwner(owner),
       JSON.stringify(reason),
       encodeDraftTime(nowMs),
     ) as DraftDelta[];
@@ -2512,7 +2575,10 @@ export class DraftEngineOperationLease {
   resumeDraftClock(owner: LocalFifoOwner, nowMs: number): DraftDelta[] {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.resume_draft_clock(owner, encodeDraftTime(nowMs)) as DraftDelta[];
+    return this.wasm.resume_draft_clock(
+      this.engineOwner(owner),
+      encodeDraftTime(nowMs),
+    ) as DraftDelta[];
   }
 
   /** Read the clock-checked deterministic legal auto-selection for `seat` at `nowMs`. */
@@ -2524,7 +2590,7 @@ export class DraftEngineOperationLease {
     this.assertActive();
     this.assertNotBlocked();
     return this.wasm.legal_draft_auto_selection(
-      owner,
+      this.engineOwner(owner),
       encodeDraftSeat(seat),
       encodeDraftTime(nowMs),
     ) as DraftSelectAction | null;

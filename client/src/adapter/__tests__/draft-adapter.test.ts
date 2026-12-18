@@ -8,6 +8,16 @@ const wasm = vi.hoisted(() => ({
   submit_pick_for_seat: vi.fn(),
   submit_deck: vi.fn(),
   local_fifo_submit_deck: vi.fn(),
+  local_fifo_set_llm_drafting: vi.fn(),
+  local_fifo_select: vi.fn(),
+  local_fifo_auto_select: vi.fn(),
+  local_fifo_view: vi.fn(),
+  local_fifo_build_llm_requests: vi.fn(),
+  local_fifo_resolve_llm_pick: vi.fn(),
+  local_fifo_suggest_deck: vi.fn(),
+  local_fifo_suggest_lands: vi.fn(),
+  local_fifo_bot_deck: vi.fn(),
+  local_fifo_booster_pack_pool_for_game: vi.fn(),
   submit_deck_for_seat: vi.fn(),
   suggest_lands_for_seat: vi.fn(),
   draft_procedure: vi.fn(),
@@ -32,6 +42,7 @@ vi.mock("@wasm/draft", () => wasm);
 import {
   DraftAdapter,
   DraftEngineOperationLease,
+  type LocalFifoOwner,
   drainDraftEngineOperations,
   withDraftEngineOperation,
 } from "../draft-adapter";
@@ -413,7 +424,8 @@ describe("DraftAdapter engine coordinator", () => {
     });
     expect(onInvalidatedLobbyTarget).toHaveBeenCalledOnce();
 
-    // Local-FIFO checkpoint and restore
+    // Local-FIFO checkpoint and restore: the restored session answers to the
+    // owner its holders were issued, and keeps the drafting it was started with
     await withDraftEngineOperation((lease) => {
       lease.initialize("pool", 3, 7, "EngineBots", 1000);
       const priorFifo = lease.currentOwner();
@@ -423,6 +435,13 @@ describe("DraftAdapter engine coordinator", () => {
       expect(wasm.import_local_fifo_session).toHaveBeenCalledWith('{"pod":"fifo-1"}', 3);
       expect(restoredFifo).not.toBeNull();
       expect(restoredFifo).not.toBe(priorFifo);
+      expect(wasm.local_fifo_set_llm_drafting).toHaveBeenCalledExactlyOnceWith(
+        24,
+        '"EngineBots"',
+        expect.any(BigInt),
+      );
+      lease.localFifoView(12 as LocalFifoOwner);
+      expect(wasm.local_fifo_view.mock.calls[0][0]).toBe(24);
     });
   });
 
@@ -625,5 +644,361 @@ describe("DraftAdapter engine coordinator", () => {
     await expect(staleCall).rejects.toThrow(/stale|replaced/i);
     expect(onInvalidated).toHaveBeenCalledOnce();
     expect(wasm.advance_draft_clock).not.toHaveBeenCalled();
+  });
+});
+
+type DraftAdapterModule = typeof import("../draft-adapter");
+
+async function loadAdapter(): Promise<DraftAdapterModule> {
+  vi.resetModules();
+  return import("../draft-adapter");
+}
+
+const localView = { status: "Drafting" };
+const holderOwner = 12 as LocalFifoOwner;
+const prompt = { session_id: "local-0123456789abcdef", seat: 0, generation: 1 };
+
+function mockLocalEngine(): void {
+  for (const fn of Object.values(wasm)) {
+    if (fn !== wasm.default) fn.mockReset();
+  }
+  wasm.start_quick_draft.mockReturnValue({ owner: 12, view: localView });
+  wasm.start_quick_cube_draft.mockReturnValue({ owner: 12, view: localView });
+  wasm.export_local_fifo_session.mockReturnValue('{"pod":"fifo"}');
+  wasm.import_local_fifo_session.mockReturnValue({ owner: 24, view: localView });
+  wasm.import_draft_session.mockReturnValue(localView);
+  wasm.local_fifo_set_llm_drafting.mockReturnValue(localView);
+  wasm.create_multiplayer_draft.mockReturnValue({ status: "Lobby" });
+  wasm.export_draft_session.mockReturnValue('{"pod":"legacy"}');
+}
+
+// Enter an installation that replaces the session, then roll it back.
+function rollBack(lease: DraftEngineOperationLease) {
+  const installation = lease.beginInstallation();
+  lease.importSession('{"pod":"other"}', 2);
+  return installation.restore();
+}
+
+const startLocal = (lease: DraftEngineOperationLease, drafting: "EngineBots" | "LlmSeats" = "EngineBots") =>
+  lease.initialize("pool", 3, 7, drafting, 1000);
+
+describe("installation handle authority", () => {
+  beforeEach(() => {
+    mockLocalEngine();
+  });
+
+  it("refuses_block_through_an_expired_installation_handle", async () => {
+    const fresh = await loadAdapter();
+    const handle = await fresh.withDraftEngineOperation((lease) => lease.beginInstallation());
+
+    expect(() => handle.block()).toThrow("Draft engine lease expired");
+
+    await fresh.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      expect(lease.currentOwner()).not.toBeNull();
+    });
+    expect(wasm.start_quick_draft).toHaveBeenCalledOnce();
+  });
+
+  it("refuses_an_expired_handles_block_inside_a_newer_operations_installation", async () => {
+    const fresh = await loadAdapter();
+    const older = await fresh.withDraftEngineOperation((lease) => lease.beginInstallation());
+
+    await fresh.withDraftEngineOperation((lease) => {
+      const newer = lease.beginInstallation();
+      expect(() => older.block()).toThrow("Draft engine lease expired");
+      expect(() => newer.assertReady()).not.toThrow();
+      expect(newer.restore()).toBeNull();
+      expect(() => lease.currentOwner()).not.toThrow();
+    });
+  });
+
+  it.each(["restore", "commit"] as const)(
+    "refuses_block_through_a_handle_a_later_installation_superseded_after_%s",
+    async (settle) => {
+      const fresh = await loadAdapter();
+      await fresh.withDraftEngineOperation((lease) => {
+        const earlier = lease.beginInstallation();
+        earlier[settle]();
+        const later = lease.beginInstallation();
+
+        expect(() => earlier.block()).toThrow("Draft engine installation superseded");
+        expect(() => later.assertReady()).not.toThrow();
+        expect(() => lease.currentOwner()).not.toThrow();
+      });
+      await expect(fresh.withDraftEngineOperation((lease) => lease.currentOwner())).resolves.toBeNull();
+    },
+  );
+
+  it("latches_blocked_when_block_follows_restore_in_the_active_lease", async () => {
+    const fresh = await loadAdapter();
+    await fresh.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      const installation = lease.beginInstallation();
+      lease.importSession('{"pod":"other"}', 2);
+      installation.restore();
+      installation.block();
+    });
+
+    await expect(
+      fresh.withDraftEngineOperation((lease) => lease.currentOwner()),
+    ).rejects.toThrow("Draft engine authority blocked");
+  });
+});
+
+describe("local runtime restoration", () => {
+  beforeEach(() => {
+    mockLocalEngine();
+  });
+
+  it("restores_a_local_checkpoint_under_the_owner_its_holders_hold", async () => {
+    const fresh = await loadAdapter();
+    await fresh.withDraftEngineOperation((lease) => {
+      startLocal(lease, "LlmSeats");
+      rollBack(lease);
+
+      expect(wasm.import_local_fifo_session).toHaveBeenCalledWith('{"pod":"fifo"}', 3);
+      expect(wasm.local_fifo_set_llm_drafting).toHaveBeenCalledExactlyOnceWith(
+        24,
+        '"LlmSeats"',
+        expect.any(BigInt),
+      );
+      lease.localFifoView(holderOwner);
+      expect(wasm.local_fifo_view.mock.calls[0][0]).toBe(24);
+    });
+  });
+
+  const submitDeck = (lease: DraftEngineOperationLease) =>
+    lease.localFifoSubmitDeck(holderOwner, ["Island"], [], 5);
+  const ownerMethods: Array<[string, keyof typeof wasm, (lease: DraftEngineOperationLease) => unknown]> = [
+    ["localFifoSelect", "local_fifo_select", (lease) =>
+      lease.localFifoSelect(holderOwner, {
+        prompt_id: prompt,
+        picked_card_instance_ids: [],
+        burned_card_instance_ids: [],
+        effect_card_instance_ids: [],
+      }, 5)],
+    ["localFifoAutoSelect", "local_fifo_auto_select", (lease) => lease.localFifoAutoSelect(holderOwner, prompt, 5)],
+    ["localFifoView", "local_fifo_view", (lease) => lease.localFifoView(holderOwner)],
+    ["localFifoSetLlmDrafting", "local_fifo_set_llm_drafting", (lease) =>
+      lease.localFifoSetLlmDrafting(holderOwner, "LlmSeats", 5)],
+    ["localFifoBuildLlmRequests", "local_fifo_build_llm_requests", (lease) =>
+      lease.localFifoBuildLlmRequests(holderOwner, "{}", {})],
+    ["localFifoResolveLlmPick", "local_fifo_resolve_llm_pick", (lease) =>
+      lease.localFifoResolveLlmPick(holderOwner, { promptId: prompt, reply: null }, 5)],
+    ["localFifoSubmitDeck", "local_fifo_submit_deck", submitDeck],
+    ["localFifoSubmitDeck with a companion", "local_fifo_submit_deck", (lease) =>
+      lease.localFifoSubmitDeck(holderOwner, ["Island"], [], 5, "Lutri")],
+    ["localFifoSubmitDeck with a copy selection", "local_fifo_submit_deck", (lease) =>
+      lease.localFifoSubmitDeck(holderOwner, ["Island"], [], 5, null, ["Island"])],
+    ["localFifoSuggestDeck", "local_fifo_suggest_deck", (lease) => lease.localFifoSuggestDeck(holderOwner)],
+    ["localFifoSuggestLands", "local_fifo_suggest_lands", (lease) =>
+      lease.localFifoSuggestLands(holderOwner, ["Island"])],
+    ["localFifoBotDeck", "local_fifo_bot_deck", (lease) => lease.localFifoBotDeck(holderOwner, 1)],
+    ["localFifoBoosterPackPoolForGame", "local_fifo_booster_pack_pool_for_game", (lease) =>
+      lease.localFifoBoosterPackPoolForGame(holderOwner)],
+    ["exportLocalFifoSession", "export_local_fifo_session", (lease) => lease.exportLocalFifoSession(holderOwner)],
+    ["applyDraftActionAt", "apply_draft_action_at", (lease) =>
+      lease.applyDraftActionAt(holderOwner, { type: "AdvanceClock" }, 5)],
+    ["advanceDraftClock", "advance_draft_clock", (lease) => lease.advanceDraftClock(holderOwner, 5)],
+    ["freezeDraftClock", "freeze_draft_clock", (lease) => lease.freezeDraftClock(holderOwner, "PausedByHost", 5)],
+    ["resumeDraftClock", "resume_draft_clock", (lease) => lease.resumeDraftClock(holderOwner, 5)],
+    ["legalDraftAutoSelection", "legal_draft_auto_selection", (lease) =>
+      lease.legalDraftAutoSelection(holderOwner, 0, 5)],
+  ];
+
+  it.each(ownerMethods)(
+    "routes_every_local_fifo_export_through_the_restored_owner: %s",
+    async (_method, exportName, call) => {
+      const fresh = await loadAdapter();
+      await fresh.withDraftEngineOperation((lease) => {
+        startLocal(lease);
+        rollBack(lease);
+        wasm[exportName].mockClear();
+
+        call(lease);
+
+        expect(wasm[exportName]).toHaveBeenCalledOnce();
+        expect(wasm[exportName].mock.calls[0][0]).toBe(24);
+      });
+    },
+  );
+
+  it("redeclares_the_drafting_the_engine_was_last_told_after_a_restore", async () => {
+    type Setup = (lease: DraftEngineOperationLease) => void;
+    const rows: Array<[string, Setup, string]> = [
+      ["start", (lease) => startLocal(lease, "LlmSeats"), '"LlmSeats"'],
+      ["cube start", (lease) => {
+        lease.initializeCube("1 Alpha", "Cube", {
+          pod_size: 4,
+          pack_count: 2,
+          cards_per_pack: 10,
+          min_deck_size: 20,
+          addable_cards: { policy: "StandardBasics", custom: [] },
+        }, 3, 7, "LlmSeats", 1000);
+      }, '"LlmSeats"'],
+      ["import", (lease) => {
+        wasm.import_local_fifo_session.mockReturnValueOnce({ owner: 12, view: localView });
+        lease.importLocalFifoSession('{"pod":"saved"}', 3);
+      }, '"EngineBots"'],
+      ["later declaration", (lease) => {
+        startLocal(lease, "EngineBots");
+        lease.localFifoSetLlmDrafting(holderOwner, "LlmSeats", 5);
+      }, '"LlmSeats"'],
+      ["declaration the engine refused", (lease) => {
+        startLocal(lease, "LlmSeats");
+        wasm.local_fifo_set_llm_drafting.mockImplementationOnce(() => {
+          throw new Error("declaration failed");
+        });
+        expect(() => lease.localFifoSetLlmDrafting(holderOwner, "EngineBots", 5)).toThrow("declaration failed");
+      }, '"LlmSeats"'],
+    ];
+
+    for (const [, setup, expected] of rows) {
+      const fresh = await loadAdapter();
+      await fresh.withDraftEngineOperation((lease) => {
+        setup(lease);
+        wasm.import_local_fifo_session.mockClear();
+        wasm.local_fifo_set_llm_drafting.mockClear();
+
+        rollBack(lease);
+
+        expect(wasm.import_local_fifo_session).toHaveBeenCalledOnce();
+        expect(wasm.local_fifo_set_llm_drafting).toHaveBeenCalledExactlyOnceWith(
+          24,
+          expected,
+          expect.any(BigInt),
+        );
+      });
+    }
+  });
+
+  it("keeps_a_replaced_or_committed_session_refused_and_follows_repeated_restores", async () => {
+    const replaced = await loadAdapter();
+    await replaced.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      rollBack(lease);
+      wasm.start_quick_draft.mockReturnValueOnce({ owner: 30, view: localView });
+      startLocal(lease);
+
+      lease.localFifoView(holderOwner);
+      lease.localFifoView(30 as LocalFifoOwner);
+
+      expect(wasm.local_fifo_view.mock.calls.map((call) => call[0])).toEqual([12, 30]);
+    });
+
+    wasm.local_fifo_view.mockClear();
+    const committed = await loadAdapter();
+    await committed.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      const installation = lease.beginInstallation();
+      lease.importSession('{"pod":"other"}', 2);
+      installation.commit();
+
+      lease.localFifoView(holderOwner);
+
+      expect(wasm.local_fifo_view.mock.calls[0][0]).toBe(12);
+    });
+
+    wasm.local_fifo_view.mockClear();
+    wasm.import_local_fifo_session.mockReset();
+    wasm.import_local_fifo_session
+      .mockReturnValueOnce({ owner: 24, view: localView })
+      .mockReturnValueOnce({ owner: 36, view: localView });
+    const repeated = await loadAdapter();
+    await repeated.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      rollBack(lease);
+      rollBack(lease);
+
+      expect(wasm.import_local_fifo_session).toHaveBeenCalledTimes(2);
+      expect(wasm.export_local_fifo_session).toHaveBeenLastCalledWith(24);
+      lease.localFifoView(holderOwner);
+      expect(wasm.local_fifo_view.mock.calls[0][0]).toBe(36);
+    });
+  });
+
+  it("redeclares_nothing_for_a_legacy_or_unmutated_restore", async () => {
+    const legacy = await loadAdapter();
+    await legacy.withDraftEngineOperation((lease) => {
+      lease.createMultiplayerDraft(
+        { type: "Set", data: { set_pool_json: "{}" } },
+        [],
+        "Premier",
+        1,
+        "POD-LEGACY",
+        "Swiss",
+        "Competitive",
+        2,
+      );
+      const installation = lease.beginInstallation();
+      lease.importSession('{"pod":"other"}', 2);
+      wasm.import_draft_session.mockClear();
+
+      installation.restore();
+
+      expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"legacy"}', 2);
+      expect(wasm.local_fifo_set_llm_drafting).not.toHaveBeenCalled();
+    });
+
+    const unmutated = await loadAdapter();
+    await unmutated.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      const prior = lease.currentOwner();
+      const installation = lease.beginInstallation();
+
+      expect(installation.restore()).toBe(prior);
+
+      expect(wasm.import_local_fifo_session).not.toHaveBeenCalled();
+      expect(wasm.local_fifo_set_llm_drafting).not.toHaveBeenCalled();
+    });
+  });
+
+  it("latches_blocked_when_the_drafting_cannot_be_redeclared_on_restore", async () => {
+    const fresh = await loadAdapter();
+    await fresh.withDraftEngineOperation((lease) => {
+      startLocal(lease);
+      const installation = lease.beginInstallation();
+      lease.importSession('{"pod":"other"}', 2);
+      wasm.local_fifo_set_llm_drafting.mockImplementationOnce(() => {
+        throw new Error("redeclare failed");
+      });
+
+      expect(() => installation.restore()).toThrow("redeclare failed");
+
+      expect(wasm.import_local_fifo_session).toHaveBeenCalledOnce();
+      expect(() => lease.localFifoView(holderOwner)).toThrow("Draft engine authority blocked");
+      expect(wasm.local_fifo_view).not.toHaveBeenCalled();
+    });
+
+    await expect(
+      fresh.withDraftEngineOperation((lease) => lease.currentOwner()),
+    ).rejects.toThrow("Draft engine authority blocked");
+  });
+
+  it("restores_a_local_checkpoint_when_a_bound_adapters_replace_fails", async () => {
+    const fresh = await loadAdapter();
+    let exported = '{"pod":"fifo"}';
+    wasm.export_local_fifo_session.mockImplementation(() => exported);
+    const onInvalidated = vi.fn();
+    const bound = new fresh.DraftAdapter({ onInvalidated });
+    await bound.initialize({ pools: [{ code: "TST" }], sequence: ["TST"] }, 3, 7, "LlmSeats", 1000);
+    wasm.import_draft_session.mockImplementationOnce(() => {
+      exported = '{"pod":"half-replaced"}';
+      throw new Error("replace failed");
+    });
+
+    await expect(bound.importSession('{"pod":"other"}', 2)).rejects.toThrow("replace failed");
+
+    expect(onInvalidated).toHaveBeenCalledOnce();
+    expect(wasm.local_fifo_set_llm_drafting).toHaveBeenCalledExactlyOnceWith(
+      24,
+      '"LlmSeats"',
+      expect.any(BigInt),
+    );
+    await fresh.withDraftEngineOperation((lease) => {
+      lease.localFifoView(holderOwner);
+      expect(wasm.local_fifo_view.mock.calls[0][0]).toBe(24);
+    });
   });
 });
