@@ -1871,7 +1871,11 @@ fn zone_change_clause_matches(
         } else {
             // CR 603.6c + CR 603.10: a card put into a graveyard from
             // anywhere is observed there, even when it came from the battlefield.
+            // CR 712.8a + CR 715.4: library and graveyard use the same
+            // front face and normal Adventure characteristics. Keep the
+            // library snapshot usable even for a projected mill.
             let subject = if *to == Zone::Graveyard
+                && *from != Some(Zone::Library)
                 && destination_constraint_names(destination, destination_constraint, *to)
                 && !zone_change_half_looks_back(
                     origin,

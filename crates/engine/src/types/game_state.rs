@@ -35543,8 +35543,9 @@ pub const ABILITY_ONSET_RECORD_FIELD: &str = "ability_onset_record";
 
 /// Test support: declares a committed game-state capture written before onsets were recorded
 /// (CR 611.2e) as onset-recorded, and drops its legacy table-wide `spells_cast_last_turn` total,
-/// for a test whose subject depends on neither. The capture then decodes exactly as it did before
-/// `admit_entry_onset_record` existed: every unrecorded node keeps the `WhenFollowed` default.
+/// for a test whose subject depends on neither. Every unrecorded node keeps the `WhenFollowed` default.
+/// The Dellian loop setup also omits Sand Scout's unrelated graveyard ability. Tests of that
+/// ability or of save compatibility must use the original capture directly.
 /// Never call it on a payload whose onsets the test observes, and never outside tests; production
 /// admission refuses the same bytes (`a_frozen_v78_mode_choice_keeps_its_announcement_fold`).
 ///
@@ -35571,6 +35572,36 @@ pub fn record_captured_onsets(document: &mut serde_json::Value) {
         mark_onsets_recorded(root);
         root.remove("spells_cast_last_turn");
     });
+    // The Dellian emblem and resource tests use a board without Scout's second ability.
+    // Keep its enters ability and every other slot intact in all four copies.
+    let board = &document["gameState"];
+    if board["objects"]["327"]["name"] != "Sand Scout"
+        || board["objects"]["541"]["zone"] != "Command"
+    {
+        return;
+    }
+    let scout = &board["objects"]["327"];
+    let trigger = &scout["base_trigger_definitions"][1];
+    if !contains_legacy_graveyard_trigger_limit(trigger) {
+        return;
+    }
+    assert_eq!(&scout["trigger_definitions"][1]["definition"], trigger);
+    for pool in ["current_main", "registered_main"] {
+        assert_eq!(
+            &board["deck_pools"][3][pool][29]["card"]["triggers"][1],
+            trigger
+        );
+    }
+    for path in [
+        "/gameState/objects/327/trigger_definitions",
+        "/gameState/objects/327/base_trigger_definitions",
+        "/gameState/deck_pools/3/current_main/29/card/triggers",
+        "/gameState/deck_pools/3/registered_main/29/card/triggers",
+    ] {
+        let slots = document.pointer_mut(path).unwrap().as_array_mut().unwrap();
+        assert_eq!(slots.len(), 2, "{path}");
+        slots.pop();
+    }
 }
 
 /// [`record_captured_onsets`] that keeps the capture's legacy table-wide `spells_cast_last_turn`
@@ -41819,6 +41850,8 @@ impl GameStateDecode {
             return Err("persisted game state must be a JSON object".to_string());
         }
         if contains_legacy_graveyard_trigger_limit(&value) {
+            // Preserve the existing diagnostic when both ledgers are incompatible.
+            reject_legacy_spells_cast_last_turn(&value)?;
             return Err(
                 "incompatible graveyard trigger limit: legacy once-per-turn firing ledger".into(),
             );
@@ -75604,6 +75637,42 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             error.to_string(),
             "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
         );
+    }
+
+    #[test]
+    fn dellian_capture_refuses_both_legacy_ledgers_independently() {
+        let dump = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
+        let capture: Value =
+            serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
+        let original = &capture["gameState"];
+        let assert_casts_refused = |board: Value| {
+            let error = serde_json::from_value::<PersistedGameState>(board).unwrap_err();
+            assert_eq!(error.to_string(), LEGACY_SPELLS_CAST_LAST_TURN_ERROR);
+        };
+        assert_casts_refused(original.clone());
+        let mut without_total = original.clone();
+        without_total
+            .as_object_mut()
+            .unwrap()
+            .remove("spells_cast_last_turn");
+        assert_legacy_graveyard_limit_refused(without_total);
+
+        let mut setup = capture.clone();
+        record_captured_onsets(&mut setup);
+        let mut board = setup["gameState"].take();
+        assert_eq!(
+            board["objects"]["327"]["trigger_definitions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        serde_json::from_value::<PersistedGameState>(board.clone())
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        board["spells_cast_last_turn"] = original["spells_cast_last_turn"].clone();
+        assert_casts_refused(board);
     }
 
     #[test]
