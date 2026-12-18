@@ -4622,7 +4622,7 @@ fn search_witness_for_player(
     }
     candidates.push(Vec::new());
     // 5. Bounded validator-guided search. The walk retains every declaration it
-    // visits for the last-resort ranking, so each candidate is validated once.
+    // visits, so the last-resort ranking needs no second walk.
     let mut guided_candidates = Vec::new();
     let guided = constraints.first_declaration_with_steps_collecting(
         state,
@@ -31687,15 +31687,15 @@ mod tests {
         state.turn_number = 2;
         state.active_player = PlayerId(0);
         state.phase = Phase::DeclareBlockers;
-        let attacker = create_creature(&mut state, PlayerId(0), "Flyer", 2, 2);
+        let attacker = create_creature(&mut state, PlayerId(0), "Storm Crow", 1, 2);
         state
             .objects
             .get_mut(&attacker)
             .unwrap()
             .keywords
             .push(Keyword::Flying);
-        let blocker = create_creature(&mut state, PlayerId(2), "Ground Bear", 2, 2);
-        let _teammate_blocker = create_creature(&mut state, PlayerId(3), "Teammate Bear", 2, 2);
+        let blocker = create_creature(&mut state, PlayerId(2), "Grizzly Bears", 2, 2);
+        let _teammate_blocker = create_creature(&mut state, PlayerId(3), "Grizzly Bears", 2, 2);
         state.combat = Some(CombatState {
             attackers: vec![AttackerInfo::attacking_player(attacker, PlayerId(2))],
             ..Default::default()

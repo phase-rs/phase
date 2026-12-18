@@ -70,8 +70,8 @@ pub(super) struct BlockModel {
     pub(super) attackers: Vec<AttackerSeat>,
     pub(super) helpers: Vec<HelperGroup>,
     pub(super) pairs: Vec<OfferedPair>,
-    /// Requirements obeyed by any one of several, but not all, of an attacker's
-    /// offered pairs, as indices into `pairs`.
+    /// Requirements obeyed by any one of several offered pairs, which can be on
+    /// different members of a band, as indices into `pairs`.
     pub(super) any_of: Vec<Vec<usize>>,
     /// CR 509.1b: how many distinct creatures may block.
     pub(super) blocker_cap: usize,

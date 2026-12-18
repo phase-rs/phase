@@ -11947,8 +11947,8 @@ Whenever this creature attacks while you have the most life or are tied for most
     /// accepts that offer, and apply moves the game on to the teammate. The
     /// first attacker must be blocked and "can't be blocked unless all
     /// creatures defending player controls block it". No printed card has
-    /// both; the nearest is Tromokratis, which has the restriction without the
-    /// requirement.
+    /// both; Tromokratis has the restriction, and Predatory Impetus on it adds
+    /// the requirement.
     #[test]
     fn gate_falls_back_to_last_resort_offer_when_budgets_exhaust() {
         use engine::types::format::FormatConfig;
