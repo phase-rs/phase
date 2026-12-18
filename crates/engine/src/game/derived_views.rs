@@ -15,17 +15,22 @@
 use crate::game::object_reads::Reader;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 
 use crate::analysis::resource::ResourceAxis;
+use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
+use crate::game::casting::activated_ability_definitions;
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
 };
-use crate::game::effects::deal_damage::DamageContext;
+use crate::game::effects::become_copy::definition_retains_activated_this_ability;
+use crate::game::effects::deal_damage::CombatDamageForecast;
+use crate::game::effects::token::materialize_catalog_token_payload;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
@@ -33,11 +38,14 @@ use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
+use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction,
-    KeywordAction, ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
+    ActivationRestriction, CharacteristicSetRef, ContinuousModification, CounterCostSelection,
+    Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity, RestrictionPlayerScope,
+    TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -55,12 +63,12 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{InteractionId, InteractionSubmission};
-use crate::types::keywords::Keyword;
+use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
 use crate::types::statics::{StaticMode, StaticModeKind};
-use crate::types::zones::Zone;
+use crate::types::zones::{EtbTapState, Zone};
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -391,6 +399,12 @@ pub struct ArchenemyView {
     pub active_scheme_ids: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hero_player_ids: Vec<PlayerId>,
+    /// Every recorded set-in-motion, most recent first
+    /// (`GameState::scheme_history` reversed). Includes the schemes still in
+    /// `active_scheme_ids`. A game resumed from a save that predates the
+    /// record starts it empty, so it is not claimed complete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheme_history: Vec<crate::game::archenemy::SchemeHistoryEntry>,
 }
 
 /// Engine-authored Horde presentation state: which seats are the Horde, which
@@ -647,16 +661,16 @@ pub enum UnlessDrawPaymentStage {
 }
 
 /// CR 510.1a + CR 702.4b + CR 120.3a/b: display-only projection, at the current
-/// state, of what a creature that may attack would do to a player if it attacks
+/// state, of what an attacker would do to an eligible target if it attacks
 /// and is not blocked. Computed before replacement and prevention effects
 /// (CR 614.1 / CR 615.1), which apply only as the damage event happens.
 /// Not a game action; recomputed on every snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnblockedAttackPreview {
     /// CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in.
     pub damage: u32,
-    /// CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect).
-    pub life_loss: u32,
+    /// CR 120.3: projected life loss keyed by attack target (for example, Player-1).
+    pub life_loss_by_target: BTreeMap<String, u32>,
 }
 
 /// CR 117.4: what consecutive passes would do, not a promise that the
@@ -724,6 +738,8 @@ pub struct TurnView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoicePresentation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_text: Option<ChoiceRulesText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_id: Option<InteractionId>,
     pub source: Option<ChoiceSourceView>,
@@ -793,6 +809,15 @@ pub enum LaterStep {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 119.4: optional life payment before entry.
+    PayLifeForEntry {
+        amount: i32,
+        entry: Option<EtbTapState>,
+    },
+    /// CR 614.12a: the payment may itself need a selection.
+    DiscardLandForEntry {
+        destination: Option<Zone>,
+    },
     /// CR 701.24a: randomize a library.
     ShuffleLibrary {
         library: PlayerRef,
@@ -810,18 +835,297 @@ pub enum ChoiceQuestion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 118.11: show totals only when the payment loss is predictable.
+    PayLifeForEntry {
+        amount: i32,
+        entry: Option<EtbTapState>,
+        life: Option<PaymentLifeTotals>,
+    },
+    /// CR 616.2: a later replacement may change the destination.
+    DiscardLandForEntry {
+        destination: Option<Zone>,
+    },
     KeepLibraryOrder,
-    ShuffleLibrary { library: PlayerRef },
-    AlwaysShuffleLibrary { library: PlayerRef },
+    ShuffleLibrary {
+        library: PlayerRef,
+    },
+    AlwaysShuffleLibrary {
+        library: PlayerRef,
+    },
     NeverShuffle,
-    DrawCards { player: PlayerRef, count: u32 },
+    DrawCards {
+        player: PlayerRef,
+        count: u32,
+    },
     DontDraw,
-    AlwaysDraw { player: PlayerRef, count: u32 },
+    AlwaysDraw {
+        player: PlayerRef,
+        count: u32,
+    },
     NeverDraw,
     Accept,
     Decline,
     AlwaysAccept,
     AlwaysDecline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentLifeTotals {
+    pub before: i32,
+    pub after: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceRulesText {
+    pub before: String,
+    pub highlighted: String,
+    pub after: String,
+}
+
+impl ChoiceRulesText {
+    fn locate(text: &str, fragment: &str) -> Option<Self> {
+        let (before, after) = text.split_once(fragment)?;
+        if fragment.is_empty() || text.rfind(fragment)? != before.len() {
+            return None;
+        }
+        Some(Self {
+            before: before.into(),
+            highlighted: fragment.into(),
+            after: after.into(),
+        })
+    }
+}
+
+fn printed_shuffle_text(
+    state: &GameState,
+    source: &GameObject,
+    ability: &crate::types::ability::ResolvedAbility,
+) -> Option<ChoiceRulesText> {
+    use crate::types::ability::{
+        CharacteristicSetRef, PrintedProducer, TriggerDefinitionOccurrenceRef,
+    };
+    let binding = ability.printed_clause.get().as_deref()?;
+    let printed = source.printed_ref.as_ref()?;
+    // CR 708.2: even a viewer allowed to inspect a face-down card must
+    // not see its underlying instructions attributed to the current face.
+    if source.face_down
+        || source.is_copy
+        || source.is_token
+        || source.characteristic_set() != CharacteristicSetRef::Own
+        || source.base_printed_ref.as_ref() != Some(printed)
+        || printed.face_name != binding.face_name
+        || source.name != binding.face_name
+    {
+        return None;
+    }
+    let face = state
+        .card_db
+        .as_ref()
+        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
+        .or_else(|| {
+            state
+                .card_face_registry
+                .get(&printed.face_name.to_lowercase())
+                .filter(|face| {
+                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
+                })
+        })?;
+    let mut node = match binding.producer {
+        PrintedProducer::Spell(index) => {
+            let cast = ability.cast_occurrence?;
+            if source.zone != crate::types::zones::Zone::Stack
+                || ability.trigger_source.is_some()
+                || ability.trigger_definition_ref.is_some()
+                || source.cast_occurrence != Some(cast)
+                || !super::ledger::cast_occurrence_is_current(state, cast, source.id)
+            {
+                return None;
+            }
+            face.abilities.get(index)?
+        }
+        PrintedProducer::Trigger(index) => {
+            // CR 113.7a + CR 400.7: the trigger survives departure, but
+            // neither a successor nor a copied slot proves printed ownership.
+            let reference = ability.trigger_definition_ref.as_ref()?;
+            let TriggerDefinitionOccurrenceRef::Printed { printed_index, .. } =
+                reference.occurrence
+            else {
+                return None;
+            };
+            if ability.trigger_source.is_none() || !source.carries_trigger_definition(reference) {
+                return None;
+            }
+            let origin = crate::types::game_state::printed_trigger_origin(source, printed_index)?;
+            if origin.printed_ref != *printed || origin.printed_occurrence != index {
+                return None;
+            }
+            face.triggers.get(index)?.execute.as_deref()?
+        }
+    };
+    for _ in 0..binding.depth {
+        node = node.sub_ability.as_deref()?;
+    }
+    if node.printed_clause.get().as_deref() != Some(binding)
+        || *node.effect != ability.effect
+        || !node.optional
+    {
+        return None;
+    }
+    ChoiceRulesText::locate(face.oracle_text.as_deref()?, &binding.fragment)
+}
+
+fn choice_default(
+    question: &ChoiceQuestion,
+    outcomes: &[ChoiceOutcomeView; 2],
+) -> Option<AutoMayChoice> {
+    match question {
+        ChoiceQuestion::Generic { .. } | ChoiceQuestion::PayLifeForEntry { .. } => None,
+        ChoiceQuestion::DiscardLandForEntry { .. } => outcomes
+            .iter()
+            .find(|o| o.answer == AutoMayChoice::Accept && o.tone == ChoiceOutcomeTone::Safe)
+            .map(|o| o.answer),
+        ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
+            outcomes
+                .iter()
+                .find(|o| o.tone == ChoiceOutcomeTone::Safe)
+                .unwrap_or(&outcomes[0])
+                .answer,
+        ),
+    }
+}
+
+fn entry_payment_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    use super::replacement::{EntryBranch, EntryPayment};
+    use crate::types::game_state::ReplacementChoiceKind;
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        candidate_count: 2,
+        remember_identity: None,
+        ..
+    } = &filtered.waiting_for
+    else {
+        return None;
+    };
+    let [first, second] = candidates.as_slice() else {
+        return None;
+    };
+    let id = first.source_id;
+    let name = &first.source_name;
+    let entrant = state.objects.get(&id)?;
+    // CR 400.2 + CR 400.7: a disclosed candidate name does not by itself
+    // authorize inspection of the object or a later incarnation.
+    if id == ObjectId(0)
+        || name.is_empty()
+        || name == super::visibility::HIDDEN_CARD_NAME
+        || second.source_id != id
+        || second.source_name != *name
+        || entrant.name != *name
+    {
+        return None;
+    }
+    let payment = super::replacement::entry_payment(state, id, *player)?;
+    let source = ChoiceSourceView {
+        name: name.clone(),
+        object_id: filtered
+            .objects
+            .get(&id)
+            .filter(|o| {
+                o.id == id
+                    && o.incarnation == entrant.incarnation
+                    && o.display_visible_to_viewer
+                    && o.name == *name
+                    && !o.face_down
+            })
+            .map(|o| o.id),
+    };
+    let outcome = |answer, label, tone| ChoiceOutcomeView {
+        answer,
+        label,
+        tone,
+        remembered_label: None,
+    };
+    let (question, outcomes) = match payment {
+        EntryPayment::Life {
+            amount,
+            totals,
+            paid,
+            declined,
+        } => {
+            let rows = [
+                (AutoMayChoice::Accept, paid),
+                (AutoMayChoice::Decline, declined),
+            ]
+            .map(|(answer, entry)| {
+                let life = totals.map(|(before, after)| PaymentLifeTotals {
+                    before,
+                    after: match answer {
+                        AutoMayChoice::Accept => after,
+                        AutoMayChoice::Decline => before,
+                    },
+                });
+                outcome(
+                    answer,
+                    ChoiceOutcomeLabel::PayLifeForEntry {
+                        amount,
+                        entry,
+                        life,
+                    },
+                    ChoiceOutcomeTone::Neutral,
+                )
+            });
+            (
+                ChoiceQuestion::PayLifeForEntry {
+                    amount,
+                    entry: paid,
+                },
+                rows,
+            )
+        }
+        EntryPayment::DiscardLand { paid, declined } => {
+            let (destination, tone) = match paid {
+                EntryBranch::Proven(zone) => (Some(zone), ChoiceOutcomeTone::Safe),
+                EntryBranch::Unknown => (None, ChoiceOutcomeTone::Safe),
+                EntryBranch::Refused | EntryBranch::BlockedBeforePayment => {
+                    (None, ChoiceOutcomeTone::Discards)
+                }
+            };
+            (
+                ChoiceQuestion::DiscardLandForEntry { destination },
+                [
+                    outcome(
+                        AutoMayChoice::Accept,
+                        ChoiceOutcomeLabel::DiscardLandForEntry { destination },
+                        tone,
+                    ),
+                    outcome(
+                        AutoMayChoice::Decline,
+                        ChoiceOutcomeLabel::DiscardLandForEntry {
+                            destination: declined,
+                        },
+                        ChoiceOutcomeTone::Discards,
+                    ),
+                ],
+            )
+        }
+    };
+    let default_answer = choice_default(&question, &outcomes);
+    Some(ChoicePresentation {
+        rules_text: None,
+        interaction_id: super::interaction::single_prompt_id_for_viewer(state, *player, viewer),
+        source: Some(source),
+        trigger_events: vec![],
+        done_steps: vec![],
+        later_steps: vec![],
+        question,
+        outcomes: outcomes.into(),
+        default_answer,
+    })
 }
 
 fn choice_presentation(
@@ -833,6 +1137,9 @@ fn choice_presentation(
     use crate::types::resolution::OptionalEffectPromptOwner;
 
     let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
+        WaitingFor::ReplacementChoice { .. } => {
+            return entry_payment_presentation(state, filtered, viewer)
+        }
         WaitingFor::OptionalEffectChoice {
             player,
             source_id,
@@ -944,16 +1251,8 @@ fn choice_presentation(
                 ),
             )
         });
-    let default_answer = match question {
-        ChoiceQuestion::Generic { .. } => None,
-        ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
-            outcomes
-                .iter()
-                .find(|o| o.tone == ChoiceOutcomeTone::Safe)
-                .unwrap_or(&outcomes[0])
-                .answer,
-        ),
-    };
+    let default_answer = choice_default(&question, &outcomes);
+    let mut rules_text = None;
     let mut done_steps = Vec::new();
     let mut later_steps = Vec::new();
     if let (
@@ -970,9 +1269,12 @@ fn choice_presentation(
                 });
             }
         }
+        rules_text =
+            object.and_then(|visible| printed_shuffle_text(state, visible, &frame.ability));
         later_steps.extend(direct_draw(state, &frame.ability, viewer));
     }
     Some(ChoicePresentation {
+        rules_text,
         interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
         source,
         trigger_events,
@@ -1483,6 +1785,13 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub room_half_identities: HashMap<ObjectId, crate::types::ability::RoomCopiableHalves>,
 
+    /// Preview text by object and live ability index. Supply full text for
+    /// activations missing from the image and a compact Equip label when
+    /// the image matches but the object has no stored ability at that index.
+    /// Only legal ActivateAbility actions create rows in the preview.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub activation_preview_text: HashMap<ObjectId, BTreeMap<usize, String>>,
+
     /// Player-affecting continuous conditions (CR 104.2b / 119.7 / 119.8 /
     /// 118.3 / 101.2 / 702.50b) the HUD renders as status icons. Aggregates
     /// the statics-scanned `player_has_*` authorities and the stored
@@ -1752,7 +2061,8 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     if let Some(pending) = projected_state.pending_replacement.as_mut() {
         pending.redact_terminal_spell_report();
     }
-    let mut value = serde_json::to_value(&projected_state)?;
+    let mut value =
+        crate::types::ability::without_printed_clauses(|| serde_json::to_value(&projected_state))?;
     let Some(root) = value.as_object_mut() else {
         return Ok(value);
     };
@@ -2449,6 +2759,30 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
+/// CR 119.3 + CR 732.2a: a seat reads ∞ while any controller's surviving
+/// shortcut row marks its life or its shared life pool as rising.
+pub(super) fn unbounded_life_seats(state: &GameState) -> impl Iterator<Item = PlayerId> + '_ {
+    state
+        .unbounded_resources
+        .iter()
+        .filter_map(move |(controller, axes)| {
+            let rising = state.unbounded_rising.get(controller)?;
+            Some(axes.intersection(rising))
+        })
+        .flatten()
+        .filter_map(|axis| match *axis {
+            ResourceAxis::Life(player) => Some(player),
+            _ => None,
+        })
+        .flat_map(move |player| {
+            if topology::has_shared_life(state, player) {
+                topology::shared_life_members(state, player)
+            } else {
+                vec![player]
+            }
+        })
+}
+
 /// The life projection each seat's plate is drawn from, through the same
 /// authority as `LifeChanged.new_total`. A seat marked unbounded in
 /// `life_magnitude` has no finite total to measure.
@@ -2498,6 +2832,125 @@ fn turn_view(state: &GameState) -> Option<TurnView> {
         }
     });
     Some(TurnView { owner })
+}
+
+fn activation_preview_text(
+    state: &GameState,
+    obj: &GameObject,
+    db: Option<&CardDbHandle>,
+) -> BTreeMap<usize, String> {
+    fn ordinary_equip_label(definition: &AbilityDefinition) -> Option<String> {
+        // CR 702.6a: render ordinary Equip identically for printed, granted
+        // and synthesized instances. The lookup already resolved the cost.
+        // CR 702.6c + CR 702.6e: preserve the text of other target restrictions.
+        if let (
+            Some(AbilityTag::Equip),
+            Some(AbilityCost::Mana {
+                cost: ManaCost::Cost { shards, generic },
+            }),
+            Effect::Attach { target, .. },
+        ) = (
+            definition.ability_tag,
+            &definition.cost,
+            definition.effect.as_ref(),
+        ) {
+            if *target == TargetFilter::equip_target()
+                && definition.activation_restrictions == [ActivationRestriction::AsSorcery]
+                && definition.cost_reduction.is_none()
+            {
+                // CR 107.4d: a zero cost still needs its {0} symbol.
+                let generic = (*generic > 0 || shards.is_empty()).then(|| format!("{{{generic}}}"));
+                let symbols = shards.iter().map(|shard| format!("{{{}}}", shard.symbol()));
+                let cost = generic.into_iter().chain(symbols).collect::<String>();
+                return Some(format!("Equip {cost}"));
+            }
+        }
+        None
+    }
+
+    fn activated_text(definition: &AbilityDefinition) -> Option<Cow<'_, str>> {
+        if definition.kind != AbilityKind::Activated {
+            return None;
+        }
+        if let Some(mut label) = ordinary_equip_label(definition) {
+            // CR 702.6a: include the target and timing when comparing the entire activation.
+            label
+                .push_str(": Attach ~ to target creature you control. Activate only as a sorcery.");
+            return Some(Cow::Owned(label));
+        }
+        definition
+            .description
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .map(Cow::Borrowed)
+    }
+
+    // Quoted grants can omit the final period of a standalone ability.
+    fn comparable(text: &str) -> &str {
+        let text = text.trim();
+        text.strip_suffix('.').unwrap_or(text)
+    }
+
+    // Resolve art only for objects with a description to compare. A known
+    // textless image is distinct from an image we could not look up.
+    let image = LazyCell::new(|| {
+        // CR 708.5: compare the underlying card only when the viewer may see it.
+        if obj.face_down && !obj.display_visible_to_viewer {
+            return None;
+        }
+        let identity = obj.display_identity();
+        match identity.display_source {
+            DisplaySource::Card => db?
+                .get_face_by_printed_ref(identity.printed_ref.as_ref()?)
+                .map(|face| Cow::Borrowed(face.abilities.as_slice())),
+            DisplaySource::Token => known_token_preset_by_id(&identity.token_image_ref?.preset_id)
+                .map(|preset| Cow::Owned(materialize_catalog_token_payload(preset).abilities)),
+        }
+    });
+
+    let mut text = BTreeMap::new();
+    let mut record = |index, definition: &AbilityDefinition| {
+        let Some(description) = activated_text(definition) else {
+            return;
+        };
+        // CR 602.1: compare the entire activation, including its effect and instructions.
+        // CR 707.9a: a retained activation can be characteristic yet absent from the image.
+        let missing = match image.as_deref() {
+            Some(abilities) => !abilities
+                .iter()
+                .filter_map(activated_text)
+                .any(|printed| comparable(&printed) == comparable(&description)),
+            None => match obj.activated_ability_provenance(index) {
+                AbilityProvenance::Granted => true,
+                AbilityProvenance::Characteristic(CharacteristicSetRef::Own) => false,
+                AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(_)) => {
+                    // CR 708.10 + CR 613.1f: face-down status masks copies, not later grants.
+                    !obj.face_down && definition_retains_activated_this_ability(definition)
+                }
+            },
+        };
+        if missing {
+            text.insert(index, description.into_owned());
+        } else if obj.abilities.get(index).is_none() {
+            // The preview has no stored ability to label this appended slot.
+            if let Some(label) = ordinary_equip_label(definition) {
+                text.insert(index, label);
+            }
+        }
+    };
+    // CR 702.6d: use the activation lookup's indices for all instances,
+    // including the ones appended after the stored list. Only Equip can
+    // append battlefield slots, so other permanents need no definition clones.
+    if obj.has_keyword_kind(KeywordKind::Equip) {
+        for (index, definition) in activated_ability_definitions(state, obj.id) {
+            record(index, &definition);
+        }
+    } else {
+        for (index, definition) in obj.abilities.iter().enumerate() {
+            record(index, definition);
+        }
+    }
+    text
 }
 
 /// Compute all engine-authored projections over `state`. Runs in O(objects + `∞`
@@ -2634,6 +3087,10 @@ fn derive_views_with_authority(
         }
         if let Some(source_id) = temporary_cant_be_blocked_source(state, obj_id) {
             views.temporary_cant_be_blocked.insert(obj_id, source_id);
+        }
+        let text = activation_preview_text(state, obj, authority.card_db.as_ref());
+        if !text.is_empty() {
+            views.activation_preview_text.insert(obj_id, text);
         }
         // CR 709.5b + CR 708.2a: publish a Room's two halves for the unlock
         // offer. Room-ness is this caller's gate — `effective_room_halves` is a
@@ -2853,6 +3310,7 @@ fn derive_views_with_authority(
                 scheme_deck_count: state.scheme_deck.len(),
                 active_scheme_ids: crate::game::archenemy::active_schemes(state),
                 hero_player_ids,
+                scheme_history: state.scheme_history.get().iter().rev().cloned().collect(),
             });
         }
     }
@@ -2880,25 +3338,6 @@ fn derive_views_with_authority(
     let mut families: BTreeSet<(PlayerId, UnboundedFamily)> = BTreeSet::new();
     for (&controller, axes) in &state.unbounded_resources {
         for &axis in axes {
-            // CR 119.3 + CR 732.2a: a seat's readout is ∞ while some controller's surviving row
-            // marks its life as rising.
-            if let ResourceAxis::Life(p) = axis {
-                if state
-                    .unbounded_rising
-                    .get(&controller)
-                    .is_some_and(|rising| rising.contains(&axis))
-                {
-                    if topology::has_shared_life(state, p) {
-                        for member in topology::shared_life_members(state, p) {
-                            views
-                                .life_magnitude
-                                .insert(member, DisplayMagnitude::Unbounded);
-                        }
-                    } else {
-                        views.life_magnitude.insert(p, DisplayMagnitude::Unbounded);
-                    }
-                }
-            }
             let player = attribution_player(axis, controller);
             families.insert((player, family_of(axis)));
             views
@@ -2943,8 +3382,9 @@ fn derive_views_with_authority(
         _ => None,
     };
 
-    // After the row loop above, which fills `life_magnitude`, and above the Commander
-    // short-circuit below for the same reason as the channels above.
+    views.life_magnitude = unbounded_life_seats(state)
+        .map(|seat| (seat, DisplayMagnitude::Unbounded))
+        .collect();
     views.life_projections = life_projections(state, &views.life_magnitude);
 
     if state.format_config.commander_damage_threshold.is_none() {
@@ -3259,26 +3699,57 @@ fn storm_count(state: &GameState) -> u32 {
 /// declaration prompt lets attack; empty in every other state (just-in-time).
 fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAttackPreview> {
     let WaitingFor::DeclareAttackers {
-        valid_attacker_ids, ..
+        valid_attacker_ids,
+        valid_attack_targets,
+        valid_attack_targets_by_attacker,
+        ..
     } = &state.waiting_for
     else {
         return HashMap::new();
     };
+    let mut forecast = CombatDamageForecast::new(state);
     valid_attacker_ids
         .iter()
         .filter_map(|&id| {
-            // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps — the
-            // shared authority.
-            let damage = combat_damage_to_defender(state, id, &[]).max(0) as u32;
-            let has_infect = DamageContext::from_source(state, id)?.has_infect;
-            let life_loss = if has_infect {
-                // CR 120.3b: infect damage to a player is poison counters, not life loss.
-                0
-            } else {
-                // CR 120.3a: damage to a player without infect is that much life loss.
-                damage
+            state.objects.get(&id)?;
+            // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps.
+            let damage = combat_damage_to_defender(state, id, &[])?.max(0) as u32;
+            let targets = match valid_attack_targets_by_attacker {
+                Some(by_attacker) => by_attacker.get(&id).map_or(&[][..], Vec::as_slice),
+                None => valid_attack_targets.as_slice(),
             };
-            Some((id, UnblockedAttackPreview { damage, life_loss }))
+            let life_loss_by_target = targets
+                .iter()
+                .map(|target| {
+                    let (key, life_loss) = match *target {
+                        // CR 120.3a + CR 120.3b: damage to a player results in life loss or poison.
+                        AttackTarget::Player(player) => {
+                            let loss = if forecast.results_in_counters(
+                                id,
+                                &TargetRef::Player(player),
+                                None,
+                            )? {
+                                0
+                            } else {
+                                damage
+                            };
+                            (format!("Player-{}", player.0), loss)
+                        }
+                        // CR 120.3c + CR 120.3h: damage removes loyalty or defense.
+                        AttackTarget::Planeswalker(id) => (format!("Planeswalker-{}", id.0), 0),
+                        AttackTarget::Battle(id) => (format!("Battle-{}", id.0), 0),
+                    };
+                    Some((key, life_loss))
+                })
+                // Omit an unknown projection instead of publishing partial life loss.
+                .collect::<Option<BTreeMap<_, _>>>()?;
+            Some((
+                id,
+                UnblockedAttackPreview {
+                    damage,
+                    life_loss_by_target,
+                },
+            ))
         })
         .collect()
 }
@@ -4496,6 +4967,26 @@ fn zone_label(zone: Option<Zone>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_segments_require_one_exact_match_and_reproduce_unicode() {
+        let text = "Épreuve 🂠. You may shuffle.\nDraw a card.";
+        let segments = ChoiceRulesText::locate(text, "You may shuffle.").unwrap();
+        assert_eq!(segments.before, "Épreuve 🂠. ");
+        assert_eq!(segments.after, "\nDraw a card.");
+        assert_eq!(
+            format!(
+                "{}{}{}",
+                segments.before, segments.highlighted, segments.after
+            ),
+            text
+        );
+        for fragment in ["", "you may shuffle.", "~", "a"] {
+            assert!(ChoiceRulesText::locate(text, fragment).is_none());
+        }
+        assert!(ChoiceRulesText::locate("aaa", "aa").is_none());
+    }
+
     use crate::game::combat::CombatState;
     use crate::game::game_object::ObjectIncarnationRefExt;
     use crate::game::scenario::{GameScenario, P0, P1};

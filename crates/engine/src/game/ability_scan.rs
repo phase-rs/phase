@@ -467,6 +467,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
         optional: _,             // bool
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for: _,         // OpponentMayScope: AnyOpponent/AnyPlayer, no read
@@ -2039,11 +2040,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc = acc.or(scan_target_filter(card_filter, target_ctx, mode));
-            if let Some(x) = count {
+            for x in [count, choice_count].into_iter().flatten() {
                 acc = acc.or(scan_quantity_expr(x, mode));
             }
             acc
@@ -8153,6 +8155,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // dynamic board read — no resolution-time axis.
+        printed_clause: _,
         grant_chain: _,
     } = def;
 
@@ -9761,6 +9764,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock

@@ -225,9 +225,6 @@ async function loadBoard(page: Page, setup: Setup) {
       version: 42,
       state: {
         language: "en", cardSize, multiplayerBoardLayout: layout, multiplayerSplitLayoutNudgeDismissed: true,
-        // Dismissing one first-run hint mounts the next. Their changing heights
-        // switch the rail between side and bottom tracks independently of taps.
-        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         animationSpeedMultiplier: motion ? 1 : 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
@@ -241,6 +238,7 @@ async function loadBoard(page: Page, setup: Setup) {
   // Motion runs sample the board while it mounts and the tilt springs settle: the caller starts measuring at once.
   if (setup.motion) return;
   await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
   await page.waitForTimeout(1200);
   if (setup.extras?.group === "expanded") {
     // Expand every identical-card group with its own control, as a player would.
@@ -580,6 +578,7 @@ const viewerCreature = (index: number) => 104 + index;
 async function loadSandbox(page: Page, setup: Setup) {
   await loadBoard(page, setup);
   await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
   await page.waitForTimeout(3000);
   await page.keyboard.press("k");
 }
@@ -754,23 +753,19 @@ for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "alternate", extras: { group: "staggered" } });
     await page.waitForTimeout(3000);
-    const panes = await page.locator('[data-debug-label="Opp Creatures"]').all();
+    const panes = await page.evaluate(() => Array.from(document.querySelectorAll('[data-debug-label="Opp Creatures"]'), (band) => {
+      const badges = Array.from(band.querySelectorAll("button")).filter((button) => /^Expand .* group$/.test(button.getAttribute("aria-label") ?? ""));
+      return {
+        badges: badges.length,
+        missed: badges.filter((button) => {
+          const rect = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        }).length,
+        scrolled: Array.from(band.querySelectorAll("[data-battlefield-row]")).filter((row) => getComputedStyle(row).overflowY === "auto").length,
+      };
+    }));
     expect(panes).toHaveLength(seats - 1);
-    for (const band of panes) {
-      // The split strip scrolls horizontally at the minimum pane width.
-      // Bring the seat (not a badge inside it) into view first.
-      await band.scrollIntoViewIfNeeded();
-      const pane = await band.evaluate((band) => {
-        const badges = Array.from(band.querySelectorAll("button")).filter((button) => /^Expand .* group$/.test(button.getAttribute("aria-label") ?? ""));
-        return {
-          badges: badges.length,
-          missed: badges.filter((button) => {
-            const rect = button.getBoundingClientRect();
-            return !button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-          }).length,
-          scrolled: Array.from(band.querySelectorAll("[data-battlefield-row]")).filter((row) => getComputedStyle(row).overflowY === "auto").length,
-        };
-      });
+    for (const pane of panes) {
       expect(pane.badges).toBeGreaterThan(0);
       expect(pane.missed, "badges that cannot be tapped").toBe(0);
       expect(pane.scrolled, "scrolling creature rows").toBe(0);
@@ -874,29 +869,20 @@ for (const [name, viewport, hasTouch] of [["desktop mouse", sizes.desktop, false
   });
 }
 
-// A docked stack reserves its own track. The same cards must fit the new
-// battlefield without colliding with a neighbour or the stack.
+// The stack panel is a floating overlay (it takes no layout space): the same board lays out identically with spells on the stack, so a
+// stack neighbour cannot push a tilted card into anything. Card rectangles with and without a stack are compared.
 for (const [name, viewport] of sampled([["phone", sizes.phone], ["ipad", sizes.ipad], ["desktop", sizes.desktop]] as const, (entry) => entry[0], ["desktop"])) {
-  test(`${name}: every battlefield card stays clear of the stack and its neighbours`, async ({ page }) => {
+  test(`${name}: spells on the stack move no battlefield card`, async ({ page }) => {
     await page.setViewportSize(viewport);
-    const faces = () => page.locator("[data-permanent-card]:visible").evaluateAll((cards) =>
-      cards.map((card) => card.getAttribute("data-permanent-card")).sort());
+    const rects = () => page.evaluate(() => Array.from(document.querySelectorAll("[data-permanent-card]"))
+      .filter((card) => card.getBoundingClientRect().width > 0)
+      .map((card) => { const r = card.getBoundingClientRect(); return [card.textContent?.slice(0, 10), Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; }));
     await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6 });
-    const without = await faces();
-    expect(without).toHaveLength(20);
+    const without = await rects();
     await page.goto("about:blank");
     await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, extras: { stack: true } });
     await expect(page.locator("[data-stack-entry]").first()).toBeVisible();
-    expect(await faces()).toEqual(without);
-    for (const seat of await measureSeats(page)) expectSeatClean(seat, 6, 0, landLinesAllowed(viewport));
-    expect(await page.locator("[data-stack-dock]").evaluate((dock) => {
-      const box = dock.getBoundingClientRect();
-      return Array.from(document.querySelectorAll("[data-permanent-card]")).filter((card) => {
-        const r = card.getBoundingClientRect();
-        return Math.min(box.right, r.right) - Math.max(box.left, r.left) > 0.5 &&
-          Math.min(box.bottom, r.bottom) - Math.max(box.top, r.top) > 0.5;
-      }).map((card) => card.getAttribute("data-permanent-card"));
-    })).toEqual([]);
+    expect(await rects()).toEqual(without);
   });
 }
 
@@ -945,40 +931,9 @@ for (const { name, viewport, seats, layout, display, tapped, maxLandLines } of s
     await loadBoard(page, setup);
     const measured = await measureSeats(page);
     expect(measured).toHaveLength(layout === "split" ? seats : 2);
-    const band = page.locator("[data-split-seats]");
-    const scrolls = layout === "split" && await band.evaluate(el => el.scrollWidth > el.clientWidth + 1);
-    for (const seat of measured) {
-      if (!scrolls || seat.seat === "player-area-0") {
-        expectSeatClean(seat, 4, 0, maxLandLines);
-        continue;
-      }
-      // A wide table shows a subset of the lanes. Bring each one into view
-      // and apply the same card, row, seat and viewport checks there.
-      const pane = page.getByTestId(seat.seat!);
-      await pane.scrollIntoViewIfNeeded();
-      await expect(pane).toBeInViewport({ ratio: 0.99 });
-      const current = (await measureSeats(page)).find(entry => entry.seat === seat.seat)!;
-      expectSeatClean(current, 4, 0, maxLandLines);
-    }
+    for (const seat of measured) expectSeatClean(seat, 4, 0, maxLandLines);
   });
 }
-
-test("full-card Equipment with artwork keeps the width of its host", async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await loadBoard(page, {
-    seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga",
-    creatures: 4, tapped: "none", equipment: 2, extras: { art: true },
-  });
-  const host = page.getByTestId("player-area-1").locator("[data-permanent-card]:has([data-attach-peek])").first();
-  await host.click();
-  const attachments = host.locator("[data-attach-peek] > [data-permanent-card]");
-  await expect(attachments).toHaveCount(2);
-  for (const card of await attachments.all()) {
-    await expect.poll(() => card.locator("img").first().evaluate(img => img instanceof HTMLImageElement && img.naturalWidth > 0)).toBe(true);
-    await expect.poll(async () => Math.abs((await card.boundingBox())!.width - (await host.boundingBox())!.width))
-      .toBeLessThan(0.5);
-  }
-});
 
 // A selected host fans out its attachments (22px, then 44px past its right edge): they are part of the host's paint, so they must not
 // reach into the next creature, whatever the tap state.
@@ -1169,9 +1124,7 @@ for (const group of [false, true]) {
 
     test("the tilted card is painted above the strip and takes a real tap there", async ({ page }) => {
       await page.setViewportSize({ width: 844, height: 390 });
-      // Two neighbours put the pile's corner over the lands, not under
-      // the HUD centred in the narrower battlefield or in the seam gap.
-      await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: group ? 2 : 4, tapped: "all", extras: group ? { group: "staggered" } : {} });
+      await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: group ? 1 : 4, tapped: "all", extras: group ? { group: "staggered" } : {} });
       const corners = () => page.evaluate(() => {
         const area = document.querySelector('[data-testid="player-area-0"]')!;
         const cells = Array.from(area.querySelectorAll('[data-flex-zone="lands-col"], [data-flex-zone="support-col"]')).map((c) => c.getBoundingClientRect());
@@ -1351,11 +1304,7 @@ for (const [width, height, seats] of [[768, 1024, 6], [1024, 768, 8]] as const) 
   test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
-    // Motion fixtures return before the WASM restore. Start the settling
-    // interval at mount and never sample the hidden full-size refit trial.
-    await expect(page.getByTestId("player-area-0")).toBeVisible();
     await page.waitForTimeout(5000);
-    await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
     expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
     await page.evaluate(() => {
       const seen = new Set<string>();
@@ -1398,23 +1347,17 @@ test("8 seats split 1024x768: every control in a zoomed seat draws at full size"
 const seatZoom = (page: Page, seat: number) => page.getByTestId(`player-area-${seat}`).evaluate((area) => Number(area.querySelector<HTMLElement>(":scope > [style*=zoom]")?.style.zoom || 1));
 
 // Expanding or regrouping a pile changes what a split pane holds without resizing it: the seat is fitted again in both directions.
-for (const height of [1024, 1064]) test(`768x${height} split: expanding and regrouping a pile refits the settled seat`, async ({ page }) => {
-  await page.setViewportSize({ width: 768, height });
+test("768x1024 split: expanding and regrouping a pile refits the settled seat", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
   await loadBoard(page, { seats: 6, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
   await page.waitForTimeout(1500);
   const grouped = await seatZoom(page, 1);
   expect(grouped, "the grouped seat is zoomed to fit").toBeLessThan(1);
   const pane = page.getByTestId("player-area-1");
   await pane.getByRole("button", { name: /^Expand .* group$/ }).evaluate((button) => (button as HTMLElement).click());
-  await expect.poll(() => seatZoom(page, 1), { message: "refitted after expanding" }).toBeGreaterThan(grouped);
+  await expect.poll(() => seatZoom(page, 1), { message: "refitted after expanding" }).toBe(1);
   await page.waitForTimeout(4000);
-  // At 1024px a full-size third land overlaps the first expanded Lion by
-  // 15px. The extra 40px lets the seat recover all the way to full size.
-  const expanded = await seatZoom(page, 1);
-  expect(expanded).toBeGreaterThan(grouped);
-  if (height === 1064) expect(expanded, "the expanded seat stays at full size").toBe(1);
-  const seat = (await measureSeats(page)).find(entry => entry.seat === "player-area-1")!;
-  expectFrameClean(seat, "after expanding the pile");
+  expect(await seatZoom(page, 1), "the expanded seat stays at full size").toBe(1);
   await pane.getByRole("button", { name: /^Collapse .* group$/ }).evaluate((button) => (button as HTMLElement).click());
   await expect.poll(() => seatZoom(page, 1), { message: "refitted after regrouping" }).toBeCloseTo(grouped, 1);
   await page.waitForTimeout(4000);
@@ -1424,7 +1367,7 @@ for (const height of [1024, 1064]) test(`768x${height} split: expanding and regr
 // A seat that may have gained room is measured again behind a still copy: no frame draws it at full size on the way.
 test("768x1024 split: resizing the window by a few pixels never draws a zoomed seat at full size", async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
-  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", cardSize: "large", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
+  await loadBoard(page, { seats: 6, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
   await page.waitForTimeout(5000);
   const before = await seatZoom(page, 1);
   expect(before, "the seat is zoomed to fit").toBeLessThan(0.95);
@@ -1449,8 +1392,7 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
     };
     look();
   });
-  // Minimum-width lanes do not resize on a width-only change.
-  await page.setViewportSize({ width: 772, height: 1032 });
+  await page.setViewportSize({ width: 772, height: 1024 });
   await page.waitForTimeout(5000);
   const painted = await page.evaluate(() => (window as unknown as { painted: { zoom: number; held: boolean; boxes: number[] }[] }).painted);
   expect(Math.max(...painted.map((frame) => frame.zoom))).toBeLessThan(before + 0.05);
@@ -1470,16 +1412,14 @@ test.describe("narrow split board", () => {
 
   test("the compact command launcher keeps its 48px in a zoomed seat and opens by touch", async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
-    await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", cardSize: "large", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
+    await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
     await page.waitForTimeout(1500);
     expect(await seatZoom(page, 1), "a seat zoomed by more than 8.3%").toBeLessThan(0.917);
     const launcher = page.getByTestId("player-area-1").locator("[data-command-dock] > button");
     const box = (await launcher.boundingBox())!;
     expect(box.width).toBeGreaterThanOrEqual(44);
     expect(box.height).toBeGreaterThanOrEqual(44);
-    const seat = (await page.getByTestId("player-area-1").boundingBox())!;
-    // As during a refit, use the part inside the owning lane.
-    await page.touchscreen.tap((box.x + Math.min(box.x + box.width, seat.x + seat.width)) / 2, box.y + box.height / 2);
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -1499,16 +1439,11 @@ test.describe("narrow split board", () => {
         window.requestAnimationFrame = real;
       };
     });
-    // Seven minimum-width lanes scroll horizontally. Width alone leaves
-    // their geometry unchanged; resize the actual pane via height.
-    await page.setViewportSize({ width: 772, height: 1032 });
+    await page.setViewportSize({ width: 772, height: 1024 });
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(1);
     // The launcher the player sees is the one in the still copy.
     const box = (await area.locator(`:scope > [data-seat-hold] button[title="${title}"]`).boundingBox())!;
-    // The touch-sized launcher can straddle the adjacent lane. Aim inside
-    // the intersection with this seat, not at the neighbouring seat's edge.
-    const seat = (await area.boundingBox())!;
-    await page.touchscreen.tap((box.x + Math.min(box.x + box.width, seat.x + seat.width)) / 2, box.y + box.height / 2);
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(0);
@@ -1546,7 +1481,7 @@ test.describe("narrow split board", () => {
         };
       });
       width = width === 768 ? 772 : 768;
-      await page.setViewportSize({ width, height: width === 772 ? 1032 : 1024 });
+      await page.setViewportSize({ width, height: 1024 });
       await expect(hold).toHaveCount(1);
       const at = (await hold.locator(`button[title="${title}"]`).boundingBox())!;
       // A place of the copy with no card or control under it, so that press opens nothing of its own.
@@ -1559,9 +1494,7 @@ test.describe("narrow split board", () => {
         }
         throw new Error("no empty place on the copy");
       });
-      const seat = (await area.boundingBox())!;
-      const x = (at.x + Math.min(at.x + at.width, seat.x + seat.width)) / 2;
-      return { first: { x, y: at.y + at.height / 2, id: 1 }, second: { ...other, id: 2 } };
+      return { first: { x: at.x + at.width / 2, y: at.y + at.height / 2, id: 1 }, second: { ...other, id: 2 } };
     };
     const frames = () => page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
     const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);

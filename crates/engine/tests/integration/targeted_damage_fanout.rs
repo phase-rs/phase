@@ -735,6 +735,10 @@ mod reflect_damage {
         options: usize,
     ) -> Vec<GameEvent> {
         let mut events = reflect(runner, spell, source);
+        crate::support::assert_legacy_replacement(
+            runner.state(),
+            engine::types::game_state::ReplacementChoiceKind::DamageBatch,
+        );
         let WaitingFor::ReplacementChoice {
             player: P1,
             kind: ReplacementChoiceKind::DamageBatch,

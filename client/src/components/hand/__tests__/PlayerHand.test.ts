@@ -16,7 +16,6 @@ import {
   HAND_SLIM_MIN_SPACING_PX,
   handDropZone,
   handFanGeometry,
-  handFanReach,
   handFanVerticalMetrics,
   handHoldPatchGeometry,
   insideHandDropZone,
@@ -40,31 +39,22 @@ describe("player hand fan presentation", () => {
     expect(fan.arc(0)).toBeCloseTo(32);
   });
 
-  it("fits the rotated outer corners, including seams and hover scale", () => {
-    const edge = 1.08 * (Math.cos(Math.PI / 15) + 1.4 * Math.sin(Math.PI / 15));
-    for (const [count, runs] of [[8, 2], [20, 1], [40, 4]]) {
-      const spread = spreadFactor(count, "wide");
-      const seams = (runs - 1) * (1 - (spread - 1) / (count - 1));
-      const style = playerHandFanSizingStyle(count, runs) as Record<string, string>;
-      const cap = Number(/\/ ([\d.]+)/.exec(style["--hand-card-w"])?.[1]);
-      expect(cap).toBeGreaterThanOrEqual(spread + seams + edge - 1);
-      expect(cap - paintedSpread(count, runs)).toBeLessThan(0.001);
-    }
-  });
-
-  it("reserves the highest painted card, including a lifted edge and expanded row", () => {
-    expect(handFanReach(0, 100, 140, false, false, "resting")).toBe(0);
-    expect(handFanReach(1, 100, 140, true, false, "resting")).toBe(-24);
-    expect(handFanReach(1, 100, 140, true, false, "hover")).toBeCloseTo(140 * 0.04 - 19);
-    expect(handFanReach(7, 100, 140, false, false, "resting")).toBe(-48);
-    const edge = 1.08 * (140 * Math.cos(Math.PI / 15) + 100 * Math.sin(Math.PI / 15));
-    expect(handFanReach(8, 100, 140, false, true, "lifted")).toBeCloseTo(50 + 36 + 32 + (edge - 140) / 2);
+  it("caps a large hand's cards by the same free width as the fan spacing", () => {
+    expect(playerHandFanSizingStyle(20)).toMatchObject({
+      "--hand-card-w":
+        "min(calc(var(--card-w) * var(--hand-card-scale)), calc(var(--hand-fan-width-budget, 92vw) / 5.50))",
+      "--hand-card-h": "calc(var(--hand-card-w) * 1.4)",
+    });
   });
 
   it("budgets a whole card at the start of every run in the row", () => {
-    const margin = String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap);
-    const reserved = Number(/ - var\(--hand-card-w\) \* ([\d.]+)\) \/ 6/.exec(margin)?.[1]);
-    expect(reserved).toBeCloseTo(1 + 1.08 * (Math.cos(Math.PI / 15) + 1.4 * Math.sin(Math.PI / 15)));
+    // Seven hand cards and a companion: 5.5 card widths of fan, plus the 0.36
+    // the profile would have overlapped across the one seam.
+    expect(playerHandFanSizingStyle(8, 2)).toMatchObject({
+      "--hand-card-w": expect.stringContaining("/ 5.86)"),
+    });
+    expect(String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap))
+      .toContain("(var(--hand-fan-width-budget, 92vw) - var(--hand-card-w) * 2) / 6");
     // Every card its own run: nothing left to tighten.
     expect(handFanGeometry(3, "--hand-card-w", 1, 3).overlap).not.toContain("--hand-fan-width-budget");
   });

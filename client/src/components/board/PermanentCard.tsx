@@ -84,7 +84,7 @@ interface PermanentCardProps {
 // subtype badge lives, so a rightward peek surfaces the type indicator
 // without eating any of the host's frame.
 //
-/** The furthest a permanent's mounted attachment tree peeks past its right edge. */
+/** The furthest a permanent's mounted attachment tree peeks past its right edge, before the decoration scale it is painted at. */
 function attachmentReachPx(card: Element): number {
   return Math.max(0, ...Array.from(card.querySelectorAll<HTMLElement>(":scope > [data-attach-peek]"), (wrapper) =>
     Number(wrapper.dataset.attachPeek) + (wrapper.firstElementChild ? attachmentReachPx(wrapper.firstElementChild) : 0)));
@@ -543,7 +543,8 @@ export const PermanentCard = memo(function PermanentCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
   // How far a fanned-out attachment tree reaches past this permanent's right edge. Read from what is mounted after every render, so
-  // a fan nested under an attachment counts too; only the outermost permanent takes the room.
+  // a fan nested under an attachment counts too; only the outermost permanent takes the room. The peeks paint at the decoration
+  // scale, which changes without a render here, so this stays unscaled and the room it takes is scaled in CSS, as the peeks are.
   const [fanReserve, setFanReserve] = useState(0);
   const isAttachment = attachmentRenderPath.length > 0;
   useLayoutEffect(() => {
@@ -996,6 +997,12 @@ export const PermanentCard = memo(function PermanentCard({
   const exileLinksExpanded = exileLinks.length <= 1 || isHovered || isSelected || isInspected;
   const visibleExileLinks = exileLinksExpanded ? exileLinks : exileLinks.slice(0, 1);
   const hiddenExileCount = exileLinks.length - visibleExileLinks.length;
+  // Room below for the exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by. Both paint
+  // down from the same edge, so the host keeps the larger of the two.
+  const roomBelowPx = Math.max(
+    visibleExileLinks.length * EXILE_GHOST_OFFSET_PX,
+    reservesTilt && tapAngle > 45 ? Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180)) : 0,
+  );
 
   // Combat state — check both UI selection and committed combat state
   const isSelectingAttacker =
@@ -1290,17 +1297,11 @@ export const PermanentCard = memo(function PermanentCard({
         ...(fanReserve > 0
           ? {
             marginRight: holdsTapRoom
-              ? `calc(${fanReserve}px + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
-              : `${fanReserve}px`,
+              ? `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline})`
+              : `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)))`,
           }
           : {}),
-        // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
-        marginBottom:
-          visibleExileLinks.length > 0
-            ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--deco-scale, var(--screen-scale)))`
-            : reservesTilt && fanReserve > 0 && tapAngle > 45
-              ? `${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px`
-              : undefined,
+        marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
       }}
       animate={{
         rotate: declarativeRotate,
@@ -1354,10 +1355,6 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
-              // There is no remaining inline space at left:100%. An auto
-              // width lets the image's max-width:100% shrink a full-card
-              // attachment to its borders. Give it the row's face width.
-              width: useArtCrop ? undefined : "var(--card-w)",
               transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}

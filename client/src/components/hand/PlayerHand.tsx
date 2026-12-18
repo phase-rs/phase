@@ -56,11 +56,9 @@ import {
   handDragCeiling,
   handDropZone,
   handFanGeometry,
-  handFanReach,
   handFanVerticalMetrics,
   handHoldPatchGeometry,
   insideHandDropZone,
-  type HandDemand,
   playerHandFanSizingStyle,
   slimHandCardRotation,
   slimHandCardTransition,
@@ -107,7 +105,6 @@ function readHandRects(container: HTMLElement) {
   });
 }
 interface PlayerHandProps {
-  onDemand?: (demand: HandDemand) => void;
   interactionDisabled?: boolean;
   /** Resting cards peek above the slim bar; active cards draw in front of it. */
   slimBar?: boolean;
@@ -122,7 +119,7 @@ type PlayPlan =
 // the same object, including a finger hold that outlives a mouse leave.
 const fanHoverOwner = (id: number) => `fan-hover:${id}`;
 
-export function PlayerHand({ interactionDisabled = false, slimBar = false, onDemand }: PlayerHandProps) {
+export function PlayerHand({ interactionDisabled = false, slimBar = false }: PlayerHandProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   const handContainerRef = useRef<HTMLDivElement | null>(null);
@@ -200,6 +197,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   // Customize Layout reaches the table seam grips the resting slim-bar hand strip lies over: there the strip takes no
   // presses (its cards still do). A board choice that disables the hand keeps it disabled.
   const flexEditMode = useUiStore((s) => s.flexEditMode);
+  const stripTapThrough = slimBar && flexEditMode && !interactionDisabled;
   const handCardIds = useMemo(
     () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
     [player?.hand, objects, pendingObjectId],
@@ -714,12 +712,14 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
     resumeHover(id);
   }, [resumeHover]);
 
+  if (!player || !objects) return null;
+
   // Displayed hand = the organizer's sorted/filtered order (already excludes the
   // pending cast card via `handCardIds`). A hide-filter shrinks this list, so
   // `handSize` and the fan geometry below resize to the visible cards. The
   // underlying `player.hand` is never touched — organizing is display-only.
   const handObjects = organizer.ordered
-    .map((id) => objects?.[id])
+    .map((id) => objects[id])
     .filter((obj): obj is GameObject => obj != null);
 
   // The hand and its exile (left) / graveyard (right) castable wings render as
@@ -733,10 +733,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   const handSize = handObjects.length;
   const exileCount = exileCards.length;
   const totalFanCards = exileCount + handSize + graveyardCards.length + companionCount;
-  // The empty strip still has a minimum height. It must not intercept
-  // presses on a battlefield card visible through it. The organizer and
-  // any cards retained for an exit keep their own pointer behavior.
-  const stripTapThrough = slimBar && (flexEditMode || totalFanCards === 0) && !interactionDisabled;
   const verticalMetrics = handFanVerticalMetrics(isCompactHeight);
   const fanSections = [exileCount, handSize, graveyardCards.length, companionCount]
     .filter((count) => count > 0).length;
@@ -749,35 +745,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
     ? slimHandRestingY(peekMetrics.drop, peekMetrics.width, fan.rotation(index))
     : verticalMetrics.restingY;
 
-  const cardProbe = useRef<HTMLDivElement>(null);
-  // A transient preview is painted over the battlefield. Only the resting
-  // fan and deliberate expansion change the space reserved by the board.
-  const pose = companionCount || (!slimBar && (!isMobile || exileCount || graveyardCards.length)) ? "hover" : "resting";
   const organizerVisible = !isMobile && handCardIds.length > 0;
-  const displayed = player && objects ? totalFanCards : 0;
-  useLayoutEffect(() => {
-    if (!onDemand) return;
-    const probe = cardProbe.current;
-    const publish = () => {
-      // This box inherits the exact fan vars, including the inline cap. Unlike
-      // a card rect it never includes layout springs, hover scale or drag.
-      const width = probe?.offsetWidth ?? 0;
-      const height = probe?.offsetHeight ?? 0;
-      onDemand({
-        count: displayed,
-        cardHeight: displayed ? height : 0,
-        reach: Math.ceil(handFanReach(displayed, width, height, isCompactHeight, expanded, pose)),
-        organizer: organizerVisible,
-        // The resting peek: a hand the player expanded may cover the field.
-        peekHeight: slimBar ? Math.ceil(peekMetrics.peek) : undefined,
-      });
-    };
-    publish();
-    if (!probe || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(publish);
-    observer.observe(probe);
-    return () => observer.disconnect();
-  }, [displayed, expanded, pose, isCompactHeight, organizerVisible, onDemand, fanSections, slimBar, peekMetrics.peek]);
 
   if (!player || !objects) return null;
 
@@ -821,9 +789,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
           aria-hidden
           className="pointer-events-none invisible absolute h-[var(--hand-card-peek)] w-[var(--hand-card-w)]"
         />
-      )}
-      {onDemand && (
-        <div ref={cardProbe} aria-hidden className="invisible pointer-events-none absolute h-[var(--hand-card-h)] w-[var(--hand-card-w)]" />
       )}
       {/* Hand organizer (desktop): a compact popover to sort / hide-filter the
           player's own hand for DISPLAY only. Gated on the TRUE hand count

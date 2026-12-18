@@ -13,7 +13,6 @@ import {
   buildPlayer,
 } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerArea } from "../PlayerArea.tsx";
-import { inlineGroupCapacity, ROW_GAP_PX } from "../boardSizing.ts";
 
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
@@ -47,13 +46,6 @@ describe("PlayerArea", () => {
 
   afterEach(() => {
     cleanup();
-  });
-
-  it("accounts for card size, command space and the last row gap in a fitted lane", () => {
-    expect(inlineGroupCapacity(208, 148, 64, 70, ROW_GAP_PX)).toBe(6);
-    expect(inlineGroupCapacity(208, 147, 64, 70, ROW_GAP_PX)).toBe(3);
-    expect(inlineGroupCapacity(208 - 48, 148, 64, 70, ROW_GAP_PX)).toBe(4);
-    expect(inlineGroupCapacity(208, 148, 82, 90, ROW_GAP_PX)).toBe(2);
   });
 
   it("marks the turn owner's area with a seat-colour glow and dims the others", () => {

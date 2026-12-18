@@ -3,7 +3,10 @@ import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { AiDeckPicker } from "./AiDeckPicker";
 import { menuButtonClass } from "./buttonStyles";
+import type { BuiltInGameFormat } from "../../adapter/types";
+import type { AIDifficulty } from "../../constants/ai";
 import { freeDeckName, listSavedDeckNames, stampDeckMeta, writeSavedDeckData } from "../../constants/storage";
 import { withSavedDeckLibrary } from "../../services/savedDeckTransaction";
 import { attemptSavedDeckWrite } from "../../services/savedDeckWriteFailure";
@@ -11,13 +14,16 @@ import {
   assignOathbreakerSlots,
   commanderNames,
   deriveImportedDeckName,
-  detectAndParseDeck,
   expandParsedDeck,
   parsedDeckHasCards,
   type ParsedDeck,
 } from "../../services/deckParser";
-import { resolveCommander } from "../../services/commanderResolution";
-import { canonicalizeDeckNames } from "../../services/canonicalCardNames";
+import { parseImportedDeck, prepareImportedDeckLaunch, type ImportedDeckLaunch } from "../../services/deckImport";
+import type { ImportLinkLaunch } from "../../services/deckImportLink";
+import { captureLaunchDeck, captureParsedLaunchDeck } from "../../services/deckSubmission";
+import { useAiDeckCatalog } from "../../services/aiDeckCatalog";
+import { formatMetadata } from "../../data/formatRegistry";
+import { useAiRandomPoolPreview } from "../../hooks/useAiRandomPoolPreview";
 import { fetchDeckFromUrl, IMPORT_ERROR_KEYS } from "../../services/deckUrlImport";
 import {
   isCardCommanderEligibleForFormat,
@@ -25,14 +31,33 @@ import {
 } from "../../services/engineRuntime";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useEffectiveOffline } from "../../stores/connectivityStore";
+import { AI_DECK_RANDOM, type AiDeckSelection } from "../../stores/preferencesStore";
 import { useImportSession, type ImportSession } from "./importSession";
 
 type ImportTab = "paste" | "url" | "file";
+
+/** Play mode: the dialog offers Import & Play and Play without saving, and hands the launch to `onPlay`. */
+export interface ImportDeckLaunchRequest {
+  launch: ImportLinkLaunch;
+  onPlay: (launch: ImportedDeckLaunch) => void;
+}
 
 interface ImportDeckModalProps {
   open: boolean;
   onClose: () => void;
   onImported: (name: string, deckNames: string[], session: ImportSession) => void;
+  initialText?: string;
+  initialError?: string | null;
+  launchRequest?: ImportDeckLaunchRequest;
+}
+
+type LaunchPersistence = "Save" | "Ephemeral";
+
+interface PendingLaunch {
+  deck: ParsedDeck;
+  name: string;
+  format: BuiltInGameFormat;
+  persistence: LaunchPersistence;
 }
 
 interface PendingOathbreakerImport {
@@ -49,7 +74,7 @@ const GENERIC_IMPORTED_NAMES = new Set(["Imported Deck", "Untitled Deck"]);
 function resolveImportDeckName(
   manualName: string,
   content: string,
-  deck: Awaited<ReturnType<typeof resolveCommander>>,
+  deck: ParsedDeck,
   fallbackName?: string,
 ): string {
   const trimmedManual = manualName.trim();
@@ -67,16 +92,95 @@ function initialSignatureSpell(deck: ParsedDeck, candidates: string[]): string {
   return candidates.length === 1 ? candidates[0] : "";
 }
 
-export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalProps) {
+interface ImportLaunchPanelProps {
+  format: BuiltInGameFormat;
+  difficulty: AIDifficulty;
+  starting: boolean;
+  onStart: (opponent: AiDeckSelection) => void;
+  onBack: () => void;
+}
+
+/**
+ * The staged play step. Each staging mounts a fresh panel, so its opponent catalog and choice
+ * never carry over from an earlier staging or format, and closing or going back discards them
+ * with the unmount. Import-only dialogs never mount it, so they never load the AI catalog.
+ */
+function ImportLaunchPanel({ format, difficulty, starting, onStart, onBack }: ImportLaunchPanelProps) {
+  const { t } = useTranslation(["menu", "common"]);
+  const [opponent, setOpponent] = useState<AiDeckSelection>(AI_DECK_RANDOM);
+  const catalog = useAiDeckCatalog({ selectedFormat: format });
+  const randomPool = useAiRandomPoolPreview(catalog.candidates, { selectedFormat: format, cedhMode: false });
+  const startDisabled = starting || catalog.loading || catalog.candidates.length === 0;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="rounded-xl border border-amber-400/30 bg-amber-950/30 p-3">
+        <h3 className="text-sm font-semibold text-amber-100">{t("importDeck.launchSetupTitle")}</h3>
+        <p className="mt-1 text-xs text-amber-100/70">
+          {t("importDeck.launchSummary", {
+            format: formatMetadata(format)?.label ?? format,
+            difficulty: t(`aiDifficulty.levels.${difficulty}`),
+          })}
+        </p>
+      </div>
+      <label className="flex flex-col gap-1.5 text-sm text-white/80">
+        {t("aiOpponent.deck")}
+        <AiDeckPicker
+          value={opponent}
+          candidates={catalog.candidates}
+          randomPool={randomPool}
+          onChange={setOpponent}
+          wrapperClassName="w-full min-w-0"
+          className="min-h-[44px] rounded-xl border border-white/25 bg-slate-900 px-3 py-2 text-sm text-white"
+        />
+      </label>
+      {catalog.loading && <p className="text-xs text-white/50">{t("aiOpponent.analyzingDecks")}</p>}
+      {!catalog.loading && catalog.candidates.length === 0 && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          {t("aiOpponent.noLegalDecks")}
+        </div>
+      )}
+      <button
+        onClick={() => onStart(opponent)}
+        disabled={startDisabled}
+        className={menuButtonClass({
+          tone: "amber",
+          size: "md",
+          disabled: startDisabled,
+          className: "w-full font-bold",
+        })}
+      >
+        {starting ? t("importDeck.importing") : t("importDeck.startGame")}
+      </button>
+      <button
+        onClick={onBack}
+        // A save in progress launches when it finishes, so leaving it goes through Cancel.
+        disabled={starting}
+        className="text-sm text-white/40 transition-colors hover:text-white/70 disabled:opacity-50"
+      >
+        {t("importDeck.backToImport")}
+      </button>
+    </div>
+  );
+}
+
+export function ImportDeckModal({
+  open,
+  onClose,
+  onImported,
+  initialText,
+  initialError,
+  launchRequest,
+}: ImportDeckModalProps) {
   const { t } = useTranslation(["menu", "common"]);
   const effectiveOffline = useEffectiveOffline();
   const showNotification = useAppNotificationStore((s) => s.showNotification);
   const [tab, setTab] = useState<ImportTab>("paste");
-  const [pasteText, setPasteText] = useState("");
+  const [pasteText, setPasteText] = useState(initialText ?? "");
   const [urlText, setUrlText] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
   const [urlLoading, setUrlLoading] = useState(false);
-  const [pasteError, setPasteError] = useState<string | null>(null);
+  const [pasteError, setPasteError] = useState<string | null>(initialError ?? null);
   const [pasteLoading, setPasteLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [deckName, setDeckName] = useState("");
@@ -84,10 +188,11 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
   const [pendingOathbreakerImport, setPendingOathbreakerImport] = useState<PendingOathbreakerImport | null>(null);
   const [oathbreakerSetupLoading, setOathbreakerSetupLoading] = useState(false);
   const [oathbreakerSetupError, setOathbreakerSetupError] = useState<string | null>(null);
+  const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importSession = useImportSession(open);
 
-  const finishImport = (name: string, started: number) => {
+  const finishImport = (name: string, started: number): ImportSession => {
     const session = importSession.stateOf(started);
     onImported(name, listSavedDeckNames(), session);
     if (session === "open") resetAndClose();
@@ -95,9 +200,14 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
       title: t("importDeck.importedSuccessTitle"),
       description: t("importDeck.importedSuccessDescription", { name }),
     });
+    return session;
   };
 
-  const persistImport = async (started: number, baseName: string, deck: ParsedDeck, format?: "Oathbreaker") => {
+  const persistImport = async (
+    baseName: string,
+    deck: ParsedDeck,
+    format?: "Oathbreaker",
+  ): Promise<string | null> => {
     const saved = await attemptSavedDeckWrite("import", () =>
       withSavedDeckLibrary((txn) => {
         const name = freeDeckName(txn, baseName);
@@ -106,7 +216,7 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
         return name;
       }),
     );
-    if (saved.ok) finishImport(saved.value, started);
+    return saved.ok ? saved.value : null;
   };
 
   const signatureCandidatesFor = async (deck: ParsedDeck, oathbreaker: string): Promise<string[]> => {
@@ -164,12 +274,13 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
   };
 
   const stageImport = async (started: number, content: string, fallbackName?: string): Promise<boolean> => {
-    const deck = await resolveCommander(await canonicalizeDeckNames(detectAndParseDeck(content)));
+    const deck = await parseImportedDeck(content);
     if (!parsedDeckHasCards(deck)) return false;
 
     const name = resolveImportDeckName(deckName, content, deck, fallbackName);
     if (!importAsOathbreaker) {
-      await persistImport(started, name, deck);
+      const saved = await persistImport(name, deck);
+      if (saved !== null) finishImport(saved, started);
       return true;
     }
 
@@ -203,12 +314,13 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
   const confirmOathbreakerImport = async () => {
     const pending = pendingOathbreakerImport;
     if (!pending?.oathbreaker || !pending.signatureSpell) return;
-    await persistImport(
-      importSession.begin(),
+    const started = importSession.begin();
+    const saved = await persistImport(
       pending.name,
       assignOathbreakerSlots(pending.deck, pending.oathbreaker, pending.signatureSpell),
       "Oathbreaker",
     );
+    if (saved !== null) finishImport(saved, started);
   };
 
   const handlePasteImport = async () => {
@@ -221,6 +333,51 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
       }
     } catch {
       setPasteError(t("importDeck.errorGeneric"));
+    } finally {
+      setPasteLoading(false);
+    }
+  };
+
+  const handlePlayStage = async (persistence: LaunchPersistence) => {
+    if (!launchRequest || !pasteText.trim() || pasteLoading) return;
+    setPasteError(null);
+    setPasteLoading(true);
+    try {
+      const prepared = await prepareImportedDeckLaunch(pasteText, launchRequest.launch.format);
+      if (prepared.type === "NoCards") {
+        setPasteError(t("importDeck.errorNoCards"));
+      } else {
+        setPendingLaunch({
+          deck: prepared.deck,
+          format: prepared.format,
+          persistence,
+          name: resolveImportDeckName(deckName, pasteText, prepared.deck),
+        });
+      }
+    } catch {
+      setPasteError(t("importDeck.errorGeneric"));
+    } finally {
+      setPasteLoading(false);
+    }
+  };
+
+  const handleStart = async (opponent: AiDeckSelection) => {
+    const pending = pendingLaunch;
+    if (!pending || !launchRequest || pasteLoading) return;
+    const { difficulty } = launchRequest.launch;
+    if (pending.persistence === "Ephemeral") {
+      launchRequest.onPlay({ deck: captureParsedLaunchDeck(pending.deck), format: pending.format, difficulty, opponent });
+      return;
+    }
+    // The session is taken before the save awaits, so a dialog dismissed (or reopened) while the
+    // save waits finishes as "dismissed" and never launches.
+    const started = importSession.begin();
+    setPasteLoading(true);
+    try {
+      const saved = await persistImport(pending.name, pending.deck);
+      if (saved !== null && finishImport(saved, started) === "open") {
+        launchRequest.onPlay({ deck: captureLaunchDeck(saved), format: pending.format, difficulty, opponent });
+      }
     } finally {
       setPasteLoading(false);
     }
@@ -282,6 +439,7 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
     setPendingOathbreakerImport(null);
     setOathbreakerSetupLoading(false);
     setOathbreakerSetupError(null);
+    setPendingLaunch(null);
     setTab("paste");
     onClose();
   };
@@ -315,7 +473,15 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
           >
             <h2 className="text-center text-xl font-bold text-white">{t("importDeck.title")}</h2>
 
-            {pendingOathbreakerImport ? (
+            {pendingLaunch && launchRequest ? (
+              <ImportLaunchPanel
+                format={pendingLaunch.format}
+                difficulty={launchRequest.launch.difficulty}
+                starting={pasteLoading}
+                onStart={(opponent) => void handleStart(opponent)}
+                onBack={() => setPendingLaunch(null)}
+              />
+            ) : pendingOathbreakerImport ? (
               <div className="flex flex-col gap-4">
                 <div className="rounded-xl border border-purple-400/30 bg-purple-950/30 p-3">
                   <h3 className="text-sm font-semibold text-purple-100">
@@ -389,32 +555,35 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
               </div>
             ) : (
               <>
-                {/* Tabs */}
-                <div className="flex">
-                  <button className={TAB_CLASS(tab === "paste")} onClick={() => { setTab("paste"); setFileError(null); }}>
-                    {t("importDeck.tabPaste")}
-                  </button>
-                  <button className={TAB_CLASS(tab === "url")} onClick={() => setTab("url")}>
-                    {t("importDeck.tabUrl")}
-                  </button>
-                  <button className={TAB_CLASS(tab === "file")} onClick={() => { setTab("file"); setPasteError(null); }}>
-                    {t("importDeck.tabFile")}
-                  </button>
-                </div>
-
-                <label className="flex items-center gap-2 rounded-lg border border-purple-400/25 bg-purple-950/20 px-3 py-2 text-sm text-purple-100">
-                  <input
-                    type="checkbox"
-                    checked={importAsOathbreaker}
-                    onChange={(event) => {
-                      setImportAsOathbreaker(event.target.checked);
-                      setOathbreakerSetupError(null);
-                    }}
-                    className="h-4 w-4 accent-purple-400"
-                  />
-                  {t("importDeck.importAsOathbreaker")}
-                </label>
-                {oathbreakerSetupError && <p className="text-xs text-red-400">{oathbreakerSetupError}</p>}
+                {/* Play mode stays on the paste tab: URL and file imports save and close without launching. */}
+                {!launchRequest && (
+                  <>
+                    <div className="flex">
+                      <button className={TAB_CLASS(tab === "paste")} onClick={() => { setTab("paste"); setFileError(null); }}>
+                        {t("importDeck.tabPaste")}
+                      </button>
+                      <button className={TAB_CLASS(tab === "url")} onClick={() => setTab("url")}>
+                        {t("importDeck.tabUrl")}
+                      </button>
+                      <button className={TAB_CLASS(tab === "file")} onClick={() => { setTab("file"); setPasteError(null); }}>
+                        {t("importDeck.tabFile")}
+                      </button>
+                    </div>
+                    <label className="flex items-center gap-2 rounded-lg border border-purple-400/25 bg-purple-950/20 px-3 py-2 text-sm text-purple-100">
+                      <input
+                        type="checkbox"
+                        checked={importAsOathbreaker}
+                        onChange={(event) => {
+                          setImportAsOathbreaker(event.target.checked);
+                          setOathbreakerSetupError(null);
+                        }}
+                        className="h-4 w-4 accent-purple-400"
+                      />
+                      {t("importDeck.importAsOathbreaker")}
+                    </label>
+                    {oathbreakerSetupError && <p className="text-xs text-red-400">{oathbreakerSetupError}</p>}
+                  </>
+                )}
 
                 {tab === "paste" && (
               <div className="flex flex-col gap-3">
@@ -436,18 +605,47 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
                   className="resize-none rounded-xl border border-white/25 bg-white/8 px-3 py-2 font-mono text-xs leading-relaxed text-white placeholder-white/20 outline-none backdrop-blur-sm focus:border-amber-300/70"
                 />
                 {pasteError && <p className="text-xs text-red-400">{pasteError}</p>}
-                <button
-                  onClick={handlePasteImport}
-                  disabled={!pasteText.trim() || pasteLoading}
-                  className={menuButtonClass({
-                    tone: "amber",
-                    size: "md",
-                    disabled: !pasteText.trim() || pasteLoading,
-                    className: "w-full font-bold",
-                  })}
-                >
-                  {pasteLoading ? t("importDeck.importing") : t("importDeck.import")}
-                </button>
+                {launchRequest ? (
+                  <>
+                    <button
+                      onClick={() => void handlePlayStage("Save")}
+                      disabled={!pasteText.trim() || pasteLoading}
+                      className={menuButtonClass({
+                        tone: "amber",
+                        size: "md",
+                        disabled: !pasteText.trim() || pasteLoading,
+                        className: "w-full font-bold",
+                      })}
+                    >
+                      {t("importDeck.importAndPlay")}
+                    </button>
+                    <button
+                      onClick={() => void handlePlayStage("Ephemeral")}
+                      disabled={!pasteText.trim() || pasteLoading}
+                      className={menuButtonClass({
+                        tone: "neutral",
+                        size: "md",
+                        disabled: !pasteText.trim() || pasteLoading,
+                        className: "w-full",
+                      })}
+                    >
+                      {t("importDeck.playWithoutSaving")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={handlePasteImport}
+                    disabled={!pasteText.trim() || pasteLoading}
+                    className={menuButtonClass({
+                      tone: "amber",
+                      size: "md",
+                      disabled: !pasteText.trim() || pasteLoading,
+                      className: "w-full font-bold",
+                    })}
+                  >
+                    {pasteLoading ? t("importDeck.importing") : t("importDeck.import")}
+                  </button>
+                )}
               </div>
                 )}
 

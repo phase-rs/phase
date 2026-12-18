@@ -356,6 +356,11 @@ pub(crate) fn push_copy_to_stack(
     copied_trigger_firing: Option<TriggerFiring>,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 707.10: all three copies are new stack objects, even when
+    // the ability retains its original source and definition occurrence.
+    if let Some(ability) = entry.ability_mut() {
+        ability.clear_printed_clauses();
+    }
     // CR 707.10: Copying a spell on the stack is not casting it. A copied
     // carrier must not inherit the original spell's cast coordinate.
     if matches!(entry.kind, StackEntryKind::Spell { .. }) {
@@ -5914,6 +5919,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         context,
         optional_targeting,
         optional,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for,
@@ -6187,6 +6193,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         context,
         optional_targeting,
         optional,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for,
@@ -6439,6 +6446,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         context,
         optional_targeting,
         optional,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for,
@@ -6910,6 +6918,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         context: a_context,
         optional_targeting: a_optional_targeting,
         optional: a_optional,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player: a_optional_player,
         optional_for: a_optional_for,
@@ -7012,6 +7021,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         context: b_context,
         optional_targeting: b_optional_targeting,
         optional: b_optional,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player: b_optional_player,
         optional_for: b_optional_for,
@@ -8476,6 +8486,45 @@ mod tests {
             PlayerId(0),
         )));
         root.set_cast_occurrence_recursive(Some(occurrence));
+        root.printed_clause = crate::types::display_only::DisplayOnly::new(Some(Box::new(
+            crate::types::ability::PrintedClause {
+                face_name: "Sentinel".into(),
+                producer: crate::types::ability::PrintedProducer::Spell(0),
+                depth: 0,
+                fragment: "private".into(),
+            },
+        )));
+        root.sub_ability.as_mut().unwrap().printed_clause = root.printed_clause.clone();
+        root.else_ability.as_mut().unwrap().printed_clause = root.printed_clause.clone();
+        let mut activated = state.clone();
+        push_copy_to_stack(
+            &mut activated,
+            StackEntry {
+                id: copy_id,
+                source_id,
+                controller: PlayerId(0),
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id,
+                    ability: Box::new(root.clone()),
+                },
+            },
+            None,
+            &mut Vec::new(),
+        );
+        let activation = activated.stack.back().unwrap().ability().unwrap();
+        assert!(activation.printed_clause.is_none());
+        assert!(activation
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
+        assert!(activation
+            .else_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
         let journal_len = state
             .spells_cast_this_turn_by_player
             .get(&PlayerId(0))
@@ -8501,6 +8550,7 @@ mod tests {
 
         fn graph_is_clear(ability: &ResolvedAbility) -> bool {
             ability.cast_occurrence.is_none()
+                && ability.printed_clause.is_none()
                 && ability.sub_ability.as_deref().is_none_or(graph_is_clear)
                 && ability.else_ability.as_deref().is_none_or(graph_is_clear)
         }
