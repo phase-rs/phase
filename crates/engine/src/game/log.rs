@@ -6,7 +6,7 @@ use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{GameEvent, PlayerActionKind};
-use crate::types::game_state::{FaceState, GameState, StackObjectClass, ZoneChangeRecord};
+use crate::types::game_state::{GameState, StackObjectClass, ZoneChangeRecord};
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
     GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogSegment, LogTone,
@@ -64,9 +64,27 @@ pub fn resolve_log_entries(
                 && !is_player_leave_move(events, index, &batch)
                 && !is_concealed_move(events, index, &batch, after))
             .then(|| {
-                let mut segments = format_segments(event, after);
+                let preserve_public_departure_name = matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(from),
+                        record,
+                        ..
+                    } if departed_face_up(*from, record)
+                        && arrived_face_down(&batch, *object_id, index, after)
+                );
+                let mut segments =
+                    format_segments_inner(event, after, preserve_public_departure_name);
                 name_ability_entries_by_source(&mut segments, before, after);
-                name_at_event_time(&mut segments, &batch, index + 1);
+                // CR 400.2 + CR 406.3: a public face-up departure that arrived
+                // face down (Yedora, Ghastly Conscription's Graveyard -> Exile,
+                // Expose the Culprit's Battlefield -> Exile) already carries its
+                // exact departure name from `record.name`; a later concealed
+                // incarnation move in the same batch must not clear it.
+                if !preserve_public_departure_name {
+                    name_at_event_time(&mut segments, &batch, index + 1);
+                }
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -232,17 +250,7 @@ impl<'a> BatchIndex<'a> {
 }
 
 fn departed_face_down(record: &ZoneChangeRecord) -> bool {
-    // CR 400.2 + CR 406.3 + CR 708.9: the departure stamp captured before any
-    // arrival face-down pre-flag wins over the source context, whose face state
-    // the pre-flag rewrote to the arrival face. Records restored from saves
-    // predating the stamp fall back to the context.
-    match record.departed_face_down {
-        Some(FaceState::FaceDown) => true,
-        Some(FaceState::FaceUp) => false,
-        None => record
-            .trigger_source_context()
-            .is_some_and(|context| context.face_down),
-    }
+    record.departed_face_down()
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.9: whether the card's face was public as it left `from`.
@@ -1162,7 +1170,16 @@ fn categorize(event: &GameEvent) -> LogCategory {
 }
 
 /// Exhaustive segment formatting for all event variants.
+#[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
+    format_segments_inner(event, state, false)
+}
+
+fn format_segments_inner(
+    event: &GameEvent,
+    state: &GameState,
+    use_public_departure_name: bool,
+) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
         GameEvent::HiddenSearchViewed { .. } => vec![],
@@ -1426,11 +1443,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             // empty, so we must use the move's recorded name. As a defense against
             // snapshots taken after the face-down profile cleared the name, fall
             // back to the trigger-source LKI snapshot when the record name is empty.
-            let arrived_face_down = state
-                .objects
-                .get(object_id)
-                .is_some_and(|obj| obj.face_down);
-            let name_seg = if departed_face_up(*from, record) && arrived_face_down {
+            let name_seg = if use_public_departure_name {
                 let name = if record.name.is_empty() {
                     record
                         .trigger_source_context()
@@ -4380,6 +4393,8 @@ mod tests {
     /// stays hidden.
     #[test]
     fn departure_stamp_beats_polluted_context_in_both_directions() {
+        use crate::types::game_state::FaceState;
+
         let mut state = GameState::new_two_player(42);
         let returned = create_object(
             &mut state,
@@ -4397,24 +4412,37 @@ mod tests {
         );
         // Yedora shape: snapshot taken after the arrival pre-flag polluted the
         // context to face down; the stamp says the graveyard departure was face up.
+        // In the after-state the returned permanent stays face down with its live
+        // name cleared (matching `apply_face_down_entry_profile`), so only the
+        // departure stamp can admit the row and only `record.name` can name it.
         set_face_down(&mut state, returned, true);
         let mut return_move = snapshot_move(&state, returned, Zone::Graveyard, Zone::Battlefield);
         if let GameEvent::ZoneChanged { record, .. } = &mut return_move {
             record.departed_face_down = Some(FaceState::FaceUp);
         }
+        state.objects.get_mut(&returned).unwrap().name.clear();
         // Ghastly shape: context reads face up, but the stamp says the card
         // really left a face-down pile; the after-state is face down on arrival.
         let mut manifest_move = snapshot_move(&state, manifested, Zone::Exile, Zone::Battlefield);
         if let GameEvent::ZoneChanged { record, .. } = &mut manifest_move {
             record.departed_face_down = Some(FaceState::FaceDown);
         }
-        set_face_down(&mut state, returned, false);
         set_face_down(&mut state, manifested, true);
+        state.objects.get_mut(&manifested).unwrap().name.clear();
 
         let entries = resolve_log_entries(&[return_move, manifest_move], &state, &state);
         assert!(
-            has_move_line(&entries, returned, Zone::Graveyard, Zone::Battlefield),
-            "{entries:?}"
+            entries.iter().any(|entry| matches!(
+                entry.segments.as_slice(),
+                [
+                    LogSegment::CardName { object_id, name },
+                    LogSegment::Text(_),
+                    LogSegment::Zone(Zone::Graveyard),
+                    LogSegment::Text(_),
+                    LogSegment::Zone(Zone::Battlefield),
+                ] if *object_id == returned && name == "Probe Returned"
+            )),
+            "public-return stamp must admit the row and format the recorded name: {entries:?}"
         );
         assert_eq!(naming_count(&entries, returned), 1, "{entries:?}");
         assert!(

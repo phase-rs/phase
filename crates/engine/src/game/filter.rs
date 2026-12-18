@@ -28,10 +28,9 @@ use crate::types::ability::{
     AttachmentKind, AttachmentReferent, AttackerBlockStatus, BlockPairDirection, CardTypeSetSource,
     CastManaSpentMetric, ChoiceValue, ChosenAttribute, ChosenColorBy, ChosenCreatureTypeBy,
     CombatRelation, CombatRelationSubject, ContinuousModification, ControllerRef, CountScope,
-    CrewRelation, ExileConcealment, FilterGrammarNode, FilterProp, Parity, ParitySource,
-    PlayerFilter, PtStat, PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition,
-    ResolvedAbility, SharedQuality, SharedQualityRelation, TargetFilter, TargetRef, TypeFilter,
-    TypedFilter,
+    CrewRelation, FilterGrammarNode, FilterProp, Parity, ParitySource, PlayerFilter, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
+    SharedQualityRelation, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, Supertype};
@@ -6327,10 +6326,6 @@ struct EntrantStaging<'a> {
     controller_override: Option<PlayerId>,
     face: EntryFace,
     face_down_profile: Option<&'a crate::types::ability::FaceDownProfile>,
-    /// Carried from the ProposedEvent for potential future use by projection logic.
-    /// Currently not read because projection uses the object's `face_down_cause` instead.
-    #[allow(dead_code)]
-    face_down_in_exile: crate::types::ability::ExileConcealment,
     chain_referent: crate::types::zones::ChainReferentIntent,
     enter_with_choices: Option<&'a crate::types::proposed_event::EntryChoices>,
     enter_as_copy: Option<&'a crate::types::proposed_event::CopyTokenSpec>,
@@ -6343,7 +6338,6 @@ impl<'a> EntrantStaging<'a> {
             controller_override,
             enter_transformed,
             face_down_profile,
-            face_down_in_exile,
             chain_referent,
             enter_as_copy,
             enter_with_choices,
@@ -6356,7 +6350,6 @@ impl<'a> EntrantStaging<'a> {
             controller_override: *controller_override,
             face: EntryFace::from_enter_transformed(*enter_transformed),
             face_down_profile: face_down_profile.as_deref(),
-            face_down_in_exile: *face_down_in_exile,
             chain_referent: *chain_referent,
             enter_with_choices: enter_with_choices.as_deref(),
             enter_as_copy: enter_as_copy.as_deref(),
@@ -6390,7 +6383,6 @@ impl BattlefieldEntrantProjection {
                 controller_override,
                 face: EntryFace::from_enter_transformed(enter_transformed),
                 face_down_profile: None,
-                face_down_in_exile: ExileConcealment::Public,
                 chain_referent: crate::types::zones::ChainReferentIntent::Silent,
                 enter_with_choices: None,
                 enter_as_copy: None,
@@ -6561,7 +6553,6 @@ impl BattlefieldEntrantProjection {
         let mut events = Vec::new();
         // CR 708.3 + CR 400.4a: a face-down entrant is turned face down before the move, by
         // delivery's own preflight, so a face-down instant or sorcery card is placed.
-        let entrant_origin = scratch.objects.get(&entrant).map(|obj| obj.zone);
         let prior_face_down = if staging.face_down_profile.is_some() {
             crate::game::zone_pipeline::turn_face_down_before_battlefield_entry(
                 &mut scratch,
@@ -6581,19 +6572,26 @@ impl BattlefieldEntrantProjection {
             None,
         );
         if let Some(prior) = prior_face_down {
-            // CR 406.3: Use the explicit exile concealment recorded on the
-            // object (`face_down_cause`) rather than a zone heuristic. A card
-            // exiled face down for manifest (CR 701.40a) carries
-            // `face_down_cause == Manifest`; the Ghastly Conscription pile is
-            // moved to the library as an implementation detail, where the card
-            // has `face_down = false` but `face_down_cause` still indicates it
-            // was from a manifest face-down pile.
-            let from_face_down_pile = entrant_origin == Some(Zone::Library)
+            // CR 400.2 + CR 406.3 + CR 708.3: match delivery's departure stamp
+            // using the pre-flag face captured by the shared preflight.
+            // CR 406.3: Exile is the one public zone whose contents may be
+            // face down without the live `face_down` flag carrying it — a
+            // tracked face-down pile (Ghastly Conscription) is shuffled and
+            // manifested as a set, so an Exile-origin entry cannot prove a
+            // face-up departure from the flag alone. Use the explicit exile
+            // concealment recorded on the object (`face_down_cause`) rather
+            // than a zone heuristic. A card exiled face down for manifest
+            // (CR 701.40a) carries `face_down_cause == Manifest`; the
+            // Ghastly Conscription pile is moved to the library as an
+            // implementation detail, where the card has `face_down = false`
+            // but `face_down_cause` still indicates it was from a manifest
+            // face-down pile.
+            let from_face_down_pile = origin == Zone::Library
                 && !prior
                 && scratch.objects.get(&entrant).is_some_and(|obj| {
                     obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
                 });
-            let exiled_face_down = entrant_origin == Some(Zone::Exile)
+            let exiled_face_down = origin == Zone::Exile
                 && scratch.objects.get(&entrant).is_some_and(|obj| {
                     obj.face_down_cause == Some(crate::types::ability::FaceDownCause::Manifest)
                 });
@@ -17759,7 +17757,6 @@ mod tests {
             controller_override: None,
             face: EntryFace::Front,
             face_down_profile,
-            face_down_in_exile: ExileConcealment::Public,
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
             enter_with_choices: None,
             enter_as_copy: None,

@@ -12195,7 +12195,7 @@ fn deliver_replaced_batch_member(
             }
         }
         if face_down_in_exile.is_face_down() && to == Zone::Exile {
-            zones::mark_face_down_in_exile(state, events, object_id);
+            zones::mark_face_down_in_exile(state, &mut events[delivery_start..], object_id);
             crate::game::exile_links::link_search_look(state, object_id, source_id);
         }
         // CR 730.3e: the survivor split (inside `move_to_zone` above) has consumed
@@ -12273,12 +12273,14 @@ fn deliver_replaced_batch_member(
                 obj.face_down = prior;
             }
         } else if face_down_preflight && entered_battlefield {
-            // CR 400.2 + CR 708.3: the pre-flag above turned the live object face
-            // down before the move, so the record the move captured carries the
-            // arrival face as its departure stamp. Restore the pre-flag face the
-            // card showed as it left its origin zone, so a public-zone departure
-            // (Yedora's graveyard return) stays named in the log while a genuine
-            // face-down departure (a face-down exile pile manifest) stays hidden.
+            // CR 400.2 + CR 406.3 + CR 708.3: the pre-flag above turned the live
+            // object face down before the move, so the record the move captured
+            // carries the arrival face as its departure stamp. Restore the
+            // pre-flag face captured by `turn_face_down_before_battlefield_entry`:
+            // face up for a public-zone return (Yedora's graveyard, Shorecrasher's
+            // face-up exile) and face down for a card already concealed in a
+            // face-down exile pile (Ghastly Conscription, Expose the Culprit,
+            // Jeskai Infiltrator).
             if let Some(prior) = prior_face_down {
                 // CR 406.3: Exile is the one public zone whose contents may be
                 // face down without the live `face_down` flag carrying it — a

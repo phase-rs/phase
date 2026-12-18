@@ -11,7 +11,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CardPlayMode, CastingPermission, Duration, Effect,
-    PlayFromExileProvenance, QuantityExpr, TargetFilter,
+    PlayFromExileProvenance, QuantityExpr, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -2817,8 +2817,6 @@ fn face_up_exile_to_hand_stays_public() {
     }
 }
 
-const YEDORA: &str = "Whenever another nontoken creature you control dies, you may return it to the battlefield face down under its owner's control. It's a Forest land. (It has no other types or abilities.)";
-
 /// Acts until the stack is empty and priority returns, picking from `picks` at every card choice;
 /// returns every event.
 fn drive_to_empty_stack(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<GameEvent> {
@@ -2847,79 +2845,136 @@ fn drive_to_empty_stack(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<Game
     panic!("the stack never emptied");
 }
 
-/// CR 400.2: a face-down return from the graveyard, a public zone, is not hidden from opponents.
+/// Passes priority until the current stack empties or a non-Priority prompt appears,
+/// returning the last `ActionResult` produced by passing priority.
+fn pass_until_stack_empty_or_prompt(runner: &mut GameRunner) -> ActionResult {
+    let mut last = None;
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                last = Some(
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("PassPriority must succeed"),
+                );
+            }
+            _ => break,
+        }
+    }
+    last.expect("expected at least one PassPriority while resolving the stack")
+}
+
+/// CR 400.2 + CR 404.2 + CR 708.3: Yedora's face-down return from the public
+/// graveyard publishes a Graveyard → Battlefield log row naming the card on the
+/// accept action's own `ActionResult.log_entries`, while the returned permanent
+/// stays face down.
 #[test]
 fn face_down_return_from_a_public_zone_stays_public() {
+    let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Yedora, Grave Gardener", 5, 5, YEDORA);
-    let bear = scenario.add_creature(P0, "Probe Bear", 2, 2).id();
-    let kill = add_free_instant(
-        &mut scenario,
+    scenario.with_mana_pool(
         P0,
-        "Probe Murder",
-        &[],
-        "Destroy target creature.",
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
     );
+    scenario.add_real_card(P0, "Yedora, Grave Gardener", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
     let mut runner = scenario.build();
-    let before = runner.state().clone();
-    let _ = runner.cast(kill).target_objects(&[bear]).commit();
-    let events = drive_to_empty_stack(&mut runner, &[]);
-    let state = runner.state();
-    assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
-    assert!(state.objects[&bear].face_down);
+
+    let _ = runner.cast(murder).target_objects(&[bear]).commit();
+    // Pass priority to resolve Murder (killing Grizzly Bears) and then begin
+    // resolving Yedora's triggered ability up to its mandatory optional prompt.
+    let mut saw_dies_line = false;
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            break;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "expected Priority while resolving Murder/Yedora, got {:?}",
+            runner.state().waiting_for
+        );
+        let step = runner
+            .act(GameAction::PassPriority)
+            .expect("PassPriority should advance Murder and Yedora's trigger");
+        if step.log_entries.iter().any(|entry| {
+            is_move_line(
+                entry,
+                bear,
+                Zone::Battlefield,
+                Zone::Graveyard,
+                Some("Grizzly Bears"),
+            )
+        }) {
+            saw_dies_line = true;
+        }
+    }
+    assert!(
+        saw_dies_line,
+        "Murder resolution must publish a dies log row naming Grizzly Bears"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "Yedora's trigger must prompt P0 unconditionally, got {:?}",
+        runner.state().waiting_for
+    );
     assert_eq!(
-        viewer_named_moves(&events, state, P1, bear, "Probe Bear"),
-        vec![
-            (Zone::Battlefield, Zone::Graveyard),
-            (Zone::Graveyard, Zone::Battlefield)
-        ]
+        runner.state().objects[&bear].zone,
+        Zone::Graveyard,
+        "Grizzly Bears must be in the graveyard before accepting Yedora's return"
     );
-    // CR 400.2: the Graveyard -> Battlefield log line itself names the card for
-    // every viewer, even though it arrived face down — the face-down entry
-    // pre-flag (CR 708.3) must not rewrite the public departure state.
-    let entries = resolve_log_entries(&events, &before, state);
+
+    // Accept Yedora's optional return and inspect the accept action's own
+    // published `log_entries` and opponent-filtered events.
+    let accepted = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting Yedora's optional return must succeed");
+    let state = runner.state();
     assert!(
-        entries.iter().any(|entry| is_move_line(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after accepting Yedora, got stack={} waiting={:?}",
+        state.stack.len(),
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
+    assert!(
+        state.objects[&bear].face_down,
+        "returned Grizzly Bears must be face down"
+    );
+    assert!(
+        accepted.log_entries.iter().any(|entry| is_move_line(
             entry,
             bear,
-            Zone::Battlefield,
             Zone::Graveyard,
-            Some("Probe Bear")
+            Zone::Battlefield,
+            Some("Grizzly Bears")
         )),
-        "dies line must be named: {entries:?}"
+        "accepting Yedora must publish a Graveyard -> Battlefield row naming Grizzly Bears: {:?}",
+        accepted.log_entries
     );
-    assert!(
-        entries.iter().any(|entry| is_move_line(
-            entry,
-            bear,
-            Zone::Graveyard,
-            Zone::Battlefield,
-            Some("Probe Bear")
-        )),
-        "Yedora's face-down return from the public graveyard must be named in the log: {entries:?}"
+    assert_eq!(
+        viewer_named_moves(&accepted.events, state, P1, bear, "Grizzly Bears"),
+        vec![(Zone::Graveyard, Zone::Battlefield)],
+        "opponent event channel must retain the public Graveyard -> Battlefield move"
     );
 }
 
-const GHASTLY_CONSCRIPTION: &str = "Exile all creature cards from target player's graveyard in a face-down pile, shuffle that pile, then manifest those cards. (To manifest a card, put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)";
-
-/// CR 400.2 + CR 406.3 + CR 708.9: discriminating pair for
-/// `face_down_return_from_a_public_zone_stays_public` — a card that really was
-/// face down when it left its zone (manifested from Ghastly Conscription's
-/// shuffled face-down exile pile) keeps its identity out of the log.
-///
-/// IGNORED: The parser does not yet recognize the "exile all creature cards
-/// from target player's graveyard in a face-down pile" pattern as an
-/// `ExileFaceDownPile` effect. It falls back to `ChangeZoneAll` to Exile
-/// (face up), so the departure stamp records FaceUp and the log names the
-/// cards. The engine mechanism (using `face_down_cause` for the departure
-/// stamp) is correct; this test is blocked on parser support for the
-/// graveyard-to-exile face-down pile pattern. See
-/// crates/phase-parser/src/parser/oracle_effect/mod.rs for the missing
-/// recognizer.
-#[ignore]
+/// CR 400.2 + CR 406.3 + CR 701.40a: discriminating pair for
+/// `face_down_return_from_a_public_zone_stays_public` — cards manifested from
+/// Ghastly Conscription's shuffled face-down exile pile keep their identities
+/// out of the published Exile → Battlefield log rows and opponent event channel.
 #[test]
 fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new_n_player(2, 7);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(
@@ -2928,40 +2983,327 @@ fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
             .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
             .collect(),
     );
-    let grave_a = scenario.add_creature_to_graveyard(P1, "Grave A", 3, 3).id();
-    let grave_b = scenario.add_creature_to_graveyard(P1, "Grave B", 3, 3).id();
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Ghastly Conscription", false, GHASTLY_CONSCRIPTION)
-        .id();
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let runeclaw = scenario.add_real_card(P1, "Runeclaw Bear", Zone::Graveyard, db);
+    let spell = scenario.add_real_card(P0, "Ghastly Conscription", Zone::Hand, db);
     let mut runner = scenario.build();
-    let before = runner.state().clone();
-    let outcome = runner.cast(spell).target_player(P1).resolve();
-    let state = outcome.state();
-    for id in [grave_a, grave_b] {
+
+    let _ = runner.cast(spell).target_player(P1).commit();
+    let resolved = pass_until_stack_empty_or_prompt(&mut runner);
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Ghastly Conscription, got stack={} waiting={:?}",
+        state.stack.len(),
+        state.waiting_for
+    );
+    for (id, name) in [(bears, "Grizzly Bears"), (runeclaw, "Runeclaw Bear")] {
         assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
         assert!(
             state.objects[&id].face_down,
-            "reach guard: manifested face down"
+            "reach guard: {name} manifested face down"
         );
-    }
-    let entries = resolve_log_entries(outcome.events(), &before, state);
-    for (id, name) in [(grave_a, "Grave A"), (grave_b, "Grave B")] {
+        // CR 404.2: departing the public graveyard into the pile is public.
         assert!(
-            !entries.iter().any(|entry| is_move_line(
+            resolved.log_entries.iter().any(|entry| is_move_line(
+                entry,
+                id,
+                Zone::Graveyard,
+                Zone::Exile,
+                Some(name)
+            )),
+            "exiling {name} from the public graveyard must appear in published log: {:?}",
+            resolved.log_entries
+        );
+        // CR 406.3 + CR 701.40a: manifesting out of the shuffled face-down pile
+        // must NOT publish any Exile -> Battlefield row identifying the permanent.
+        assert!(
+            !resolved.log_entries.iter().any(|entry| is_move_line(
                 entry,
                 id,
                 Zone::Exile,
                 Zone::Battlefield,
-                Some(name)
+                None
             )),
-            "manifest from a face-down exile pile must stay unnamed in the log: {entries:?}"
+            "manifest from a face-down exile pile must stay omitted from published log: {:?}",
+            resolved.log_entries
         );
         assert!(
-            !viewer_named_moves(outcome.events(), state, P1, id, name)
+            !viewer_named_moves(&resolved.events, state, P1, id, name)
                 .contains(&(Zone::Exile, Zone::Battlefield)),
-            "manifest move must stay hidden from the opponent on the event channel"
+            "manifest move for {name} must stay hidden from the opponent on the event channel"
         );
     }
+}
+
+/// CR 406.3 + CR 701.24a + CR 701.58a: Expose the Culprit mode 2 exiles chosen
+/// face-up creatures with disguise in a face-down pile, shuffles that pile, and
+/// cloaks them — the selection action's published log must not publish Exile →
+/// Battlefield rows that map either printed card to its cloaked permanent.
+#[test]
+fn expose_the_culprit_cloak_from_face_down_pile_stays_hidden_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let dog_walker = scenario.add_real_card(P0, "Dog Walker", Zone::Battlefield, db);
+    let granite_witness = scenario.add_real_card(P0, "Granite Witness", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Expose the Culprit", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let _ = runner.cast(spell).modes(&[1]).commit();
+    let _ = pass_until_stack_empty_or_prompt(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseObjectsSelection { player, .. } if player == P0
+        ),
+        "Expose the Culprit mode 2 must prompt P0 unconditionally, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let selected = runner
+        .act(GameAction::SelectTargets {
+            targets: vec![
+                TargetRef::Object(dog_walker),
+                TargetRef::Object(granite_witness),
+            ],
+        })
+        .expect("selecting Dog Walker and Granite Witness must succeed");
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Expose the Culprit, got stack={} waiting={:?}",
+        state.stack.len(),
+        state.waiting_for
+    );
+    for (id, name) in [
+        (dog_walker, "Dog Walker"),
+        (granite_witness, "Granite Witness"),
+    ] {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
+        assert!(
+            state.objects[&id].face_down,
+            "reach guard: {name} returned cloaked face down"
+        );
+        // CR 400.2: leaving the battlefield into the pile is public.
+        assert!(
+            selected.log_entries.iter().any(|entry| is_move_line(
+                entry,
+                id,
+                Zone::Battlefield,
+                Zone::Exile,
+                Some(name)
+            )),
+            "exiling {name} from the battlefield must appear in published log: {:?}",
+            selected.log_entries
+        );
+        // CR 406.3 + CR 701.58a: cloaking out of the shuffled face-down pile
+        // must NOT publish any Exile -> Battlefield row identifying the permanent.
+        assert!(
+            !selected.log_entries.iter().any(|entry| is_move_line(
+                entry,
+                id,
+                Zone::Exile,
+                Zone::Battlefield,
+                None
+            )),
+            "cloak from a face-down exile pile must stay omitted from published log: {:?}",
+            selected.log_entries
+        );
+        assert!(
+            !viewer_named_moves(&selected.events, state, P1, id, name)
+                .contains(&(Zone::Exile, Zone::Battlefield)),
+            "cloak move for {name} must stay hidden from the opponent on the event channel"
+        );
+    }
+}
+
+/// CR 406.3 + CR 701.24a + CR 701.40a: sibling face-down pile path — Jeskai
+/// Infiltrator's compound `"exile it and the top card of your library in a
+/// face-down pile, shuffle that pile, then manifest those cards"` must conceal
+/// both cards in exile so the published manifest rows identify neither permanent
+/// and the hidden library card is never named on Library → Exile.
+#[test]
+fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let infiltrator = scenario.add_real_card(P0, "Jeskai Infiltrator", Zone::Battlefield, db);
+    let top_card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "expected DeclareAttackers, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(infiltrator, engine::game::combat::AttackTarget::Player(P1))],
+            bands: vec![],
+        })
+        .expect("Jeskai Infiltrator attacks P1");
+    // Advance through DeclareAttackers priority -> DeclareBlockers -> CombatDamage
+    // until Jeskai Infiltrator's triggered ability is on the stack, then resolve it.
+    let mut trigger_resolved = None;
+    for _ in 0..16 {
+        let step = match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers { .. } => runner
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                })
+                .expect("P1 declares no blockers"),
+            WaitingFor::Priority { .. } => runner
+                .act(GameAction::PassPriority)
+                .expect("PassPriority advances combat"),
+            other => panic!("unexpected waiting state during Jeskai Infiltrator combat: {other:?}"),
+        };
+        if runner.state().objects[&top_card].zone == Zone::Battlefield {
+            trigger_resolved = Some(step);
+            break;
+        }
+    }
+    let resolved =
+        trigger_resolved.expect("Jeskai Infiltrator's combat-damage trigger must resolve");
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Jeskai Infiltrator trigger"
+    );
+    for (id, name) in [
+        (infiltrator, "Jeskai Infiltrator"),
+        (top_card, "Grizzly Bears"),
+    ] {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
+        assert!(
+            state.objects[&id].face_down,
+            "reach guard: {name} manifested face down"
+        );
+        assert!(
+            !resolved.log_entries.iter().any(|entry| is_move_line(
+                entry,
+                id,
+                Zone::Exile,
+                Zone::Battlefield,
+                None
+            )),
+            "manifest from Jeskai Infiltrator's face-down pile must stay omitted: {:?}",
+            resolved.log_entries
+        );
+        assert!(
+            !viewer_named_moves(&resolved.events, state, P1, id, name)
+                .contains(&(Zone::Exile, Zone::Battlefield)),
+            "manifest move for {name} must stay hidden from the opponent on the event channel"
+        );
+    }
+    // Positive reach guard: Jeskai Infiltrator leaving the battlefield is public.
+    assert!(
+        resolved.log_entries.iter().any(|entry| is_move_line(
+            entry,
+            infiltrator,
+            Zone::Battlefield,
+            Zone::Exile,
+            Some("Jeskai Infiltrator")
+        )),
+        "exiling Jeskai Infiltrator from the battlefield must appear in published log: {:?}",
+        resolved.log_entries
+    );
+    // CR 401.2 + CR 406.3: the top card of P0's library never entered a public zone face up.
+    assert!(
+        !resolved.log_entries.iter().any(|entry| is_move_line(
+            entry,
+            top_card,
+            Zone::Library,
+            Zone::Exile,
+            None
+        )),
+        "face-down Library -> Exile move must stay omitted from published log: {:?}",
+        resolved.log_entries
+    );
+    assert!(
+        !viewer_named_moves(&resolved.events, state, P1, top_card, "Grizzly Bears")
+            .contains(&(Zone::Library, Zone::Exile)),
+        "face-down Library -> Exile move must stay hidden from the opponent on the event channel"
+    );
+}
+
+/// CR 400.2 + CR 406.3 + CR 708.3: positive Exile-origin counterpart —
+/// Shorecrasher Elemental exiles itself FACE UP and returns face down. Because
+/// it left Exile face up (not from a face-down pile), the published Exile →
+/// Battlefield log row and opponent event channel MUST still name it.
+#[test]
+fn shorecrasher_elemental_face_up_exile_return_stays_named_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+    );
+    let elemental = scenario.add_real_card(P0, "Shorecrasher Elemental", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: elemental,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::default(),
+        })
+        .expect("activating Shorecrasher Elemental must succeed");
+    let resolved = pass_until_stack_empty_or_prompt(&mut runner);
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Shorecrasher Elemental ability"
+    );
+    assert_eq!(state.objects[&elemental].zone, Zone::Battlefield);
+    assert!(
+        state.objects[&elemental].face_down,
+        "reach guard: Shorecrasher Elemental returned face down"
+    );
+    assert!(
+        resolved.log_entries.iter().any(|entry| is_move_line(
+            entry,
+            elemental,
+            Zone::Battlefield,
+            Zone::Exile,
+            Some("Shorecrasher Elemental")
+        )),
+        "Battlefield -> Exile must be named in published log: {:?}",
+        resolved.log_entries
+    );
+    assert!(
+        resolved.log_entries.iter().any(|entry| is_move_line(
+            entry,
+            elemental,
+            Zone::Exile,
+            Zone::Battlefield,
+            Some("Shorecrasher Elemental")
+        )),
+        "face-up Exile -> face-down Battlefield return must be named in published log: {:?}",
+        resolved.log_entries
+    );
+    assert!(
+        viewer_named_moves(
+            &resolved.events,
+            state,
+            P1,
+            elemental,
+            "Shorecrasher Elemental"
+        )
+        .contains(&(Zone::Exile, Zone::Battlefield)),
+        "opponent event channel must retain the public face-up Exile -> Battlefield return"
+    );
 }
 
 /// Casts `spell` from P0's hand at P1 and drives it to completion, picking `found` first.
