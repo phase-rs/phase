@@ -598,8 +598,8 @@ function splitFloorBoard() {
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale, hudOffset, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en", stackLayout,
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
+  logPanelLastChoice, licidCount, companion = false, language = "en",
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 6 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -610,7 +610,6 @@ async function loadBoard(page: Page, {
   railScale?: number;
   widgets?: Partial<Record<"opponentPiles" | "actionRail", WidgetOffset>>;
   opponentHudByTableSize?: Partial<Record<"oneVsOne" | "multiplayer", WidgetOffset>>;
-  hudOffset?: { dx: number; dy: number };
   /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
   dismissedHints?: ReadonlyArray<"flow" | "sandbox" | "report">;
   commandZoneDisplay?: "inline" | "compact";
@@ -619,7 +618,6 @@ async function loadBoard(page: Page, {
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
-  stackLayout?: { side: "left" | "right"; scale: number };
   restoredState?: object;
   startAt?: "menu" | "board";
 } = {}) {
@@ -627,7 +625,7 @@ async function loadBoard(page: Page, {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, hudOffset, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay, logPanelLastChoice, language }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -643,20 +641,18 @@ async function loadBoard(page: Page, {
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
         ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
         ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
-        ...(stackLayout ? { stackDockSide: stackLayout.side } : {}),
-        ...(bands || hudOffset || widgets || opponentHudByTableSize || stackLayout || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
+        ...(bands || summaryScale !== undefined || railScale !== undefined || widgets || opponentHudByTableSize ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
-          ...(widgets || hudOffset ? { widgets: { ...widgets, ...(hudOffset ? { playerHud: hudOffset } : {}) } } : {}),
+          ...(widgets ? { widgets } : {}),
           ...(opponentHudByTableSize ? { opponentHudByTableSize } : {}),
-          ...(stackLayout || summaryScale !== undefined || railScale !== undefined ? { scales: {
-            ...(stackLayout ? { stack: stackLayout.scale } : {}),
+          ...(summaryScale !== undefined || railScale !== undefined ? { scales: {
             ...(summaryScale !== undefined ? { summaryTile: summaryScale } : {}),
             ...(railScale !== undefined ? { actionRail: railScale } : {}),
           } } : {}),
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, hudOffset, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay, logPanelLastChoice, language });
   await page.goto("/");
   if (startAt === "menu") return;
   await page.getByRole("button", { name: language === "de" ? "Spielzustand laden" : "Load Game State", exact: true }).click();
@@ -686,7 +682,7 @@ for (const layout of ["focused", "split"] as const) {
   for (const cardSize of ["small", "medium", "large"] as const) {
     test(`${layout}, ${cardSize}: painted board scales on resize without changing saved bands`, async ({ page }) => {
       await page.setViewportSize({ width: 1920, height: 1080 });
-      await loadBoard(page, { layout, cardSize, logPanelLastChoice: "open", bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
+      await loadBoard(page, { layout, cardSize, bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
       const area = page.getByTestId("player-area-0");
       await expect(area).toBeVisible();
       const card = area.locator('[data-permanent-card="101"]');
@@ -694,7 +690,7 @@ for (const layout of ["focused", "split"] as const) {
       // Loading, image and art-fallback faces all consume the same dimensions.
       const creatureFace = card.locator('[class*="h-[var(--card-h)]"]').first();
       await expect(card).toBeVisible();
-      const grid = page.locator("[data-board-grid]");
+      const grid = area.locator('xpath=ancestor::*[contains(@style, "grid-template-rows")][1]');
       const readings = [];
       let referenceHandWidth = 0;
       let referencePreviewWidth = 0;
@@ -707,28 +703,25 @@ for (const layout of ["focused", "split"] as const) {
         const scale = Math.max(1, Math.min(viewport.width / 1920, viewport.height / 1080));
         await expect.poll(() => page.evaluate(() => Number(document.documentElement.style.getPropertyValue("--screen-scale")))).toBeCloseTo(scale);
         const compact = viewport.height < 500;
-        // A bottom-docked log can leave less than the field, piles and fan
-        // require. In that case the frame scrolls at its minimum, with no
-        // discretionary band space. The portrait rail has its own track.
-        const measure = () => grid.evaluate((element) => ({
-          rows: getComputedStyle(element).gridTemplateRows.split(" ").map(Number.parseFloat),
-          height: element.getBoundingClientRect().height,
-          viewport: element.parentElement!.clientHeight,
-        }));
-        await expect.poll(async () => {
-          const { rows, height, viewport: room } = await measure();
-          if (height > room) {
-            const top = layout === "focused" && compact ? 53 : 0;
-            // Two 44px rows per seat, plus the divider. Split leaves 40% to the player.
-            const field = (layout === "split" ? 88 / 0.4 : 2 * 88) + 10;
-            return Math.max(Math.abs(rows[0] - top), Math.abs(rows[1] - field), 61 - rows[3]);
-          }
-          const available = height - rows[2] - rows[4];
+        await expect.poll(() => grid.evaluate((element, { layout, scale, compact }) => {
+          const css = getComputedStyle(element);
+          const height = element.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+          const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
           return Math.max(
-            Math.abs(rows[0] - (layout === "split" ? 0 : Math.min(available * 0.08, compact ? Infinity : 60 * scale))),
-            Math.min(available * 0.3, compact ? Infinity : 240 * scale) - rows[3],
+            Math.abs(rows[0] - (layout === "split" ? 0 : Math.min(height * 0.08, compact ? Infinity : 60 * scale))),
+            Math.abs(rows[2] - Math.min(height * 0.3, compact ? Infinity : 240 * scale)),
           );
-        }).toBeLessThan(0.6);
+        }, { layout, scale, compact })).toBeLessThan(0.6);
+        const bounds = await grid.evaluate((element) => {
+          const css = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return {
+            height: rect.height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom),
+            rows: css.gridTemplateRows.split(" ").map(Number.parseFloat),
+          };
+        });
+        expect(bounds.rows[0]).toBeCloseTo(layout === "split" ? 0 : Math.min(bounds.height * 0.08, compact ? Infinity : 60 * scale), 0);
+        expect(bounds.rows[2]).toBeCloseTo(Math.min(bounds.height * 0.3, compact ? Infinity : 240 * scale), 0);
         if (viewport.width >= 1920) {
           // One creature, no own lands/support: the live lane has room to reach
           // the ceiling. A constant 150px ceiling fails at 1440p and 4K.
@@ -776,18 +769,13 @@ for (const layout of ["focused", "split"] as const) {
           await page.mouse.move(0, 0);
           await expect(preview).not.toBeVisible();
         }
-        readings.push({ viewport, scale, rows: (await measure()).rows, creature: face, hand: handBox, preview: previewBox });
+        readings.push({ viewport, scale, rows: bounds.rows, creature: face, hand: handBox, preview: previewBox });
       }
       // Browser coverage is resize-only. Visibility without resize delivery is
       // discriminated by GamePage.screenScale.test.tsx, not by tab switching.
       await page.setViewportSize({ width: 3840, height: 2160 });
       await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--screen-scale"))).toBe("2");
-      // At 4K the hand organizer can require more than the saved cap.
-      // Releasing the phone layout must recover exactly the original tracks.
-      const original = readings.find(({ viewport }) => viewport.width === 3840)!;
-      await expect.poll(() => grid.evaluate((element) =>
-        getComputedStyle(element).gridTemplateRows.split(" ").map(Number.parseFloat),
-      )).toEqual(original.rows);
+      await expect.poll(async () => grid.evaluate((element) => Number.parseFloat(getComputedStyle(element).gridTemplateRows.split(" ")[2]))).toBe(480);
       const saved = await page.evaluate(() => {
         const value: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
         if (!value || typeof value !== "object" || !("state" in value)
@@ -844,48 +832,25 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   }
 });
 
-test("eight-seat crowded split fits the 1440p creature lanes and recovers 85px faces with room", async ({ page }) => {
+test("eight-seat crowded split at 1440p preserves main's 85px creature floor on the measured board", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const { state, creatureIds } = splitFloorBoard();
-  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state, logPanelLastChoice: "open" });
-  // Seven groups (including a staggered pair), plus the attached Aura.
-  // With the log docked two art faces fit across at 85px high, so four
-  // lines and their three 12px gaps must share the live creature lane.
-  for (const height of [1440, 1680]) {
-    await page.setViewportSize({ width: 2560, height });
-    for (let seat = 1; seat < 8; seat++) {
-      const area = page.getByTestId(`player-area-${seat}`);
-      const selectors = creatureIds[seat].map(id => `[data-permanent-card="${id}"]`).join(",");
-      const faces = area.locator(selectors);
-      await expect(faces).toHaveCount(9);
-      const lane = area.locator('[data-debug-label="Opp Creatures"]');
-      await expect.poll(async () => {
-        const room = (await lane.boundingBox())!.height;
-        const floor = height === 1440 ? Math.min(85, (room - 3 * 12) / 4) : 85;
-        const smallest = await faces.evaluateAll(elements =>
-          Math.min(...elements.map(element => {
-            // The upright height as painted: the CSS height at every zoom above it (a tapped face's box is taller than the face).
-            let zoom = 1;
-            for (let node: Element | null = element; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-            return parseFloat(getComputedStyle(element).height) * zoom;
-          })));
-        return smallest - Math.max(floor, 44 * 2560 / 1920);
-      }).toBeGreaterThanOrEqual(0);
-      const header = page.getByTestId(`opponent-seat-header-${seat}`);
-      await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
-      // The measured row fits Sol Ring and Pithing Needle inline at this width.
-      const support = area.locator('[data-debug-label="Support"] [data-permanent-card]');
-      await expect(support).toHaveCount(2);
-      for (const card of await support.all()) {
-        await expect(card).toBeInViewport({ ratio: 0.95 });
-        await expect.poll(() => cardTakesTapAtCentre(card)).toBe(true);
-        // Check delivery as well as hit testing on one representative seat.
-        if (seat === 1 && height === 1440) {
-          await card.click();
-          await expect(card.locator("[data-card-affordance-highlight]")).toBeVisible();
-        }
-      }
-    }
+  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state });
+  // Main's measured unrotated face height for this board is 85px. Include the
+  // attached Aura and staggered copies: seven opponents × nine rendered faces.
+  for (let seat = 1; seat < 8; seat++) {
+    const area = page.getByTestId(`player-area-${seat}`);
+    const cards = area.locator("[data-permanent-card]");
+    await expect(cards).toHaveCount(11); // nine creature/Aura faces + two support
+    const selectors = creatureIds[seat].map(id => `[data-permanent-card="${id}"]`).join(",");
+    const faces = area.locator(selectors);
+    await expect(faces).toHaveCount(9);
+    await expect.poll(() => faces.evaluateAll(elements =>
+      Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
+    )).toBeGreaterThanOrEqual(85);
+    const header = page.getByTestId(`opponent-seat-header-${seat}`);
+    // The header follows the screen scale as on main (3.5rem at 1x): 56px * 4/3 at 1440p.
+    await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
   }
 });
 
@@ -1509,7 +1474,7 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
-  const frames = page.locator('[data-command-dock="player"] [data-commander-cast-frame]');
+  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
   const first = frames.first().locator("[data-command-card]");
   await first.hover();
   const from = (await first.boundingBox())!;
@@ -1593,11 +1558,18 @@ test.describe("eight-seat tablet pile ownership", () => {
 });
 
 for (const layout of ["focused", "split"] as const) {
-  test(`${layout}: 4K bottom handle follows the live band while the fan stays anchored`, async ({ page }) => {
+  test(`${layout}: 4K bottom handle follows the live band while the default hand dock stays anchored`, async ({ page }) => {
     await page.setViewportSize({ width: 3840, height: 2160 });
-    await loadBoard(page, { layout });
-    const fan = page.locator('[data-flex-zone="playerHandRow"]');
+    await loadBoard(page, { layout }); // No saved bands: exercise production defaults.
+    const dock = page.locator('[data-flex-zone="player-row"]');
     const battlefield = page.locator('[data-flex-zone="battlefield"]');
+    await expect.poll(async () => (await dock.boundingBox())?.height ?? 0).toBeCloseTo(300, 0);
+    const dockBefore = (await dock.boundingBox())!;
+    await expect.poll(async () => {
+      const box = (await battlefield.boundingBox())!;
+      return Math.abs(box.y + box.height - dockBefore.y);
+    }).toBeLessThan(0.6);
+
     // The content-height row puts Grizzly Bears at the lane's top center,
     // where GamePage excludes [data-card-hover] from its board context menu.
     // Open editing through the shipped settings UI instead.
@@ -1615,7 +1587,6 @@ for (const layout of ["focused", "split"] as const) {
     };
     await expect.poll(boundaryError).toBeLessThan(0.6);
     const before = (await handle.boundingBox())!;
-    const fanBefore = (await fan.boundingBox())!;
     const center = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
     await page.mouse.move(center.x, center.y);
     await page.mouse.down();
@@ -1623,10 +1594,13 @@ for (const layout of ["focused", "split"] as const) {
     await page.mouse.up();
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - (center.y - 120));
+      return Math.abs(box.y + box.height - (dockBefore.y - 120));
     }).toBeLessThan(0.6);
+    // Reverting only the boundary measurement fails here: the dock did not move.
     await expect.poll(boundaryError).toBeLessThan(0.6);
-    expect((await fan.boundingBox())!.y).toBeCloseTo(fanBefore.y, 0);
+    const dockAfter = (await dock.boundingBox())!;
+    expect(dockAfter.y).toBeCloseTo(dockBefore.y, 0);
+    expect(dockAfter.height).toBeCloseTo(dockBefore.height, 0);
   });
 }
 
@@ -1729,7 +1703,7 @@ async function expectDefault4KBands(page: Page) {
     const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
     return Math.max(
       Math.abs(rows[0] - Math.min(height * 0.12, 200)),
-      Math.max(0, Math.min(height * 0.18, 300) - rows[3]),
+      Math.abs(rows[2] - Math.min(height * 0.18, 300)),
     );
   })).toBeLessThan(0.6);
 }
@@ -1759,7 +1733,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
     const css = getComputedStyle(element);
     const height = element.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
     const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
-    return Math.max(Math.abs(rows[0] - height * 0.3), height * 0.3 - rows[3]);
+    return Math.max(Math.abs(rows[0] - height * 0.3), Math.abs(rows[2] - height * 0.3));
   })).toBeLessThan(0.6);
   const area = page.getByTestId("player-area-1");
   const rows = area.locator("[data-opponent-rows-scroller]");
@@ -1877,10 +1851,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      if (auraCount > 1) {
-        await land.click(); // Shipped selection expands the peek stack.
-        await page.mouse.move(0, 0);
-      }
+      if (auraCount > 1) await land.click(); // Shipped selection expands the peek stack.
       await page.clock.runFor(1200); // Settle mount/selection layout before measuring.
       await expect(rows.locator("[data-permanent-card]")).toHaveCount(1 + auraCount);
       await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
@@ -1902,13 +1873,6 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
           await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
-          // A newly selected attachment can still be expanding on the
-          // compositor after the simulated clock has advanced.
-          await expect.poll(async () => {
-            const host = (await land.boundingBox())!;
-            const face = (await aura.boundingBox())!;
-            return Math.max(Math.abs(face.width - host.width), Math.abs(face.height - host.height));
-          }).toBeLessThan(0.5);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
           // permanentKeywordStrip clamps the width-based size, not just its cap.
@@ -1986,8 +1950,6 @@ for (const display of ["art_crop", "full_card"] as const) {
           return { samples, stop: () => cancelAnimationFrame(frame) };
         });
         try {
-          // Advance one frame per poll without wall-clock backoff: the
-          // director's beat must finish before dispatch commits the tap.
           // Native pointer input needs no actionability RAF while paused.
           // Enter is a global auto-pass shortcut on this game-surface menu;
           // it prevents the button's native click instead of dispatching Tap.
@@ -1995,18 +1957,10 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect.poll(async () => {
             await page.clock.runFor(16);
             return land.getAttribute("data-tap-angle");
-          }, { intervals: [0] }).toBe(target === 0 ? null : String(target));
+          }).toBe(target === 0 ? null : String(target));
           // runFor delivers every scheduled frame; fastForward would skip the
           // very intermediate poses this regression must observe.
           await page.clock.runFor(1200);
-          // The snapshot attribute can commit before Motion starts the
-          // spring. Keep sampling through that handoff on busy runners.
-          for (let elapsed = 1200; elapsed < 2000; elapsed += 80) {
-            const settled = await sampler.evaluate(({ samples }, end) => samples.length >= 12 &&
-              samples.slice(-12).every(({ angle }) => Math.abs(angle - end) < 0.1), target);
-            if (settled) break;
-            await page.clock.runFor(80);
-          }
           const samples = await sampler.evaluate((sampler) => { sampler.stop(); return sampler.samples; });
           // This is the discriminating premise: observe multiple real in-flight
           // frames, including the clipping angle, on BOTH tap and untap.
@@ -2224,6 +2178,8 @@ for (const display of ["art_crop", "full_card"] as const) {
   }
 }
 
+// Measure the real clipping ancestor by the pre-existing row structure, not the
+// new data attribute: at the reviewed head the premises must still be reached.
 /** The number of first-run hints in the action rail on each of `frames` animation frames. */
 async function railHintCountsOverFrames(page: Page, frames = 60) {
   return page.evaluate((frames) => new Promise<number[]>((resolve) => {
@@ -2237,22 +2193,6 @@ async function railHintCountsOverFrames(page: Page, frames = 60) {
   }), frames);
 }
 
-async function railClearance(page: Page) {
-  return page.locator('[data-flex-zone="actionRail"]').evaluate((rail) => {
-    const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
-    const box = rail.getBoundingClientRect();
-    // A scroll dock clips the long rail; an ordinary dock deliberately lets
-    // the player drag it across the battlefield.
-    const dock = rail.closest("[data-action-dock]")!;
-    if (getComputedStyle(dock).overflowY !== "auto") {
-      return Math.max(box.left - board.right, board.left - box.right, box.top - board.bottom, board.top - box.bottom);
-    }
-    const clip = dock.getBoundingClientRect();
-    return Math.max(Math.max(box.left, clip.left) - board.right, board.left - Math.min(box.right, clip.right),
-      Math.max(box.top, clip.top) - board.bottom, board.top - Math.min(box.bottom, clip.bottom));
-  });
-}
-
 /** Drags the action rail vertically by `dy` in Customize Layout, grabbing it near its bottom. */
 async function dragRail(page: Page, dy: number) {
   const box = (await page.locator("[data-mobile-action-right]").boundingBox())!;
@@ -2264,819 +2204,10 @@ async function dragRail(page: Page, dy: number) {
   await page.mouse.up();
 }
 
-async function expectRailInDock(page: Page) {
-  await expect.poll(() => page.locator('[data-flex-zone="actionRail"]').evaluate((rail) => {
-    const dock = rail.closest("[data-action-dock]")!.getBoundingClientRect();
-    const hand = document.querySelector('[data-flex-zone="player-row"]')!.getBoundingClientRect();
-    const { transform } = getComputedStyle(rail);
-    const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    // The rail can share the battlefield's x range. Its corner is reserved
-    // in the hand band, or below it when the phone is upright.
-    return Math.abs(e) < 0.5 && Math.abs(f) < 0.5 &&
-      (Math.abs(hand.right - dock.left) <= 0.5 || Math.abs(hand.bottom - dock.top) <= 0.5);
-  })).toBe(true);
-}
-
-async function dragIntoBattlefield(page: Page, checkHint = false) {
-  await expectRailInDock(page);
-  const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
-  const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
-  await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height - 12);
-  await page.mouse.down();
-  await page.mouse.move(board.x + board.width / 2, board.y + board.height / 2, { steps: 12 });
-  await expect.poll(() => page.locator('[data-flex-zone="actionRail"]').evaluate((element) => {
-    const { e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-    return Math.hypot(e, f);
-  })).toBeGreaterThan(40);
-  await expect.poll(() => railClearance(page)).toBeLessThan(-40);
-  if (checkHint) expect(new Set(await railHintCountsOverFrames(page, 12))).toEqual(new Set([1]));
-  await page.mouse.up();
-  await expect.poll(() => railClearance(page)).toBeLessThan(-40);
-}
-
-for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }]) {
-  test(`phone ${viewport.width}: show the actions cue only below the fold`, async ({ page }) => {
-    await page.setViewportSize(viewport);
-    await loadBoard(page, { seats: 8, scene: "stack", layout: "split" });
-    const hint = page.locator("[data-action-scroll-hint]");
-    const actions = page.getByTestId("action-column");
-    await expect(hint).toBeHidden();
-    await page.getByRole("button", { name: "Game menu", exact: true }).click();
-    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-    const log = page.getByRole("region", { name: "Game log panel" });
-    await expect(log).toBeVisible();
-    const edge = (await log.boundingBox())!.y;
-    await expect.poll(() => actions.evaluate((el) => el.getBoundingClientRect().bottom)).toBeGreaterThan(edge);
-    await expect(hint).toBeVisible();
-    await expect(hint).toHaveCSS("pointer-events", "none");
-    const box = (await hint.boundingBox())!;
-    expect(box.y + box.height).toBeCloseTo(edge, 0);
-    if (viewport.width === 375) {
-      // Motion writes the widget transform without resizing either box.
-      const widget = page.locator('[data-flex-zone="actionRail"]');
-      const distance = (await actions.evaluate(el => el.getBoundingClientRect().bottom)) - edge + 4;
-      await widget.evaluate((el, dy) => { el.style.transform = `translateY(-${dy}px)`; }, distance);
-      await expect.poll(() => actions.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThan(edge);
-      await expect(hint).toBeHidden();
-      await widget.evaluate(el => { el.style.removeProperty("transform"); });
-      await expect(hint).toBeVisible();
-    }
-    await actions.scrollIntoViewIfNeeded();
-    await expect.poll(() => actions.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(edge + 1);
-    await expect(hint).toBeHidden();
-    await page.locator("[data-board-grid]").evaluate((grid) => grid.parentElement!.scrollTo(0, 0));
-    await expect(hint).toBeVisible();
-    await log.getByRole("button", { name: /close/i }).first().click();
-    await expect(hint).toBeHidden();
-  });
-}
-
-test("short landscape with the log open keeps a scrollable stack body and a reachable action", async ({ page }) => {
-  await page.setViewportSize({ width: 568, height: 320 });
-  await loadBoard(page, { seats: 4, scene: "stack", layout: "split" });
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Game log panel" })).toBeVisible();
-  const pile = page.getByTestId("stack-pile-scroller");
-  await expect.poll(() => pile.evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(44);
-  await expect.poll(() => pile.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-  await pile.hover();
-  await page.mouse.wheel(0, -300);
-  await expect.poll(() => pile.evaluate((el) => el.scrollTop)).toBe(0);
-  await expectRailInDock(page);
-  await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
-});
-
-test("portrait stack: the bottom grip follows the hand through a continuous drag", async ({ page }) => {
-  await page.setViewportSize({ width: 480, height: 1024 });
-  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed" });
-  await openCustomizeLayout(page);
-  const handle = page.locator('[data-flex-splitter="bottom"]');
-  const hand = page.locator('[data-flex-zone="player-row"]');
-  await expect(handle).toBeVisible();
-  const start = (await hand.boundingBox())!.y;
-  const grip = (await handle.boundingBox())!;
-  const x = grip.x + grip.width / 2;
-  await page.mouse.move(x, grip.y + grip.height / 2);
-  await page.mouse.down();
-  for (const distance of [32, 64, 32]) {
-    await page.mouse.move(x, start - distance, { steps: 4 });
-    await expect.poll(async () => {
-      const box = (await handle.boundingBox())!;
-      const top = (await hand.boundingBox())!.y;
-      return Math.max(Math.abs(top - (start - distance)), Math.abs(box.y + box.height / 2 - top));
-    }).toBeLessThan(2);
-  }
-  await page.mouse.up();
-});
-
-for (const [width, height] of [[375, 812], [390, 844]]) {
-  for (const seats of [2, 4] as const) {
-    test(`portrait stack leaves a readable battlefield at ${width} × ${height}, ${seats} seats`, async ({ page }) => {
-      await page.setViewportSize({ width, height });
-      await loadBoard(page, { seats, scene: "stack", layout: seats === 4 ? "split" : "focused", logPanelLastChoice: "closed" });
-      const card = page.locator('[data-permanent-card="101"]');
-      const controller = page.getByTestId("stack-controller-name");
-      await expect.poll(() => cardTakesTapAtCentre(controller)).toBe(true);
-      await expect.poll(() => cardTakesTapAtCentre(card)).toBe(true);
-      const field = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
-      expect(field.height).toBeGreaterThanOrEqual(seats === 4 ? 330 : 280);
-    });
-  }
-}
-
-for (const [width, height] of [[375, 812], [1440, 900]]) {
-  test(`free rail keeps priority controls inside the right edge at ${width} × ${height}`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await loadBoard(page, { seats: 4, scene: "stack", layout: "split", logPanelLastChoice: "closed" });
-    await openCustomizeLayout(page);
-    const rail = page.locator('[data-flex-zone="actionRail"]');
-    const box = (await rail.boundingBox())!;
-    const y = box.y + box.height * 0.61;
-    await page.mouse.move(box.x + box.width * 0.38, y);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width * 0.95, y - 36, { steps: 12 });
-    await page.mouse.up();
-    await page.getByRole("button", { name: "Done", exact: true }).click();
-    await expect.poll(async () => (await rail.boundingBox())!.y).toBeLessThan(box.y - 28);
-    for (const name of ["Resolve", "Pass turn", "Resolve All"]) {
-      const control = rail.getByRole("button", { name, exact: true });
-      await expect(control).toBeInViewport({ ratio: 1 });
-      await expect.poll(() => cardTakesTapAtCentre(control)).toBe(true);
-    }
-  });
-}
-
-for (const [seats, anchor, dx, dy] of [[2, "oneVsOne", 84, 0], [4, "multiplayer", 0, -48]] as const) {
-  test(`the focused ${anchor} HUD keeps a saved offset inside the header`, async ({ page }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await page.addInitScript(({ anchor, dx, dy }) => {
-      localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
-        language: "en", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
-        battlefieldCardDisplay: "art_crop", nativeEngineEnabled: false, logPanelLastChoice: "closed",
-        animationSpeedMultiplier: 0, priorityPassingMode: "FullControl", commandZoneDisplay: "inline",
-        flexLayout: { activePreset: "custom", widgets: {}, opponentHudByTableSize: { [anchor]: { dx, dy } } },
-      } }));
-    }, { anchor, dx, dy });
-    await loadBoard(page, { seats, scene: "commanders", layout: "focused", display: "art_crop" });
-    const hud = page.locator('[data-flex-zone="opponentHud"]');
-    await expect(hud).toBeVisible();
-    await settleOpponentRows(page.getByTestId("player-area-1"));
-    await expect.poll(() => hud.evaluate(el => {
-      const transform = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-      return [transform.e, transform.f];
-    })).toEqual([dx, dy]);
-    await expect(hud).toBeInViewport({ ratio: 0.99 });
-  });
-}
-
-test("an unobstructed desktop stack keeps its original inset and leaves the board centered", async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await loadBoard(page, {
-    seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed",
-    dismissedHints: ["flow", "sandbox", "report"],
-  });
-  const panel = page.getByTestId("stack-panel");
-  await expect(panel).toBeVisible();
-  const board = page.locator('[data-flex-zone="battlefield"]');
-  await expect.poll(async () => {
-    const b = (await board.boundingBox())!;
-    const p = (await panel.boundingBox())!;
-    return Math.max(Math.abs(b.width - 1920), Math.abs(p.x + p.width - 1808), Math.abs(p.y + p.height / 2 - 540));
-  }).toBeLessThan(1);
-  await expect.poll(() => panel.evaluate(el => {
-    const p = el.getBoundingClientRect();
-    return Array.from(document.querySelectorAll("[data-permanent-card]")).filter(card => {
-      const b = card.getBoundingClientRect();
-      return b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top;
-    }).length;
-  })).toBe(0);
-
-  // The same stack must release the column when its only obstacle is
-  // scrolled away, even though the permanent remains mounted.
-  const rows = page.getByTestId("player-area-0").locator("[data-seat-rows-scroller]");
-  await rows.evaluate(el => {
-    const content = el.firstElementChild as HTMLElement;
-    (el as HTMLElement).style.maxHeight = "140px";
-    (el as HTMLElement).style.position = "relative";
-    (el as HTMLElement).style.bottom = "100px";
-    content.style.paddingBottom = "240px";
-    el.scrollTop = 1;
-  });
-  await expect.poll(async () => (await board.boundingBox())!.width).toBeLessThan(1920);
-  await rows.evaluate(el => { el.scrollTop = el.scrollHeight; });
-  await expect(rows.locator('[data-permanent-card="140"]')).toBeAttached();
-  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1920);
-  await expect(panel).toBeVisible();
-});
-
-test("scrolling the enlarged action dock keeps Manual and Undo independently reachable", async ({ page }) => {
-  await page.setViewportSize({ width: 844, height: 320 });
-  const initial = boardState(2, false, "pair");
-  await loadBoard(page, {
-    seats: 2, scene: "pair", display: "art_crop", railScale: 2,
-    hudOffset: { dx: 385, dy: -90 }, logPanelLastChoice: "closed",
-    restoredState: { ...initial, active_player: 0, priority_player: 0, phase: "Draw" },
-  });
-  // Pass into the first main phase to create a real Undo checkpoint.
-  await page.locator('[data-flex-zone="actionRail"] .corner-action-panel button:visible').first().click();
-  const undo = page.locator("[data-undo-button]");
-  const dock = page.locator("[data-action-dock]");
-  const manual = page.getByTestId("action-rail-status-row").getByRole("button", { name: "Manual", exact: true });
-  await expect(undo).toBeVisible();
-  await expect(manual).toBeVisible();
-  // Let the pass, chip entry and delayed seat refit finish. A resize from
-  // any of them during the scroll would mask a missing scroll listener.
-  await page.waitForTimeout(1800);
-  const origin = (await undo.boundingBox())!;
-  const ownsCentre = (control: Locator) => control.evaluate(el => {
-    const b = el.getBoundingClientRect();
-    return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
-  });
-  // This dock scrolls from its bottom. The second position used to
-  // place Manual over Undo without changing the row's dimensions.
-  for (const top of [-40, -60, -40]) {
-    await dock.evaluate((el, y) => { el.scrollTop = y; }, top);
-    await expect.poll(() => dock.evaluate(el => el.scrollTop)).toBe(top);
-    await expect.poll(async () => {
-      const b = (await manual.boundingBox())!;
-      return [await ownsCentre(undo), await ownsCentre(manual), b.y + b.height <= origin.y];
-    }).toEqual([true, true, true]);
-    expect(await undo.boundingBox()).toEqual(origin);
-  }
-});
-
-test("the HUD uses only the side log as a horizontal inset", async ({ page }) => {
-  await page.setViewportSize({ width: 844, height: 390 });
-  await loadBoard(page, {
-    seats: 2, scene: "pair", display: "art_crop", logPanelLastChoice: "closed", hudOffset: { dx: 8, dy: 0 },
-    dismissedHints: ["flow", "sandbox", "report"],
-  });
-  const board = page.locator("[data-game-board-column]");
-  const hud = page.locator("[data-player-hud-anchor]");
-  const log = page.getByRole("region", { name: "Game log panel" });
-  const left = async () => (await hud.boundingBox())!.x;
-  await expect(hud).toBeVisible();
-  await expect(hud.locator('[data-flex-zone="playerHud"]')).toHaveAttribute("data-hud-placed", "");
-  const before = await left();
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  await expect(log).toBeVisible();
-  await expect.poll(async () => (await log.boundingBox())!.width).toBe(844);
-  await expect(board).toHaveCSS("--game-log-width", "0px");
-  await expect.poll(left).toBeCloseTo(before, 0);
-  await log.getByRole("button", { name: /close/i }).first().click();
-  await expect(log).toBeHidden();
-  await expect.poll(left).toBeCloseTo(before, 0);
-  await page.setViewportSize({ width: 1366, height: 1024 });
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  await expect(log).toBeVisible();
-  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1046);
-  await expect(board).toHaveCSS("--game-log-width", "20rem");
-});
-
-async function desktopStack(page: Page, restoredState?: object) {
-  // Leave room for the Customize toolbar without pushing the Battle
-  // under the stack. Only the player bar should change its placement.
-  await page.setViewportSize({ width: 1920, height: 1440 });
-  await loadBoard(page, {
-    seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed",
-    dismissedHints: ["flow", "sandbox", "report"], restoredState,
-  });
-  const panel = page.getByTestId("stack-panel");
-  const board = page.locator('[data-flex-zone="battlefield"]');
-  const hud = page.locator('[data-flex-zone="playerHud"]');
-  return { panel, board, hud };
-}
-
-async function dragFromCentre(page: Page, widget: Locator, dx: number, dy: number) {
-  const b = (await widget.boundingBox())!;
-  const x = b.x + b.width / 2;
-  const y = b.y + b.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + dx, y + dy, { steps: 16 });
-  await page.mouse.up();
-}
-
-test("scrolling an action dock reserves and releases space only for painted controls", async ({ page }) => {
-  const { panel, board } = await desktopStack(page);
-  await expect(panel).toBeVisible();
-  const width = async () => (await board.boundingBox())!.width;
-  const dock = page.locator("[data-action-dock]");
-  const actions = dock.locator("[data-action-button-panel]");
-  // Hold the clip and the viewport fixed while the controls cross the
-  // floating panel. The tall rail models additional offers above them.
-  await page.addStyleTag({ content: `
-    [data-action-dock] {
-      height: 300px !important; bottom: 450px !important; overflow-y: auto !important;
-      flex-direction: column-reverse !important; justify-content: flex-start !important;
-    }
-    [data-flex-zone="actionRail"] { min-height: 800px !important; }
-  ` });
-  await expect.poll(width).toBe(1920);
-  const floating = (await panel.boundingBox())!;
-  const clip = (await dock.boundingBox())!;
-  expect(clip.y).toBeLessThan(floating.y + floating.height);
-  expect(clip.x).toBeLessThan(floating.x + floating.width);
-  const scroll = async (top: number) => {
-    await dock.evaluate((el, y) => { el.scrollTop = y; }, top);
-    await expect.poll(() => dock.evaluate(el => el.scrollTop)).toBe(top);
-    return (await actions.boundingBox())!;
-  };
-  const into = await scroll(-450);
-  expect(into.y + into.height).toBeGreaterThan(clip.y);
-  expect(into.y).toBeLessThan(floating.y + floating.height);
-  await expect.poll(width).toBeLessThan(1920);
-  // The raw box still meets the original stack, but the dock clips it all.
-  const away = await scroll(-300);
-  expect(away.y + away.height).toBeGreaterThan(floating.y);
-  expect(away.y + away.height).toBeLessThan(clip.y);
-  await expect.poll(width).toBe(1920);
-});
-
-test("only the hand badge crosses a floating stack and both controls stay usable", async ({ page }) => {
-  const { panel, board } = await desktopStack(page);
-  await expect(panel).toBeVisible();
-  await openCustomizeLayout(page);
-  const rail = page.locator('[data-flex-zone="actionRail"]');
-  // Isolate painted controls from the stack's separate whole-rail
-  // avoidance. Keep the wrapper below the stack during the drag.
-  await page.addStyleTag({ content: '[data-mobile-action-right] { transform: translateY(-64px); }' });
-  const badge = rail.getByRole("button", { name: /^View full hand/ });
-  const collapse = panel.getByRole("button", { name: "Collapse stack panel", exact: true });
-  const width = async () => (await board.boundingBox())!.width;
-  await expect.poll(width).toBe(1920);
-  await badge.hover({ trial: true });
-  const home = (await badge.boundingBox())!;
-  const floating = (await panel.boundingBox())!;
-  const bottom = floating.y + floating.height;
-  // Put the center of the badge inside the bottom-left corner while
-  // keeping the neighboring status to its left and the buttons below.
-  const dx = floating.x - 24 - home.x;
-  const dy = bottom - 20 - home.y;
-  await dragFromCentre(page, rail, dx, dy);
-  await expect(rail).not.toHaveAttribute("data-widget-dragging", "");
-  const moved = (await badge.boundingBox())!;
-  expect((await rail.boundingBox())!.y).toBeGreaterThan(bottom);
-  expect(moved.x + moved.width / 2).toBeGreaterThan(floating.x);
-  expect(moved.x).toBeLessThan(floating.x + floating.width);
-  expect(moved.y + moved.height / 2).toBeLessThan(bottom);
-  expect(moved.y + moved.height).toBeGreaterThan(floating.y);
-  const status = (await rail.getByTestId("turn-status-line").filter({ visible: true }).boundingBox())!;
-  expect(status.x + status.width).toBeLessThanOrEqual(floating.x);
-  expect((await rail.locator("[data-action-button-panel]").boundingBox())!.y).toBeGreaterThanOrEqual(bottom);
-  await expect.poll(width).toBeLessThan(1920);
-  await page.keyboard.press("Escape");
-  await badge.click();
-  const drawer = page.getByRole("dialog", { name: /^Hand/ });
-  await expect(drawer).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(drawer).toBeHidden();
-  await collapse.click();
-  await page.getByTestId("stack-collapsed-tab").click();
-  await expect(collapse).toBeVisible();
-  await openCustomizeLayout(page);
-  await dragFromCentre(page, rail, -dx, -dy);
-  await expect.poll(width).toBe(1920);
-  await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(floating.x, 0);
-  await page.keyboard.press("Escape");
-  await badge.click({ trial: true });
-  await collapse.click({ trial: true });
-});
-
-test("a moved desktop HUD reserves and releases the floating stack column", async ({ page }) => {
-  const { hud, panel, board } = await desktopStack(page);
-  await expect(panel).toBeVisible();
-  await openCustomizeLayout(page);
-  const boardWidth = async () => (await board.boundingBox())!.width;
-  await expect.poll(boardWidth).toBe(1920);
-  await hud.hover({ trial: true });
-  const home = (await hud.boundingBox())!;
-  const floating = (await panel.boundingBox())!;
-  const checkClear = async () => {
-    // Motion can write the fitted position one frame after the grid
-    // allocates the column. Read both boxes after the release has settled.
-    await expect(hud).not.toHaveAttribute("data-widget-dragging", "");
-    await hud.hover({ trial: true });
-    await expect.poll(async () => {
-      const h = (await hud.boundingBox())!;
-      const p = (await panel.boundingBox())!;
-      return h.x + h.width <= p.x || h.y >= p.y + p.height;
-    }).toBe(true);
-    await panel.getByRole("button", { name: "Collapse stack panel", exact: true }).click({ trial: true });
-  };
-  // Drag past the floating inset into the space the dock will occupy.
-  const dx = floating.x + 180 - (home.x + home.width);
-  const dy = floating.y + floating.height / 2 - (home.y + home.height / 2);
-  await dragFromCentre(page, hud, dx, dy);
-  await expect.poll(boardWidth).toBeLessThan(1920);
-  expect((await hud.boundingBox())!.x + home.width).toBeGreaterThan(floating.x + 50);
-  await checkClear();
-  const saved = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud);
-  expect(saved.dx).toBeCloseTo(dx, 0);
-  const fitted = (await hud.boundingBox())!;
-  await dragFromCentre(page, hud, home.x - fitted.x, home.y - fitted.y);
-  await expect.poll(boardWidth).toBe(1920);
-  await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(floating.x, 0);
-  await checkClear();
-});
-
-test("Undo beside a moved HUD keeps the floating stack clear of both controls", async ({ page }) => {
-  // Passing from Draw to the first main phase creates the undo checkpoint.
-  // Cast Grizzly Bears to open the stack with Undo still beside the bar.
-  const base = boardState(2, false, "pair");
-  const tap = [{ kind: "Activated", effect: { type: "Mana", produced: { type: "Fixed", colors: ["Green"] } },
-    cost: { type: "Tap" }, is_mana_ability: true }];
-  const forest = boardObject("forest", 190, 0, "Battlefield", { abilities: tap, base_abilities: tap, entered_battlefield_turn: 0 });
-  const state = {
-    ...base, active_player: 0, priority_player: 0, phase: "Draw",
-    objects: { ...base.objects, 190: forest, 191: { ...forest, id: 191 }, 1: boardObject("grizzly bears", 1, 0, "Hand") },
-    battlefield: [...base.battlefield, 190, 191],
-  };
-  const { hud, panel, board } = await desktopStack(page, state);
-  await page.locator('[data-flex-zone="actionRail"] .corner-action-panel button:visible').first().click();
-  await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible();
-  const undo = hud.locator("[data-undo-button]");
-  await expect(undo).toBeVisible();
-  const hand = page.locator("[data-hand-card]");
-  await expect(async () => {
-    if (!await panel.isVisible() && await hand.isVisible()) await hand.dblclick({ timeout: 2000 });
-    await expect(panel).toBeVisible({ timeout: 3000 });
-  }).toPass({ timeout: 15000 });
-  await openCustomizeLayout(page);
-  const width = async () => (await board.boundingBox())!.width;
-  await expect.poll(width).toBe(1920);
-  const home = (await hud.boundingBox())!;
-  const free = (await panel.boundingBox())!;
-  // The plate stops short. Only its side column crosses the stack.
-  const dx = free.x - 2 - home.x - home.width;
-  const dy = free.y + free.height / 2 - home.y - home.height / 2;
-  await dragFromCentre(page, hud, dx, dy);
-  await expect.poll(width).toBeLessThan(1920);
-  const moved = (await hud.boundingBox())!;
-  const side = (await undo.boundingBox())!;
-  expect(moved.x + moved.width).toBeLessThan(free.x);
-  expect(side.x).toBeGreaterThan(free.x);
-  expect(side.x + side.width).toBeLessThanOrEqual((await panel.boundingBox())!.x);
-  await undo.click({ trial: true });
-  await panel.getByRole("button", { name: "Collapse stack panel" }).click({ trial: true });
-  await dragFromCentre(page, hud, -dx, -dy);
-  await expect.poll(width).toBe(1920);
-  await undo.click({ trial: true });
-
-  // Move the expanded stack, then place Undo where the automatically
-  // positioned tab will appear. Only the expanded stack owns the offset.
-  const stack = page.locator('[data-flex-zone="stackPanel"]');
-  await page.mouse.move(free.x + 100, free.y + 20);
-  await page.mouse.down();
-  await page.mouse.move(free.x - 260, free.y + 20, { steps: 12 });
-  await page.mouse.up();
-  await expect.poll(async () => (await stack.boundingBox())!.x).toBeCloseTo(free.x - 360, 0);
-  const beforeTab = (await undo.boundingBox())!;
-  await dragFromCentre(page, hud, 1848 - home.x - home.width, 720 - beforeTab.y - beforeTab.height / 2);
-  await page.keyboard.press("Escape");
-  const collapse = panel.getByRole("button", { name: "Collapse stack panel" });
-  await collapse.click();
-  const tab = page.getByTestId("stack-collapsed-tab");
-  await expect.poll(async () => (await tab.boundingBox())?.x).toBeCloseTo(1876, 0);
-  await expect.poll(async () => {
-    const u = (await undo.boundingBox())!;
-    const t = (await tab.boundingBox())!;
-    return u.x + u.width <= t.x && u.y < t.y + t.height && u.y + u.height > t.y;
-  }).toBe(true);
-  await undo.click({ trial: true });
-  await tab.click();
-  await expect(collapse).toBeVisible();
-  await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(free.x - 360, 0);
-});
-
-test("dragging a stack out of the reserved column keeps its drop point", async ({ page }) => {
-  const { hud, panel, board } = await desktopStack(page);
-  await openCustomizeLayout(page);
-  const bar = (await hud.boundingBox())!;
-  const free = (await panel.boundingBox())!;
-  await dragFromCentre(page, hud, free.x + 60 - bar.x - bar.width, free.y + free.height / 2 - bar.y - bar.height / 2);
-  await expect.poll(async () => (await board.boundingBox())!.width).toBeLessThan(1920);
-  const widget = page.locator('[data-flex-zone="stackPanel"]');
-  const dock = (await widget.boundingBox())!;
-  const x = dock.x + 100;
-  const y = dock.y + 20;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x - 60, y, { steps: 12 });
-  const atDrop = async () => {
-    const box = (await widget.boundingBox())!;
-    return Math.max(Math.abs(box.x - (dock.x - 60)), Math.abs(box.y - dock.y));
-  };
-  await expect.poll(atDrop).toBeLessThan(1);
-  await page.mouse.up();
-  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1920);
-  await expect(widget).not.toHaveAttribute("data-widget-dragging");
-  await expect.poll(atDrop).toBeLessThan(1);
-  // Collapse and restore to read the saved position afresh.
-  await page.keyboard.press("Escape");
-  await panel.getByRole("button", { name: "Collapse stack panel" }).click();
-  await page.getByTestId("stack-collapsed-tab").click();
-  await expect(panel.getByRole("button", { name: "Collapse stack panel" })).toBeVisible();
-  await openCustomizeLayout(page);
-  await expect.poll(atDrop).toBeLessThan(1);
-});
-
-test("only the visible tab of a collapsed stack displaces a moved desktop HUD", async ({ page }) => {
-  const { hud, panel, board } = await desktopStack(page);
-  await panel.getByRole("button", { name: "Collapse stack panel" }).click();
-  const tab = page.getByTestId("stack-collapsed-tab");
-  await expect(tab).toBeVisible();
-  await openCustomizeLayout(page);
-  await tab.hover({ trial: true });
-  const t = (await tab.boundingBox())!;
-  const bar = (await hud.boundingBox())!;
-  const dx = Math.round(t.x - 56 - bar.x - bar.width);
-  await dragFromCentre(page, hud, dx, t.y + t.height / 2 - bar.y - bar.height / 2);
-  await expect.poll(async () => (await hud.boundingBox())!.x).toBeCloseTo(bar.x + dx, 0);
-  await page.keyboard.press("Escape");
-  await tab.click({ trial: true });
-  expect((await board.boundingBox())!.width).toBe(1920);
-  expect((await hud.boundingBox())!.x).toBeCloseTo(bar.x + dx, 0);
-});
-
-test("filtering the hand releases and reclaims space beside the same live stack", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
-  const state = boardState(2, false, "stack");
-  // Keep the trigger source and a six-card hand with just one land.
-  for (const id of state.battlefield) if (id !== 140) delete state.objects[id];
-  state.battlefield = [140];
-  for (let id = 2; id <= 6; id++) {
-    state.objects[id] = boardObject("grizzly bears", id, 0, "Hand");
-    state.players[0].hand.push(id);
-  }
-  await loadBoard(page, {
-    seats: 2, scene: "stack", restoredState: state, display: "art_crop", logPanelLastChoice: "closed",
-    dismissedHints: ["flow", "sandbox", "report"], stackLayout: { side: "left", scale: 1.6 },
-  });
-  const board = page.locator('[data-flex-zone="battlefield"]');
-  const panel = page.getByTestId("stack-panel");
-  const filter = page.locator("select:has(option[value=lands])");
-  for (const value of ["lands", "none", "lands"]) {
-    if (!await filter.isVisible()) await page.getByRole("button", { name: "Organize hand" }).click();
-    await filter.selectOption(value);
-    await page.mouse.move(1, 1);
-    await expect(page.locator("[data-hand-card]")).toHaveCount(value === "lands" ? 1 : 6);
-    await expect.poll(async () => (await board.boundingBox())!.width === 1024).toBe(value === "lands");
-    await expect.poll(async () => {
-      const p = (await panel.boundingBox())!;
-      const fan = (await page.locator("[data-hand-lift]").boundingBox())!;
-      return p.x + p.width <= fan.x || p.y + p.height <= fan.y;
-    }).toBe(true);
-  }
-});
-
-test("a scaled scrolling rail opens phase stops in the viewport", async ({ page }) => {
-  await page.setViewportSize({ width: 844, height: 390 });
-  await loadBoard(page, { seats: 2, display: "art_crop", scene: "stack", railScale: 2, logPanelLastChoice: "open" });
-  const dock = page.locator("[data-action-dock]");
-  await expect(dock).toHaveCSS("overflow-y", "auto");
-  // Empty dock space must not become a pointer target over the battlefield.
-  await expect(dock).toHaveCSS("pointer-events", "none");
-  const chip = dock.getByRole("button", { name: /open phase stop settings/i });
-  await chip.scrollIntoViewIfNeeded();
-  await chip.click();
-  const sheet = page.getByRole("dialog", { name: "Turn phases" });
-  await expect(sheet).toBeVisible();
-  expect(await sheet.evaluate((el) => el.closest("[data-action-dock]") === null)).toBe(true);
-  await sheet.locator("button[aria-pressed]").last().click({ trial: true });
-  await sheet.getByRole("button", { name: /close/i }).click();
-  await expect(sheet).toBeHidden();
-});
-
-for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape stack keeps its header accessible at ${width}x${height}`, async ({ page }) => {
-  // The save loader's submit button sits below a 240px window.
-  await page.setViewportSize({ width: 480, height: 320 });
-  const state = boardState(2, false, "stack");
-  state.objects[172] = boardObject("forest", 172, 0, "Graveyard");
-  state.objects[173] = boardObject("forest", 173, 0, "Exile");
-  state.players[0].graveyard = [172];
-  state.exile = [173];
-  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "closed", restoredState: state });
-  await page.setViewportSize({ width, height });
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Game log panel" })).toBeVisible();
-  const viewport = page.locator("[data-board-scrollport]");
-  const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
-  await expect(viewport).toBeVisible();
-  await expect.poll(() => page.locator("[data-stack-dock]").evaluate((dock) => dock.clientWidth)).toBeGreaterThanOrEqual(200);
-  await page.getByRole("button", { name: /Dock stack on the/ }).click({ trial: true });
-  const piles = page.locator('[data-flex-zone="playerPiles"] button');
-  await expect(piles).toHaveCount(3);
-  // Only the public piles open in this scene. The library is face down.
-  for (const button of await piles.all()) {
-    await button.scrollIntoViewIfNeeded();
-    expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(19);
-  }
-  await page.locator('[data-exile-pile="0"]').click({ trial: true });
-  await page.locator('[data-graveyard-pile="0"]').click({ trial: true });
-  await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
-  await collapse.click();
-  await expect(viewport).toHaveCSS("overflow-x", "hidden");
-  await expect.poll(() => viewport.evaluate((frame) => frame.scrollLeft)).toBe(0);
-});
-
-test("an expanded stack can be moved up out of its minimum-height bottom dock", async ({ page }) => {
-  await page.setViewportSize({ width: 480, height: 320 });
-  await loadBoard(page, {
-    seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "closed",
-    dismissedHints: ["flow", "sandbox", "report"],
-  });
-  await page.setViewportSize({ width: 320, height: 240 });
-  await page.keyboard.press("Control+Shift+L");
-  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
-  const panel = page.locator('[data-flex-zone="stackPanel"]');
-  const dock = page.locator("[data-stack-dock]");
-  await panel.scrollIntoViewIfNeeded();
-  await expect.poll(async () => (await dock.boundingBox())!.height).toBe(98);
-  await panel.hover({ trial: true });
-  const start = (await panel.boundingBox())!;
-  const offset = async () => (await panel.boundingBox())!.y - (await dock.boundingBox())!.y;
-  const home = await offset();
-  expect(start.height).toBe(90);
-  const x = start.x + 60;
-  const y = start.y + 19;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x, y - 62, { steps: 12 });
-  await expect.poll(offset).toBeCloseTo(home - 62, 0);
-  await page.mouse.up();
-  await expect.poll(() => page.evaluate(() =>
-    JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.stackPanel?.dy)).toBe(-62);
-  await page.keyboard.press("Escape");
-  const collapse = page.getByRole("button", { name: "Collapse stack panel" });
-  await collapse.click();
-  await page.getByTestId("stack-collapsed-tab").click();
-  await expect(collapse).toBeVisible();
-  await expect.poll(offset).toBeCloseTo(home - 62, 0);
-  await collapse.click({ trial: true });
-});
-
-for (const manual of [false, true]) {
-  test(`a clipped stack keeps ${manual ? "manual scrolling" : "following the next entry"} when its end reaches the old target`, async ({ page }) => {
-    await page.setViewportSize({ width: 844, height: 320 });
-    const state = boardState(2, false, "stack");
-    // Alternate the two controllers so all nine entries remain distinct.
-    state.objects[141] = boardObject("invasion of kamigawa", 141, 1, "Battlefield", {
-      chosen_attributes: [{ type: "Player", value: 0 }],
-    });
-    state.battlefield.push(141);
-    for (let i = 1; i < 9; i++) {
-      const controller = i % 2;
-      const source_id = 140 + controller;
-      const ability = {
-        ...invasionTrigger, source_id, controller, targets: [{ Object: controller ? 101 : 121 }],
-        sub_ability: { ...invasionTrigger.sub_ability, source_id, controller },
-      };
-      state.stack.push({
-        id: 400 + i, source_id, controller,
-        kind: { type: "TriggeredAbility", data: { source_id, ability, source_name: "Invasion of Kamigawa" } },
-      });
-    }
-    state.next_object_id = 409;
-    await loadBoard(page, {
-      seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "open", restoredState: state,
-    });
-    const pile = page.getByTestId("stack-pile-scroller");
-    await expect(page.locator("[data-stack-entry]")).toHaveCount(9);
-    const read = () => pile.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, end: el.scrollHeight - el.clientHeight }));
-    await expect.poll(read).toMatchObject({ height: 49, top: 397 });
-    // Widening changes the size of every card without changing the stack.
-    const cardHeight = () => page.locator("[data-stack-entry]").first().evaluate(el => el.clientHeight);
-    await expect.poll(cardHeight).toBe(156);
-    if (manual) {
-      await pile.evaluate(el => new Promise<void>(resolve => {
-        el.addEventListener("scroll", () => resolve(), { once: true });
-        el.scrollTop = 32;
-      }));
-    }
-    await page.setViewportSize({ width: 1600, height: 320 });
-    await expect.poll(cardHeight).toBe(176);
-    await expect.poll(read).toEqual({ top: manual ? 32 : 397, height: 49, end: 537 });
-    await page.setViewportSize({ width: 844, height: 320 });
-    await expect.poll(cardHeight).toBe(156);
-    await expect.poll(read).toEqual({ top: manual ? 32 : 397, height: 49, end: 517 });
-    if (manual) {
-      await pile.evaluate(el => new Promise<void>(resolve => {
-        el.addEventListener("scroll", () => resolve(), { once: true });
-        el.scrollTop = el.scrollHeight;
-      }));
-      await expect.poll(read).toMatchObject({ top: 517 });
-    }
-    // The browser clamps 517 to 397, exactly the previous follow target.
-    // A reader at the foot must not be pulled 120px back to the controls.
-    await page.setViewportSize({ width: 844, height: 440 });
-    await expect.poll(read).toEqual({ height: 169, top: manual ? 397 : 277, end: 397 });
-    await page.setViewportSize({ width: 844, height: 590 });
-    await expect.poll(read).toMatchObject({ height: 271, top: 295 });
-    // Both views are now at the foot. Let the browser deliver the clamp
-    // event before reversing the resize without any intervening input.
-    await pile.evaluate(() => new Promise<void>(resolve =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await page.setViewportSize({ width: 844, height: 320 });
-    await expect.poll(read).toEqual({ height: 49, top: manual ? 295 : 397, end: 517 });
-  });
-}
-
-test("a dragged rail remains reachable when its dock starts scrolling", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
-  await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });
-  await openCustomizeLayout(page);
-  const dock = page.locator("[data-action-dock]");
-  const rail = dock.locator('[data-flex-zone="actionRail"]');
-  const resolve = rail.getByRole("button", { name: "Resolve", exact: true });
-  const dragLeft = async () => {
-    await resolve.scrollIntoViewIfNeeded();
-    const box = (await rail.boundingBox())!;
-    const y = Math.max(box.y, (await dock.boundingBox())!.y) + 6;
-    await page.mouse.move(box.x + box.width - 4, y);
-    await page.mouse.down();
-    await page.mouse.move(20, y, { steps: 12 });
-    await page.mouse.up();
-  };
-  const left = () => rail.evaluate((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left);
-  await dragLeft();
-  await expect.poll(left).toBeLessThan(-700);
-  await page.setViewportSize({ width: 1600, height: 375 });
-  await expect(dock).toHaveCSS("overflow-y", "auto");
-  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
-  await dragLeft();
-  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(dock).toHaveCSS("overflow-y", "auto");
-  await resolve.click({ trial: true });
-});
-
-test("a held rail adopts and leaves scroll bounds without releasing the pointer", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
-  await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });
-  await openCustomizeLayout(page);
-  const dock = page.locator("[data-action-dock]");
-  const rail = dock.locator('[data-flex-zone="actionRail"]');
-  const left = () => rail.evaluate((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left);
-  // The Resolve button can sit under the hand splitter in edit mode.
-  // Grab the outlined widget above it to start a rail drag.
-  const box = (await rail.boundingBox())!;
-  await page.mouse.move(box.x + box.width - 4, box.y + 6);
-  await page.mouse.down();
-  await page.mouse.move(180, 290, { steps: 12 });
-  await expect.poll(left).toBeLessThan(-700);
-  await page.setViewportSize({ width: 1600, height: 375 });
-  await expect(dock).toHaveCSS("overflow-y", "auto");
-  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
-  await page.mouse.move(20, 175, { steps: 8 });
-  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
-  await page.setViewportSize({ width: 1600, height: 900 });
-  await expect(dock).toHaveCSS("overflow-y", "visible");
-  await page.mouse.move(200, 420, { steps: 8 });
-  await expect.poll(left).toBeLessThan(-700);
-  await page.mouse.up();
-  await expect.poll(left).toBeLessThan(-700);
-});
-
-test("automatic rail clears the board on load and resize; a deliberate drop can overlap it", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1200 });
-  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", logPanelLastChoice: "closed" });
-  await expectRailInDock(page);
-  for (const [width, height] of [[375, 812], [812, 375], [1600, 1200]]) {
-    await page.setViewportSize({ width, height });
-    // The grid can stretch before ResizeObserver commits its new tracks.
-    // Wait for the dock's computed right edge AND the new orientation's
-    // reservation, then measure clearance in that same layout.
-    await expect.poll(() => page.locator("[data-board-grid]").evaluate((grid, viewport) => {
-      const css = getComputedStyle(grid);
-      const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
-      const columns = css.gridTemplateColumns.split(" ").map(Number.parseFloat);
-      const dock = grid.querySelector("[data-action-dock]")!.getBoundingClientRect();
-      const frame = grid.getBoundingClientRect();
-      const board = grid.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
-      const hand = grid.querySelector('[data-flex-zone="player-row"]')!.getBoundingClientRect();
-      if (frame.width !== viewport.width || Math.abs(dock.right - frame.right) > 0.5) return false;
-      if (viewport.width < viewport.height) {
-        if (rows[4] <= 0 || Math.abs(rows[4] - dock.height) > 0.5) return false;
-      } else if (viewport.height < 500) {
-        if (rows[4] !== 0 || columns[2] !== 0 || Math.abs(board.right - frame.right) > 0.5) return false;
-      } else if (rows[4] !== 0 || Math.abs(frame.height - grid.parentElement!.clientHeight) > 0.5) return false;
-      return viewport.width < viewport.height
-        ? Math.abs(hand.bottom - dock.top) <= 0.5
-        : Math.abs(hand.right - dock.left) <= 0.5;
-    }, { width, height })).toBe(true);
-  }
-  await openCustomizeLayout(page);
-  await dragIntoBattlefield(page);
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  await expect.poll(() => railClearance(page)).toBeLessThan(-40);
-});
-
+// The 2x rail reaches up to the opponent's creature row: at 1600 x 1200 its
+// hint starts 0.5 px below that row, so every park position below lies inside
+// the rail's home snap (28 px) and a release puts it back home. At 1600 x 1400
+// the hint starts 100 px below the row.
 const railHintCases = [
   { hint: "flow", railScale: 1, dismissedHints: [], viewport: { width: 1600, height: 1200 } },
   { hint: "flow", railScale: 2, dismissedHints: [], viewport: { width: 1600, height: 1400 } },
@@ -3084,14 +2215,101 @@ const railHintCases = [
   { hint: "report", railScale: 1, dismissedHints: ["flow", "sandbox"], viewport: { width: 1600, height: 1200 } },
 ] as const;
 for (const { hint: hintName, railScale, dismissedHints, viewport } of railHintCases) {
-  test(`${railScale}x rail, ${hintName} hint: a deliberate drag can cross the board`, async ({ page }) => {
+  test(`${railScale}x rail, ${hintName} hint: a first-run hint yields while a dragged rail would cover an opponent's rows and returns with room`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale, dismissedHints });
-    await expect(page.locator(`[data-rail-nudge="${hintName}"]`)).toBeVisible();
-    await openCustomizeLayout(page);
-    await dragIntoBattlefield(page, true);
-    expect(new Set(await railHintCountsOverFrames(page))).toEqual(new Set([1]));
+    const rail = page.locator("[data-mobile-action-right]");
+    const hint = rail.locator("[data-rail-nudge]");
+    // The chain's hint for these dismissals, and no other.
+    await expect(rail.locator(`[data-rail-nudge="${hintName}"]`)).toHaveCount(1);
+    const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+    await expect(hint).toHaveCount(1);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Visual", exact: true }).click();
+    await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+    await expect(settings).toHaveCount(0);
+    // Premise: the hint starts clear of the opponent's rows (which span the
+    // rail's column) and of every opponent card in its column. At 2x its
+    // column takes in the opponent's creature, which sets that edge.
+    await expect(hint).toHaveCount(1);
+    const rowsBox = (await rows.boundingBox())!;
+    const hintBox = (await hint.boundingBox())!;
+    const railBox = (await rail.boundingBox())!;
+    const rowsBottom = await protectedBottom(page.getByTestId("player-area-1"), hintBox);
+    expect(rowsBottom).toBeGreaterThanOrEqual(rowsBox.y + rowsBox.height);
+    expect(hintBox.y).toBeGreaterThanOrEqual(rowsBottom);
+    // Each park position below (42 and 2 px over, 6 px of room) lies outside the
+    // rail's home snap, so a release leaves the rail where it was dropped.
+    expect(hintBox.y - (rowsBottom + 6), "premise: every park lies outside the home snap").toBeGreaterThan(28);
+    expect(rowsBox.x).toBeLessThan(railBox.x);
+    expect(rowsBox.x + rowsBox.width).toBeGreaterThan(railBox.x + railBox.width / 2);
+    if (railScale !== 1) {
+      const scale = await rail.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) throw new Error("Not the action rail");
+        return element.getBoundingClientRect().height / element.offsetHeight;
+      });
+      expect(scale).toBeCloseTo(railScale, 1);
+    }
+
+    // Drag up until the shown hint would cross that edge by 42 px, then back
+    // down to 2 px over it. Only the rail's translate changes: no resize and
+    // no game action.
+    await dragRail(page, rowsBottom - 42 - hintBox.y);
+    await expect(hint).toHaveCount(0);
+    await dragRail(page, 40);
+    await expect(hint).toHaveCount(0);
+    expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+    // Drag 8 px back down: 6 px of room, so the hint returns and stays.
+    await dragRail(page, 8);
+    await expect(hint).toHaveCount(1);
+    expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+    const returned = (await hint.boundingBox())!;
+    expect(returned.y).toBeGreaterThanOrEqual(rowsBottom);
+    expect(returned.y).toBeLessThan(rowsBottom + 12);
   });
+}
+
+/**
+ * The lowest edge, within `column`'s x range, of what a first-run hint keeps
+ * clear of in an opponent's `area`: the rows viewport, and everything painted
+ * outside it (each card, control, summary, command dock or group surface with
+ * every element inside it, as its scrollports show it), leaving out the HUD.
+ * Found by the board's own structure, not the row marks under test.
+ */
+async function protectedBottom(area: Locator, column: { x: number; width: number }) {
+  return area.evaluate((element, column) => {
+    const scrollports = "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-card-swing-clip]";
+    const roots = [
+      "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
+      "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
+    ].join(", ");
+    const shown = (inner: Element) => {
+      let rect = inner.getBoundingClientRect();
+      for (let port = inner.closest(scrollports); port; port = port.parentElement?.closest(scrollports) ?? null) {
+        const band = port.getBoundingClientRect();
+        const top = Math.min(Math.max(rect.top, band.top), band.bottom);
+        const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
+        rect = new DOMRect(rect.left, top, rect.width, bottom - top);
+      }
+      return rect;
+    };
+    const painted = new Set<Element>();
+    for (const root of Array.from(element.querySelectorAll(roots))) {
+      if (root.closest('[data-opponent-rows-scroller], [data-debug-label="HUD"]')) continue;
+      painted.add(root);
+      for (const inner of Array.from(root.querySelectorAll("*"))) painted.add(inner);
+    }
+    const inColumn = (rect: DOMRect) => rect.width > 0 && rect.height > 0
+      && rect.right > column.x && rect.left < column.x + column.width;
+    const rects = [
+      ...Array.from(element.querySelectorAll("[data-opponent-rows-scroller]"), (scroller) => scroller.getBoundingClientRect()),
+      ...Array.from(painted, shown),
+    ].filter(inColumn);
+    return Math.max(...rects.map((rect) => rect.bottom));
+  }, { x: column.x, width: column.width });
 }
 
 /** Opens Customize Layout from the game menu (Settings, Visual). */
@@ -3161,28 +2379,448 @@ async function stopHintFrames(page: Page) {
   });
 }
 
-// The automatic dock must leave opponent surfaces reachable. A player can
-// deliberately cover them in Customize Layout.
-for (const { scene, surface, options } of [
-  { scene: "tapped", surface: '[data-permanent-card="113"]', options: {} },
-  { scene: "tapped", surface: '[data-permanent-card="104"]', options: {} },
-  { scene: "pair", surface: 'button[aria-label="Expand Grizzly Bears group"]', options: {} },
-  { scene: "tapped", surface: "[data-zone-summary] button", options: { collapsedZone: "lands" } },
-  { scene: "planeswalker", surface: '[data-permanent-card="104"]', options: { display: "art_crop" } },
-  { scene: "commanders", surface: '[data-command-dock="opponent"] [data-object-id="163"]', options: { commandZoneDisplay: "inline" } },
-  { scene: "commanders", surface: '[data-command-dock="opponent"] > button', options: { commandZoneDisplay: "compact" } },
-] as const) {
-  test(`split: the automatic rail leaves ${scene} ${surface} reachable`, async ({ page }) => {
+// Each case drags the rail so the shown hint would cover the centre of one
+// opponent card in a split pane, found by its id (113 is seat 3's tapped
+// Forest in its lands row, 104 its Grizzly Bears in its creature row), not by
+// the row mark under test. The rows are far enough apart that each case's hint
+// covers only its own row.
+const splitRowCases = [
+  { row: "lands", cardId: 113 },
+  { row: "creature", cardId: 104 },
+] as const;
+for (const { row, cardId } of splitRowCases) {
+  test(`4-seat split, ${row} row: a first-run hint yields over an opponent's card, which stays tappable, and returns with room`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1200 });
-    await loadBoard(page, { seats: 4, scene, layout: "split", ...options });
-    const target = page.getByTestId("player-area-3").locator(surface).first();
-    await expect(target).toBeVisible();
-    await expectRailInDock(page);
-    await expect.poll(() => cardTakesTapAtCentre(target)).toBe(true);
-    await expect(page.locator("[data-rail-nudge]")).toBeVisible();
+    await loadBoard(page, { seats: 4, scene: "tapped", layout: "split" });
+    const rail = page.locator("[data-mobile-action-right]");
+    const hint = rail.locator("[data-rail-nudge]");
+    const card = page.getByTestId("player-area-3").locator(`[data-permanent-card="${cardId}"]`);
+    await expect(hint).toHaveCount(1);
+    await expect(card).toBeVisible();
+    await openCustomizeLayout(page);
+    await expect(hint).toHaveCount(1);
+    const hintBox = (await hint.boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+    // Premises: the card sits in the hint's column, above the hint.
+    expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+    expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+    expect(hintBox.y).toBeGreaterThan(cardBox.y + cardBox.height + 40);
+
+    // Drag up until the shown hint would cover the card's centre.
+    await dragRail(page, centre.y - 20 - hintBox.y);
+    await expect(hint).toHaveCount(0);
+    expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+    expect(await cardTakesTapAtCentre(card), "the covered card takes a tap at its centre").toBe(true);
+
+    // Down until the hint clears what the pane paints in its column (the card
+    // and its badges) by 8 px: it returns and stays.
+    const parked = centre.y - 20;
+    const clear = await protectedBottom(page.getByTestId("player-area-3"), hintBox);
+    expect(clear).toBeGreaterThanOrEqual(cardBox.y + cardBox.height - 0.5);
+    await dragRail(page, clear + 8 - parked);
+    await expect(hint).toHaveCount(1);
+    expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+    const returned = (await hint.boundingBox())!;
+    expect(returned.y).toBeGreaterThanOrEqual(clear);
+    expect(returned.y).toBeLessThan(clear + 16);
+    expect(await cardTakesTapAtCentre(card)).toBe(true);
   });
 }
 
+test("4-seat split: a first-run hint shows over an opponent's veiled creature, yields before the revealed card is painted under it, and returns with room", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  // Seat 3's Grizzly Bears, alone in the hint's column in its creature row.
+  const cardSelector = '[data-testid="player-area-3"] [data-permanent-card="104"]';
+  const card = page.locator(cardSelector);
+  await expect(hint).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const cardBox = (await card.boundingBox())!;
+  const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(cardBox.y + cardBox.height + 40);
+
+  // Veil the card as a flight veils it (PermanentCard writes `visibility: hidden`
+  // on the card's root); its badges inherit the veil.
+  await card.evaluate((element) => {
+    (element as HTMLElement).style.visibility = "hidden";
+  });
+  expect(await card.evaluate((element) => getComputedStyle(element).visibility)).toBe("hidden");
+  // Drag up until the shown hint covers the veiled card's centre: nothing
+  // painted is there, so it stays.
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over the veiled card").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the veiled card's centre").toBeLessThan(centre.y);
+  expect(over.y + over.height).toBeGreaterThan(centre.y);
+
+  // Reveal it, recording every painted frame: from the reveal on, none shows
+  // the hint over the card.
+  await startHintFrames(page, cardSelector);
+  await card.evaluate((element) => {
+    const record = (window as unknown as { __hintFrames: { frames: unknown[]; revealAt?: number } }).__hintFrames;
+    record.revealAt = record.frames.length;
+    (element as HTMLElement).style.visibility = "";
+  });
+  await expect(hint).toHaveCount(0);
+  const revealAt = await page.evaluate(() => (window as unknown as { __hintFrames: { revealAt: number } }).__hintFrames.revealAt);
+  const frames = await stopHintFrames(page);
+  expect(frames.length, "frames were recorded after the reveal").toBeGreaterThan(revealAt);
+  expect(frames.slice(revealAt).filter((frame) => frame.drawn && frame.overlap), "frames with the hint over the revealed card").toEqual([]);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  expect(await cardTakesTapAtCentre(card), "the revealed card takes a tap at its centre").toBe(true);
+
+  // Down until the hint clears what the pane paints in its column: it returns.
+  const parked = centre.y - 20;
+  const clear = await protectedBottom(area, hintBox);
+  await dragRail(page, clear + 8 - parked);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+});
+
+test("4-seat split: a first-run hint over an opponent's veiled creature yields once a wrapper around only veiled things there draws a background", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const card = page.locator('[data-testid="player-area-3"] [data-permanent-card="104"]');
+  await expect(hint).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const cardBox = (await card.boundingBox())!;
+  const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+
+  // The card veiled as a flight veils it, and inside it a visible wrapper over
+  // the whole card whose one child, in the flow, stays veiled. Drawing nothing,
+  // the wrapper does not count: the hint dragged over it stays.
+  await card.evaluate((element) => {
+    const root = element as HTMLElement;
+    root.style.visibility = "hidden";
+    if (getComputedStyle(root).position === "static") root.style.position = "relative";
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-e2e-paint-wrapper", "");
+    wrapper.style.cssText = "position: absolute; inset: 0; visibility: visible; background-color: rgba(0, 0, 0, 0)";
+    const veiled = document.createElement("span");
+    veiled.style.cssText = "display: block; width: 100%; height: 100%; visibility: hidden";
+    wrapper.appendChild(veiled);
+    root.appendChild(wrapper);
+  });
+  const wrapper = card.locator("[data-e2e-paint-wrapper]");
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over a wrapper that draws nothing").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  const wrapperBox = (await wrapper.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the wrapper's centre").toBeLessThan(wrapperBox.y + wrapperBox.height / 2);
+  expect(over.y + over.height).toBeGreaterThan(wrapperBox.y + wrapperBox.height / 2);
+
+  // An opaque red background, computed as a browser writes it, with no alpha
+  // part: the wrapper now draws over the hint's band, so the hint yields.
+  await wrapper.evaluate((element) => {
+    (element as HTMLElement).style.backgroundColor = "red";
+  });
+  expect(await wrapper.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(255, 0, 0)");
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+  // Transparent again: the hint returns.
+  await wrapper.evaluate((element) => {
+    (element as HTMLElement).style.backgroundColor = "transparent";
+  });
+  await expect(hint).toHaveCount(1);
+});
+
+test("4-seat split: a first-run hint shows over an opponent's staggered pair of veiled creatures, its count button clear, and yields once one is revealed", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "pair", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  // Seat 3's two Grizzly Bears, grouped and drawn staggered: both faces
+  // positioned over the group, which the spacer under them sizes.
+  const faces = [104, 173].map((id) => area.locator(`[data-permanent-card="${id}"]`));
+  // `has` is matched inside each candidate, so its locators must not start from the area.
+  const group = area.locator("[data-board-surface]")
+    .filter({ has: page.locator('[data-permanent-card="104"]') })
+    .filter({ has: page.locator('[data-permanent-card="173"]') })
+    .last();
+  const count = group.getByRole("button", { name: "Expand Grizzly Bears group" });
+  await expect(hint).toHaveCount(1);
+  for (const face of faces) await expect(face).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const groupBox = (await group.boundingBox())!;
+  const centre = { x: groupBox.x + groupBox.width / 2, y: groupBox.y + groupBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(groupBox.y + groupBox.height + 40);
+
+  // Both faces veiled as a flight veils them. Drag up until the shown hint
+  // covers the group's centre: nothing painted is there, so it stays.
+  for (const face of faces) {
+    await face.evaluate((element) => {
+      (element as HTMLElement).style.visibility = "hidden";
+    });
+  }
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over the veiled pair").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  const countBox = (await count.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the group's centre").toBeLessThan(centre.y);
+  expect(over.y + over.height).toBeGreaterThan(centre.y);
+  expect(over.y, "premise: the count button is clear of the hint").toBeGreaterThan(countBox.y + countBox.height);
+
+  // The top face is revealed where it was: the hint yields.
+  await faces[1].evaluate((element) => {
+    (element as HTMLElement).style.visibility = "";
+  });
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+});
+
+test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {
+  // Each opponent controls only a Forest, and lands are collapsed: seat 3's
+  // middle row holds its lands summary button and no permanent card.
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "lands-only", layout: "split", collapsedZone: "lands" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  const summary = area.locator('button[data-grouped-ids~="113"]');
+  await expect(hint).toHaveCount(1);
+  await expect(summary).toBeVisible();
+  await expect(area.locator("[data-permanent-card]")).toHaveCount(0);
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const summaryBox = (await summary.boundingBox())!;
+  const centre = { x: summaryBox.x + summaryBox.width / 2, y: summaryBox.y + summaryBox.height / 2 };
+  // Premises: the summary sits in the hint's column, above the hint.
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(summaryBox.y + summaryBox.height + 40);
+
+  // Drag up until the shown hint would cover the summary's centre.
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  expect(await cardTakesTapAtCentre(summary), "the covered summary takes a tap at its centre").toBe(true);
+
+  // Down until the hint clears what the pane paints in its column (the
+  // summary, and its resize grip while Customize Layout is open) by 8 px: it
+  // returns and stays.
+  const parked = centre.y - 20;
+  const clear = await protectedBottom(area, hintBox);
+  expect(clear).toBeGreaterThanOrEqual(summaryBox.y + summaryBox.height - 0.5);
+  await dragRail(page, clear + 8 - parked);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+  const returned = (await hint.boundingBox())!;
+  expect(returned.y).toBeGreaterThanOrEqual(clear);
+  expect(returned.y).toBeLessThan(clear + 16);
+  expect(await cardTakesTapAtCentre(summary)).toBe(true);
+});
+
+/**
+ * Within `column`'s x range in an opponent's `area`: the bottom of the element
+ * `own`, as its scrollports show it, and the lowest bottom of everything else a
+ * first-run hint keeps clear of (as `protectedBottom` finds it) once `own` and
+ * its descendants are left out, except those matching `keep` inside it.
+ */
+async function ownAndRestBottoms(area: Locator, own: Locator, keep: string, column: { x: number; width: number }) {
+  const ownHandle = await own.elementHandle();
+  return area.evaluate((element, { own, keep, column }) => {
+    if (!own) throw new Error("no own element");
+    const scrollports = "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-card-swing-clip]";
+    const roots = [
+      "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
+      "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
+    ].join(", ");
+    const shown = (inner: Element) => {
+      let rect = inner.getBoundingClientRect();
+      for (let port = inner.closest(scrollports); port; port = port.parentElement?.closest(scrollports) ?? null) {
+        const band = port.getBoundingClientRect();
+        const top = Math.min(Math.max(rect.top, band.top), band.bottom);
+        const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
+        rect = new DOMRect(rect.left, top, rect.width, bottom - top);
+      }
+      return rect;
+    };
+    const kept = new Set(Array.from(own.querySelectorAll(keep)));
+    const rest = new Set<Element>();
+    for (const root of Array.from(element.querySelectorAll(roots))) {
+      if (root.closest('[data-opponent-rows-scroller], [data-debug-label="HUD"]')) continue;
+      for (const inner of [root, ...Array.from(root.querySelectorAll("*"))]) {
+        if ((inner === own || own.contains(inner)) && !kept.has(inner)) continue;
+        rest.add(inner);
+      }
+    }
+    const inColumn = (rect: DOMRect) => rect.width > 0 && rect.height > 0
+      && rect.right > column.x && rect.left < column.x + column.width;
+    const ownRect = shown(own);
+    if (!inColumn(ownRect)) throw new Error("premise: the element is not in the hint's column");
+    const rects = [
+      ...Array.from(element.querySelectorAll("[data-opponent-rows-scroller]"), (scroller) => scroller.getBoundingClientRect()),
+      ...Array.from(rest, shown),
+    ].filter(inColumn);
+    return { own: ownRect.bottom, rest: Math.max(...rects.map((rect) => rect.bottom)) };
+  }, { own: ownHandle, keep, column: { x: column.x, width: column.width } });
+}
+
+test("4-seat split, collapsed lands: a first-run hint yields over only the transparent rim of the lands summary's resize grip, which still takes the pointer there", async ({ page }) => {
+  // Customize Layout gives seat 3's lands summary its resize handle: a 36 px
+  // slider that paints nothing itself, around a 20 px grip (ResizeHandle.tsx).
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "lands-only", layout: "split", collapsedZone: "lands" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  await expect(hint).toHaveCount(1);
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const slider = area.getByRole("slider", { name: "Resize" });
+  await expect(slider).toHaveCount(1);
+  const grip = slider.locator(":scope > span[aria-hidden]");
+  expect(await slider.evaluate((element) => getComputedStyle(element).backgroundColor), "premise: the slider paints no fill").toBe("rgba(0, 0, 0, 0)");
+  const hintBox = (await hint.boundingBox())!;
+  const sliderBox = (await slider.boundingBox())!;
+  const gripBox = (await grip.boundingBox())!;
+  // Premises: below the grip only the slider's transparent rim is in the
+  // hint's column, and the hint starts below it.
+  const bottoms = await ownAndRestBottoms(area, slider, ":scope > span[aria-hidden]", hintBox);
+  expect(bottoms.rest).toBeGreaterThanOrEqual(gripBox.y + gripBox.height - 0.5);
+  expect(bottoms.own - bottoms.rest, "premise: the rim reaches past everything else").toBeGreaterThan(3);
+  expect(hintBox.y).toBeGreaterThan(bottoms.own + 40);
+
+  // Park the hint's top inside the rim, below the grip: it yields.
+  const park = (bottoms.own + bottoms.rest) / 2;
+  await dragRail(page, park - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  // The rim still takes the pointer: nothing is drawn over it.
+  const rimPoint = { x: sliderBox.x + sliderBox.width / 2, y: (bottoms.own + park) / 2 };
+  expect(await slider.evaluate((element, point) => {
+    const hit = document.elementFromPoint(point.x, point.y);
+    return hit !== null && (hit === element || element.contains(hit));
+  }, rimPoint), "the rim below the grip takes the pointer").toBe(true);
+
+  // Down until the hint clears the rim by 8 px: it returns and stays.
+  await dragRail(page, bottoms.own + 8 - park);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+});
+
+test("4-seat split, art crop: a first-run hint yields over the part of a planeswalker's loyalty shield that reaches past its card and numeral", async ({ page }) => {
+  // Seat 3's Jace Beleren, as an art crop: its loyalty badge sits 5 px past the
+  // face's bottom (ArtCropCard.tsx), its shield drawn by mana-font glyphs on
+  // empty elements (the font's ::before), its numeral in the middle.
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "planeswalker", layout: "split", display: "art_crop" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  const card = area.locator('[data-permanent-card="104"]');
+  const badge = card.locator('[data-loyalty-badge="total"]');
+  await expect(hint).toHaveCount(1);
+  await expect(badge).toBeVisible();
+  const glyphs = badge.locator("i.ms");
+  await expect(glyphs).toHaveCount(3);
+  expect(await glyphs.first().evaluate((element) => ({
+    children: element.childNodes.length,
+    glyph: getComputedStyle(element, "::before").content,
+    font: getComputedStyle(element).fontFamily,
+  })), "premise: an empty element whose shield the mana font's ::before draws").toEqual(expect.objectContaining({ children: 0, font: expect.stringContaining("Mana") }));
+  expect(await glyphs.first().evaluate((element) => getComputedStyle(element, "::before").content)).not.toBe("none");
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  // Premises: the shield reaches past the card's face and its numeral (and
+  // everything else in the hint's column), and the hint starts below it.
+  const bottoms = await ownAndRestBottoms(area, badge, ":scope > span:last-child", hintBox);
+  const numeral = (await badge.locator(":scope > span:last-child").boundingBox())!;
+  expect(await badge.locator(":scope > span:last-child").textContent()).toBe("3");
+  expect(bottoms.rest).toBeGreaterThanOrEqual(numeral.y + numeral.height - 0.5);
+  expect(bottoms.own - bottoms.rest, "premise: the shield reaches past everything else").toBeGreaterThan(3);
+  expect(hintBox.y).toBeGreaterThan(bottoms.own + 40);
+
+  // Park the hint's top inside the shield's lower rim: it yields.
+  const park = (bottoms.own + bottoms.rest) / 2;
+  await dragRail(page, park - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+  // Down until the hint clears the shield by 8 px: it returns and stays.
+  await dragRail(page, bottoms.own + 8 - park);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+});
+
+// Each opponent has only its commander, shown inline as its card or compact as
+// the dock's button; seat 3's is found by the dock's structure.
+const commandDockCases = [
+  { dock: "inline", surface: '[data-command-dock="opponent"] [data-object-id="163"]' },
+  { dock: "compact", surface: '[data-command-dock="opponent"] > button' },
+] as const;
+for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} command dock: a first-run hint yields over an opponent's commander, which stays tappable, and returns with room`, async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "commanders", layout: "split", commandZoneDisplay: dock });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  const target = area.locator(surface);
+  await expect(hint).toHaveCount(1);
+  await expect(target).toBeVisible();
+  await expect(area.locator("[data-permanent-card]")).toHaveCount(0);
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const box = (await target.boundingBox())!;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  // Premises: the commander sits in the hint's column, above the hint.
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(box.y + box.height + 40);
+
+  // Drag up until the shown hint would cover the commander's centre.
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  expect(await cardTakesTapAtCentre(target), "the covered commander takes a tap at its centre").toBe(true);
+
+  // Down until the hint clears what the pane paints in its column (the dock)
+  // by 8 px: it returns and stays.
+  const parked = centre.y - 20;
+  const clear = await protectedBottom(area, hintBox);
+  expect(clear).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
+  await dragRail(page, clear + 8 - parked);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+  const returned = (await hint.boundingBox())!;
+  expect(returned.y).toBeGreaterThanOrEqual(clear);
+  expect(returned.y).toBeLessThan(clear + 16);
+  expect(await cardTakesTapAtCentre(target)).toBe(true);
+});
+
+// ---- The corner action panel: one column of rows in reading order (engine offers,
+// the primary action, then the secondary row), one height per row kind, labels that
+// wrap only at spaces. Every view below is measured, not eyeballed: no word breaks
+// across lines, no clipped or overflowing label, nothing overlapping, the panel inside
+// the viewport, equal heights in a row, and 44px targets on touch.
 type CornerView = {
   name: string; width: number; height: number; touch: boolean; log: "open" | "closed";
   /** The empty-stack (two row) panel. */
@@ -3203,7 +2841,7 @@ const cornerViews: CornerView[] = [
   { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, grow: 1.6 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
-  { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
+  { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
   { name: "900x740", width: 900, height: 740, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
   { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [270, 106], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
@@ -3483,14 +3121,54 @@ for (const { viewport, logOpen } of [
 }
 
 
-test("split: the departing stack and arriving hint keep clear of the turning creature", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1200 });
+test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
+  const viewport = { width: 1600, height: 1200 };
+  // The hint's footprint at this size, from a board where it shows (the same
+  // saved preferences; the rail is the same with an empty stack).
+  const probe = await page.context().newPage();
+  await probe.setViewportSize(viewport);
+  await loadBoard(probe, { seats: 4, scene: "tapped", layout: "split", motion: "normal" });
+  const probeRail = probe.locator("[data-mobile-action-right]");
+  const probeHint = probeRail.locator("[data-rail-nudge]");
+  await expect(probeHint).toHaveCount(1);
+  const probeHintBox = (await probeHint.boundingBox())!;
+  const probeRailBox = (await probeRail.boundingBox())!;
+  const gap = await probeRail.evaluate((element) => Number.parseFloat(getComputedStyle(element).rowGap) || 0);
+  const footprint = { height: probeHintBox.height + gap, inset: probeRailBox.x + probeRailBox.width - probeHintBox.x };
+  await probe.close();
+
+  // Invasion of Kamigawa's trigger on the stack targets seat 3's Grizzly Bears
+  // (104); no hint while the stack is up.
+  await page.setViewportSize(viewport);
   await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split", motion: "normal" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
   const bears = page.getByTestId("player-area-3").locator('[data-permanent-card="104"]');
   await expect(bears).toBeVisible();
   await expect(bears).not.toHaveAttribute("data-tap-angle");
-  await expect(page.locator("[data-rail-nudge]")).toHaveCount(0);
-  await expectRailInDock(page);
+  await expect(hint).toHaveCount(0);
+
+  // Park the rail so the hint, when it is due, would start 1 px below the
+  // untapped Bears (an 8-degree tilt reaches only a few px further):
+  // clear of them as they stand, inside their tapped picture.
+  const untapped = (await bears.boundingBox())!;
+  const untappedBottom = untapped.y + untapped.height;
+  const railBox = (await rail.boundingBox())!;
+  await openCustomizeLayout(page);
+  await dragRail(page, untappedBottom + 1 + footprint.height - railBox.y);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  const parkedRail = (await rail.boundingBox())!;
+  const band = {
+    left: parkedRail.x + parkedRail.width - footprint.inset,
+    right: parkedRail.x + parkedRail.width,
+    top: parkedRail.y - footprint.height,
+  };
+  // Premises: the band starts below the untapped Bears, and the Bears' center
+  // lies in the band's column.
+  expect(band.top).toBeGreaterThan(untappedBottom);
+  expect(untapped.x + untapped.width / 2).toBeGreaterThan(band.left + 8);
+  expect(untapped.x + untapped.width / 2).toBeLessThan(band.right - 8);
+
   // Resolve: the stack empties (the hint is due) as the Bears start to turn.
   await startHintFrames(page, '[data-testid="player-area-3"] [data-permanent-card="104"]');
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
@@ -3503,141 +3181,217 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
   await railHintCountsOverFrames(page, 30);
   const frames = await stopHintFrames(page);
   expect(frames.length).toBeGreaterThan(30);
-  expect(frames.filter((frame) => frame.overlap)).toEqual([]);
-  expect(new Set(frames.slice(-30).map((frame) => frame.drawn))).toEqual(new Set([true]));
-  await expectRailInDock(page);
-});
+  // No painted frame shows the hint over the turning Bears, and once they rest
+  // tapped (reaching into its band) it stays yielded.
+  expect(frames.filter((frame) => frame.overlap), "frames with the hint over the Bears").toEqual([]);
+  expect(new Set(frames.slice(-30).map((frame) => frame.drawn)), "yielded over the tapped Bears").toEqual(new Set([false]));
+  // Premise: the tapped Bears do reach 2 px or more into the band.
+  const tapped = (await bears.boundingBox())!;
+  expect(tapped.y + tapped.height).toBeGreaterThan(band.top + 2);
 
-test("a portrait HUD leaves a protruding pile button uncovered", async ({ page }) => {
-  await page.setViewportSize({ width: 700, height: 740 });
-  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", display: "art_crop", logPanelLastChoice: "open" });
-  const hud = page.locator("[data-player-hud-anchor] [data-flex-zone=playerHud]");
-  await hud.scrollIntoViewIfNeeded();
-  await expect.poll(() => hud.evaluate((el) =>
-    Math.abs(parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift"))))).toBeGreaterThan(40);
-  // Model a collapsed group just beyond the HUD with its expand button
-  // protruding into the chosen gap. Only the button intersects the HUD.
-  await hud.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    const group = document.createElement("div");
-    group.dataset.boardSurface = "";
-    const button = document.createElement("button");
-    button.dataset.testid = "pile-expand";
-    button.style.cssText = `position:fixed;left:${rect.right - 12}px;top:${rect.top + 5}px;width:32px;height:32px`;
-    group.append(button);
-    group.style.cssText = "position:absolute;width:0;height:0";
-    document.querySelector("[data-rail-yield]")!.append(group);
-  });
-  const button = page.getByTestId("pile-expand");
-  await expect.poll(async () => {
-    const a = (await hud.boundingBox())!;
-    const b = (await button.boundingBox())!;
-    return Math.min(a.x + a.width, b.x + b.width) <= Math.max(a.x, b.x) ||
-      Math.min(a.y + a.height, b.y + b.height) <= Math.max(a.y, b.y);
-  }).toBe(true);
-});
-
-for (const drop of ["custom", "unadjusted centre"] as const) {
-  test(`a portrait HUD drag starts from the spot that clears the creature and stays at its ${drop}`, async ({ page }) => {
-    await page.setViewportSize({ width: 700, height: 740 });
-    await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", display: "art_crop", logPanelLastChoice: "open" });
-    const plate = page.locator("[data-player-hud-anchor]");
-    const hud = plate.locator("[data-flex-zone=playerHud]");
-    await expect(hud).toBeVisible();
-    await page.keyboard.press("Control+Shift+L");
-    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
-    await hud.scrollIntoViewIfNeeded();
-    await expect.poll(() => plate.evaluate((el) =>
-      Math.abs(parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift"))))).toBeGreaterThan(40);
-    await hud.hover({ trial: true });
-    // The edit toolbar and tapped card can finish moving on different frames.
-    await expect.poll(() => hud.evaluate(async (el) => {
-      const start = el.getBoundingClientRect();
-      for (let i = 0; i < 15; i++) {
-        await new Promise(requestAnimationFrame);
-        const rect = el.getBoundingClientRect();
-        if (rect.x !== start.x || rect.y !== start.y) return false;
-      }
-      return true;
-    })).toBe(true);
-    const from = (await hud.boundingBox())!;
-    const x = from.x + from.width / 2;
-    const y = from.y + from.height / 2;
-    const shift = await plate.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift")));
-    const dx = drop === "custom" ? (from.x > 300 ? -80 : 80) : Math.round(shift);
-    const moved = async () => Math.round((await hud.boundingBox())!.x - from.x) || 0;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + 10, y, { steps: 4 });
-    await expect.poll(moved).toBe(10);
-    await page.mouse.up();
-    await expect.poll(moved).toBe(0);
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + dx, y, { steps: 14 });
-    await expect.poll(moved).toBe(dx);
-    await page.mouse.up();
-    await expect.poll(moved).toBe(dx);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeHidden();
-    await expect.poll(moved).toBe(dx);
-    if (drop === "unadjusted centre") {
-      const saved = await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud);
-      expect(saved).toMatchObject({ dx: 0, dy: 0, manualHome: true });
-    }
-  });
-}
-
-test("a docked first-run hint yields to opponent rows and returns across orientation changes", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1300 });
-  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", logPanelLastChoice: "open" });
+  // On the same board, moved 8 px clear of the tapped Bears, the hint draws.
   await openCustomizeLayout(page);
-  const grip = (await page.locator('[data-flex-splitter="top"]').boundingBox())!;
-  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(grip.x + grip.width / 2, grip.y + 130, { steps: 8 });
-  await page.mouse.up();
-  await expectRailInDock(page);
+  await dragRail(page, tapped.y + tapped.height + 8 - band.top);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint draws once clear").toEqual(new Set([1]));
+  const returned = (await hint.boundingBox())!;
+  expect(returned.y).toBeGreaterThanOrEqual(tapped.y + tapped.height);
+});
+
+test("a first-run hint yields when a band resize carries an opponent's rows under it, and returns when they move back", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+  const splitter = page.locator('[data-flex-splitter="top"]');
+  await expect(hint).toHaveCount(1);
+  await openCustomizeLayout(page);
+  // Park the shown hint 12 px below the rows.
+  const rowsBox = (await rows.boundingBox())!;
+  const hintBox = (await hint.boundingBox())!;
+  await dragRail(page, rowsBox.y + rowsBox.height + 12 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  const railBox = (await rail.boundingBox())!;
+
+  // Drag the top band's boundary down 24 px: the opponent's area loses 24 px
+  // at its top and its rows move down with it, at the same size.
+  const moveBoundary = async (dy: number) => {
+    const box = (await splitter.boundingBox())!;
+    const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x, start.y + dy / 2, { steps: 4 });
+    await page.mouse.move(start.x, start.y + dy, { steps: 4 });
+    await page.mouse.up();
+  };
+  await moveBoundary(24);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  // Premises: only the band moved the rows. They keep their size and now reach
+  // into the hint's band, and the rail did not move: hidden, the rail starts
+  // lower, at the hint's former bottom plus the column gap.
+  const moved = (await rows.boundingBox())!;
+  expect(Math.abs(moved.height - rowsBox.height)).toBeLessThan(0.5);
+  expect(moved.y - rowsBox.y).toBeGreaterThan(16);
+  expect(moved.y + moved.height).toBeGreaterThan(railBox.y);
+  const hiddenRail = (await rail.boundingBox())!;
+  expect(hiddenRail.y + hiddenRail.height).toBeCloseTo(railBox.y + railBox.height, 0);
+
+  await moveBoundary(-24);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+  const back = (await rows.boundingBox())!;
+  expect(Math.abs(back.y - rowsBox.y)).toBeLessThan(2);
+});
+
+// A narrow-rail board against a wide-rail one that is wider (700 x 740, then
+// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 885): the
+// hint's footprint follows the viewport's height as well as its width. At each
+// pair the wide hint's column is clear of the opponent's creatures, so one park
+// position meets all three conditions below. The room depends on how the wide
+// hint wraps, so on the font: with Noto Sans it measures 50 px and 45 px, and
+// DejaVu Sans (the hosted runner's), whose wide hint is taller, leaves less. At
+// 760 x 740 the wide column takes in a creature the narrow one does not, and no
+// park position exists.
+const orientationCases = [
+  { change: "a wider", portrait: { width: 700, height: 740 }, landscape: { width: 900, height: 740 } },
+  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 885 } },
+] as const;
+for (const { change, portrait, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded where the rail is narrow, shown once ${change} wide-rail board fits it, yielded again where it is narrow`, async ({ page }) => {
+  // The rail keeps one Customize Layout offset across viewport sizes. Where
+  // the rail is narrow the hint wraps tall; where it is wide the hint is short.
+  // Park the rail where the tall hint covers the rows but the short one fits,
+  // and where the tall hint's footprint would still predict a covering.
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  // The lowest protected edge in the hint's column: the rows viewport, and
+  // each opponent card outside it.
+  const measure = async () => {
+    await expect(hint).toHaveCount(1);
+    const hintBox = (await hint.boundingBox())!;
+    const rowsBottom = await protectedBottom(page.getByTestId("player-area-1"), hintBox);
+    const gap = await rail.evaluate((element) => Number.parseFloat(getComputedStyle(element).rowGap) || 0);
+    return { top: hintBox.y, height: hintBox.height, rowsBottom, gap };
+  };
+  await page.setViewportSize(landscape);
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });
+  const wide = await measure();
+  await page.setViewportSize(portrait);
+  const tall = await measure();
+  expect(tall.height, "premise: the hint wraps taller where the rail is narrow").toBeGreaterThan(wide.height + 48);
+
+  // dy keeps the short hint clear (wide.top + dy >= rows bottom), puts the tall
+  // hint over the rows (tall.top + dy < rows bottom) and keeps the tall
+  // footprint's prediction a covering on the wide-rail board.
+  // The corner panel is two rows tall, which leaves the park room about 36 px smaller than with the one-row panel;
+  // DejaVu Sans leaves about 10 px (the second pair about 5 px), so each condition is kept 1 px clear.
+  const lowest = wide.rowsBottom - wide.top + 1;
+  const highest = Math.min(tall.rowsBottom - tall.top, wide.rowsBottom - wide.top - wide.height + tall.height) - 1;
+  expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(1);
+  const dy = Math.round((lowest + highest) / 2);
+  await openCustomizeLayout(page);
+  await dragRail(page, dy);
+  await expect(hint).toHaveCount(0);
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  for (const action of ["Switch to split table view", "Switch to legacy focused view"]) {
+  expect(new Set(await railHintCountsOverFrames(page)), "yielded where the rail is narrow").toEqual(new Set([0]));
+
+  await page.setViewportSize(landscape);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "shown on the wide-rail board, measured afresh").toEqual(new Set([1]));
+  const shown = await measure();
+  expect(shown.top, "it fits clear of the rows").toBeGreaterThanOrEqual(shown.rowsBottom);
+  // Premise: the narrow-rail footprint would have kept it yielded here.
+  const hiddenRailTop = shown.top + shown.height + shown.gap;
+  expect(hiddenRailTop - (tall.height + tall.gap)).toBeLessThan(shown.rowsBottom);
+
+  await page.setViewportSize(portrait);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "yielded again where the rail is narrow").toEqual(new Set([0]));
+});
+
+test("a first-run hint follows a split/focused board switch: shown clear of the split rows, yielded again over the focused rows", async ({ page }) => {
+  // 1300 px tall: in split, the parked hint and the gap below it end 79 px
+  // (Noto Sans) or 59 px (DejaVu Sans, the hosted runner's font, where the hint
+  // wraps 20 px taller) above seat 3's creature row. At 1200 px DejaVu Sans
+  // brings that band 0.7 px into the row, so the hint rightly yields there.
+  await page.setViewportSize({ width: 1600, height: 1300 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const focusedRows = page.locator("[data-opponent-rows-scroller]");
+  await expect(hint).toHaveCount(1);
+  await expect(focusedRows.first()).toBeVisible();
+  await openCustomizeLayout(page);
+  // Park the rail so the shown hint would cross the lowest focused rows by 2 px.
+  const lowestRowsBottom = Math.max(...await focusedRows.evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().bottom)));
+  const hintBox = (await hint.boundingBox())!;
+  expect(hintBox.y).toBeGreaterThan(lowestRowsBottom + 40);
+  await dragRail(page, lowestRowsBottom - 2 - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(hint).toHaveCount(0);
+
+  // The menu item's name is its action followed by the current layout's status.
+  const toggleLayout = async (action: string) => {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
-    await expectRailInDock(page);
-  }
-  // Portrait gives the hint its own bottom band. In these landscape
-  // layouts its footprint would cover the focused opponent's rows.
-  for (const [width, height] of [[700, 740], [900, 740], [900, 900], [900, 885], [900, 700]]) {
-    await page.setViewportSize({ width, height });
-    await expectRailInDock(page);
-    await expect.poll(async () => [...new Set(await railHintCountsOverFrames(page, 20))])
-      .toEqual([height >= width ? 1 : 0]);
-    if (height >= width) {
-      const dismiss = page.locator("[data-action-dock] [data-rail-nudge] button").first();
-      await dismiss.click({ trial: true });
-      await expect(dismiss).toBeInViewport();
-      const creature = page.getByTestId("player-area-0").locator('[data-permanent-card="101"]');
-      await expect.poll(() => cardTakesTapAtCentre(creature)).toBe(true);
-    }
-  }
+  };
+  await toggleLayout("Switch to split table view");
+  await expect(focusedRows).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays shown in split").toEqual(new Set([1]));
+  // Premise: in split the parked hint clears every opponent card (measured by
+  // the cards, not the row mark), so showing it is right, not a missed row.
+  const shown = (await hint.boundingBox())!;
+  const covered = await page.evaluate((band) => Array.from(document.querySelectorAll(
+    '[data-testid^="player-area-"]:not([data-testid="player-area-0"]) [data-permanent-card]'))
+    .filter((card) => {
+      const rect = card.getBoundingClientRect();
+      return rect.right > band.x && rect.left < band.x + band.width && rect.bottom > band.y && rect.top < band.y + band.height;
+    }).length, shown);
+  expect(covered).toBe(0);
+  // Back to the focused board: its rows mount under the parked rail again.
+  await toggleLayout("Switch to legacy focused view");
+  await expect(focusedRows.first()).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint yields again over the focused rows").toEqual(new Set([0]));
+});
+
+test("a first-run hint yields while the open game log carries the rail over an opponent's rows and returns when it closes", async ({ page }) => {
+  // Mobile landscape: the log opens below the board, which shrinks and carries
+  // the fixed rail up with it; the rail itself neither resizes nor restyles.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });
   const rail = page.locator("[data-mobile-action-right]");
-  const opponent = page.locator("[data-opponent-rows]").first();
-  let hintHeight = 0;
-  for (const name of ["Close Game Log", "Open Game Log"]) {
+  const hint = rail.locator("[data-rail-nudge]");
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+  const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  await expect(hint).toHaveCount(1);
+  await expect(log).toHaveCount(0);
+  const hintBox = (await hint.boundingBox())!;
+  // The hint's share of the rail: its box plus the rail's 6 px column gap
+  // (gap-1.5), at the default 1x rail scale this test runs at.
+  const footprint = hintBox.height + 6;
+  const toggleLog = async (name: "Open Game Log" | "Close Game Log") => {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
-    const open = name === "Open Game Log";
-    await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(open ? 1 : 0);
-    await expectRailInDock(page);
-    await expect.poll(async () => [...new Set(await railHintCountsOverFrames(page, 20))]).toEqual([open ? 0 : 1]);
-    const rows = (await opponent.boundingBox())!;
-    const box = (await rail.boundingBox())!;
-    if (!open) hintHeight = (await rail.locator("[data-rail-nudge]").boundingBox())!.height;
-    expect(hintHeight).toBeGreaterThan(0);
-    expect(box.x).toBeLessThan(rows.x + rows.width);
-    const top = open ? box.y - hintHeight : box.y;
-    expect(top < rows.y + rows.height && top + hintHeight > rows.y).toBe(open);
-  }
+  };
+
+  await toggleLog("Open Game Log");
+  await expect(log).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  // Premise: drawn on the carried rail, the hint would cross the opponent's rows.
+  const carried = (await rail.boundingBox())!;
+  const rowsBox = (await rows.boundingBox())!;
+  expect(carried.y - footprint).toBeLessThan(rowsBox.y + rowsBox.height);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+  await toggleLog("Close Game Log");
+  await expect(log).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
 });
 
 async function targetGeometry(target: Locator) {
@@ -3685,37 +3439,6 @@ async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" 
   }, { targetId, edge });
 }
 
-test("split seat: the stack arc follows the visible face across horizontal scrolling", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
-  await loadBoard(page, { seats: 8, scene: "stack-creature", layout: "split", display: "art_crop", logPanelLastChoice: "open" });
-  const band = page.locator("[data-split-seats]");
-  const target = band.locator('[data-permanent-card="108"]');
-  const arrow = page.locator('path[marker-end*="stack-arrow-"]');
-  await expect(arrow).toHaveCount(1);
-  await expect(target).toBeAttached();
-  // The seat can still refit after the target mounts. Choose the scroll
-  // offsets from its settled face so each fraction has a stable meaning.
-  await settleOpponentRows(band);
-  for (const fraction of [0, 0.5, 1]) {
-    await target.evaluate((card, fraction) => {
-      const seats = card.closest<HTMLElement>("[data-split-seats]")!;
-      const box = card.getBoundingClientRect();
-      seats.scrollLeft += box.left + fraction * box.width - (seats.getBoundingClientRect().left + seats.clientLeft + seats.clientWidth);
-    }, fraction);
-    await expect.poll(async () => {
-      const box = (await target.boundingBox())!;
-      const edge = await band.evaluate((el) => el.getBoundingClientRect().left + el.clientLeft + el.clientWidth);
-      const x = await arrow.evaluate((path) => {
-        if (!(path instanceof SVGPathElement)) throw new Error("Missing stack arrow");
-        return path.getPointAtLength(path.getTotalLength()).x;
-      });
-      const visible = Math.min(box.width, Math.max(0, edge - box.x));
-      const centre = Math.min(edge, box.x) + visible / 2;
-      return Math.max(Math.abs(x - centre), Math.abs(visible - fraction * box.width));
-    }).toBeLessThan(1);
-  }
-});
-
 test("compact opponent: Invasion's stack arc tracks the visible Needle or the bottom scroll edge", async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   await loadBoard(page, {
@@ -3726,7 +3449,7 @@ test("compact opponent: Invasion's stack arc tracks the visible Needle or the bo
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="121"]');
   const arrow = page.locator('path[marker-end*="stack-arrow-"]');
-  await expect(page.locator('[data-stack-entry="400"]')).toHaveAccessibleName(/Invasion of Kamigawa/);
+  await expect(page.locator('[data-stack-entry="400"]')).toContainText("Invasion of Kamigawa");
   await expect(arrow).toHaveCount(1); // Real WASM-derived chosen target reached the renderer.
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await rows.evaluate((element) => { element.scrollTop = 0; });
@@ -3791,32 +3514,6 @@ async function supportIsPainted(target: Locator) {
   });
 }
 
-// OpponentPaintRow measures again 900ms after its last change. Wait for the
-// fit before sending End: a native scroll targets the extent at keydown, not
-// the new bottom after the cards have finished moving.
-async function settleOpponentRows(area: Locator) {
-  await area.evaluate((element) => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    let timer = 0;
-    const quiet = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        sizes.disconnect();
-        mutations.disconnect();
-        resolve();
-      }, 1500);
-    };
-    const sizes = new ResizeObserver(quiet);
-    const mutations = new MutationObserver(quiet);
-    for (const node of [element, ...Array.from(element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]'))]) {
-      sizes.observe(node);
-    }
-    mutations.observe(element, { childList: true, subtree: true });
-    quiet();
-    return promise;
-  });
-}
-
 test("Tab skips empty opponent rows, then enters populated overflowing rows and reveals support", async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   const options = {
@@ -3852,7 +3549,6 @@ test("Tab skips empty opponent rows, then enters populated overflowing rows and 
     if (await rows.evaluate((element) => element === document.activeElement)) break;
   }
   await expect(rows).toBeFocused();
-  await settleOpponentRows(area);
   await page.keyboard.press("End");
   await expect.poll(() => rows.evaluate((element) =>
     Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
@@ -3904,7 +3600,6 @@ test("Tab eligibility follows overflow in both directions on the same mounted op
       if (await rows.evaluate((element) => element === document.activeElement)) break;
     }
     await expect(rows).toBeFocused();
-    await settleOpponentRows(page.getByTestId("player-area-1"));
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
@@ -3967,7 +3662,6 @@ test.describe("compact opponent scroll-region input", () => {
       const css = getComputedStyle(element);
       return element.matches(":focus-visible") && css.outlineStyle !== "none" && parseFloat(css.outlineWidth) >= 2;
     })).toBe(true);
-    await settleOpponentRows(page.getByTestId("player-area-1"));
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
@@ -4022,34 +3716,47 @@ for (const seats of [2, 4] as const) {
         await changeCardSize(page, cardSize);
         await expect(land).toBeVisible();
         await expect(support).toBeVisible();
-        await settleOpponentRows(area);
+        // Strict painted growth, not merely an inherited CSS token. The
+        // reviewed subtree override leaves both widths constant and fails.
+        // Which fixtures are short of room is a fact about their bands, not about what the row did: at 4 seats, 1920x1080, Large
+        // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
+        // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
+        // 20% step is required.
+        const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
+        // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
+        // load: read only after longer than that without one, so no re-measure is still to come.
+        await area.evaluate((element) => new Promise<void>((resolve) => {
+          let timer = 0;
+          const quiet = () => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+              sizes.disconnect();
+              mutations.disconnect();
+              resolve();
+            }, 1500);
+          };
+          const sizes = new ResizeObserver(quiet);
+          const mutations = new MutationObserver(quiet);
+          for (const node of [element, ...Array.from(element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]'))]) {
+            sizes.observe(node);
+          }
+          mutations.observe(element, { childList: true, subtree: true });
+          quiet();
+        }));
         // One reading of both faces and their row, taken in one frame.
         const settled = await area.evaluate((element) => {
-          const box = (selector: string) => {
-            const face = element.querySelector(selector)!;
-            const r = face.getBoundingClientRect();
-            return { y: r.y, width: r.width, height: r.height, natural: parseFloat(getComputedStyle(face).width) };
-          };
-          const row = element.querySelector("[data-opponent-rows-scroller]")!.getBoundingClientRect();
+          const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
+          const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
           return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
         });
         const { land: landBox, support: supportBox, row: rowBox } = settled;
-        // Larger hand cards also reserve a taller bottom band. The opponent
-        // faces must grow in layout and paint at that size unless their lower
-        // edge reaches the row's 2px fit inset (plus subpixel fit rounding).
-        expect(landBox.natural, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * 1.2);
-        expect(supportBox.natural, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * 1.2);
-        for (const face of [landBox, supportBox]) {
-          if (face.width < face.natural - 0.5) {
-            expect(rowBox.y + rowBox.height - face.y - face.height).toBeLessThan(3.5);
-          } else {
-            expect(face.width).toBeCloseTo(face.natural, 0);
-          }
-        }
+        expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
+        expect(supportBox.width, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * step);
+        // This fixture must be unconstrained: neither face is clipped/scrolled.
         expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
         expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
-        previousLandWidth = landBox.natural;
-        previousSupportWidth = supportBox.natural;
+        previousLandWidth = landBox.width;
+        previousSupportWidth = supportBox.width;
       }
     });
   }
@@ -4209,7 +3916,7 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
 }
 
 // The fit zoom of a focused opponent's land row with N Wild Growth attached, on
-// upstream main (0a9f324d56), before the bottom band reserved the whole hand.
+// upstream main (0a9f324d56) with this same scene: a face never fits smaller than this.
 const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
   "art_crop 2560": [0.946099, 0.878033, 0.594129],
   "art_crop 3840": [1, 0.967824, 0.718229],
@@ -4219,7 +3926,7 @@ const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
     for (const [index, auraCount] of [1, 2, 8].entries()) {
-      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: focused opponent fit preserves main's scale per available pixel`, async ({ page }) => {
+      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
         const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index];
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation: "classic", auraCount });
@@ -4228,20 +3935,8 @@ for (const display of ["art_crop", "full_card"] as const) {
         if (auraCount > 1) await land.dispatchEvent("click");
         await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
         await page.waitForTimeout(2000);
-        // Both seats split the field equally, and half the opponent seat is
-        // available for lands. Charge only that quarter of the additional
-        // hand reservation against the old fit, not an arbitrary percentage.
-        const fit = () => land.evaluate((element, reference) => {
-          const row = element.closest<HTMLElement>("[data-opponent-paint-row='lands']")!;
-          const seat = element.closest('[data-testid="player-area-1"]')!.firstElementChild!;
-          const css = getComputedStyle(seat);
-          const room = (seat.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / 2 - 2;
-          const hand = document.querySelector('[data-flex-zone="player-row"]')!.getBoundingClientRect();
-          const extra = hand.height - 150 * innerHeight / 1080;
-          const zoom = Number(row.style.zoom || 1);
-          return zoom * (room + extra / 4) - reference * room;
-        }, expected);
-        await expect.poll(fit).toBeGreaterThanOrEqual(-0.5);
+        const zoom = () => land.evaluate((element) => Number((element.closest("[data-opponent-paint-row='lands']") as HTMLElement).style.zoom || 1));
+        await expect.poll(zoom).toBeGreaterThanOrEqual(expected - 0.0005);
 
         if (auraCount === 1) {
           const control = land.getByRole("button", { name: "View Forest's attached card" });
@@ -4452,8 +4147,10 @@ test("opponent command dock's hidden entries do not make the first-run Flow hint
   const host = dock.locator("xpath=..");
   await expect(host, "the dock scrolls here").toHaveAttribute("role", "region");
   await expect(hint).toBeVisible();
-  const automatic = page.locator("[data-action-dock][data-rail-docked]");
-  await expect(automatic).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toBeVisible();
+
+  const start = (await rail.boundingBox())!;
   const shown = (await hint.boundingBox())!;
   const box = (await host.boundingBox())!;
   const scrollBottom = box.y + box.height;
@@ -4461,26 +4158,16 @@ test("opponent command dock's hidden entries do not make the first-run Flow hint
   expect(hiddenBottom - scrollBottom, "more of the dock is hidden below than the hint is tall").toBeGreaterThan(shown.height + 16);
   expect(Math.min(shown.x + shown.width, box.x + box.width) - Math.max(shown.x, box.x), "the hint and dock share the right column")
     .toBeGreaterThan(8);
-
-  // A dragged rail keeps its hint unconditionally. Move only the opponent
-  // scrollport so the automatic hint encounters hidden, then painted cards.
-  const moveBottom = async (bottom: number) => {
-    await host.evaluate((element, dy) => {
-      const scale = element.getBoundingClientRect().height / (element as HTMLElement).offsetHeight;
-      (element as HTMLElement).style.translate = `0 ${dy / scale}px`;
-    }, bottom - scrollBottom);
-    await expect.poll(() => host.evaluate((element) => element.getBoundingClientRect().bottom)).toBeCloseTo(bottom, 0);
-    await expect(automatic).toBeVisible();
+  const rise = scrollBottom + 8 - shown.y;
+  await dragRail(page, rise);
+  const movedBy = async () => {
+    const b = (await rail.boundingBox())!;
+    return b.y + b.height - (start.y + start.height);
   };
-  await moveBottom(shown.y - 8);
-  expect(await dock.evaluate((element) => element.getBoundingClientRect().bottom)).toBeGreaterThan(shown.y + shown.height);
-  await expect(hint).toBeVisible();
-  expect((await hint.boundingBox())!.y).toBeCloseTo(shown.y, 0);
-  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
-  await moveBottom(shown.y + shown.height);
-  await expect(hint).toBeHidden();
-  await moveBottom(shown.y - 8);
-  await expect(hint).toBeVisible();
+  await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
+  const wouldPaintAt = shown.y + (await movedBy());
+  expect(wouldPaintAt, "below what the dock shows").toBeGreaterThan(scrollBottom);
+  expect(wouldPaintAt + shown.height, "within what it hides").toBeLessThan(hiddenBottom);
   expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
 });
 
@@ -4646,7 +4333,7 @@ for (const [seats, anchor, dx, dy, width, height] of [
   });
 }
 
-test("opponent command dock keeps the first-run Flow hint on a manually moved rail", async ({ page }) => {
+test("opponent command dock above the rows makes the first-run Flow hint yield and return live", async ({ page }) => {
   // At 1920×1600, screen scale is 1. The saved 30% top band puts the
   // opponent rows below y=480; the 98px pile plus 4px inset and 8px gap
   // puts the ~146px dock at y≈110–256. Park the hint 24px into that dock.
@@ -4684,22 +4371,21 @@ test("opponent command dock keeps the first-run Flow hint on a manually moved ra
   const rise = dock.y + 24 - shown.y;
   await dragRail(page, rise);
 
-  // A manually positioned rail keeps its hint even over the raised dock.
-  // Only the automatic rail yields to opponent cards.
+  // The bottom anchor is unchanged by showing/hiding the hint. Its movement
+  // reconstructs where the hint would paint, on either revision, from the
+  // measured visible footprint. Only the dock, not the rows, is in that band.
   const movedBy = async () => {
     const b = (await rail.boundingBox())!;
     return b.y + b.height - startBottom;
   };
   await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
   const parked = await movedBy();
-  await expect(hint).toBeVisible();
-  const moved = (await hint.boundingBox())!;
-  expect(Math.abs(moved.y - shown.y - parked)).toBeLessThan(3);
-  expect(moved.y).toBeGreaterThan(dock.y + 8);
-  expect(moved.y).toBeLessThan(dock.y + dock.h - 8);
-  expect(Math.min(moved.x + moved.width, dock.x + dock.w) - Math.max(moved.x, dock.x)).toBeGreaterThan(8);
-  expect(moved.y + moved.height + gap, "even the hint's trailing gap stays above the rows").toBeLessThan((await rows.boundingBox())!.y);
-  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
+  const wouldPaintAt = shown.y + parked;
+  expect(wouldPaintAt).toBeGreaterThan(dock.y + 8);
+  expect(wouldPaintAt).toBeLessThan(dock.y + dock.h - 8);
+  expect(wouldPaintAt + shown.height + gap, "even the hint's trailing gap stays above the rows").toBeLessThan((await rows.boundingBox())!.y);
+  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock, without advancing to a later hint").toHaveCount(0);
+  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(0));
 
   await dragRail(page, -parked);
   await expect.poll(async () => Math.abs(await movedBy())).toBeLessThan(3);
