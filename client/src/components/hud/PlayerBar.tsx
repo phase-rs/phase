@@ -423,7 +423,7 @@ export function PlayerBar({
         <div
           ref={contentRef}
           data-hud-bar-content=""
-          className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
+          className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap pl-4 ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
         >
         {/* Life. While the seat is a legal target it is the button that answers
             the prompt. */}
