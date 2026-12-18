@@ -50,14 +50,14 @@ const SIDE_CONTROLS_BESIDE_BAR_PX = 1100;
 
 /** The tallest the docked buttons stand, in HUD px: Undo and a second button
  *  with their touch spacing. A rail moved higher than this has no room above it,
- *  so the buttons sit above the bar's right edge. */
+ *  so the buttons stay beside the bar. */
 const SIDE_CONTROLS_STACK_PX = 96;
 
 function useSideControlsDock(
   anchor: HTMLDivElement | null,
   host: HTMLDivElement | null | undefined,
 ) {
-  const [placement, setPlacement] = useState<"side" | "rail" | "above">("side");
+  const [docked, setDocked] = useState(false);
   // A Flex Layout drag moves the rail without resizing anything.
   const railOffset = usePreferencesStore((s) => s.flexLayout.widgets?.actionRail);
   const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
@@ -72,8 +72,7 @@ function useSideControlsDock(
       // Where the rest of the rail starts, whether or not the buttons are in it.
       const column = host.parentElement?.getBoundingClientRect();
       const roomAbove = column && column.height > 0 ? column.top + host.getBoundingClientRect().height : Infinity;
-      setPlacement(available >= SIDE_CONTROLS_BESIDE_BAR_PX * scale ? "side"
-        : roomAbove >= SIDE_CONTROLS_STACK_PX * scale ? "rail" : "above");
+      setDocked(available < SIDE_CONTROLS_BESIDE_BAR_PX * scale && roomAbove >= SIDE_CONTROLS_STACK_PX * scale);
     };
     const observer = new ResizeObserver(publish);
     observer.observe(slot);
@@ -89,7 +88,7 @@ function useSideControlsDock(
       observer.disconnect();
     };
   }, [anchor, host, railOffset, railScale]);
-  return host ? placement : "side";
+  return !!host && docked;
 }
 
 /** One DOM node for the side buttons, moved between the HUD and the rail. React
@@ -172,8 +171,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   // Only the normal-height desktop gets the docked slim bar.
   const slimBar = !compact;
   const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
-  const sidePlacement = useSideControlsDock(sideControlsAnchor, sideControlsHost);
-  const sideControlsDocked = sidePlacement === "rail";
+  const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsHost);
   const sideControlsNode = useMovableNode(
     sideControlsDocked ? sideControlsHost : sideControlsAnchor,
   );
@@ -255,9 +253,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       data-placement={sideControlsDocked ? "rail" : "side"}
       style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
       className={`pointer-events-none z-20 flex w-max ${slimBar ? "flex-col-reverse" : "flex-col"} gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
-        sideControlsDocked ? "relative items-end touch-tablet:py-[11px]"
-          : sidePlacement === "above" ? "absolute right-0 bottom-full mb-1 items-end touch-tablet:pb-[11px]"
-          : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
+        sideControlsDocked ? "relative items-end touch-tablet:py-[11px]" : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
       }`}
     >
       <SandboxLifeCorrection />

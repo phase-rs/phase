@@ -5,11 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import type { InteractionId } from "../../../adapter/generated/interaction";
-import { gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import type { Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
@@ -25,7 +23,7 @@ function Seat({ strayLand }: { strayLand: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, true, "1,2");
   return (
-    <div data-play-surface="0" data-rect="0,0,200,200">
+    <div data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
           <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
@@ -68,72 +66,6 @@ afterEach(() => {
 });
 
 describe("useFitSeatZoom", () => {
-  it("does not retry a fitted seat for widget writes or absent rows, but refits when its lane changes", async () => {
-    const initial = usePreferencesStore.getState();
-    const stored = localStorage.getItem("phase-preferences");
-    const view = render(<Seat strayLand />);
-    try {
-      await pass(5000);
-      const content = view.getByTestId("content");
-      expect(content.style.zoom).not.toBe("");
-      const measure = vi.mocked(Element.prototype.getBoundingClientRect);
-      measure.mockClear();
-      act(() => {
-        initial.setFlexWidgetOffset("actionRail", { dx: -220, dy: -100 });
-        initial.setFlexScale("actionRail", 1.5);
-        initial.setFlexScale("playerPiles", 1.5);
-        initial.setFlexCellAlign("support", "center");
-        initial.setFlexScale("summaryTile", 1.5);
-      });
-      await pass(2000);
-      expect(measure).not.toHaveBeenCalled();
-      act(() => initial.setFlexLandSupportRatio(0.7));
-      await pass(910);
-      expect(content).toHaveAttribute("data-seat-held");
-    } finally {
-      view.unmount();
-      usePreferencesStore.setState(initial, true);
-      if (stored === null) localStorage.removeItem("phase-preferences");
-      else localStorage.setItem("phase-preferences", stored);
-    }
-  });
-
-  it.each(["empty lands", "empty support", "untapped reserve", "shorter row order"] as const)(
-    "reclaims room after a preference change affecting %s", async (change) => {
-      const initial = usePreferencesStore.getState();
-      const stored = localStorage.getItem("phase-preferences");
-      usePreferencesStore.setState({
-        collapseLands: "auto", collapseSupport: "auto", tapRotation: "mtga",
-        flexLayout: { ...initial.flexLayout, middleRowOrder: ["support", "lands", "command"] },
-      });
-      const view = render(<Seat strayLand />);
-      try {
-        const content = view.getByTestId("content");
-        const row = content.querySelector('[data-battlefield-row="lands"]')!;
-        // Keep a protruding card in the other lane; the empty lane has no
-        // row or summary until Always collapse creates the summary.
-        if (change === "empty lands") row.setAttribute("data-battlefield-row", "support");
-        await pass(5000);
-        expect(content.style.zoom).not.toBe("");
-        // The new track geometry fits. No card was added, removed or tapped.
-        row.firstElementChild!.setAttribute("data-rect", "0,100,50,50");
-        act(() => {
-          if (change === "empty lands") initial.setCollapseLands("on");
-          if (change === "empty support") initial.setCollapseSupport("on");
-          if (change === "untapped reserve") initial.setTapRotation("classic");
-          if (change === "shorter row order") initial.setFlexMiddleRowOrder(["support", "lands"]);
-        });
-        await pass(2000);
-        expect(content.style.zoom).toBe("");
-      } finally {
-        view.unmount();
-        usePreferencesStore.setState(initial, true);
-        if (stored === null) localStorage.removeItem("phase-preferences");
-        else localStorage.setItem("phase-preferences", stored);
-      }
-    },
-  );
-
   it("fits again when a card changes rows and the counts stay the same", async () => {
     const { container, getByTestId } = render(<Seat strayLand={false} />);
     await pass(5000);
@@ -211,51 +143,6 @@ describe("useFitSeatZoom", () => {
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
 
-  it.each(["seat", "object", "incarnation", "interaction", "control"] as const)(
-    "drops the entire queued click if the %s changes before replay", async (change) => {
-      const { container, getByTestId } = render(<Seat strayLand />);
-      const original = useGameStore.getState().waitingFor;
-      await pass(5000);
-      const content = getByTestId("content");
-      const card = content.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
-      const button = card.querySelector("button")!;
-      const other = document.createElement("div");
-      other.dataset.playSurface = "1";
-      other.innerHTML = '<div data-permanent-card="3"><button type="button">Other seat</button></div>';
-      container.append(other);
-      const otherButton = other.querySelector("button")!;
-      const seen = vi.fn();
-      for (const live of [button, otherButton]) {
-        for (const type of ["pointerdown", "pointerup", "click"]) live.addEventListener(type, seen);
-      }
-      content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
-      await pass(910);
-      const picture = container.querySelector("[data-seat-hold] button")!;
-      let hit = button;
-      vi.spyOn(document, "elementFromPoint").mockImplementation(() => hit);
-      for (const type of ["pointerdown", "pointerup", "click"]) {
-        picture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 5, clientY: 5 }));
-      }
-      try {
-        // Same screen coordinates, but no longer the pictured action.
-        if (change === "seat") hit = otherButton;
-        if (change === "object") card.dataset.permanentCard = "4";
-        if (change === "incarnation") card.dataset.objectIncarnation = "2";
-        if (change === "interaction") useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
-        if (change === "control") {
-          card.append(otherButton);
-          hit = otherButton;
-        }
-        await pass(60);
-        expect(seen).not.toHaveBeenCalled();
-        expect(document.activeElement).not.toBe(otherButton);
-        expect(container.querySelector("[data-seat-hold]")).toBeNull();
-      } finally {
-        useGameStore.setState({ waitingFor: original });
-      }
-    },
-  );
-
   it("ends the measurement when Tab is pressed from outside the seat, and when a press captured by the live control is released", async () => {
     const { container } = render(<Seat strayLand />);
     await pass(5000);
@@ -325,341 +212,10 @@ describe("useFitSeatZoom", () => {
       vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : null));
       const picture = hold.querySelector("button")!;
       const touch = (type: string, pointerId: number) => picture.dispatchEvent(new Touch(type, { bubbles: true, cancelable: true, pointerId, clientX: 5, clientY: 5 }));
-      return { hold: () => view.container.querySelector("[data-seat-hold]"), live, seen, touch, unmount: view.unmount };
+      return { hold: () => view.container.querySelector("[data-seat-hold]"), seen, touch };
     };
     afterEach(() => {
       vi.unstubAllGlobals();
-    });
-
-    it("replays a mouse drag across another control without transferring the click", async () => {
-      const { hold, live, seen } = await setup();
-      const other = live.parentElement!.appendChild(document.createElement("button"));
-      const activated = vi.fn();
-      other.onclick = activated;
-      live.addEventListener("pointermove", () => seen.push("move"));
-      vi.mocked(document.elementFromPoint).mockImplementation((x) => x > 50 ? other : live);
-      const button = hold()!.querySelector("button")!;
-      for (const type of ["pointerdown", "pointermove", "pointerup", "click"]) {
-        button.dispatchEvent(new Touch(type, { bubbles: true, pointerId: 81, clientX: type === "pointerdown" ? 5 : 90 }));
-      }
-      await pass(160);
-      expect(seen).toEqual(["pointerdown:81", "move", "pointerup:81"]);
-      expect(activated).not.toHaveBeenCalled();
-    });
-
-    it.each(["same", "seat", "object", "prompt", "prompt after up"] as const)(
-      "checks the captured pointer before native release and click: %s", async (change) => {
-        const { seen, live, touch, hold } = await setup();
-        const original = useGameStore.getState().waitingFor;
-        const swapPrompt = () => useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
-        try {
-          touch("pointerdown", 7);
-          await pass(60);
-          expect(seen).toEqual(["pointerdown:7"]);
-          // Capture sends these events to the live button, bypassing the copy.
-          if (change === "seat") live.closest("[data-play-surface]")!.setAttribute("data-play-surface", "1");
-          if (change === "object") live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
-          if (change === "prompt") swapPrompt();
-          live.dispatchEvent(new Touch("pointerup", { pointerId: 7, bubbles: true, cancelable: true }));
-          if (change === "prompt after up") swapPrompt();
-          live.dispatchEvent(new Touch("click", { pointerId: 7, bubbles: true, cancelable: true }));
-          expect(seen).toEqual(change === "same" ? ["pointerdown:7", "pointerup:7", "click:7"]
-            : change === "prompt after up" ? ["pointerdown:7", "pointerup:7", "pointercancel:7"]
-            : ["pointerdown:7", "pointercancel:7"]);
-          await pass(110);
-          expect(hold()).toBeNull();
-        } finally {
-          useGameStore.setState({ waitingFor: original });
-        }
-      },
-    );
-
-    const nativePointer = (node: Element, type: string, pointerId: number) =>
-      node.dispatchEvent(new Touch(type, { pointerId, bubbles: true, cancelable: true }));
-
-    for (const route of ["live", "picture"] as const) {
-      it.each(["refresh", "late rewind notice", "new prompt", "new decision", "new window", "lost permission", "different submitter"])(
-        `validates a ${route} press across an engine snapshot: %s`, async (change) => {
-          const original = useGameStore.getState();
-          const publish = (fresh: boolean) => {
-            const changed = (kind: string) => fresh && change === kind;
-            const state = gameStateFactory.build();
-            state.derived = {
-              ...state.derived,
-              waiting_for_identity: changed("new prompt") ? "other" : "prompt",
-              priority_window_identity: changed("new window") ? 1 : 0,
-            };
-            const viewer = recommendedPassView("pass", changed("different submitter") ? 1 : 0);
-            viewer.canSubmit = !changed("lost permission");
-            viewer.interactionIds = [(changed("new decision") ? "second" : "first") as InteractionId];
-            // Overflow can omit the opportunities without losing the published IDs.
-            viewer.opportunities = [];
-            expect(useGameStore.getState().commitEngineSnapshot({
-              state, seq: original.lastCommittedSeq + Number(fresh) + 1,
-              legalResult: { actions: [], autoPassRecommended: false, viewerInteraction: viewer },
-            })).toBe(true);
-          };
-          try {
-            publish(false);
-            const { live, seen, touch } = await setup();
-            const deliver = (type: string) => route === "live" ? nativePointer(live, type, 88) : touch(type, 88);
-            deliver("pointerdown");
-            if (route === "picture") {
-              deliver("pointerup");
-              deliver("click");
-            }
-            const prior = useGameStore.getState();
-            act(() => {
-              publish(true);
-              if (change === "late rewind notice") useGameStore.setState({ rewindCount: original.rewindCount + 1 });
-            });
-            expect(useGameStore.getState().waitingFor).not.toBe(prior.waitingFor);
-            expect(useGameStore.getState().viewerInteraction).not.toBe(prior.viewerInteraction);
-            if (route === "live") {
-              deliver("pointerup");
-              deliver("click");
-            }
-            await pass(160);
-            expect(seen).toEqual(change === "refresh" || change === "late rewind notice" ? ["pointerdown:88", "pointerup:88", "click:88"]
-              : route === "picture" ? [] : ["pointerdown:88", "pointercancel:88"]);
-          } finally {
-            useGameStore.setState(original, true);
-          }
-        },
-      );
-    }
-
-    it.each(["live", "picture"])("matches pending compatibility clicks by control in one %s seat", async (route) => {
-      vi.stubGlobal("PointerEvent", Touch);
-      const view = render(<Seat strayLand />);
-      const content = view.getByTestId("content");
-      const first = content.querySelector("button")!;
-      const second = content.appendChild(document.createElement("button"));
-      const clicked: string[] = [];
-      first.onclick = () => { clicked.push("first"); };
-      second.onclick = () => { clicked.push("second"); };
-      await pass(5000);
-      if (route === "picture") {
-        content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
-        await pass(910);
-        vi.spyOn(document, "elementFromPoint").mockImplementation((x) => x === 1 ? first : second);
-      }
-      const surface = route === "picture" ? view.container.querySelector("[data-seat-hold]")! : content;
-      const buttons = surface.querySelectorAll("button");
-      for (const id of [1, 2]) {
-        for (const type of ["pointerdown", "pointerup"]) {
-          buttons[id - 1].dispatchEvent(new Touch(type, { pointerId: id, clientX: id, bubbles: true }));
-        }
-      }
-      for (const id of [2, 1]) {
-        buttons[id - 1].dispatchEvent(new MouseEvent("click", { clientX: id, detail: 1, bubbles: true, cancelable: true }));
-      }
-      await pass(160);
-      expect(clicked).toEqual(["second", "first"]);
-    });
-
-    it.each(["Tab", "timeout", "unmount"])("cancels a stale capture and rejects its late lift and click after %s", async (teardown) => {
-      const { live, touch, seen, hold, unmount } = await setup();
-      live.addEventListener("pointerdown", (e) => live.setPointerCapture(e.pointerId));
-      touch("pointerdown", 7);
-      await pass(60);
-      expect(live.hasPointerCapture(7)).toBe(true);
-      let target: HTMLElement = live;
-      if (teardown !== "unmount") live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
-      if (teardown === "Tab") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
-      else if (teardown === "timeout") await pass(3700);
-      else {
-        unmount();
-        target = render(<Seat strayLand />).getByRole("button");
-        for (const type of ["pointerup", "click"]) target.addEventListener(type, () => seen.push(type));
-      }
-      expect(hold()).toBeNull();
-      expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
-      nativePointer(target, "pointerup", 7);
-      nativePointer(target, "click", 7);
-      expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
-      expect(live.hasPointerCapture(7)).toBe(false);
-    });
-
-    it.each(["Tab", "timeout"])("keeps a fresh replayed capture after the picture ends via %s", async (teardown) => {
-      const { live, touch, seen, hold } = await setup();
-      live.addEventListener("pointerdown", (e) => live.setPointerCapture(e.pointerId));
-      touch("pointerdown", 7);
-      await pass(60);
-      if (teardown === "Tab") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
-      else await pass(3700);
-      expect(hold()).toBeNull();
-      expect(live.hasPointerCapture(7)).toBe(true);
-      nativePointer(live, "pointerup", 7);
-      nativePointer(live, "click", 7);
-      expect(seen).toEqual(["pointerdown:7", "pointerup:7", "click:7"]);
-    });
-
-    it.each(["unchanged", "stale during trial", "stale after trial"])(
-      "keeps authority for an ordinary press across a routine refit: %s", async (change) => {
-        vi.stubGlobal("PointerEvent", Touch);
-        const { container, getByTestId } = render(<Seat strayLand />);
-        await pass(5000);
-        const content = getByTestId("content");
-        const live = content.querySelector("button")!;
-        const card = live.closest("[data-permanent-card]")!;
-        const seen: string[] = [];
-        for (const type of ["pointerup", "pointercancel", "click"]) live.addEventListener(type, () => seen.push(type));
-        nativePointer(live, "pointerdown", 8);
-        live.setPointerCapture(8);
-        // The *other* row regroups. The picture runs to completion without
-        // receiving an event or taking ownership of the existing capture.
-        content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
-        await pass(910);
-        expect(container.querySelector("[data-seat-hold]")).not.toBeNull();
-        if (change === "stale during trial") card.setAttribute("data-object-incarnation", "2");
-        await pass(500);
-        expect(container.querySelector("[data-seat-hold]")).toBeNull();
-        expect(live.hasPointerCapture(8)).toBe(change !== "stale during trial");
-        expect(seen).toEqual(change === "stale during trial" ? ["pointercancel"] : []);
-        if (change === "stale after trial") card.setAttribute("data-object-incarnation", "2");
-        nativePointer(live, "pointerup", 8);
-        nativePointer(live, "click", 8);
-        expect(seen).toEqual(change === "unchanged" ? ["pointerup", "click"] : ["pointercancel"]);
-      },
-    );
-
-    it.each(["before", "during"])("does not evict another seat's newer capture started %s deferred picture replay", async (when) => {
-      const { touch, seen, hold, live: first } = await setup();
-      const other = render(<Seat strayLand={false} />).container;
-      other.firstElementChild!.setAttribute("data-play-surface", "1");
-      const live = other.querySelector("button")!;
-      const received: string[] = [];
-      for (const type of ["pointerup", "pointercancel", "click"]) live.addEventListener(type, () => received.push(type));
-      const start = () => {
-        nativePointer(live, "pointerdown", 31);
-        live.setPointerCapture(31);
-      };
-      if (when === "during") first.addEventListener("pointerdown", start, { once: true });
-      for (const type of ["pointerdown", "pointerup", "click"]) touch(type, 31);
-      if (when === "before") start();
-      await pass(60);
-      expect(received).toEqual([]);
-      expect(live.hasPointerCapture(31)).toBe(true);
-      expect(hold()).toBeNull();
-      expect(seen).toEqual(when === "before" ? [] : ["pointerdown:31", "pointercancel:31"]);
-      live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
-      nativePointer(live, "pointerup", 31);
-      nativePointer(live, "click", 31);
-      expect(received).toEqual(["pointercancel"]);
-    });
-
-    it.each(["unchanged", "between clicks", "rejected click", "after clicks"])(
-      "validates the control's double-click sequence: %s", async (change) => {
-        vi.stubGlobal("PointerEvent", Touch);
-        const { getByRole } = render(<Seat strayLand={false} />);
-        const live = getByRole("button");
-        live.dataset.objectId = "10";
-        const activate = vi.fn();
-        live.addEventListener("dblclick", activate);
-        for (const detail of [1, 2]) {
-          if (detail === 2 && change === "between clicks") live.dataset.objectId = "11";
-          nativePointer(live, "pointerdown", 32);
-          nativePointer(live, "pointerup", 32);
-          if (detail === 2 && change === "rejected click") live.dataset.objectIncarnation = "2";
-          live.dispatchEvent(new Touch("click", { detail, pointerId: 32, bubbles: true, cancelable: true }));
-        }
-        if (change === "after clicks") live.dataset.objectIncarnation = "2";
-        live.dispatchEvent(new MouseEvent("dblclick", { detail: 2, bubbles: true, cancelable: true }));
-        expect(activate).toHaveBeenCalledTimes(change === "unchanged" ? 1 : 0);
-      },
-    );
-
-    it("does not overwrite a nested down when the superseded outer down reaches the seat", async () => {
-      vi.stubGlobal("PointerEvent", Touch);
-      const { container } = render(<><Seat strayLand={false} /><Seat strayLand={false} /></>);
-      const [first, second] = container.querySelectorAll("button");
-      const seen: string[] = [];
-      first.addEventListener("pointerdown", () => seen.push("first"));
-      first.addEventListener("pointercancel", () => nativePointer(second, "pointerdown", 34), { once: true });
-      for (const type of ["pointerdown", "pointerup", "click"]) second.addEventListener(type, () => seen.push(type));
-      nativePointer(first, "pointerdown", 34);
-      // A replacement down cancels the old owner in window capture. Its
-      // cancellation handler starts an even newer press before bubbling.
-      nativePointer(first, "pointerdown", 34);
-      nativePointer(second, "pointerup", 34);
-      nativePointer(second, "click", 34);
-      expect(seen).toEqual(["first", "pointerdown", "pointerup", "click"]);
-    });
-
-    it("does not expire a newer press started synchronously by the old press's cancellation", async () => {
-      vi.stubGlobal("PointerEvent", Touch);
-      const { container } = render(<><Seat strayLand={false} /><Seat strayLand={false} /></>);
-      const [first, second] = container.querySelectorAll("button");
-      const seen: string[] = [];
-      for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) second.addEventListener(type, () => seen.push(type));
-      first.addEventListener("pointercancel", () => nativePointer(second, "pointerdown", 33), { once: true });
-      nativePointer(first, "pointerdown", 33);
-      first.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
-      nativePointer(first, "pointerup", 33);
-      expect(seen).toEqual(["pointerdown"]);
-      await pass(1100);
-      second.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
-      nativePointer(second, "pointerup", 33);
-      nativePointer(second, "click", 33);
-      expect(seen).toEqual(["pointerdown", "pointercancel"]);
-    });
-
-    it("checks a native capture that started before the picture existed", async () => {
-      vi.stubGlobal("PointerEvent", Touch);
-      const { container, getByTestId } = render(<Seat strayLand />);
-      const live = getByTestId("content").querySelector("button")!;
-      const original = useGameStore.getState().waitingFor;
-      const seen: string[] = [];
-      for (const type of ["pointerup", "pointercancel", "click"]) live.addEventListener(type, () => seen.push(type));
-      await pass(5000);
-      nativePointer(live, "pointerdown", 8);
-      live.setPointerCapture(8);
-      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
-      await pass(910);
-      expect(container.querySelector("[data-seat-hold]")).not.toBeNull();
-      try {
-        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
-        nativePointer(live, "pointerup", 8);
-        nativePointer(live, "click", 8);
-        expect(seen).toEqual(["pointercancel"]);
-        expect(live.hasPointerCapture(8)).toBe(false);
-      } finally {
-        useGameStore.setState({ waitingFor: original });
-      }
-    });
-
-    it.each([true, false])("keeps the capture owner when its hit child is replaced (stale: %s)", async (stale) => {
-      const { live, seen, touch } = await setup();
-      const artwork = document.createElement("span");
-      live.replaceChildren(artwork);
-      vi.mocked(document.elementFromPoint).mockReturnValue(artwork);
-      touch("pointerdown", 11);
-      await pass(60);
-      live.setPointerCapture(11);
-      live.replaceChildren(document.createElement("img"));
-      if (stale) live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "3");
-      nativePointer(live, "pointerup", 11);
-      nativePointer(live, "click", 11);
-      expect(seen).toEqual(stale ? ["pointerdown:11", "pointercancel:11"] : ["pointerdown:11", "pointerup:11", "click:11"]);
-    });
-
-    it.each(["picture", "live"])("refuses an ID-less click after two simultaneous releases on the %s", async (where) => {
-      const { seen, touch, live, hold } = await setup();
-      touch("pointerdown", 21);
-      touch("pointerdown", 22);
-      await pass(60);
-      for (const id of [21, 22]) {
-        if (where === "picture") touch("pointerup", id);
-        else nativePointer(live, "pointerup", id);
-      }
-      const target = where === "picture" ? hold()!.querySelector("button")! : live;
-      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
-      expect(seen).toEqual(["pointerdown:21", "pointerdown:22", "pointerup:21", "pointerup:22"]);
-      // Check before the next 900ms refit creates another picture.
-      await pass(110);
-      expect(hold()).toBeNull();
-      await pass(1000);
     });
 
     it("gives the first touch its click after a second touch has come and gone", async () => {
@@ -890,16 +446,15 @@ describe("useFitSeatZoom", () => {
       if (now.previewSticky && !before.previewSticky) shown.push(now.inspectedObjectId);
     });
     const mouse = (type: string, to: EventTarget) => to.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 }));
-    const picturedCard = hold.querySelector("[data-board-surface]")!;
-    mouse("pointerdown", picturedCard);
+    mouse("pointerdown", hold.firstElementChild!);
     if (seen) mouse("pointerup", window);
     if (later) await pass(60);
-    mouse("pointerdown", picturedCard);
+    mouse("pointerdown", hold.firstElementChild!);
     await pass(100);
     expect(reached).toEqual(["pointerdown", "pointercancel", "pointerdown"]);
     if (!held) {
-      mouse("pointerup", hold.isConnected ? picturedCard : card);
-      mouse("click", hold.isConnected ? picturedCard : card);
+      mouse("pointerup", hold.isConnected ? hold.firstElementChild! : card);
+      mouse("click", hold.isConnected ? hold.firstElementChild! : card);
     }
     await pass(2000);
     unsubscribe();

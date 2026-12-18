@@ -2,12 +2,11 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { getCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   canSubmitBlockDraft,
-  combatDecisionKey,
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
@@ -49,32 +48,6 @@ function getActionButtonMode(
 
   return "hidden";
 }
-
-function declarationKey(state: ReturnType<typeof useGameStore.getState>): string | null {
-  const prompt = state.waitingFor;
-  return prompt?.type === "DeclareAttackers" || prompt?.type === "DeclareBlockers"
-    ? combatDecisionKey(prompt, state.gameSessionGeneration, state.viewerInteraction, state.rewindCount)
-    : null;
-}
-
-function isLiveDeclaration(key: string | null) {
-  const game = useGameStore.getState();
-  return key !== null && game.pendingUndoId === null && key === declarationKey(game) && getCanActForWaitingState();
-}
-
-// The declaration owns the selection, not a particular mount of the rail.
-// Observe the prompt edge even if the rail is absent between two mounts.
-const unsubscribeCombat = useGameStore.subscribe((state, previous) => {
-  const before = previous.waitingFor;
-  if (before?.type !== "DeclareAttackers" && before?.type !== "DeclareBlockers") return;
-  const next = state.waitingFor;
-  if (next === before && state.gameSessionGeneration === previous.gameSessionGeneration
-    && state.viewerInteraction === previous.viewerInteraction && state.rewindCount === previous.rewindCount) return;
-  const ui = useUiStore.getState();
-  if (ui.combatMode === null) return;
-  if (declarationKey(previous) !== declarationKey(state)) ui.clearCombatSelection();
-});
-if (import.meta.hot) import.meta.hot.dispose(unsubscribeCombat);
 
 // The corner's priority controls are solid and stacked: what a press arms or
 // resolves in bulk sits above, the pass itself is the large button below. Their
@@ -128,11 +101,11 @@ export function ActionButton() {
 
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const selectAllAttackers = useUiStore((s) => s.selectAllAttackers);
-  const combatMode = useUiStore((s) => s.combatMode);
   const clearCombatSelection = useUiStore((s) => s.clearCombatSelection);
   const setCombatMode = useUiStore((s) => s.setCombatMode);
   const setCombatClickHandler = useUiStore((s) => s.setCombatClickHandler);
   const pendingBlocker = useUiStore((s) => (offer ? s.pendingBlocker : null));
+  const setPendingBlocker = useUiStore((s) => s.setPendingBlocker);
 
   const blockerPairs = useMemo(
     () => blockerAssignmentPairs(blockerAssignments),
@@ -173,14 +146,11 @@ export function ActionButton() {
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
 
   // Skip-confirm state for No Attacks / No Blocks
-  const [skipKey, setSkipKey] = useState<string | null>(null);
+  const [skipArmed, setSkipArmed] = useState<"attackers" | "blockers" | null>(null);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Attack target picker visibility (multiplayer)
-  const [pickerKey, setPickerKey] = useState<string | null>(null);
-  const declaration = useGameStore(declarationKey);
-  const decision = mode === "combat-attackers" ? declaration : offer?.key ?? null;
-  const skipArmed = decision !== null && skipKey === decision;
+  const [showTargetPicker, setShowTargetPicker] = useState(false);
   // The picker returns focus here on Cancel even when Safari's pointer
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
@@ -191,23 +161,28 @@ export function ActionButton() {
   // Reset skip-confirm when mode changes, or when the declaration decision it was armed
   // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
   // decision, so the first tap must not carry over to it).
+  const blockOfferKey = offer?.key ?? null;
   useEffect(() => {
-    setSkipKey(null);
-    setPickerKey(null);
-    return () => {
-      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
+    setSkipArmed(null);
+    if (skipTimerRef.current) {
+      clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
-    };
-  }, [mode, decision]);
+    }
+  }, [mode, blockOfferKey]);
 
-  // Local authorization can change without a new engine prompt. Only the
-  // click handler below needs to be detached when the widget unmounts.
+  // Set combat mode and register click handlers
   useEffect(() => {
-    const next = mode === "combat-attackers" ? "attackers" : mode === "combat-blockers" ? "blockers" : null;
-    if (combatMode === next) return;
-    if (combatMode === "attackers") clearCombatSelection();
-    setCombatMode(next);
-  }, [mode, combatMode, setCombatMode, clearCombatSelection]);
+    if (mode === "combat-attackers") {
+      setCombatMode("attackers");
+    } else if (mode === "combat-blockers") {
+      setCombatMode("blockers");
+    }
+    return () => {
+      if (mode === "combat-attackers" || mode === "combat-blockers") {
+        clearCombatSelection();
+      }
+    };
+  }, [mode, setCombatMode, clearCombatSelection]);
 
   // The offer binding owns the whole blocker draft lifecycle, the picked blocker
   // included: a different decision (another prompt, acting seat, engine
@@ -239,6 +214,11 @@ export function ActionButton() {
     };
   }, [mode, handleBlockerClick, setCombatClickHandler]);
 
+  // Reset pending blocker on mode change
+  useEffect(() => {
+    setPendingBlocker(null);
+  }, [mode, setPendingBlocker]);
+
   // Valid attacker IDs from engine
   const validAttackerIds =
     waitingFor?.type === "DeclareAttackers"
@@ -248,14 +228,13 @@ export function ActionButton() {
   // -- Handlers --
 
   function handleSkipConfirm(skipType: "attackers" | "blockers") {
-    if (!isLiveDeclaration(decision)) return;
-    if (skipArmed) {
+    if (skipArmed === skipType) {
       // Second tap: dispatch
       if (skipTimerRef.current) {
         clearTimeout(skipTimerRef.current);
         skipTimerRef.current = null;
       }
-      setSkipKey(null);
+      setSkipArmed(null);
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
@@ -263,18 +242,17 @@ export function ActionButton() {
       }
     } else {
       // First tap: arm
-      setSkipKey(decision);
+      setSkipArmed(skipType);
       skipTimerRef.current = setTimeout(() => {
-        setSkipKey(null);
+        setSkipArmed(null);
         skipTimerRef.current = null;
       }, 1200);
     }
   }
 
   function handleConfirmAttackers() {
-    if (!isLiveDeclaration(decision)) return;
     if (isMultiTarget) {
-      setPickerKey(decision);
+      setShowTargetPicker(true);
       return;
     }
     const attacks = buildAttacks(
@@ -287,7 +265,7 @@ export function ActionButton() {
       // selectable targets. Keep the complete selection in the picker rather
       // than silently sending a shortened declaration; only the engine decides
       // whether an eventual full declaration is accepted.
-      setPickerKey(decision);
+      setShowTargetPicker(true);
       return;
     }
     dispatchAction({
@@ -297,8 +275,7 @@ export function ActionButton() {
   }
 
   function handleTargetPickerConfirm(attacks: [ObjectId, AttackTarget][]) {
-    setPickerKey(null);
-    if (!attacks.length || !isLiveDeclaration(pickerKey)) return;
+    setShowTargetPicker(false);
     dispatchAction({ type: "DeclareAttackers", data: { attacks } });
   }
 
@@ -510,7 +487,7 @@ export function ActionButton() {
                 onClick={() => handleSkipConfirm("attackers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {skipArmed
+                {skipArmed === "attackers"
                   ? t("actionButton.attackWithNoneConfirm")
                   : t("actionButton.attackWithNone")}
               </button>
@@ -564,7 +541,7 @@ export function ActionButton() {
                 onClick={() => handleSkipConfirm("blockers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {skipArmed
+                {skipArmed === "blockers"
                   ? t("actionButton.blockWithNoneConfirm")
                   : t("actionButton.blockWithNone")}
               </button>
@@ -613,14 +590,14 @@ export function ActionButton() {
         {!showPriorityPanel && showCancelButton && cancelAutoPassButton}
       </div>
 
-      {pickerKey !== null && pickerKey === decision && selectedAttackers.length > 0 && (
+      {showTargetPicker && (
         <AttackTargetPicker
           validTargets={validAttackTargets}
           validTargetsByAttacker={validAttackTargetsByAttacker}
           selectedAttackers={selectedAttackers}
           openerRef={confirmAttackersRef}
           onConfirm={handleTargetPickerConfirm}
-          onCancel={() => setPickerKey(null)}
+          onCancel={() => setShowTargetPicker(false)}
         />
       )}
     </>
