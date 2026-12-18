@@ -290,6 +290,7 @@ mod lasting_play_from_exile_permission;
 mod latched_control_lifetimes;
 mod latched_redirect_controller;
 mod lathiel_distribute_among_concede_panic;
+mod lazav_clue;
 mod lead_the_stampede_reveal_visibility_2005;
 mod leading_duration_distribution_7923;
 mod leeching_sliver;
