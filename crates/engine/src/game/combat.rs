@@ -4702,7 +4702,8 @@ fn sorted_block_pairs(assignments: &[(ObjectId, ObjectId)]) -> Vec<(ObjectId, Ob
 /// when the bounded searches (the shared-team solver, the per-seat and
 /// validator-guided searches) exhibited no declaration the production
 /// validator `validate_blockers_for_player` accepts. The offer is the best
-/// hard-legal candidate among every declaration those searches considered, so
+/// hard-legal candidate among those `search_witness_for_player` keeps: each
+/// search's result and every declaration the validator-guided walk visits. So
 /// `apply` can accept a submitted declaration that exactly matches the
 /// engine's own offer. `None` means a fully validated declaration exists and
 /// callers should use that instead.
@@ -6537,7 +6538,7 @@ fn team_maximum_survives(
     true
 }
 
-/// Whether [`validate_blockers_for_player_with_mode`] enforces CR 805.10d
+/// Whether [`validate_blockers_for_player_classified`] enforces CR 805.10d
 /// team-maximum preservation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TeamMaximumCheck {
@@ -6797,9 +6798,9 @@ pub(crate) enum BlockAcceptance {
 
 /// CR 509.1c + CR 805.10d: whether `apply` accepts a block declaration, using
 /// the active witness-search budgets (production, or the test-support
-/// override). A read-only check: the AI gate and decision contract ask it
-/// without recording anything; `apply` records a last-resort acceptance only
-/// when it takes the declaration ([`record_block_acceptance`]).
+/// override). It never records a last-resort acceptance, so the AI gate and
+/// decision contract can ask it freely; `apply` records one only when it takes
+/// the declaration ([`record_block_acceptance`]).
 pub fn validate_block_declaration_for_apply(
     state: &GameState,
     player: PlayerId,
