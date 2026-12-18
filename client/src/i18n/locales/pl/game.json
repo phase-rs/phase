@@ -1332,7 +1332,9 @@
         "commander": "twojego dowódcy",
         "notOwnedByCaster": "czarów, których nie posiadasz",
         "noAbilities": "czarów bez zdolności",
-        "withoutXInManaCost": "czarów bez {X} w koszcie many"
+        "withoutXInManaCost": "czarów bez {X} w koszcie many",
+        "noncreature": "czarów niebędących stworzeniami",
+        "kicked": "czarów z kickerem"
       },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",

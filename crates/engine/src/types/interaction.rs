@@ -352,6 +352,10 @@ pub enum InteractionManaSpellProperty {
     NoAbilities,
     /// CR 202.1 + CR 107.3: printed mana cost has no `{X}`.
     WithoutXInManaCost,
+    /// CR 205.2a + CR 106.6: the spell is not a creature spell.
+    Noncreature,
+    /// CR 702.33a + CR 702.33d + CR 106.6: the spell was kicked.
+    Kicked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

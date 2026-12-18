@@ -28246,6 +28246,7 @@ mod tests {
                 choice_optional: false,
                 reveal: true,
                 cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                choice_count: None,
             },
             vec![],
             ObjectId(10),

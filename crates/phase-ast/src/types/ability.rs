@@ -27445,6 +27445,14 @@ pub enum Effect {
             skip_serializing_if = "ObjectSelectionCardinality::is_single"
         )]
         cardinality: ObjectSelectionCardinality,
+        /// CR 608.2c + CR 608.2d: how many `card_filter` cards the post-reveal
+        /// choice selects when the printed count is a quantity read at
+        /// resolution ("choose a nonland card from it for each card discarded
+        /// this way" — Last Rites). When `Some`, the resolved value is the exact
+        /// count and `cardinality` is not consulted; CR 609.3 caps it at the
+        /// eligible cards. `None` keeps the static `cardinality`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice_count: Option<QuantityExpr>,
     },
     /// CR 701.20a: "You may reveal a [FILTER] card from your hand" — optional self-reveal
     /// from the controller's own hand. Distinct from `RevealHand` (target player, used for
@@ -37904,8 +37912,15 @@ macro_rules! define_effect_quantity_walk {
             Effect::OpenBoosterPack { count, .. } => {
                 f(count);
             }
-            Effect::RevealHand { count, .. } => {
+            Effect::RevealHand {
+                count,
+                choice_count,
+                ..
+            } => {
                 if let Some(q) = count {
+                    f(q);
+                }
+                if let Some(q) = choice_count {
                     f(q);
                 }
             }
@@ -56712,6 +56727,7 @@ mod tests {
     #[test]
     fn reveal_hand_private_look_serializes_false_and_roundtrips() {
         let effect = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Player,
             card_filter: TargetFilter::None,
             count: None,

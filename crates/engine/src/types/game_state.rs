@@ -21746,6 +21746,30 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
     Ok(())
 }
 
+/// CR 400.7 + CR 702.33d: a kicker declaration belongs to the spell object
+/// currently being cast (or the permanent that spell became). The released
+/// v0.145.0 writer left `kickers_paid` on a permanent that had left the
+/// battlefield (for example, a kicked Kavu Titan bounced to its owner's hand),
+/// and a restored game then offered an unkicked recast on kicked-only mana if
+/// that hand card's stamp was read at priority. Clear any stamp outside Stack
+/// or Battlefield unless it belongs to the live cast announcement, whose
+/// provisional declaration is legitimately stamped on the card in its origin
+/// zone.
+pub(crate) fn normalize_stale_kicker_stamps(state: &mut GameState) {
+    let active_cast_object = state
+        .active_cast_announcement()
+        .map(|pending| pending.object_id);
+    for (_, object) in state.objects.iter_mut() {
+        if object.kickers_paid.is_empty()
+            || matches!(object.zone, Zone::Stack | Zone::Battlefield)
+            || active_cast_object == Some(object.id)
+        {
+            continue;
+        }
+        object.kickers_paid.clear();
+    }
+}
+
 /// CR 732.2a: an offer restored from a predecessor save that carries unmeasured headroom and
 /// no proved crossing or confirmed period can take no positive count and proves no predictable
 /// outcome. Retire it to ordinary priority rather than prompting the player with an undeclarable
@@ -24627,6 +24651,73 @@ fn migrate_legacy_coin_flip_effects(value: &mut serde_json::Value) {
         }
         _ => {}
     }
+}
+
+/// CR 106.6 + CR 105.2b + CR 702.33d: normalize the dead card-type strings that
+/// older writers persisted for noncreature, multicolored, and kicked mana-spend
+/// restrictions. Both carriers are covered:
+/// - parse-time `Effect::Mana` templates (`ManaSpendRestriction::SpellType`);
+/// - produced-mana runtime restrictions (`ManaRestriction::OnlyForSpellType`).
+///
+/// A released save stored `{"SpellType":"Noncreature"}` / `"Kicked"` /
+/// `"Multicolored"` on the card object and the lowered
+/// `{"OnlyForSpellType": ...}` payload on floating mana units. Decoding those
+/// strings unchanged leaves the mana unusable because no spell carries such a
+/// card type, so restore rewrites them to the typed property or color-count
+/// leaves a fresh parse produces. Current shapes and live card-type strings
+/// (e.g. `"Creature"`) are untouched; the walk is idempotent.
+fn migrate_legacy_mana_spend_restriction_properties(value: &mut serde_json::Value) {
+    fn visit(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    visit(item);
+                }
+            }
+            serde_json::Value::Object(object) => {
+                if object.len() == 1 {
+                    let (source_tag, property_tag, colored_tag) =
+                        if object.contains_key("SpellType") {
+                            ("SpellType", "SpellProperty", "SpellWithColorCount")
+                        } else if object.contains_key("OnlyForSpellType") {
+                            (
+                                "OnlyForSpellType",
+                                "OnlyForSpellProperty",
+                                "OnlyForSpellWithColorCount",
+                            )
+                        } else {
+                            ("", "", "")
+                        };
+                    if !source_tag.is_empty() {
+                        let raw = object
+                            .get(source_tag)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned);
+                        let replacement = match raw.as_deref() {
+                            Some(property @ ("Noncreature" | "Kicked")) => {
+                                Some((property_tag, serde_json::Value::String(property.into())))
+                            }
+                            Some("Multicolored") => Some((
+                                colored_tag,
+                                serde_json::json!({ "comparator": "GE", "count": 2 }),
+                            )),
+                            _ => None,
+                        };
+                        if let Some((tag, payload)) = replacement {
+                            object.clear();
+                            object.insert(tag.to_string(), payload);
+                            return;
+                        }
+                    }
+                }
+                for child in object.values_mut() {
+                    visit(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(value);
 }
 
 fn migrate_legacy_coin_flip_effect(effect: &mut serde_json::Value) {
@@ -41626,9 +41717,11 @@ impl GameStateDecode {
         migrate_legacy_attack_exert_conditions(&mut value)?;
         migrate_legacy_spell_cost_elections(&mut value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(&mut value)?;
+        migrate_legacy_mana_spend_restriction_properties(&mut value);
         migrate_legacy_replacement_library_placement(&mut value, &[])?;
         migrate_legacy_shortcut_repetition_bound(&mut value)?;
         let mut state = Self::materialize_prepared(value)?;
+        normalize_stale_kicker_stamps(&mut state);
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
@@ -41705,6 +41798,7 @@ impl GameStateDecode {
         migrate_legacy_attack_exert_conditions(value)?;
         migrate_legacy_spell_cost_elections(value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(value)?;
+        migrate_legacy_mana_spend_restriction_properties(value);
         // The v1 reader owns the v1 delivery-owner roots, so it runs this
         // migration itself (`resolution.rs`); no other mode has such roots.
         if !matches!(mode, GameStateDecodeMode::ResolutionWireV1) {
@@ -56256,6 +56350,7 @@ mod resolved_information_tests {
                 selection: CardSelectionMode::Chosen,
                 choice_optional: false,
                 reveal: true,
+                choice_count: None,
                 cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
             },
             vec![TargetRef::Player(PlayerId(1))],
