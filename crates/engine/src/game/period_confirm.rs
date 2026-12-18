@@ -1483,24 +1483,15 @@ impl Judge {
                             // amounts over this repetition's own frames.
                             let moved =
                                 ResourceVector::published_period(start, replay, end.holder).0;
-                            let (mut stated, mut stated_pooled) =
+                            let (mut stated, stated_pooled) =
                                 stated.held_from(&self.start).projected(victims, &seats);
-                            let (mut live, mut live_pooled) =
+                            let (mut live, live_pooled) =
                                 Motion::of(moved).projected(victims, &seats);
                             // CR 401.2: the statement is a worst-case bound on the proposer's
                             // life, which its certificate charges for hidden cards; every other
                             // seat and axis is held to equality.
-                            let (stated_life, live_life) = if victims.contains(&end.holder) {
-                                (
-                                    std::mem::take(&mut stated_pooled),
-                                    std::mem::take(&mut live_pooled),
-                                )
-                            } else {
-                                (
-                                    stated.life.remove(&end.holder).unwrap_or(0),
-                                    live.life.remove(&end.holder).unwrap_or(0),
-                                )
-                            };
+                            let stated_life = stated.life.remove(&end.holder).unwrap_or(0);
+                            let live_life = live.life.remove(&end.holder).unwrap_or(0);
                             within_charge(stated_life.saturating_add(charge), live_life, charge)
                                 && (stated, stated_pooled) == (live, live_pooled)
                         })

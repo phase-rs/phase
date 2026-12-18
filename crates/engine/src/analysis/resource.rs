@@ -28502,6 +28502,21 @@ mod tests {
         assert_eq!(period.total_over(4), victim_life(&[(1, -42)]));
     }
 
+    /// CR 401.2: a hidden-card charge that grows makes each repetition charge one step more.
+    #[test]
+    fn a_growing_hidden_charge_steps_each_repetition() {
+        let period = PeriodicDelta {
+            hidden_charge: 2,
+            hidden_charge_growth: 1,
+            ..PeriodicDelta::default()
+        };
+        assert!(!period.is_constant());
+        let charges: Vec<i64> = (1..=3)
+            .map(|k| period.repetition(k).hidden_charge)
+            .collect();
+        assert_eq!(charges, vec![2, 3, 4]);
+    }
+
     /// `domain` is the CR 704.5a seat set the bound reserved for. Every row states it, so no
     /// row inherits a domain from a default and the out-of-domain axis is asserted only where
     /// it is the subject.
