@@ -2255,7 +2255,9 @@ fn finish_search_found_batch(
                     primary_destination: split.primary_destination,
                     primary_count: split.primary_count,
                     primary_enter_tapped: split.primary_enter_tapped,
+                    primary_enters_under: split.primary_enters_under.clone(),
                     rest_destination: split.rest_destination,
+                    rest_enters_under: split.rest_enters_under.clone(),
                     source_id,
                 });
                 return Ok(state.waiting_for.clone());
@@ -2689,7 +2691,7 @@ pub(crate) fn route_rest_partition(
         // consumes entropy.
         ordered_ids.shuffle(state.rng.draw(RandomDraw::Placement));
     }
-    route_rest_partition_then(state, &ordered_ids, rest_zone, source_id, None, events)
+    route_rest_partition_then(state, &ordered_ids, rest_zone, source_id, None, None, events)
 }
 
 pub(crate) fn route_rest_partition_then(
@@ -2698,16 +2700,18 @@ pub(crate) fn route_rest_partition_then(
     rest_zone: Zone,
     source_id: Option<ObjectId>,
     completion: Option<crate::types::game_state::BatchCompletion>,
+    rest_enters_under: Option<crate::types::player::PlayerId>,
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::BatchMoveResult {
     let requests = rest_ids
         .iter()
         .map(|&obj_id| {
-            let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+            let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
                 obj_id,
                 rest_zone,
                 source_id.unwrap_or(obj_id),
             );
+            request.mods.controller_override = rest_enters_under;
             if rest_zone == Zone::Library {
                 request.at_library_position(LibraryPosition::Bottom)
             } else {
@@ -3321,6 +3325,19 @@ fn apply_search_partition(
     controller: crate::types::player::PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<crate::game::zone_pipeline::BatchMoveResult, EngineError> {
+    // Resolve controller refs for this partition.
+    // The searcher is `controller`; the ability's controller is the source object's controller.
+    let source_controller = state.objects.get(&source_id).map(|o| o.controller);
+    let ability = state.resolution_stack.last_ability();
+    let primary_enters_under = split
+        .primary_enters_under
+        .as_ref()
+        .and_then(|cr| crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr));
+    let rest_enters_under = split
+        .rest_enters_under
+        .as_ref()
+        .and_then(|cr| crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr));
+
     let mut requests = Vec::with_capacity(primary_ids.len());
     for object_id in primary_ids {
         let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
@@ -3329,6 +3346,7 @@ fn apply_search_partition(
             source_id,
         );
         request.mods.enter_tapped = split.primary_enter_tapped;
+        request.mods.controller_override = primary_enters_under;
         requests.push(request);
     }
     Ok(
@@ -3340,6 +3358,7 @@ fn apply_search_partition(
                     rest_ids: rest_ids.to_vec(),
                     rest_destination: split.rest_destination,
                     source_id,
+                    rest_enters_under,
                     resume: crate::types::game_state::LibrarySearchDeliveryResume::Standard {
                         searcher: controller,
                         hidden_search_audiences: hidden_search_audiences_for_search(
@@ -6604,6 +6623,7 @@ pub(super) fn handle_resolution_choice(
                         rest_destination,
                         dig_source_id,
                         Some(completion),
+                        None,
                         events,
                     ) {
                         crate::game::zone_pipeline::BatchMoveResult::Done
@@ -6943,7 +6963,9 @@ pub(super) fn handle_resolution_choice(
                         primary_destination: split.primary_destination,
                         primary_count: split.primary_count,
                         primary_enter_tapped: split.primary_enter_tapped,
+                        primary_enters_under: split.primary_enters_under.clone(),
                         rest_destination: split.rest_destination,
+                        rest_enters_under: split.rest_enters_under.clone(),
                         source_id,
                     });
                     return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -6988,7 +7010,9 @@ pub(super) fn handle_resolution_choice(
                 primary_destination,
                 primary_count,
                 primary_enter_tapped,
+                primary_enters_under,
                 rest_destination,
+                rest_enters_under,
                 source_id,
             },
             GameAction::SelectCards {
@@ -7021,7 +7045,9 @@ pub(super) fn handle_resolution_choice(
                 primary_destination,
                 primary_count,
                 primary_enter_tapped,
+                primary_enters_under,
                 rest_destination,
+                rest_enters_under,
             };
             state.set_waiting_for(WaitingFor::Priority { player });
             let events_before_partition = events.len();
@@ -13126,6 +13152,7 @@ pub(crate) fn run_batch_completion(
                     rest_destination,
                     source_id,
                     Some(completion),
+                    None,
                     events,
                 );
             }
@@ -13169,6 +13196,7 @@ pub(crate) fn run_batch_completion(
                     rest_destination,
                     source_id,
                     Some(cleanup),
+                    None,
                     events,
                 );
             } else if routes_rest {
@@ -13580,6 +13608,7 @@ pub(crate) fn run_batch_completion(
             rest_ids,
             rest_destination,
             source_id,
+            rest_enters_under,
             resume,
         } => route_rest_partition_then(
             state,
@@ -13587,6 +13616,7 @@ pub(crate) fn run_batch_completion(
             rest_destination,
             Some(source_id),
             Some(BatchCompletion::LibrarySearchDeliverySettled { resume }),
+            rest_enters_under,
             events,
         ),
         BatchCompletion::SearchFoundZoneDelivery { object_id, grant } => {
@@ -16062,7 +16092,9 @@ mod tests {
             primary_destination: Zone::Exile,
             primary_count: 1,
             primary_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            primary_enters_under: None,
             rest_destination: Zone::Hand,
+            rest_enters_under: None,
             source_id: source,
         };
         (state, primary, rest)

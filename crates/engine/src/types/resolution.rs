@@ -5560,6 +5560,16 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// Find the last ability on the stack (from the top down).
+    pub(crate) fn last_ability(&self) -> Option<&ResolvedAbility> {
+        self.frames.iter_rev().find_map(|frame| {
+            match frame {
+                ResolutionFrame::AbilityContinuation(acf) => Some(&*acf.pending.chain),
+                _ => None,
+            }
+        })
+    }
+
     /// CR 104.4b + CR 400.7: preserve pending choice membership when
     /// canonicalizing the object incarnations of a suspended resolution.
     pub(crate) fn for_each_choice_result_pin_mut(

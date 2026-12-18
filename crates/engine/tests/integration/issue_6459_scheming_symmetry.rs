@@ -746,7 +746,9 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
                 primary_destination: Zone::Battlefield,
                 primary_count: 1,
                 primary_enter_tapped: Default::default(),
+                primary_enters_under: None,
                 rest_destination: Zone::Hand,
+                rest_enters_under: None,
             });
         }),
         ("shuffle condition", 1, |search| {

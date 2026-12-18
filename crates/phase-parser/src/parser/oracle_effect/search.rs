@@ -13,6 +13,10 @@ use super::super::oracle_nom::filter as nom_filter;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_quantity;
+use super::super::oracle_nom::enters_under::{
+    bind_control_clause, parse_leading_control_clause, ControlClausePossessor,
+    name_entry_control_antecedent,
+};
 use super::super::oracle_target::{
     distribute_properties_to_or, parse_mana_value_suffix, parse_shared_quality_clause,
     parse_shared_quality_reference, parse_target, parse_target_disjunction, parse_target_with_ctx,
@@ -224,7 +228,8 @@ pub(super) fn parse_search_library_details(
     // chunk still populates `split` on the search effect.
     let split_scan = ctx.effect_chain_full_lower.as_deref().unwrap_or(lower);
     let split = if extra_filters.is_empty() {
-        detect_search_split_destination(split_scan)
+        detect_search_split_destination_raw(split_scan)
+            .map(|raw| bind_search_split_destination(raw, ctx))
     } else {
         None
     };
@@ -2802,72 +2807,146 @@ fn parse_search_enchant_keyword_suffix(
     Ok((after_target, prop))
 }
 
+/// Raw parsed split destination with un-bound control clause possessors.
+struct RawSearchDestinationSplit {
+    primary_destination: Zone,
+    primary_count: u32,
+    primary_enter_tapped: crate::types::zones::EtbTapState,
+    primary_control_possessor: Option<ControlClausePossessor>,
+    rest_destination: Zone,
+    rest_control_possessor: Option<ControlClausePossessor>,
+}
+
 /// Parse the destination zone from search Oracle text.
 /// Looks for "put it into your hand", "put it onto the battlefield", etc.
 /// CR 701.23a + CR 608.2c: Parse the tail of a cultivate-class split-destination
 /// clause — the portion AFTER the leading "put " — into a
-/// [`SearchDestinationSplit`]. Expects e.g. "one onto the battlefield tapped and
+/// [`RawSearchDestinationSplit`]. Expects e.g. "one onto the battlefield tapped and
 /// the other into your hand". The primary destination is the battlefield (the
 /// only primary in the A/B/C cluster); the count is the literal integer in
 /// "put N"; `primary_enter_tapped` reflects the optional "tapped" modifier; the
 /// rest zone is parsed from the "...and the rest/other into <zone>" tail.
 ///
 /// All-nom; consumes via `scan_preceded`, which strips the leading "put ".
-fn parse_search_split_destination(input: &str) -> OracleResult<'_, SearchDestinationSplit> {
+fn parse_search_split_destination_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = nom_primitives::parse_number(input)?;
     // Primary is always the battlefield for the A/B/C split cluster.
     let (input, _) =
         alt((tag(" onto the battlefield"), tag(" to the battlefield"))).parse(input)?;
     let (input, tapped) = opt(tag(" tapped")).parse(input)?;
+    // Parse optional control clause for primary destination
+    let (input, primary_control) = opt(parse_leading_control_clause).parse(input)?;
     let (input, _) = tag(" and ").parse(input)?;
     let (input, _) = opt(tag("put ")).parse(input)?;
     let (input, _) = parse_rest_cards_reference(input)?;
-    let (input, rest_destination) = parse_choice_partition_destination(input)?;
+    // Parse rest destination with optional control clause (for battlefield destinations)
+    let (input, (rest_destination, rest_control)) = parse_choice_partition_destination_with_control(input)?;
     Ok((
         input,
-        SearchDestinationSplit {
+        RawSearchDestinationSplit {
             primary_destination: Zone::Battlefield,
             primary_count,
             primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(
                 tapped.is_some(),
             ),
+            primary_control_possessor: primary_control,
             rest_destination,
+            rest_control_possessor: rest_control,
         },
     ))
 }
 
-fn parse_zone_pair_search_split(input: &str) -> OracleResult<'_, SearchDestinationSplit> {
+/// Parse a destination zone with an optional control clause, used for the rest partition.
+/// Handles both battlefield ("onto the battlefield [tapped] [under ... control]") and
+/// non-battlefield ("into your hand", "into their graveyard", etc.) destinations.
+fn parse_choice_partition_destination_with_control(
+    input: &str,
+) -> OracleResult<'_, (Zone, Option<ControlClausePossessor>)> {
+    // Try battlefield destinations first
+    let battlefield_tags: (&str, &str) = (" onto the battlefield", " to the battlefield");
+    alt((
+        value((), tag(battlefield_tags.0)),
+        value((), tag(battlefield_tags.1)),
+    ))
+    .parse(input)
+    .map(|(input, _)| input)
+    .and_then(|input| {
+        let (input, _tapped) = opt(tag(" tapped")).parse(input)?;
+        let (input, control) = opt(parse_leading_control_clause).parse(input)?;
+        Ok((input, (Zone::Battlefield, control)))
+    })
+    .or_else(|_| {
+        // Fall back to non-battlefield destinations
+        let (input, zone) = parse_choice_partition_destination(input)?;
+        Ok((input, (zone, None)))
+    })
+}
+
+fn parse_zone_pair_search_split_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = nom_primitives::parse_number(input)?;
-    let (input, primary_destination) = parse_choice_partition_destination(input)?;
+    // Parse primary destination with optional control clause
+    let (input, (primary_destination, primary_control)) = parse_choice_partition_destination_with_control(input)?;
+    // Parse optional tapped for primary (only relevant for battlefield)
+    let (input, primary_tapped) = if primary_destination == Zone::Battlefield {
+        let (input, tapped) = opt(tag(" tapped")).parse(input)?;
+        (input, tapped)
+    } else {
+        (input, None)
+    };
     let (input, _) = tag(" and ").parse(input)?;
     let (input, _) = opt(tag("put ")).parse(input)?;
     let (input, _) = parse_rest_cards_reference(input)?;
-    let (input, rest_destination) = parse_choice_partition_destination(input)?;
+    // Parse rest destination with optional control clause
+    let (input, (rest_destination, rest_control)) = parse_choice_partition_destination_with_control(input)?;
     Ok((
         input,
-        SearchDestinationSplit {
+        RawSearchDestinationSplit {
             primary_destination,
             primary_count,
-            primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(false),
+            primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(primary_tapped.is_some()),
+            primary_control_possessor: primary_control,
             rest_destination,
+            rest_control_possessor: rest_control,
         },
     ))
 }
 
+/// Convert a raw split (with possessors) to a bound SearchDestinationSplit using the parse context.
+fn bind_search_split_destination(
+    raw: RawSearchDestinationSplit,
+    ctx: &mut ParseContext,
+) -> SearchDestinationSplit {
+    let antecedent = name_entry_control_antecedent(None, ctx);
+    let primary_enters_under = raw.primary_control_possessor.map(|p| {
+        bind_control_clause(Some(p), antecedent.clone()).as_controller_ref()
+    }).flatten();
+    let rest_enters_under = raw.rest_control_possessor.map(|p| {
+        bind_control_clause(Some(p), antecedent).as_controller_ref()
+    }).flatten();
+    SearchDestinationSplit {
+        primary_destination: raw.primary_destination,
+        primary_count: raw.primary_count,
+        primary_enter_tapped: raw.primary_enter_tapped,
+        primary_enters_under,
+        rest_destination: raw.rest_destination,
+        rest_enters_under,
+    }
+}
+
 /// Detector: scan `lower` at word boundaries for the "put N onto the battlefield
-/// ... and the rest/other into <zone>" split clause. Returns the parsed split
+/// ... and the rest/other into <zone>" split clause. Returns the parsed raw split
 /// when the cultivate-class grammar matches, else `None` so the caller falls
 /// back to single-zone destination handling.
-fn detect_search_split_destination(lower: &str) -> Option<SearchDestinationSplit> {
-    scan_preceded(lower, "put ", parse_search_split_destination)
-        .or_else(|| scan_preceded(lower, "put ", parse_zone_pair_search_split))
+fn detect_search_split_destination_raw(lower: &str) -> Option<RawSearchDestinationSplit> {
+    scan_preceded(lower, "put ", parse_search_split_destination_raw)
+        .or_else(|| scan_preceded(lower, "put ", parse_zone_pair_search_split_raw))
         .map(|(split, _)| split)
 }
 
 /// Whether `lower` is a standalone put-destination clause already handled by a
 /// preceding `SearchLibrary { split: Some(_) }` effect (Final Parting class).
 pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
-    scan_preceded(lower, "put ", parse_zone_pair_search_split).is_some()
+    scan_preceded(lower, "put ", parse_zone_pair_search_split_raw).is_some()
 }
 
 /// CR 701.23a + CR 608.2c: a search puts its card where the first destination phrase in

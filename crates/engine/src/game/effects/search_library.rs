@@ -1037,7 +1037,9 @@ mod tests {
                 primary_destination: Zone::Battlefield,
                 primary_count: 1,
                 primary_enter_tapped: crate::types::zones::EtbTapState::Tapped,
+                primary_enters_under: None,
                 rest_destination: Zone::Hand,
+                rest_enters_under: None,
             });
             assert_eq!(split.is_some(), split_destination);
             if let Some(split) = split {

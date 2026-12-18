@@ -37,6 +37,7 @@ use super::ability::{
     TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
     TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
     TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    ControllerRef,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -12778,6 +12779,9 @@ pub enum BatchCompletion {
         rest_destination: Zone,
         source_id: ObjectId,
         resume: LibrarySearchDeliveryResume,
+        /// CR 110.2a: Controller override for the rest partition. Resolved from
+        /// `SearchDestinationSplit.rest_enters_under` at partition time.
+        rest_enters_under: Option<PlayerId>,
     },
     /// CR 701.23a + CR 616.1: A found-card replacement sent the card through a
     /// zone move that itself paused for replacement ordering. Resume the saved
@@ -28640,7 +28644,11 @@ pub enum WaitingFor {
         primary_destination: Zone,
         primary_count: u32,
         primary_enter_tapped: EtbTapState,
+        /// CR 110.2a: Controller override for primary partition.
+        primary_enters_under: Option<ControllerRef>,
         rest_destination: Zone,
+        /// CR 110.2a: Controller override for rest partition.
+        rest_enters_under: Option<ControllerRef>,
         source_id: ObjectId,
     },
     /// CR 400.11/400.11a + CR 701.23j: Player chooses card(s) they own from

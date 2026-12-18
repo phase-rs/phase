@@ -197,6 +197,7 @@ pub(crate) fn place_on_library_bottom(
         Zone::Library,
         Some(source_id),
         completion,
+        None,
         events,
     )
 }

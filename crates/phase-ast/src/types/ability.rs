@@ -1302,6 +1302,12 @@ impl OutsideGameSourcePool {
 /// to `rest_destination`. `primary_destination` is `Battlefield` for the A/B/C
 /// cluster, where `primary_enter_tapped` routes the entry through the ETB
 /// pipeline so the permanent enters tapped (CR 614.1 / CR 110.5b).
+///
+/// CR 110.2a + CR 608.2c: Each partition may have its own controller override
+/// (e.g. Rootweaver Druid: "put one ... under your control and the rest ...
+/// under their control"). `primary_enters_under` and `rest_enters_under` carry
+/// the bound controller reference for each partition, or `None` for the default
+/// (owner's control per CR 110.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDestinationSplit {
     /// Where the chosen primary cards go (Battlefield for cultivate-class).
@@ -1317,9 +1323,19 @@ pub struct SearchDestinationSplit {
         skip_serializing_if = "EtbTapState::is_unspecified"
     )]
     pub primary_enter_tapped: EtbTapState,
+    /// CR 110.2a: Controller override for primary partition. `Some(ref)` routes
+    /// the entering objects to the player resolved from `ref`. `None` = default
+    /// (owner's control).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_enters_under: Option<ControllerRef>,
     /// Where the remaining found cards go ("the rest"/"the other" — Hand for
     /// cultivate-class).
     pub rest_destination: Zone,
+    /// CR 110.2a: Controller override for rest partition. `Some(ref)` routes
+    /// the entering objects to the player resolved from `ref`. `None` = default
+    /// (owner's control).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_enters_under: Option<ControllerRef>,
 }
 
 /// CR 608.2d: Who may choose to perform an optional effect during resolution.
