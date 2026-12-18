@@ -149,9 +149,9 @@ impl Default for EffectiveBracketTier {
 /// The deck owner's answer to the two-card-infinite-combo barometer.
 ///
 /// Brackets are a self-declaration system and this barometer is a statement about
-/// deck-building INTENT ("no *intentional* two-card infinite combos" — Introducing
-/// Commander Brackets Beta, Bracket 1 and Bracket 2 Deck Building; archived copy read
-/// 2026-09-12). This declaration therefore remains the owner's answer even when
+/// deck-building INTENT ("In each bracket that bars two-card combos, the implication
+/// there is that you intended for those combos to happen." — Commander Brackets Beta
+/// Update, 2026-12-14). This declaration therefore remains the owner's answer even when
 /// a measured combo table independently finds a matching line in the card list.
 ///
 /// Three states, not two: an UNANSWERED barometer is not a declared absence, and
@@ -161,12 +161,14 @@ impl Default for EffectiveBracketTier {
 pub enum ComboDeclaration {
     /// Nobody has answered. The estimate must say so rather than assume "none".
     Undeclared,
-    /// The owner states the deck contains no intentional two-card infinite combo.
+    /// The owner states the deck contains no intentional two-card combo that creates a
+    /// loop, lock, or win.
     NoneIntended,
-    /// The owner states it does. `window` is the follow-up question — the published
-    /// lines treat an early line differently from a late one — and stays `None` when
-    /// the owner declared the combo but not when it assembles.
+    /// The owner states it does.
     Intended {
+        /// The pre-2026-12-14 follow-up question (Bracket 3 then barred only early-game
+        /// lines). Kept so saved decks and lobby payloads round-trip; no floor reads it
+        /// since the 2026-12-14 update removed the window.
         #[serde(default)]
         window: Option<ComboWindow>,
     },
@@ -180,13 +182,10 @@ impl Default for ComboDeclaration {
     }
 }
 
-/// When a declared intentional two-card infinite combo can assemble.
-///
-/// The boundary is the published one and is deliberately NOT a turn number in the type:
-/// Bracket 3's Experience paragraph words it as combos "that can happen cheaply and in
-/// about the first six or so turns of the game" (Introducing Commander Brackets Beta),
-/// and the 2025-10-21 update restates it as "you don't expect to win or lose before
-/// turn six". Both are prose about expectation, not a threshold the engine measures.
+/// When a declared combo can assemble: the follow-up the retired Bracket 3 line asked.
+/// Not a floor input since 2026-12-14 ("Gone is the "before turn six" phrasing…",
+/// Commander Brackets Beta Update, 2026-12-14). Retained as a wire type because saved
+/// decks, lobby seats and historical `BracketReason::OwnerComboAnswer` payloads carry it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComboWindow {
@@ -194,42 +193,34 @@ pub enum ComboWindow {
     LateGame,
 }
 
-/// The bracket floor a combo declaration forces under the two published lines, or
+/// The bracket floor a combo declaration forces under the published combo line, or
 /// `None` when nothing is claimed.
 ///
 /// Bracket policy is not the Comprehensive Rules (see this module's header), so no
 /// rules annotation applies. Each encoded line names the copy it was read from, which
 /// is the discipline P3's `FloorRule` rows use:
 ///
-/// * Brackets 1 and 2 Deck Building — "No intentional two-card infinite combos"
-///   (Introducing Commander Brackets Beta, magic.wizards.com; archived copy read
-///   2026-09-12). A declared intentional combo therefore cannot sit in B1 or B2 →
-///   floor Upgraded.
-/// * Bracket 3 Deck Building — "No intentional early-game two-card infinite combos"
-///   (same source; the window is defined in that bracket's Experience paragraph and
-///   restated in the 2025-10-21 update). An early line therefore cannot sit in B3 →
-///   floor Optimized.
-/// * Bracket 4 Deck Building — "There are no restrictions (other than the banned
-///   list)", so there is no third row and this function never returns Cedh.
-/// * The 2026-02-09 update made no bracket-level change; these lines are current.
+/// * Brackets 1, 2 and 3 — "No two-card combos that create a loop, lock, or win"
+///   (MTG Commander Format page, 2026-12-14). A declared intentional combo therefore
+///   cannot sit in B1–B3 → floor Optimized.
+/// * Bracket 4 has no combo line ("Extra turns and combos are fully allowed here",
+///   Commander Brackets Beta Update, 2026-12-14), and Bracket 5 reads "No deck
+///   restrictions." So there is no second row and this function never returns Cedh.
+/// * The 2026-12-14 update removed the early-game window, so the floor does not
+///   depend on `ComboWindow`.
 pub fn combo_declaration_floor(declaration: ComboDeclaration) -> Option<CommanderBracketTier> {
     combo_declaration_rule(declaration).map(|rule| rule.floor)
 }
 
-/// The published combo line a declaration falls under, or `None` when nothing is
-/// claimed. These are the rows the table-backed combo floors use, so the owner's
-/// answer cites the same official line and source as a measured match.
+/// The one published combo line a declaration falls under, or `None` when nothing is
+/// claimed. This is the row the table-backed combo floor uses, so the owner's answer
+/// cites the same official line and source as a measured match.
 pub(crate) fn combo_declaration_rule(
     declaration: ComboDeclaration,
 ) -> Option<&'static ComboFloorRule> {
     match declaration {
         ComboDeclaration::Undeclared | ComboDeclaration::NoneIntended => None,
-        ComboDeclaration::Intended {
-            window: None | Some(ComboWindow::LateGame),
-        } => Some(&STANDALONE_TWO_CARD_FLOOR),
-        ComboDeclaration::Intended {
-            window: Some(ComboWindow::EarlyGame),
-        } => Some(&EARLY_TWO_CARD_FLOOR),
+        ComboDeclaration::Intended { .. } => Some(&STANDALONE_TWO_CARD_FLOOR),
     }
 }
 
@@ -336,8 +327,8 @@ pub struct FloorRule {
 }
 
 const SRC_FORMAT_PAGE: FloorRuleSource = FloorRuleSource {
-    document: "MTG Commander Format — Game Changers",
-    published: "2026-02-09",
+    document: "MTG Commander Format",
+    published: "2026-12-14",
     url: "https://magic.wizards.com/en/formats/commander",
 };
 const SRC_INTRO: FloorRuleSource = FloorRuleSource {
@@ -409,7 +400,11 @@ const FLOOR_RULES: &[FloorRule] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComboFloorTrigger {
+    /// The Brackets 1–3 line; the only `COMBO_FLOOR_RULES` row since 2026-12-14.
     StandaloneTwoCard,
+    /// RETIRED 2026-12-14 with Bracket 3's early-game window. Retained only so persisted
+    /// `ComboCheck` / `DeclarationVerdict` / `BracketReason` payloads deserialize; no row
+    /// carries it, so a fresh estimate never emits it.
     EarlyTwoCard {
         reading: EarlyComboReading,
         assemble_ceiling: u16,
@@ -427,38 +422,19 @@ pub struct ComboFloorRule {
     pub source: FloorRuleSource,
 }
 
-/// Derived from the official sentence, not from a runtime tuning control: B3
-/// expects "at least six turns", and one land per turn is the format's
-/// baseline, so six total mana is what a B3 deck expects to have available
-/// inside the window the rule names. This states the derivation so a reviewer
-/// can dispute the derivation rather than the number.
-pub const EARLY_ASSEMBLE_CEILING: u16 = 6;
-
-/// B1: "No intentional two-card infinite combos, mass land denial, or
-/// extra-turn cards." B2: "No intentional two-card infinite combos or mass
-/// land denial."
+/// Brackets 1, 2 and 3 each: "No two-card combos that create a loop, lock, or win"
+/// (MTG Commander Format page, 2026-12-14). Bracket 4 has no combo line, so a
+/// standalone two-card combo floors to Optimized (B4 High-Power).
 const STANDALONE_TWO_CARD_FLOOR: ComboFloorRule = ComboFloorRule {
     trigger: ComboFloorTrigger::StandaloneTwoCard,
-    floor: CommanderBracketTier::Upgraded,
-    official_line: "No intentional two-card infinite combos, mass land denial, or extra-turn cards. / No intentional two-card infinite combos or mass land denial.",
-    source: SRC_INTRO,
-};
-
-/// B3: "No intentional early-game two-card infinite combos." Experience:
-/// "two-card infinite combos that can happen cheaply and in about the first
-/// six or so turns of the game". The later restatement is "not ones that tend
-/// to happen in the first six turns" ([`SRC_UPDATE_2025_10_21`]).
-const EARLY_TWO_CARD_FLOOR: ComboFloorRule = ComboFloorRule {
-    trigger: ComboFloorTrigger::EarlyTwoCard {
-        reading: EarlyComboReading::IncludingArguable,
-        assemble_ceiling: EARLY_ASSEMBLE_CEILING,
-    },
     floor: CommanderBracketTier::Optimized,
-    official_line: "No intentional early-game two-card infinite combos. / two-card infinite combos that can happen cheaply and in about the first six or so turns of the game",
-    source: SRC_INTRO,
+    official_line: "No two-card combos that create a loop, lock, or win",
+    source: SRC_FORMAT_PAGE,
 };
 
-const COMBO_FLOOR_RULES: &[ComboFloorRule] = &[STANDALONE_TWO_CARD_FLOOR, EARLY_TWO_CARD_FLOOR];
+/// The early-game row was retired 2026-12-14: "If you want two-card combos, you need
+/// to move up to Bracket 4." (Commander Brackets Beta Update, 2026-12-14).
+const COMBO_FLOOR_RULES: &[ComboFloorRule] = &[STANDALONE_TWO_CARD_FLOOR];
 
 /// Where the estimator starts before any rule fires.
 ///
@@ -857,8 +833,9 @@ pub fn estimate_bracket_for_request(
     Some(estimate)
 }
 
-/// Floor A uses its own fixed cardinality reading. It intentionally does not
-/// share a helper with the early-combo floor.
+/// The standalone row's predicate: a `Standalone` row whose per-deck cardinality
+/// reads definitely or arguably two cards. Assembly cost is not read; the 2026-12-14
+/// update removed the early-game window.
 fn is_standalone_two_card(m: &ComboMatch) -> bool {
     m.relevance == ComboRelevance::Standalone
         && matches!(
@@ -867,8 +844,10 @@ fn is_standalone_two_card(m: &ComboMatch) -> bool {
         )
 }
 
-/// Floor B applies the reading and cost ceiling encoded on its data row. It
-/// intentionally does not share a helper with the standalone-combo floor.
+/// The retired `EarlyTwoCard` trigger's predicate, evaluated from the payload's own
+/// reading and ceiling. No `COMBO_FLOOR_RULES` row carries the trigger, so
+/// `evaluate_combo_floors` never reaches it; it keeps `combo_floor_matches` exhaustive
+/// over the retained wire variant.
 fn is_early_two_card(m: &ComboMatch, reading: EarlyComboReading, ceiling: u16) -> bool {
     m.relevance == ComboRelevance::Standalone
         && reading.accepts(m.cardinality)
@@ -898,7 +877,7 @@ fn match_from_entry(entry: &ComboEntry, cardinality: ComboCardinality) -> ComboM
     }
 }
 
-/// Evaluates both combo rows while walking table entries exactly once for the
+/// Evaluates every combo row while walking table entries exactly once for the
 /// clear-row lookahead.
 fn evaluate_combo_floors(
     table: &ComboTable,
@@ -1209,49 +1188,73 @@ mod tests {
         );
     }
 
+    const EVERY_WINDOW: [Option<ComboWindow>; 3] = [
+        None,
+        Some(ComboWindow::EarlyGame),
+        Some(ComboWindow::LateGame),
+    ];
+
     #[test]
-    fn combo_floor_is_b3_for_a_declared_combo_without_an_early_window() {
-        assert_eq!(
-            combo_declaration_floor(ComboDeclaration::Intended { window: None }),
-            Some(CommanderBracketTier::Upgraded)
-        );
-        assert_eq!(
-            combo_declaration_floor(ComboDeclaration::Intended {
-                window: Some(ComboWindow::LateGame),
-            }),
-            Some(CommanderBracketTier::Upgraded)
-        );
+    fn combo_floor_is_b4_for_every_declared_combo_whatever_its_window() {
+        for window in EVERY_WINDOW {
+            assert_eq!(
+                combo_declaration_floor(ComboDeclaration::Intended { window }),
+                Some(CommanderBracketTier::Optimized),
+                "B1-B3 bar two-card combos, so window {window:?} floors to B4"
+            );
+        }
     }
 
     #[test]
-    fn combo_floor_is_b4_for_a_declared_early_combo() {
+    fn combo_floor_rules_hold_only_the_standalone_row() {
+        assert_eq!(COMBO_FLOOR_RULES.len(), 1);
+        let rule = &COMBO_FLOOR_RULES[0];
+        assert_eq!(rule.trigger, ComboFloorTrigger::StandaloneTwoCard);
+        assert_eq!(rule.floor, CommanderBracketTier::Optimized);
         assert_eq!(
-            combo_declaration_floor(ComboDeclaration::Intended {
-                window: Some(ComboWindow::EarlyGame),
-            }),
-            Some(CommanderBracketTier::Optimized)
+            rule.official_line,
+            "No two-card combos that create a loop, lock, or win"
         );
+        assert_eq!(rule.source.published, "2026-12-14");
+        assert_eq!(rule.source.document, "MTG Commander Format");
+        assert_eq!(
+            rule.source.url,
+            "https://magic.wizards.com/en/formats/commander"
+        );
+        for window in EVERY_WINDOW {
+            assert_eq!(
+                combo_declaration_rule(ComboDeclaration::Intended { window }).map(|r| r.trigger),
+                Some(rule.trigger)
+            );
+        }
     }
 
     #[test]
-    fn declared_early_combo_raises_tier_above_the_card_derived_floor() {
-        let d = PlayerDeckList {
-            combo_declaration: ComboDeclaration::Intended {
-                window: Some(ComboWindow::EarlyGame),
-            },
-            ..deck(vec!["Cmdr"], vec!["Forest"])
-        };
-        let estimate = estimate_bracket(&d, &db_with_signals(&[]), &ComboTable::default()).unwrap();
+    fn declared_combo_raises_tier_to_b4_whatever_its_window() {
+        for window in EVERY_WINDOW {
+            let d = PlayerDeckList {
+                combo_declaration: ComboDeclaration::Intended { window },
+                ..deck(vec!["Cmdr"], vec!["Forest"])
+            };
+            let estimate =
+                estimate_bracket(&d, &db_with_signals(&[]), &ComboTable::default()).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
-        assert_eq!(
-            estimate.combo_barometer.floor,
-            Some(CommanderBracketTier::Optimized)
-        );
+            assert_eq!(
+                estimate.tier,
+                CommanderBracketTier::Optimized,
+                "window {window:?}"
+            );
+            assert_eq!(
+                estimate.combo_barometer.floor,
+                Some(CommanderBracketTier::Optimized),
+                "window {window:?}"
+            );
+        }
     }
 
+    // The strictly-higher case needs a B5 card floor: DEFERRED(phase 3).
     #[test]
-    fn declared_combo_never_lowers_a_higher_card_derived_floor() {
+    fn declared_combo_floor_composes_with_an_equal_card_floor() {
         let db = db_with_signals(&[(
             "Armageddon",
             BracketSignals {
@@ -1268,7 +1271,7 @@ mod tests {
         assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
         assert_eq!(
             estimate.combo_barometer.floor,
-            Some(CommanderBracketTier::Upgraded)
+            Some(CommanderBracketTier::Optimized)
         );
     }
 
@@ -1338,6 +1341,9 @@ mod tests {
             ComboDeclaration::Intended {
                 window: Some(ComboWindow::EarlyGame),
             },
+            ComboDeclaration::Intended {
+                window: Some(ComboWindow::LateGame),
+            },
         ];
 
         for declaration in declarations {
@@ -1361,6 +1367,13 @@ mod tests {
             })
             .unwrap(),
             r#"{"kind":"intended","window":"early_game"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ComboDeclaration>(r#"{"kind":"intended","window":"late_game"}"#)
+                .unwrap(),
+            ComboDeclaration::Intended {
+                window: Some(ComboWindow::LateGame),
+            }
         );
     }
 
@@ -1693,14 +1706,21 @@ mod tests {
         let estimate =
             estimate_bracket(&combo_deck, &db_with_signals(&[]), &ComboTable::default()).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Upgraded);
+        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+        for declared in [CommanderBracketTier::Core, CommanderBracketTier::Upgraded] {
+            assert_eq!(
+                reconcile(declared, &estimate),
+                DeclarationVerdict::BelowFloor {
+                    floor: CommanderBracketTier::Optimized,
+                    raised_by: Vec::new(),
+                    raised_by_combo_floor: None,
+                },
+                "B1-B3 bar two-card combos, so {declared:?} sits under the B4 floor"
+            );
+        }
         assert_eq!(
-            reconcile(CommanderBracketTier::Core, &estimate),
-            DeclarationVerdict::BelowFloor {
-                floor: CommanderBracketTier::Upgraded,
-                raised_by: Vec::new(),
-                raised_by_combo_floor: None,
-            }
+            reconcile(CommanderBracketTier::Optimized, &estimate),
+            DeclarationVerdict::AtOrAboveFloor
         );
     }
 

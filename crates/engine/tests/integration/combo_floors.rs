@@ -1,4 +1,4 @@
-//! Integration coverage for the two table-backed Commander combo floors.
+//! Integration coverage for the table-backed Commander combo floor.
 
 use std::collections::BTreeSet;
 
@@ -11,11 +11,14 @@ use engine::game::bracket_estimate::reconcile;
 use engine::game::{
     estimate_bracket, Barometer, BarometerAuthority, BracketAxis, BracketCheckOutcome,
     BracketEstimate, ComboFloorTrigger, CommanderBracketTier, DeclarationVerdict, PlayerDeckList,
-    EARLY_ASSEMBLE_CEILING,
 };
 
 const DRUID: &str = "Devoted Druid";
 const VIZIER: &str = "Vizier of Remedies";
+const KIKI: &str = "Kiki-Jiki, Mirror Breaker";
+const CONSCRIPTS: &str = "Zealous Conscripts";
+const SCEPTER: &str = "Isochron Scepter";
+const REVERSAL: &str = "Dramatic Reversal";
 
 fn db() -> CardDatabase {
     CardDatabase::default().with_bracket_lists(BracketLists::from_pairs("combo-floor-test", &[]))
@@ -44,22 +47,43 @@ fn piece(name: &str) -> ComboPiece {
     }
 }
 
+fn pair_entry(
+    first: &str,
+    second: &str,
+    relevance: ComboRelevance,
+    setup: ComboSetup,
+    assemble_cost: u16,
+    outcome: ComboOutcome,
+    axes: &[BracketAxis],
+) -> ComboEntry {
+    ComboEntry {
+        pieces: [piece(first), piece(second)],
+        relevance,
+        setup,
+        mana_value_needed: 0,
+        assemble_cost,
+        popularity: 1,
+        outcomes: BTreeSet::from([outcome]),
+        axes: axes.iter().copied().collect(),
+    }
+}
+
+/// Devoted Druid + Vizier of Remedies: unbounded mana.
 fn entry(
     relevance: ComboRelevance,
     setup: ComboSetup,
     assemble_cost: u16,
     axes: &[BracketAxis],
 ) -> ComboEntry {
-    ComboEntry {
-        pieces: [piece(DRUID), piece(VIZIER)],
+    pair_entry(
+        DRUID,
+        VIZIER,
         relevance,
         setup,
-        mana_value_needed: 0,
         assemble_cost,
-        popularity: 1,
-        outcomes: BTreeSet::from([ComboOutcome::Unbounded(ComboResource::Mana)]),
-        axes: axes.iter().copied().collect(),
-    }
+        ComboOutcome::Unbounded(ComboResource::Mana),
+        axes,
+    )
 }
 
 fn table_with(entry: ComboEntry) -> ComboTable {
@@ -93,9 +117,9 @@ fn combo_check(
 }
 
 #[test]
-fn standalone_two_card_line_floors_to_upgraded() {
-    // Defect #2: Devoted Druid + Vizier of Remedies was invisible to the
-    // card-name axes, leaving a Core estimate despite a standalone line.
+fn standalone_two_card_line_floors_to_optimized() {
+    // Devoted Druid + Vizier of Remedies (unbounded mana) is a two-card loop:
+    // B1–B3 bar it.
     let table = table_with(entry(
         ComboRelevance::Standalone,
         ComboSetup::AsPrinted,
@@ -104,7 +128,7 @@ fn standalone_two_card_line_floors_to_upgraded() {
     ));
     let estimate = estimate_bracket(&deck_with(&[DRUID, VIZIER]), &db(), &table).unwrap();
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Upgraded);
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
     assert_eq!(estimate.combos.len(), 1);
     assert_eq!(
         combo_check(&estimate, ComboFloorTrigger::StandaloneTwoCard).outcome,
@@ -159,53 +183,83 @@ fn contextual_match_floors_nothing() {
 }
 
 #[test]
-fn cheap_standalone_line_floors_to_optimized() {
-    let table = table_with(entry(
+fn every_standalone_two_card_line_floors_to_optimized_whatever_it_costs() {
+    // The 2026-12-14 update removed Bracket 3's early-game window: B1–B3 bar
+    // every two-card combo, so assembly cost no longer splits the floor.
+    for cost in [2, 6, 7, 12] {
+        let table = table_with(entry(
+            ComboRelevance::Standalone,
+            ComboSetup::AsPrinted,
+            cost,
+            &[],
+        ));
+        let estimate = estimate_bracket(&deck_with(&[DRUID, VIZIER]), &db(), &table).unwrap();
+
+        assert_eq!(
+            estimate.tier,
+            CommanderBracketTier::Optimized,
+            "assembly cost {cost}"
+        );
+        assert_eq!(estimate.combo_checks.len(), 1, "assembly cost {cost}");
+        assert_eq!(
+            estimate.combo_checks[0].trigger,
+            ComboFloorTrigger::StandaloneTwoCard
+        );
+        assert_eq!(
+            estimate.combo_checks[0].outcome,
+            BracketCheckOutcome::Fired,
+            "assembly cost {cost}"
+        );
+    }
+}
+
+/// Kiki-Jiki, Mirror Breaker {2}{R}{R}{R}: "Haste / {T}: Create a token that's a
+/// copy of target nonlegendary creature you control, except it has haste.
+/// Sacrifice it at the beginning of the next end step."
+///
+/// Zealous Conscripts {4}{R}: "Haste / When this creature enters, gain control
+/// of target permanent until end of turn. Untap that permanent. It gains haste
+/// until end of turn."
+///
+/// Together they make unbounded hasty tokens, assembled for 10 mana: a pair the
+/// retired early-game window left at B3.
+#[test]
+fn kiki_jiki_and_zealous_conscripts_floor_to_optimized() {
+    let table = table_with(pair_entry(
+        KIKI,
+        CONSCRIPTS,
         ComboRelevance::Standalone,
         ComboSetup::AsPrinted,
-        EARLY_ASSEMBLE_CEILING,
+        10,
+        ComboOutcome::Unbounded(ComboResource::Tokens),
         &[],
     ));
-    let estimate = estimate_bracket(&deck_with(&[DRUID, VIZIER]), &db(), &table).unwrap();
+    let estimate = estimate_bracket(&deck_with(&[KIKI, CONSCRIPTS]), &db(), &table).unwrap();
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(estimate.combos.len(), 1);
     assert_eq!(
-        combo_check(
-            &estimate,
-            ComboFloorTrigger::EarlyTwoCard {
-                reading: EarlyComboReading::IncludingArguable,
-                assemble_ceiling: EARLY_ASSEMBLE_CEILING,
-            },
-        )
-        .outcome,
+        combo_check(&estimate, ComboFloorTrigger::StandaloneTwoCard).outcome,
         BracketCheckOutcome::Fired
     );
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
 }
 
+/// Isochron Scepter + Dramatic Reversal loops only with nonland mana sources
+/// making 3 or more mana, a notable prerequisite, so the per-deck reading is
+/// arguably two cards. The standalone row still counts it.
 #[test]
-fn expensive_standalone_line_stops_at_upgraded() {
-    // This pins the six-mana derivation: changing the ceiling requires
-    // re-arguing the official "first six turns" sentence.
-    let table = table_with(entry(
-        ComboRelevance::Standalone,
-        ComboSetup::AsPrinted,
-        EARLY_ASSEMBLE_CEILING + 1,
-        &[],
-    ));
-    let estimate = estimate_bracket(&deck_with(&[DRUID, VIZIER]), &db(), &table).unwrap();
-
-    assert_eq!(estimate.tier, CommanderBracketTier::Upgraded);
-}
-
-#[test]
-fn floor_a_and_floor_b_do_not_share_a_predicate() {
-    let table = table_with(entry(
+fn an_arguably_two_card_line_fires_the_standalone_floor() {
+    let table = table_with(pair_entry(
+        SCEPTER,
+        REVERSAL,
         ComboRelevance::Standalone,
         ComboSetup::NotablePrerequisites,
-        EARLY_ASSEMBLE_CEILING,
+        4,
+        ComboOutcome::Unbounded(ComboResource::Mana),
         &[],
     ));
-    let estimate = estimate_bracket(&deck_with(&[DRUID, VIZIER]), &db(), &table).unwrap();
+    let estimate = estimate_bracket(&deck_with(&[SCEPTER, REVERSAL]), &db(), &table).unwrap();
+
     assert_eq!(
         estimate.combos[0].cardinality,
         ComboCardinality::ArguablyTwoCard
@@ -214,19 +268,7 @@ fn floor_a_and_floor_b_do_not_share_a_predicate() {
         combo_check(&estimate, ComboFloorTrigger::StandaloneTwoCard).outcome,
         BracketCheckOutcome::Fired
     );
-    assert_eq!(
-        combo_check(
-            &estimate,
-            ComboFloorTrigger::EarlyTwoCard {
-                reading: EarlyComboReading::IncludingArguable,
-                assemble_ceiling: EARLY_ASSEMBLE_CEILING,
-            },
-        )
-        .outcome,
-        BracketCheckOutcome::Fired
-    );
-    assert!(!EarlyComboReading::DefinitelyOnly.accepts(estimate.combos[0].cardinality));
-    assert!(EarlyComboReading::IncludingArguable.accepts(estimate.combos[0].cardinality));
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
 }
 
 #[test]
@@ -336,7 +378,7 @@ fn below_floor_names_the_combo_row_that_raised_it() {
     let table = table_with(entry(
         ComboRelevance::Standalone,
         ComboSetup::AsPrinted,
-        EARLY_ASSEMBLE_CEILING,
+        7,
         &[],
     ));
     let estimate = estimate_bracket(&deck_with(&[DRUID, VIZIER]), &db(), &table).unwrap();
@@ -346,11 +388,12 @@ fn below_floor_names_the_combo_row_that_raised_it() {
         DeclarationVerdict::BelowFloor {
             floor: CommanderBracketTier::Optimized,
             raised_by: vec![],
-            raised_by_combo_floor: Some(ComboFloorTrigger::EarlyTwoCard {
-                reading: EarlyComboReading::IncludingArguable,
-                assemble_ceiling: EARLY_ASSEMBLE_CEILING,
-            }),
+            raised_by_combo_floor: Some(ComboFloorTrigger::StandaloneTwoCard),
         }
+    );
+    assert_eq!(
+        reconcile(CommanderBracketTier::Optimized, &estimate),
+        DeclarationVerdict::AtOrAboveFloor
     );
 }
 
@@ -359,7 +402,7 @@ fn estimate_is_pure_and_deterministic() {
     let table = table_with(entry(
         ComboRelevance::Standalone,
         ComboSetup::AsPrinted,
-        EARLY_ASSEMBLE_CEILING,
+        7,
         &[],
     ));
     let deck = deck_with(&[DRUID, VIZIER]);
@@ -394,4 +437,65 @@ fn pre_p7_estimate_json_still_deserializes() {
         .axes
         .values()
         .all(|reading| reading.combo_pairs.is_empty()));
+}
+
+/// The 2026-12-14 update retired the early-game row, but estimates persisted
+/// before it carry `early_two_card` in their combo rows and verdicts. They must
+/// still decode.
+#[test]
+fn pre_dec_2026_early_combo_payloads_still_deserialize() {
+    let legacy_trigger = ComboFloorTrigger::EarlyTwoCard {
+        reading: EarlyComboReading::IncludingArguable,
+        assemble_ceiling: 6,
+    };
+    assert_eq!(
+        serde_json::from_str::<ComboFloorTrigger>(
+            r#"{"kind":"early_two_card","reading":"including_arguable","assemble_ceiling":6}"#
+        )
+        .unwrap(),
+        legacy_trigger
+    );
+
+    let json = r#"{
+        "tier":"optimized",
+        "axes":{
+            "game_changers":{"count":0,"contributing":[]},
+            "mass_land_denial":{"count":0,"contributing":[]},
+            "extra_turns":{"count":0,"contributing":[]},
+            "efficient_tutors":{"count":0,"contributing":[]}
+        },
+        "checks":[],
+        "coverage":{"counted":1,"resolved":0,"unresolved":["Test Commander"],"confidence":"partial"},
+        "data_version":"pre-dec-2026",
+        "combo_coverage":"measured",
+        "combo_checks":[{
+            "trigger":{"kind":"early_two_card","reading":"including_arguable","assemble_ceiling":6},
+            "floor":"optimized",
+            "outcome":{"kind":"fired"},
+            "official_line":"No intentional early-game two-card infinite combos.",
+            "source_document":"Introducing Commander Brackets Beta",
+            "source_published":"2025-02-11",
+            "source_url":"https://magic.wizards.com/en/news/announcements/introducing-commander-brackets-beta",
+            "evidence":[]
+        }],
+        "declaration":{
+            "kind":"below_floor",
+            "floor":"optimized",
+            "raised_by":[],
+            "raised_by_combo_floor":{"kind":"early_two_card","reading":"including_arguable","assemble_ceiling":6}
+        }
+    }"#;
+    let estimate: BracketEstimate = serde_json::from_str(json).unwrap();
+
+    assert_eq!(estimate.combo_coverage, ComboCoverage::Measured);
+    assert_eq!(estimate.combo_checks.len(), 1);
+    assert_eq!(estimate.combo_checks[0].trigger, legacy_trigger);
+    assert_eq!(
+        estimate.declaration,
+        Some(DeclarationVerdict::BelowFloor {
+            floor: CommanderBracketTier::Optimized,
+            raised_by: vec![],
+            raised_by_combo_floor: Some(legacy_trigger),
+        })
+    );
 }

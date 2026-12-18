@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 
 use engine::database::{
     BracketCardClass, BracketLists, CardDatabase, ComboEntry, ComboFilterCounts, ComboOmission,
-    ComboOutcome, ComboPiece, ComboPieceZone, ComboProvenance, ComboRelevance, ComboSetup,
-    ComboTable, ComboTableDoc, EarlyComboReading,
+    ComboOutcome, ComboPiece, ComboPieceZone, ComboProvenance, ComboRelevance, ComboResource,
+    ComboSetup, ComboTable, ComboTableDoc,
 };
 use engine::game::{
     estimate_bracket, Barometer, BarometerAuthority, BracketAxis, BracketCard, BracketCardRole,
     BracketCut, BracketEstimate, BracketExplanation, BracketLadderStep, BracketReasonSource,
     ComboDeclaration, ComboFloorTrigger, ComboWindow, CommanderBracketTier, ExplainedCombo,
-    PlayerDeckList, EARLY_ASSEMBLE_CEILING,
+    PlayerDeckList,
 };
 
 fn db(game_changers: &[&str], mass_land_denial: &[&str], extra_turns: &[&str]) -> CardDatabase {
@@ -101,10 +101,10 @@ fn pair(a: BracketCard, b: BracketCard, cost: u16) -> ExplainedCombo {
     }
 }
 
-const EARLY_TWO_CARD: ComboFloorTrigger = ComboFloorTrigger::EarlyTwoCard {
-    reading: EarlyComboReading::IncludingArguable,
-    assemble_ceiling: EARLY_ASSEMBLE_CEILING,
-};
+const STANDALONE: ComboFloorTrigger = ComboFloorTrigger::StandaloneTwoCard;
+
+/// Brackets 1, 2 and 3 each (MTG Commander Format page, 2026-12-14).
+const COMBO_LINE: &str = "No two-card combos that create a loop, lock, or win";
 
 const TERGRID: &str = "Tergrid, God of Fright";
 
@@ -195,35 +195,42 @@ fn an_extra_turn_card_is_a_why_reason_at_the_base_floor_but_never_a_step() {
 }
 
 #[test]
-fn the_owners_early_combo_answer_is_its_own_reason_with_no_table() {
-    let declaration = ComboDeclaration::Intended {
-        window: Some(ComboWindow::EarlyGame),
-    };
-    let combo_deck = PlayerDeckList {
-        combo_declaration: declaration,
-        ..deck(&["Cmdr"], &["Forest"])
-    };
-    let estimate = estimate(&combo_deck, &db(&[], &[], &[]));
-    let e = &estimate.explanation;
+fn the_owners_combo_answer_is_its_own_b4_reason_whatever_its_window() {
+    for window in [
+        None,
+        Some(ComboWindow::EarlyGame),
+        Some(ComboWindow::LateGame),
+    ] {
+        let declaration = ComboDeclaration::Intended { window };
+        let combo_deck = PlayerDeckList {
+            combo_declaration: declaration,
+            ..deck(&["Cmdr"], &["Forest"])
+        };
+        let estimate = estimate(&combo_deck, &db(&[], &[], &[]));
+        let e = &estimate.explanation;
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
-    assert_eq!(e.why.len(), 1);
-    assert_eq!(e.why[0].floor, CommanderBracketTier::Optimized);
-    assert_eq!(
-        e.why[0].source,
-        BracketReasonSource::OwnerComboAnswer { declaration }
-    );
-    assert_eq!(e.why[0].cuts, [BracketCut::ChangeComboAnswer]);
-    assert!(e.why[0]
-        .official_line
-        .starts_with("No intentional early-game two-card infinite combos."));
-    assert_eq!(
-        e.steps,
-        [BracketLadderStep {
-            lands_on: CommanderBracketTier::Core,
-            reasons: e.why.clone(),
-        }]
-    );
+        assert_eq!(
+            estimate.tier,
+            CommanderBracketTier::Optimized,
+            "window {window:?}"
+        );
+        assert_eq!(e.why.len(), 1);
+        assert_eq!(e.why[0].floor, CommanderBracketTier::Optimized);
+        assert_eq!(
+            e.why[0].source,
+            BracketReasonSource::OwnerComboAnswer { declaration }
+        );
+        assert_eq!(e.why[0].cuts, [BracketCut::ChangeComboAnswer]);
+        assert_eq!(e.why[0].official_line, COMBO_LINE);
+        assert_eq!(e.why[0].source_published, "2026-12-14");
+        assert_eq!(
+            e.steps,
+            [BracketLadderStep {
+                lands_on: CommanderBracketTier::Core,
+                reasons: e.why.clone(),
+            }]
+        );
+    }
 }
 
 #[test]
@@ -358,6 +365,8 @@ fn an_estimate_without_an_explanation_still_deserializes() {
 
 const ORACLE: &str = "Thassa's Oracle";
 const CONSULTATION: &str = "Demonic Consultation";
+const KIKI: &str = "Kiki-Jiki, Mirror Breaker";
+const CONSCRIPTS: &str = "Zealous Conscripts";
 const EATER: &str = "Land Eater";
 const FEEDER: &str = "Land Feeder";
 
@@ -388,13 +397,11 @@ fn yuriko_breaks_the_combo_then_drops_the_game_changers() {
     assert_eq!(
         e.why[0].source,
         BracketReasonSource::ComboFloor {
-            trigger: EARLY_TWO_CARD,
+            trigger: STANDALONE,
             combos: vec![oracle_combo.clone()],
         }
     );
-    assert!(e.why[0]
-        .official_line
-        .starts_with("No intentional early-game two-card infinite combos."));
+    assert_eq!(e.why[0].official_line, COMBO_LINE);
     assert_eq!(
         e.why[0].cuts,
         [BracketCut::BreakCombo {
@@ -408,8 +415,8 @@ fn yuriko_breaks_the_combo_then_drops_the_game_changers() {
         [CommanderBracketTier::Upgraded, CommanderBracketTier::Core]
     );
     assert_eq!(e.steps[0].reasons, e.why);
-    // The standalone floor matched the same combo; it is shown once, at B4, so B3
-    // holds only the Game Changers. Thassa's Oracle is in both cuts on purpose:
+    // The combo is shown once, at B4; B3 holds only the Game Changers. Thassa's
+    // Oracle is in both cuts on purpose:
     // steps describe the deck as it is and do not simulate the cuts above them.
     assert_eq!(e.steps[1].reasons.len(), 1);
     let BracketReasonSource::CardRule { axis, combos, .. } = &e.steps[1].reasons[0].source else {
@@ -430,7 +437,7 @@ fn yuriko_breaks_the_combo_then_drops_the_game_changers() {
 }
 
 #[test]
-fn a_combo_that_matches_both_floors_is_one_step_to_the_base() {
+fn a_standalone_combo_is_one_step_to_the_base() {
     let estimate = estimate_with(
         &deck(&["Cmdr"], &["A", "B"]),
         &db(&[], &[], &[]),
@@ -443,7 +450,7 @@ fn a_combo_that_matches_both_floors_is_one_step_to_the_base() {
     assert_eq!(
         e.why[0].source,
         BracketReasonSource::ComboFloor {
-            trigger: EARLY_TWO_CARD,
+            trigger: STANDALONE,
             combos: vec![pair(card("A"), card("B"), 2)],
         }
     );
@@ -456,44 +463,58 @@ fn a_combo_that_matches_both_floors_is_one_step_to_the_base() {
     );
 }
 
+/// Thassa's Oracle + Demonic Consultation (a win, 3 mana) sat inside the retired
+/// early-game window; Kiki-Jiki, Mirror Breaker + Zealous Conscripts (unbounded hasty
+/// tokens, 10 mana) sat outside it. B1–B3 now bar both, so one B4 reason holds both.
 #[test]
-fn an_early_and_a_late_combo_each_get_their_own_step() {
+fn an_old_early_and_an_old_late_combo_share_one_b4_step() {
+    let tokens = BTreeSet::from([ComboOutcome::Unbounded(ComboResource::Tokens)]);
     let estimate = estimate_with(
-        &deck(&["Cmdr"], &["A", "B", "C", "D"]),
+        &deck(&["Cmdr"], &[ORACLE, CONSULTATION, KIKI, CONSCRIPTS]),
         &db(&[], &[], &[]),
-        &table(vec![combo("A", "B", 3, &[]), combo("C", "D", 9, &[])]),
+        &table(vec![
+            combo(ORACLE, CONSULTATION, 3, &[]),
+            ComboEntry {
+                outcomes: tokens.clone(),
+                ..combo(KIKI, CONSCRIPTS, 10, &[])
+            },
+        ]),
     );
     let e = &estimate.explanation;
-    let steps: Vec<(CommanderBracketTier, Vec<&BracketReasonSource>)> = e
-        .steps
-        .iter()
-        .map(|step| {
-            (
-                step.lands_on,
-                step.reasons.iter().map(|reason| &reason.source).collect(),
-            )
-        })
-        .collect();
+    let early = pair(card(ORACLE), card(CONSULTATION), 3);
+    let late = ExplainedCombo {
+        outcomes: tokens,
+        ..pair(card(KIKI), card(CONSCRIPTS), 10)
+    };
 
     assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(e.why.len(), 1);
     assert_eq!(
-        steps,
+        e.why[0].source,
+        BracketReasonSource::ComboFloor {
+            trigger: STANDALONE,
+            combos: vec![early.clone(), late.clone()],
+        }
+    );
+    assert_eq!(
+        e.why[0].cuts,
         [
-            (
-                CommanderBracketTier::Upgraded,
-                vec![&BracketReasonSource::ComboFloor {
-                    trigger: EARLY_TWO_CARD,
-                    combos: vec![pair(card("A"), card("B"), 3)],
-                }],
-            ),
-            (
-                CommanderBracketTier::Core,
-                vec![&BracketReasonSource::ComboFloor {
-                    trigger: ComboFloorTrigger::StandaloneTwoCard,
-                    combos: vec![pair(card("C"), card("D"), 9)],
-                }],
-            ),
+            BracketCut::BreakCombo {
+                combo: early,
+                remove_one_of: vec![card(ORACLE), card(CONSULTATION)],
+            },
+            BracketCut::BreakCombo {
+                combo: late,
+                remove_one_of: vec![card(KIKI), card(CONSCRIPTS)],
+            },
         ]
+    );
+    assert_eq!(
+        e.steps,
+        [BracketLadderStep {
+            lands_on: CommanderBracketTier::Core,
+            reasons: e.why.clone(),
+        }]
     );
 }
 
@@ -513,7 +534,12 @@ fn mass_land_denial_from_a_pair_is_cleared_by_breaking_the_pair() {
     let land_combo = pair(card(EATER), card(FEEDER), 10);
 
     assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
-    assert_eq!(e.why.len(), 1);
+    assert_eq!(
+        e.why.len(),
+        2,
+        "the card rule and the combo floor both hold the deck at B4: {:?}",
+        e.why
+    );
     let BracketReasonSource::CardRule {
         axis,
         observed,
@@ -531,17 +557,24 @@ fn mass_land_denial_from_a_pair_is_cleared_by_breaking_the_pair() {
     assert_eq!(
         e.why[0].cuts,
         [BracketCut::BreakCombo {
-            combo: land_combo,
+            combo: land_combo.clone(),
             remove_one_of: vec![card(EATER), card(FEEDER)],
         }]
+    );
+    assert_eq!(
+        e.why[1].source,
+        BracketReasonSource::ComboFloor {
+            trigger: STANDALONE,
+            combos: vec![land_combo],
+        }
     );
     assert_eq!(
         e.steps,
         [BracketLadderStep {
             lands_on: CommanderBracketTier::Core,
-            reasons: e.why.clone(),
+            reasons: vec![e.why[0].clone()],
         }],
-        "the standalone floor's copy of the pair was shown at B4"
+        "the combo floor's copy of the pair is shown under the card rule"
     );
 }
 
@@ -575,7 +608,7 @@ fn a_pair_a_card_rule_and_a_combo_floor_both_count_is_in_both_whys_but_one_step(
     assert_eq!(
         e.why[1].source,
         BracketReasonSource::ComboFloor {
-            trigger: EARLY_TWO_CARD,
+            trigger: STANDALONE,
             combos: vec![land_combo],
         }
     );
@@ -721,7 +754,7 @@ fn a_combo_floor_with_two_combos_breaks_each_pair() {
     assert_eq!(
         e.why[0].source,
         BracketReasonSource::ComboFloor {
-            trigger: EARLY_TWO_CARD,
+            trigger: STANDALONE,
             combos: vec![first.clone(), second.clone()],
         }
     );
@@ -755,7 +788,12 @@ fn a_land_denial_pair_of_partner_commanders_needs_a_different_commander() {
     let e = &estimate.explanation;
 
     assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
-    assert_eq!(e.why.len(), 1);
+    assert_eq!(
+        e.why.len(),
+        2,
+        "the card rule and the combo floor both hold the deck at B4: {:?}",
+        e.why
+    );
     let BracketReasonSource::CardRule {
         axis,
         cards,
@@ -777,5 +815,12 @@ fn a_land_denial_pair_of_partner_commanders_needs_a_different_commander() {
             count: 1,
             of: vec![commander("Partner A"), commander("Partner B")],
         }]
+    );
+    assert_eq!(
+        e.why[1].source,
+        BracketReasonSource::ComboFloor {
+            trigger: STANDALONE,
+            combos: vec![pair(commander("Partner A"), commander("Partner B"), 10)],
+        }
     );
 }

@@ -263,7 +263,7 @@ pub use bracket_estimate::{
     Barometer, BarometerAuthority, BracketAxis, BracketCheck, BracketCheckOutcome, BracketCoverage,
     BracketEstimate, BracketEstimateRequest, ComboBarometer, ComboCheck, ComboDeclaration,
     ComboFloorRule, ComboFloorTrigger, ComboWindow, CommanderBracketTier, DeclarationVerdict,
-    EstimateConfidence, FloorRule, FloorRuleSource, EARLY_ASSEMBLE_CEILING,
+    EstimateConfidence, FloorRule, FloorRuleSource,
 };
 pub use bracket_explanation::{
     BracketCard, BracketCardRole, BracketCut, BracketExplanation, BracketLadderStep, BracketReason,
