@@ -513,6 +513,7 @@ fn exiling_the_only_creature_in_response_leaves_no_bolster_choice() {
     let state = runner.state();
     assert!(state.stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.objects[&bears].counters(Reader::Outside).is_empty());
     assert!(!state.objects[&bears].keywords.contains(&Keyword::Trample));
     assert!(state.delayed_triggers.is_empty());
 }
