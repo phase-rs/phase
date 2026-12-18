@@ -1448,6 +1448,27 @@ const HandCard = memo(function HandCard({
       }
     : { delay: refanDelay * carry.speed, duration: CARD_CARRY_REFAN_DURATION_S * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } };
 
+  // Chromium's touch adjustment hands a tap to the nearest element with a local click
+  // listener. React puts a local `onclick` on an element given `onClick`, so a card
+  // carrying it can steal a tap from a rail control whose edge is inside the adjustment
+  // window (client/e2e/handTaps.spec.ts "a rail control that covers a hand card keeps
+  // its own tap"). On mobile the card passes no `onClick`; the hold-click consumption
+  // rides `onClickCapture`, which React keeps delegated at the root.
+  const handleCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (consumeHoldClick(e, null)) {
+      e.stopPropagation();
+      return;
+    }
+    e.stopPropagation();
+    if (!isPlayable) nudge(nudgeRef.current);
+    onClick(objectId, e);
+  };
+  const handleMobileClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Keep the gesture's own guarded-click suppression, then consume a hold's click.
+    gesture.surface.onClickCapture(e);
+    if (consumeHoldClick(e, phoneRelease.current)) e.stopPropagation();
+  };
+
   return (
     <HandFanCardLayer
       slimBar={slimBar}
@@ -1488,17 +1509,13 @@ const HandCard = memo(function HandCard({
       {...layer.hoverHandlers}
       transition={carry.enabled ? cardTransition : { duration: 0 }}
       {...gesture.surface}
+      // Mobile must not pass `onClick` (React would add a local click listener that
+      // Chromium touch adjustment prefers over a nearby control); it only needs the
+      // capture handler, which React keeps delegated at the root.
+      {...(isMobile
+        ? { onClickCapture: handleMobileClickCapture }
+        : { onClick: handleCardClick })}
       dragListener={slimBar ? false : undefined}
-      onClick={(e) => {
-        if (consumeHoldClick(e, isMobile ? phoneRelease.current : null)) {
-          e.stopPropagation();
-          return;
-        }
-        if (isMobile) return;
-        e.stopPropagation();
-        if (!isPlayable) nudge(nudgeRef.current);
-        onClick(objectId, e);
-      }}
       onDoubleClick={isMobile ? undefined : (e) => {
         e.stopPropagation();
         onDoubleClick(objectId);
