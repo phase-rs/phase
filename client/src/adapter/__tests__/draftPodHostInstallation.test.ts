@@ -10,31 +10,56 @@ const idbState = vi.hoisted(() => {
   };
 });
 
-vi.mock("idb-keyval", () => ({
-  createStore: vi.fn(() => "mock-draft-store"),
-  get: vi.fn(async (key: string) => {
+vi.mock("idb-keyval", () => {
+  const get = vi.fn(async (key: string) => {
     const fallback = async () => structuredClone(idbState.store.get(key));
     return idbState.getHook ? idbState.getHook(key, fallback) : fallback();
-  }),
-  set: vi.fn(async (key: string, value: unknown) => {
+  });
+  const set = vi.fn(async (key: string, value: unknown) => {
     const fallback = async () => {
       idbState.store.set(key, structuredClone(value));
     };
     return idbState.setHook ? idbState.setHook(key, value, fallback) : fallback();
-  }),
-  del: vi.fn(async (key: string) => {
+  });
+  const del = vi.fn(async (key: string) => {
     const fallback = async () => {
       idbState.store.delete(key);
     };
     return idbState.delHook ? idbState.delHook(key, fallback) : fallback();
-  }),
-  setMany: vi.fn(async (entries: Array<[string, unknown]>) => {
+  });
+  const setMany = vi.fn(async (entries: Array<[string, unknown]>) => {
     for (const [key, value] of entries) {
       idbState.store.set(key, structuredClone(value));
     }
-  }),
-  promisifyRequest: vi.fn(),
-}));
+  });
+  const fakeStore = (_mode: string, run: (store: unknown) => unknown) => {
+    const writes: Array<Promise<unknown>> = [];
+    const transaction = { get done() { return Promise.all(writes).then(() => undefined); } };
+    const objectStore = {
+      transaction,
+      get(key: string) {
+        const request: { result?: unknown; error?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
+        void get(key).then(
+          (value) => { request.result = value; request.onsuccess?.(); },
+          (error: unknown) => { request.error = error; request.onerror?.(); },
+        );
+        return request;
+      },
+      put(value: unknown, key: string) { writes.push(set(key, value)); },
+      delete(key: string) { writes.push(del(key)); },
+    };
+    return run(objectStore);
+  };
+  return {
+    createStore: vi.fn(() => fakeStore),
+    get,
+    set,
+    del,
+    setMany,
+    promisifyRequest: (transaction: { done: Promise<void> }) => transaction.done,
+  };
+});
+
 
 const wasmState = vi.hoisted(() => ({
   sessionJson: null as string | null,
@@ -887,12 +912,13 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
 
       let writesDuringB = 0;
       idbState.setHook = async (_key, _value, fallback) => {
-        await fallback();
-        // Capture write is #1; workspace reconcile is #2; settlement outbox is #3; final prepareInstallation persist is #4
+        // Capture write is #1; workspace reconcile is #2; settlement outbox is #3; final prepareInstallation persist is #4.
+        // A rejected transaction applies nothing, so the failing write throws before it lands.
         writesDuringB++;
         if (writesDuringB === 4) {
           throw new Error("final restore persist failed");
         }
+        await fallback();
       };
 
       const instB = makeInstallation({ predecessor: adapterA, persistenceId: "comp-c" });

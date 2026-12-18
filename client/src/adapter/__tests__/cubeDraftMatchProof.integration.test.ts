@@ -625,13 +625,18 @@ describe("custom Cube submission to real Limited game", () => {
       Reflect.set(installed, "draftStarted", true);
       const saveInstalled = () =>
         (Reflect.get(installed, "persistSessionStrict") as () => Promise<void>).call(installed);
+      // Each save carries a distinct draft code, so a landed save is told from
+      // the bytes an earlier save left.
+      Reflect.set(installed, "draftCode", "before-window-code");
       await saveInstalled();
       // Reach: the installed host's own save path saves its own session.
       const beforeSaved = await loadDraftHostSession("installed-owner");
       expect(beforeSaved.type).toBe("admitted");
-      if (beforeSaved.type === "admitted") {
-        expect(beforeSaved.session.draftSessionJson).toBe(installedSession);
-      }
+      if (beforeSaved.type !== "admitted") throw new Error("the installed host's record was not admitted");
+      expect(beforeSaved.session.draftSessionJson).toBe(installedSession);
+      expect(beforeSaved.session.draftCode).toBe("before-window-code");
+      const baseGeneration = beforeSaved.session.generation;
+      expect(baseGeneration).toBeGreaterThan(0);
 
       const recovered: PersistedDraftHostSession = {
         persistenceId: "recovered-host",
@@ -681,18 +686,35 @@ describe("custom Cube submission to real Limited game", () => {
       // Reach: the recovering host's restore imported its exact saved session.
       expect(imports.mock.calls.map((call: unknown[]) => call[0])).toEqual([recoveredSession]);
 
+      Reflect.set(installed, "draftCode", "during-window-code");
       const saving = saveInstalled();
       current = false;
       releaseImport();
       await outcome;
-      await saving.catch(() => {});
+      // The in-window save is an observed outcome: it lands.
+      await expect(saving).resolves.toBeUndefined();
 
       const afterSaved = await loadDraftHostSession("installed-owner");
       expect(afterSaved.type).toBe("admitted");
-      if (afterSaved.type === "admitted") {
-        expect(afterSaved.session.draftSessionJson).not.toBe(recoveredSession);
-        expect(afterSaved.session.draftSessionJson).toBe(installedSession);
-      }
+      if (afterSaved.type !== "admitted") throw new Error("the installed host's record was not admitted");
+      expect(afterSaved.session.draftCode).toBe("during-window-code");
+      expect(afterSaved.session.draftSessionJson).not.toBe(recoveredSession);
+      expect(afterSaved.session.draftSessionJson).toBe(installedSession);
+      // Two writes landed in the window: the recovery's capture of the installed
+      // host persists its record once, and the in-window save is the second.
+      expect(afterSaved.session.generation).toBe(baseGeneration! + 2);
+
+      // The recovery was superseded and compensated: the installed host still
+      // owns its record and writes again.
+      expect(Reflect.get(installed, "lifecycle")).toBe("installed");
+      Reflect.set(installed, "draftCode", "after-rollback-code");
+      await expect(saveInstalled()).resolves.toBeUndefined();
+      const finalSaved = await loadDraftHostSession("installed-owner");
+      expect(finalSaved.type).toBe("admitted");
+      if (finalSaved.type !== "admitted") throw new Error("the installed host's record was not admitted");
+      expect(finalSaved.session.draftCode).toBe("after-rollback-code");
+      expect(finalSaved.session.draftSessionJson).toBe(installedSession);
+      expect(finalSaved.session.generation).toBe(baseGeneration! + 3);
       const { hostPersistenceId } = useMultiplayerDraftStore.getState();
       expect(hostPersistenceId).toBe("installed-owner");
       expect(JSON.parse(await new DraftAdapter().exportSession())).toEqual(JSON.parse(ownSession[hostPersistenceId!]!));

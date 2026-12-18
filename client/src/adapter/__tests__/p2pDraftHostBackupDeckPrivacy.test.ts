@@ -139,6 +139,13 @@ describe("P2PDraftHost public backup never carries submitted decks", () => {
     priv.perSeatWorkspaceSnapshots = new Map([
       [1, { schemaVersion: 1, placements: {}, virtualBasics: [{ name: SECRET.workspace }] }],
     ]);
+    // The committed generation is storage's local compare token: a snapshot that
+    // carries one must still never publish it.
+    const buildPersistedSnapshot = (host as unknown as {
+      buildPersistedSnapshot(draftSessionJson: string | null): PersistedDraftHostSession;
+    }).buildPersistedSnapshot.bind(host);
+    vi.spyOn(host as unknown as { buildPersistedSnapshot: typeof buildPersistedSnapshot }, "buildPersistedSnapshot")
+      .mockImplementation((draftSessionJson) => ({ ...buildPersistedSnapshot(draftSessionJson), generation: 41 }));
 
     // Real submission path: writes the deck-submission receipt.
     await priv.handleGuestMessage(1, {
@@ -166,7 +173,7 @@ describe("P2PDraftHost public backup never carries submitted decks", () => {
     expect(uploaded).not.toContain("payloadDigest");
     expect(uploaded).not.toContain("launchDigest");
     const publicBackup = JSON.parse(uploaded);
-    for (const key of ["seatTokens", "kickedTokens", "acceptedDeckOwners", "matchBindings", "settlementOutbox", "settlementReceipts"]) {
+    for (const key of ["seatTokens", "kickedTokens", "acceptedDeckOwners", "matchBindings", "settlementOutbox", "settlementReceipts", "generation"]) {
       expect(publicBackup).not.toHaveProperty(key);
     }
     expect(publicBackup.matchLaunches.map(({ launch }: { launch: unknown }) => launch)).toEqual([
@@ -181,6 +188,8 @@ describe("P2PDraftHost public backup never carries submitted decks", () => {
     const saved = vi.mocked(saveDraftHostSession).mock.calls[vi.mocked(saveDraftHostSession).mock.calls.length - 1]![1] as PersistedDraftHostSession;
     const local = JSON.stringify(saved);
     for (const marker of Object.values(SECRET)) expect(local).toContain(marker);
+    // Reach guard for the generation pin: the snapshot handed to storage carried it.
+    expect(saved.generation).toBe(41);
     expect(saved.deckSubmissionReceipts).toHaveLength(1);
     expect(saved.seatTokens[1]).toBe("private-pod-token");
     expect(saved.kickedTokens).toContain("private-kicked-token");

@@ -129,6 +129,10 @@ function sanitizePublicBackup(
   // deck or partition can test guesses against it offline, so a retained digest
   // is a verification oracle for the very contents removed above.
   delete rawPublicSnapshot.launchDigests;
+  // STORAGE GENERATION. The committed generation is a local compare-and-write
+  // token stamped by IndexedDB persistence; it is not part of the public
+  // projection. A client-side entry only: it is absent from the server list.
+  delete rawPublicSnapshot.generation;
 
   redactPoolInputCubeList(publicSnapshot.poolInput);
   redactMatchLaunchPools(rawPublicSnapshot.matchLaunches);

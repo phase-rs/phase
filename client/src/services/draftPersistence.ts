@@ -115,6 +115,11 @@ export interface PersistedDraftHostSession {
   }>;
   /** Complete, validated workspace state per authoritative seat. */
   perSeatWorkspaceSnapshots?: Record<number, DraftWorkspaceState>;
+  /**
+   * Committed generation of this record, stamped by storage on every write and
+   * never by the host. An absent field is the oldest generation.
+   */
+  generation?: number;
 }
 
 /**
@@ -524,6 +529,89 @@ interface HostStorageLane {
   pending: number;
   readonly reservations: Set<DraftHostSessionReservation>;
   authority: HostStorageAuthority;
+  /** The stamp of the record this lane's installed owner last saw committed. */
+  record: HostRecordStamp;
+}
+
+/** What a host record key holds, as far as writers need to compare it. */
+type HostRecordStamp =
+  | { type: "absent" }
+  | { type: "record"; generation: number }
+  | { type: "unreadable" };
+
+/** A write that found a record other than the one its writer last committed. */
+export class DraftHostRecordConflictError extends Error {
+  constructor() {
+    super("Draft host record changed since it was last committed");
+    this.name = "DraftHostRecordConflictError";
+  }
+}
+
+type HostRecordWrite =
+  | { type: "put"; snapshot: PersistedDraftHostSession; floor?: number }
+  | { type: "delete" };
+
+function hostRecordStamp(stored: unknown): HostRecordStamp {
+  if (stored === undefined || stored === null) return { type: "absent" };
+  if (!isRecord(stored)) return { type: "unreadable" };
+  if (stored.generation === undefined) return { type: "record", generation: 0 };
+  return isPositiveSafeInteger(stored.generation)
+    ? { type: "record", generation: stored.generation }
+    : { type: "unreadable" };
+}
+
+function stampsMatch(expected: HostRecordStamp, actual: HostRecordStamp): boolean {
+  switch (expected.type) {
+    case "absent":
+      return actual.type === "absent";
+    case "record":
+      return actual.type === "record" && actual.generation === expected.generation;
+    case "unreadable":
+      return false;
+  }
+}
+
+/**
+ * The one authority for writing the host record: the compare and the write are
+ * one read-write transaction. `expected` is the stamp the writer last
+ * committed, or `"stored"` for a writer that holds none and carries whatever
+ * is stored forward. Resolves with the stamp the key holds afterwards, or null
+ * when the stored record did not match and nothing was changed. A put stamps
+ * one generation above the expectation; a delete also matches an absent key.
+ */
+async function writeHostRecordIf(
+  key: string,
+  expected: HostRecordStamp | "stored",
+  write: HostRecordWrite,
+): Promise<HostRecordStamp | null> {
+  let result: HostRecordStamp | null = null;
+  await mutateDraftRecordIf(key, (stored) => {
+    result = null;
+    const actual = hostRecordStamp(stored);
+    if (actual.type === "unreadable") return { type: "keep" };
+    // A delete of an already-absent key has nothing to protect.
+    const deleteOfAbsent = write.type === "delete" && actual.type === "absent";
+    if (!deleteOfAbsent && expected !== "stored" && !stampsMatch(expected, actual)) {
+      return { type: "keep" };
+    }
+    if (write.type === "delete") {
+      result = { type: "absent" };
+      return { type: "delete" };
+    }
+    const value: Record<string, unknown> = { ...write.snapshot };
+    delete value.generation;
+    if (expected === "stored") {
+      if (actual.type === "record" && actual.generation > 0) value.generation = actual.generation;
+      result = { type: "record", generation: actual.type === "record" ? actual.generation : 0 };
+    } else {
+      const base = expected.type === "record" ? expected.generation : 0;
+      const generation = Math.max(base, write.floor ?? 0) + 1;
+      value.generation = generation;
+      result = { type: "record", generation };
+    }
+    return { type: "put", value };
+  });
+  return result;
 }
 
 const hostStorageLanes = new Map<string, HostStorageLane>();
@@ -540,6 +628,7 @@ function hostStorageLane(id: string): HostStorageLane {
       pending: 0,
       reservations: new Set(),
       authority: { type: "installed", owner: null },
+      record: { type: "absent" },
     };
     hostStorageLanes.set(key, lane);
   }
@@ -683,6 +772,18 @@ export function prepareDraftHostSessionTransfer(
         const checkpoint = await get<unknown>(lane.key, getDraftStore());
         assertHostStorageTransferReady(lane, reservation, expectedInstalled);
 
+        // A predecessor that still holds the record must find the stamp it
+        // committed; otherwise another context has written since, and this
+        // transfer would launder that newer record as its own checkpoint.
+        const checkpointStamp = hostRecordStamp(checkpoint);
+        if (expectedInstalled !== null && !stampsMatch(lane.record, checkpointStamp)) {
+          lane.authority = { type: "blocked", checkpoint };
+          throw new DraftHostRecordConflictError();
+        }
+        // What this transfer last wrote; its checkpoint's stamp before the first write.
+        let recordStamp: HostRecordStamp = checkpointStamp;
+        let restoredStamp: HostRecordStamp = checkpointStamp;
+
         let releaseLane!: () => void;
         const completion = new Promise<void>((resolve) => {
           releaseLane = resolve;
@@ -738,12 +839,15 @@ export function prepareDraftHostSessionTransfer(
               requireActive();
               const captured = captureHostSnapshot(lane, snapshot);
               return enqueueTransferStorage(async () => {
+                let landed: HostRecordStamp | null;
                 try {
-                  await set(lane.key, captured, getDraftStore());
+                  landed = await writeHostRecordIf(lane.key, recordStamp, { type: "put", snapshot: captured });
                 } catch (err) {
                   console.warn("[saveDraftHostSession] IDB write failed:", err);
                   throw err;
                 }
+                if (landed === null) throw new DraftHostRecordConflictError();
+                recordStamp = landed;
               });
             } catch (error) {
               return Promise.reject(error);
@@ -752,7 +856,9 @@ export function prepareDraftHostSessionTransfer(
           clear(): Promise<void> {
             try {
               return enqueueTransferStorage(async () => {
-                await del(lane.key, getDraftStore());
+                const landed = await writeHostRecordIf(lane.key, recordStamp, { type: "delete" });
+                if (landed === null) throw new DraftHostRecordConflictError();
+                recordStamp = landed;
               });
             } catch (error) {
               return Promise.reject(error);
@@ -769,6 +875,7 @@ export function prepareDraftHostSessionTransfer(
           },
           commit(): DraftHostSessionOwner {
             transfer.assertReady();
+            lane.record = recordStamp;
             const owner = installHostStorageOwner(lane);
             finish();
             return owner;
@@ -785,11 +892,16 @@ export function prepareDraftHostSessionTransfer(
               await innerTail;
               if (wrote) {
                 try {
-                  if (checkpoint === undefined) {
-                    await del(lane.key, getDraftStore());
-                  } else {
-                    await set(lane.key, structuredClone(checkpoint), getDraftStore());
-                  }
+                  // Restore only if the record still holds what this transfer
+                  // last wrote; a newer record from another context stays.
+                  const restored = checkpointStamp.type === "record"
+                    ? await writeHostRecordIf(lane.key, recordStamp, {
+                      type: "put",
+                      snapshot: structuredClone(checkpoint) as PersistedDraftHostSession,
+                      floor: checkpointStamp.generation,
+                    })
+                    : await writeHostRecordIf(lane.key, recordStamp, { type: "delete" });
+                  if (restored !== null) restoredStamp = restored;
                 } catch (error) {
                   lane.authority = { type: "blocked", checkpoint };
                   finish();
@@ -814,6 +926,7 @@ export function prepareDraftHostSessionTransfer(
                     throw new Error("Stale draft host storage transfer");
                   }
                   let restored: DraftHostSessionOwner | null = null;
+                  lane.record = restoredStamp;
                   if (expectedInstalled !== null) {
                     restored = installHostStorageOwner(lane);
                   } else {
@@ -869,12 +982,18 @@ export async function saveOwnedDraftHostSession(
   if (!lane) throw new Error("Stale draft host storage owner");
   const captured = captureHostSnapshot(lane, snapshot);
   await withHostStorageOwner(owner, async (activeLane) => {
+    let landed: HostRecordStamp | null;
     try {
-      await set(activeLane.key, captured, getDraftStore());
+      landed = await writeHostRecordIf(activeLane.key, activeLane.record, { type: "put", snapshot: captured });
     } catch (err) {
       console.warn("[saveDraftHostSession] IDB write failed:", err);
       throw err;
     }
+    if (landed === null) {
+      activeLane.authority = { type: "blocked", checkpoint: activeLane.record };
+      throw new DraftHostRecordConflictError();
+    }
+    activeLane.record = landed;
   });
 }
 
@@ -882,7 +1001,12 @@ export async function clearOwnedDraftHostSession(
   owner: DraftHostSessionOwner,
 ): Promise<void> {
   await withHostStorageOwner(owner, async (lane) => {
-    await del(lane.key, getDraftStore());
+    const landed = await writeHostRecordIf(lane.key, lane.record, { type: "delete" });
+    if (landed === null) {
+      lane.authority = { type: "blocked", checkpoint: lane.record };
+      throw new DraftHostRecordConflictError();
+    }
+    lane.record = landed;
   });
 }
 
@@ -921,12 +1045,15 @@ export async function saveDraftHostSession(
   const lane = hostStorageLane(id);
   const captured = structuredClone(session);
   await enqueueHostStorage(lane, async () => {
+    let landed: HostRecordStamp | null;
     try {
-      await set(lane.key, captured, getDraftStore());
+      landed = await writeHostRecordIf(lane.key, "stored", { type: "put", snapshot: captured });
     } catch (err) {
       console.warn("[saveDraftHostSession] IDB write failed:", err);
       throw err;
     }
+    if (landed === null) throw new DraftHostRecordConflictError();
+    lane.record = landed;
   });
 }
 
@@ -948,7 +1075,8 @@ export async function clearDraftHostSession(id: string): Promise<void> {
   const lane = hostStorageLane(id);
   await enqueueHostStorage(lane, async () => {
     try {
-      await del(lane.key, getDraftStore());
+      const landed = await writeHostRecordIf(lane.key, "stored", { type: "delete" });
+      if (landed !== null) lane.record = landed;
     } catch { /* best-effort */ }
   });
 }
@@ -1364,6 +1492,7 @@ function isPersistedDraftHostSession(value: unknown): value is PersistedDraftHos
       (Array.isArray(value.expiredDisconnectedSeats) && value.expiredDisconnectedSeats.every(isNonnegativeInteger))) &&
     typeof value.draftStarted === "boolean" &&
     (value.manualPause === undefined || typeof value.manualPause === "boolean") &&
+    (value.generation === undefined || isPositiveSafeInteger(value.generation)) &&
     // A live pre-draft lobby has no generated draft code yet; the host uses
     // the room code as its seed fallback until StartDraft assigns one.
     typeof value.draftCode === "string" &&

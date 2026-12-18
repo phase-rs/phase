@@ -16,14 +16,36 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
   ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
 }));
-vi.mock("idb-keyval", () => ({
-  createStore: vi.fn(() => "mock-store"),
-  get: idb.get,
-  set: idb.set,
-  del: idb.del,
-}));
+vi.mock("idb-keyval", () => {
+  const fakeStore = (_mode: string, run: (store: unknown) => unknown) => {
+    const writes: Array<Promise<unknown>> = [];
+    const transaction = { get done() { return Promise.all(writes).then(() => undefined); } };
+    const objectStore = {
+      transaction,
+      get(key: string) {
+        const request: { result?: unknown; error?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
+        void idb.get(key).then(
+          (value) => { request.result = value; request.onsuccess?.(); },
+          (error: unknown) => { request.error = error; request.onerror?.(); },
+        );
+        return request;
+      },
+      put(value: unknown, key: string) { writes.push(idb.set(key, value)); },
+      delete(key: string) { writes.push(idb.del(key)); },
+    };
+    return run(objectStore);
+  };
+  return {
+    createStore: vi.fn(() => fakeStore),
+    get: idb.get,
+    set: idb.set,
+    del: idb.del,
+    promisifyRequest: (transaction: { done: Promise<void> }) => transaction.done,
+  };
+});
 
 import {
+  DraftHostRecordConflictError,
   captureDraftHostLocator,
   clearActiveDraftPod,
   clearActiveDraftPodFor,
@@ -1521,9 +1543,11 @@ describe("draftPersistence", () => {
 
           const saveEntered = deferred();
           const releaseSave = deferred();
+          let candidateGeneration = 0;
           idb.set.mockImplementationOnce(async (k, v) => {
             saveEntered.resolve();
             await releaseSave.promise;
+            candidateGeneration = (v as PersistedDraftHostSession).generation ?? 0;
             mockStore.set(k, v);
           });
 
@@ -1541,12 +1565,18 @@ describe("draftPersistence", () => {
           const restored = await rollingBack;
 
           if (hasPredecessor) {
-            expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "PriorOwner" });
+            const { generation: restoredGeneration, ...restoredContent } = mockStore.get(key) as PersistedDraftHostSession;
+            expect(restoredContent).toEqual(initialSnapshot);
+            expect(candidateGeneration).toBeGreaterThan(0);
+            expect(restoredGeneration).toBeGreaterThan(candidateGeneration);
             expect(restored).not.toBeNull();
             expect(restored).not.toBe(ownerA);
             await expect(saveOwnedDraftHostSession(ownerA!, sessionFor(id))).rejects.toThrow("Stale");
             await saveOwnedDraftHostSession(restored!, sessionFor(id, { hostDisplayName: "RestoredOwner" }));
-            expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "RestoredOwner" });
+            expect(mockStore.get(key)).toMatchObject({
+              hostDisplayName: "RestoredOwner",
+              generation: restoredGeneration! + 1,
+            });
             expect(releaseDraftHostSession(restored!)).toBe(true);
           } else {
             expect(mockStore.get(key)).toBeUndefined();
@@ -1621,6 +1651,123 @@ describe("draftPersistence", () => {
       expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "StillWritable" });
       expect(releaseDraftHostSession(firstCommit!)).toBe(true);
     });
+
+    describe("the committed generation", () => {
+      const keyOf = (id: string) => `phase-draft-host:${id}`;
+      const storedRecord = (id: string) => mockStore.get(keyOf(id)) as PersistedDraftHostSession | undefined;
+
+      async function installOwner(id: string) {
+        return (await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null)).commit();
+      }
+
+      it("stamps the first write over a legacy record without a generation and changes nothing else", async () => {
+        const id = "generation-legacy";
+        const legacy = sessionFor(id, { hostDisplayName: "Legacy" });
+        mockStore.set(keyOf(id), structuredClone(legacy));
+        const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
+        const snapshot = sessionFor(id, { hostDisplayName: "Written" });
+        await transfer.save(snapshot);
+        const { generation, ...content } = storedRecord(id)!;
+        expect(generation).toBe(1);
+        expect(content).toEqual(snapshot);
+        expect(snapshot).not.toHaveProperty("generation");
+        const owner = transfer.commit();
+        await saveOwnedDraftHostSession(owner, sessionFor(id, { hostDisplayName: "Next" }));
+        expect(storedRecord(id)).toMatchObject({ hostDisplayName: "Next", generation: 2 });
+      });
+
+      it("treats a stored null as an absent record", async () => {
+        const id = "generation-null";
+        mockStore.set(keyOf(id), null);
+        idb.get.mockImplementation((k) => Promise.resolve(mockStore.has(k) ? mockStore.get(k) : undefined));
+        const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
+        expect(transfer.checkpoint()).toEqual({ type: "absent" });
+        await transfer.save(sessionFor(id));
+        expect(storedRecord(id)).toMatchObject({ persistenceId: id, generation: 1 });
+      });
+
+      it.each([["x"], [0], [1.5], [-1]] as const)(
+        "classifies a record whose generation is %j as invalid and never writes over it",
+        async (malformed) => {
+          const id = `generation-malformed-${String(malformed)}`;
+          const bad = { ...sessionFor(id, { hostDisplayName: "Malformed" }), generation: malformed };
+          mockStore.set(keyOf(id), structuredClone(bad));
+          expect(await loadDraftHostSession(id)).toEqual({ type: "invalid" });
+
+          const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+          try {
+            await expect(saveDraftHostSession(id, sessionFor(id))).rejects.toBeInstanceOf(DraftHostRecordConflictError);
+            const transfer = await prepareDraftHostSessionTransfer(reserveDraftHostSession(id), null);
+            await expect(transfer.save(sessionFor(id))).rejects.toBeInstanceOf(DraftHostRecordConflictError);
+            await transfer.rollback();
+          } finally {
+            warn.mockRestore();
+          }
+          expect(mockStore.get(keyOf(id))).toEqual(bad);
+        },
+      );
+
+      it("admits a record carrying an unknown top-level key and leaves its bytes alone", async () => {
+        const id = "generation-unknown-key";
+        const record = { ...sessionFor(id), generation: 3, futureStamp: 9 };
+        mockStore.set(keyOf(id), structuredClone(record));
+        const result = await loadDraftHostSession(id);
+        expect(result.type).toBe("admitted");
+        expect(mockStore.get(keyOf(id))).toEqual(record);
+      });
+
+      it("keeps a newer record from a stale terminal clear and treats a clear of an absent record as a no-op", async () => {
+        const id = "generation-clear";
+        const owner = await installOwner(id);
+        await saveOwnedDraftHostSession(owner, sessionFor(id, { hostDisplayName: "Mine" }));
+        const newer = { ...sessionFor(id, { hostDisplayName: "Other context" }), generation: 9 };
+        mockStore.set(keyOf(id), structuredClone(newer));
+
+        await expect(clearOwnedDraftHostSession(owner)).rejects.toBeInstanceOf(DraftHostRecordConflictError);
+        expect(mockStore.get(keyOf(id))).toEqual(newer);
+        await expect(saveOwnedDraftHostSession(owner, sessionFor(id))).rejects.toThrow("Blocked");
+
+        const absentId = "generation-clear-absent";
+        const absentOwner = await installOwner(absentId);
+        await expect(clearOwnedDraftHostSession(absentOwner)).resolves.toBeUndefined();
+        await expect(clearDraftHostSession(absentId)).resolves.toBeUndefined();
+        expect(storedRecord(absentId)).toBeUndefined();
+      });
+
+      it("carries the stored generation forward through a standalone save", async () => {
+        const id = "generation-standalone";
+        await saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "First" }));
+        expect(storedRecord(id)).not.toHaveProperty("generation");
+
+        const owner = await installOwner(id);
+        await saveOwnedDraftHostSession(owner, sessionFor(id, { hostDisplayName: "Owned" }));
+        await saveOwnedDraftHostSession(owner, sessionFor(id, { hostDisplayName: "Owned again" }));
+        expect(storedRecord(id)).toMatchObject({ hostDisplayName: "Owned again", generation: 2 });
+
+        await saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "Standalone" }));
+        expect(storedRecord(id)).toMatchObject({ hostDisplayName: "Standalone", generation: 2 });
+        await saveOwnedDraftHostSession(owner, sessionFor(id, { hostDisplayName: "Owned last" }));
+        expect(storedRecord(id)).toMatchObject({ hostDisplayName: "Owned last", generation: 3 });
+      });
+
+      it("assigns the generation in storage whatever the caller's snapshot carries", async () => {
+        const ownedId = "generation-caller-owned";
+        const owner = await installOwner(ownedId);
+        const claimed = sessionFor(ownedId, { generation: 999 });
+        await saveOwnedDraftHostSession(owner, claimed);
+        expect(storedRecord(ownedId)?.generation).toBe(1);
+        expect(claimed.generation).toBe(999);
+
+        const standaloneId = "generation-caller-standalone";
+        const claimedStandalone = sessionFor(standaloneId, { generation: 999 });
+        await saveDraftHostSession(standaloneId, claimedStandalone);
+        expect(storedRecord(standaloneId)).not.toHaveProperty("generation");
+        expect(claimedStandalone.generation).toBe(999);
+        await saveDraftHostSession(ownedId, sessionFor(ownedId, { generation: 999 }));
+        expect(storedRecord(ownedId)?.generation).toBe(1);
+      });
+    });
+
   });
 
   describe("validateWorkspaceState", () => {

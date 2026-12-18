@@ -10,36 +10,60 @@ const idbState = vi.hoisted(() => ({
   delHook: null as ((key: string, fallback: () => Promise<void>) => Promise<void>) | null,
 }));
 
-vi.mock("idb-keyval", () => ({
-  createStore: vi.fn(() => "mock-draft-store"),
-  get: vi.fn(async (key: string) => {
+vi.mock("idb-keyval", () => {
+  const get = vi.fn(async (key: string) => {
     const fallback = async () => structuredClone(idbState.store.get(key));
     return idbState.getHook ? idbState.getHook(key, fallback) : fallback();
-  }),
-  set: vi.fn(async (key: string, value: unknown) => {
+  });
+  const set = vi.fn(async (key: string, value: unknown) => {
     const fallback = async () => {
       const cloned = structuredClone(value);
       idbState.store.set(key, cloned);
       idbState.writes.push({ key, value: cloned });
     };
     return idbState.setHook ? idbState.setHook(key, value, fallback) : fallback();
-  }),
-  del: vi.fn(async (key: string) => {
+  });
+  const del = vi.fn(async (key: string) => {
     const fallback = async () => {
       idbState.store.delete(key);
       idbState.deletes.push(key);
     };
     return idbState.delHook ? idbState.delHook(key, fallback) : fallback();
-  }),
-  setMany: vi.fn(async (entries: Array<[string, unknown]>) => {
+  });
+  const setMany = vi.fn(async (entries: Array<[string, unknown]>) => {
     for (const [key, value] of entries) {
       const cloned = structuredClone(value);
       idbState.store.set(key, cloned);
       idbState.writes.push({ key, value: cloned });
     }
-  }),
-  promisifyRequest: vi.fn(),
-}));
+  });
+  const fakeStore = (_mode: string, run: (store: unknown) => unknown) => {
+    const writes: Array<Promise<unknown>> = [];
+    const transaction = { get done() { return Promise.all(writes).then(() => undefined); } };
+    const objectStore = {
+      transaction,
+      get(key: string) {
+        const request: { result?: unknown; error?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
+        void get(key).then(
+          (value) => { request.result = value; request.onsuccess?.(); },
+          (error: unknown) => { request.error = error; request.onerror?.(); },
+        );
+        return request;
+      },
+      put(value: unknown, key: string) { writes.push(set(key, value)); },
+      delete(key: string) { writes.push(del(key)); },
+    };
+    return run(objectStore);
+  };
+  return {
+    createStore: vi.fn(() => fakeStore),
+    get,
+    set,
+    del,
+    setMany,
+    promisifyRequest: (transaction: { done: Promise<void> }) => transaction.done,
+  };
+});
 
 const {
   checkRestorableSession,
@@ -811,17 +835,23 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       // Reach: B's restore reached the import with B's exact saved session.
       expect(wasmState.imports).toEqual([recoveredSession]);
 
+      const storedBefore = structuredClone(idbState.store.get("phase-draft-host:installed-owner"));
+      expect(storedBefore).toMatchObject({ draftSessionJson: installedSession });
       const saving = saveA();
       held.release();
-      await outcome;
-      await saving.catch(() => {});
+      const recoveryOutcome = await outcome;
+      // The in-window save is an observed outcome: the engine binding refuses it
+      // before storage is reached, and the installed host's record is untouched.
+      await expect(saving).rejects.toThrow("Stale draft engine binding");
 
+      expect(recoveryOutcome).toBe("resumed");
+      expect(idbState.store.get("phase-draft-host:installed-owner")).toEqual(storedBefore);
       expect(savedUnder("installed-owner")).not.toContain(recoveredSession);
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "recovered-b" });
     });
 
     it("leaves the installed host on its own draft session when the recovery is superseded after its import", async () => {
-      await startInstalledHost();
+      const { hostA, saveA } = await startInstalledHost();
       let current = true;
       const held = holdAfterImport();
       const outcome = recover({ isCurrent: () => current });
@@ -838,6 +868,15 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         role: "host",
         hostPersistenceId: "installed-owner",
         pickInteractionLocked: false,
+      });
+
+      // The compensation left the installed host able to write again.
+      expect(Reflect.get(hostA, "lifecycle")).toBe("installed");
+      Reflect.set(hostA, "draftCode", "after-compensation-code");
+      await expect(saveA()).resolves.toBeUndefined();
+      expect(idbState.store.get("phase-draft-host:installed-owner")).toMatchObject({
+        draftCode: "after-compensation-code",
+        draftSessionJson: installedSession,
       });
     });
 
