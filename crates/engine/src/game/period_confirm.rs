@@ -1321,8 +1321,12 @@ impl Motion {
         self.life.retain(|seat, _| seats.contains(seat));
         self.poison.retain(|seat, _| seats.contains(seat));
         self.energy.retain(|seat, _| seats.contains(seat));
-        for (&(removers, counter, class), count) in removable {
-            if removers.iter().any(|seat| !seats.contains(seat)) {
+        for (&(bearer, counter, class), count) in removable {
+            let leavers = [bearer.owner, bearer.base_controller, bearer.controller]
+                .into_iter()
+                .filter(|seat| !seats.contains(seat))
+                .collect();
+            if bearer.removed_by(&leavers) {
                 *self.counters.entry((counter, class)).or_insert(0) -= count;
             }
         }

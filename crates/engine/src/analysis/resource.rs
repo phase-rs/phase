@@ -652,7 +652,7 @@ pub struct PeriodicDelta {
     /// CR 401.2 + CR 732.2a: what each repetition adds to the one before it on `hidden_charge`.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub hidden_charge_growth: i64,
-    /// CR 800.4a: `delta.counters` by the seats whose leaving removes each bearer.
+    /// CR 800.4a: `delta.counters` by each bearer's [`BearerSeats`].
     #[serde(
         default,
         with = "map_key_pairs",
@@ -2916,8 +2916,8 @@ impl ResourceVector {
         v
     }
 
-    /// CR 122.1 + CR 800.4a: the counters on `state`'s battlefield objects, keyed by the seats
-    /// whose leaving removes their bearer, counter kind and the bearer's object class.
+    /// CR 122.1 + CR 800.4a: the counters on `state`'s battlefield objects, keyed by their
+    /// bearer's [`BearerSeats`], counter kind and the bearer's object class.
     pub(crate) fn removable_counters(state: &GameState) -> RemovableCounters {
         let mut counters = RemovableCounters::new();
         for id in &state.battlefield {
@@ -2927,7 +2927,7 @@ impl ResourceVector {
             let class = object_class(object.card_types.core_types.as_slice());
             for (ct, count) in object.counters(Reader::Outside) {
                 let key = (
-                    departure_removers(object),
+                    BearerSeats::of(object),
                     CounterClass::from_counter_type(ct),
                     class,
                 );
@@ -3863,7 +3863,7 @@ pub(crate) struct PublishedPeriod {
     pub(crate) delta: ResourceVector,
     /// The proposer's life its firings on hidden departed cards are assumed to cost.
     pub(crate) hidden_charge: i64,
-    /// CR 800.4a: `delta.counters` by the seats whose leaving removes each bearer.
+    /// CR 800.4a: `delta.counters` by each bearer's [`BearerSeats`].
     pub(crate) removable_counters: RemovableCounters,
 }
 
@@ -3917,15 +3917,41 @@ pub(crate) fn object_class(core_types: &[CoreType]) -> ObjectClass {
     }
 }
 
-/// CR 800.4a: the seats whose leaving removes `object` from the battlefield — its base
-/// controller, which keeps it once the effects giving another seat control end, and its owner.
-pub(crate) fn departure_removers(object: &GameObject) -> [PlayerId; 2] {
-    [object.base_controller.unwrap_or(object.owner), object.owner]
+/// CR 800.4a: the seats that decide whether a battlefield object leaves with a leaving player.
+/// No fixed remover set can stand in for CR 800.4a's two-step test, which depends on who leaves,
+/// so [`Self::removed_by`] runs the test against the leaving set. One layer of control effect is
+/// the depth recorded: a departed controller hands the object back to its base controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct BearerSeats {
+    pub owner: PlayerId,
+    pub base_controller: PlayerId,
+    pub controller: PlayerId,
 }
 
-/// CR 122.1 + CR 800.4a: counters keyed by the seats whose leaving removes their bearer
-/// ([`departure_removers`]), by kind and the bearer's object class.
-pub type RemovableCounters = BTreeMap<([PlayerId; 2], CounterClass, ObjectClass), i64>;
+impl BearerSeats {
+    pub(crate) fn of(object: &GameObject) -> Self {
+        Self {
+            owner: object.owner,
+            base_controller: object.base_controller.unwrap_or(object.owner),
+            controller: object.controller,
+        }
+    }
+
+    /// CR 800.4a: whether `leavers` leaving removes the bearer — it leaves with its owner, and
+    /// once the effects giving a leaver control end, it is exiled if a leaver still controls it.
+    pub(crate) fn removed_by(&self, leavers: &BTreeSet<PlayerId>) -> bool {
+        let controller = if leavers.contains(&self.controller) {
+            self.base_controller
+        } else {
+            self.controller
+        };
+        leavers.contains(&self.owner) || leavers.contains(&controller)
+    }
+}
+
+/// CR 122.1 + CR 800.4a: counters keyed by their bearer's [`BearerSeats`], by kind and the
+/// bearer's object class.
+pub type RemovableCounters = BTreeMap<(BearerSeats, CounterClass, ObjectClass), i64>;
 
 /// Component-wise `after - before` for an ordered map, retaining every key on
 /// either side and dropping entries that net to zero.
@@ -5360,7 +5386,7 @@ pub(crate) fn certify_instructed_library_departure(
             if caused != 0 {
                 *relieved_counters
                     .entry((
-                        departure_removers(after),
+                        BearerSeats::of(after),
                         CounterClass::Plus1Plus1,
                         object_class(&after.card_types.core_types),
                     ))
@@ -23922,7 +23948,11 @@ mod tests {
             hidden_charge_growth: 1,
             removable_counters: BTreeMap::from([(
                 (
-                    [PlayerId(1), PlayerId(0)],
+                    BearerSeats {
+                        owner: PlayerId(0),
+                        base_controller: PlayerId(1),
+                        controller: PlayerId(2),
+                    },
                     CounterClass::Plus1Plus1,
                     ObjectClass::Creature,
                 ),
@@ -23930,7 +23960,11 @@ mod tests {
             )]),
             removable_counters_growth: BTreeMap::from([(
                 (
-                    [PlayerId(0), PlayerId(0)],
+                    BearerSeats {
+                        owner: PlayerId(0),
+                        base_controller: PlayerId(0),
+                        controller: PlayerId(0),
+                    },
                     CounterClass::Other,
                     ObjectClass::Other,
                 ),
@@ -26000,13 +26034,49 @@ mod tests {
             .or_insert(0) += n;
     }
 
+    /// CR 800.4a: a bearer owned by P0, reanimated by P2 and stolen by P1 leaves with its owner,
+    /// or with P2 once P1's control effect ends with P1; P2 leaving alone leaves it with P1.
+    #[test]
+    fn bearer_seats_run_both_steps_of_the_departure_test() {
+        let [p0, p1, p2] = [PlayerId(0), PlayerId(1), PlayerId(2)];
+        let stolen = BearerSeats {
+            owner: p0,
+            base_controller: p2,
+            controller: p1,
+        };
+        for (leavers, removed) in [
+            (&[][..], false),
+            (&[p0][..], true),
+            (&[p1][..], false),
+            (&[p2][..], false),
+            (&[p0, p1][..], true),
+            (&[p0, p2][..], true),
+            (&[p1, p2][..], true),
+            (&[p0, p1, p2][..], true),
+        ] {
+            let leavers = leavers.iter().copied().collect();
+            assert_eq!(stolen.removed_by(&leavers), removed, "{leavers:?}");
+        }
+        let reanimated = BearerSeats {
+            controller: p2,
+            ..stolen
+        };
+        assert!(reanimated.removed_by(&BTreeSet::from([p2])));
+        assert!(!reanimated.removed_by(&BTreeSet::from([p1])));
+    }
+
     /// CR 122.1a + CR 401.2: a persisting writer's +1/+1 growth is relieved, so the published
     /// period omits it; CR 400.7 + CR 704.5q: a new object, other counter motion, or a falling
     /// count refuses.
     #[test]
     fn a_persisting_writers_growth_is_relieved_counters() {
         let key = (CounterClass::Plus1Plus1, ObjectClass::Creature);
-        let removable = ([CERT_VICTIM, CERT_VICTIM], key.0, key.1);
+        let seats = BearerSeats {
+            owner: CERT_VICTIM,
+            base_controller: CERT_VICTIM,
+            controller: CERT_VICTIM,
+        };
+        let removable = (seats, key.0, key.1);
         let (prior, grown) = writer_frames(&[], |writer| {
             add_counter(writer, CounterType::Plus1Plus1, 1)
         });

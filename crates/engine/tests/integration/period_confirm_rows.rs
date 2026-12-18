@@ -18982,6 +18982,68 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
     }
 }
 
+/// CR 732.2a + CR 800.4a + CR 110.2a + CR 104.2a: board L on three seats, Syr Konrad, the Grim
+/// ("Whenever another creature dies, or a creature card is put into a graveyard from anywhere other
+/// than the battlefield, or a creature card leaves your graveyard, Syr Konrad deals 1 damage to
+/// each opponent.") dealing P1 and P2 2 a repetition, offered 9. P0's Lumberknot ("Whenever a
+/// creature dies, put a +1/+1 counter on this creature.") is under P2 as Reanimate ("Put target
+/// creature card from a graveyard onto the battlefield under your control.") leaves it, and P1's
+/// Control Magic ("You control enchanted creature.") controls it. When P2 concedes, P1 keeps the
+/// Lumberknot and its counters, so Konrad takes P1 from 6 to 0 in 3 and P0 wins.
+#[test]
+fn a_stated_counter_stays_with_a_bearer_stolen_from_the_conceding_seat() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let (mut runner, pair, _, lumberknot) = board_l_in(
+        GameScenario::new_n_player(3, 42),
+        db,
+        &["Syr Konrad, the Grim"],
+        &[],
+        &[],
+        |scenario| {
+            scenario.with_life(P1, 8);
+            for _ in 0..10 {
+                scenario.add_real_card(p2, "Swamp", Zone::Library, db);
+            }
+            scenario.add_real_card(P0, "Lumberknot", Zone::Battlefield, db)
+        },
+    );
+    {
+        let object = runner.state_mut().objects.get_mut(&lumberknot).unwrap();
+        object.base_controller = Some(p2);
+        object.controller = p2;
+    }
+    let aura = place(runner.state_mut(), P1, "Control Magic", db);
+    attach_to(runner.state_mut(), aura, lumberknot);
+    engine::game::layers::mark_layers_full(runner.state_mut());
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let seats = |state: &GameState| {
+        let object = &state.objects[&lumberknot];
+        (object.zone, object.controller)
+    };
+    assert_eq!(
+        (
+            offered_parts(&runner).0,
+            runner.state().objects[&lumberknot].base_controller,
+            seats(runner.state())
+        ),
+        (IterationCount::Fixed(9), Some(p2), (Zone::Battlefield, P1)),
+        "reach"
+    );
+    concede_at_offer(&mut runner, p2);
+    assert_eq!(seats(runner.state()), (Zone::Battlefield, P1), "conceded");
+    let (state, committed) = committed_take(&runner, 9);
+    assert_eq!(
+        (committed, lives(&state), winner(&state), seats(&state).0),
+        (3, vec![20, 0, 18], Some(P0), Zone::Battlefield)
+    );
+}
+
 /// CR 732.2a + CR 701.24a: Slogurk, the Overslime ("Whenever a land card is put into your graveyard
 /// from anywhere, put a +1/+1 counter on Slogurk.") on board L, Liliana milling two a repetition.
 /// A take of 3 mills Swamps in repetitions 1 and 2 and Gaea's Blessing ("When this card is put into
