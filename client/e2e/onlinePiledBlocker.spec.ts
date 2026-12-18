@@ -73,11 +73,11 @@ function boardState(stage: "attack" | "blocked" | "damage") {
 
 interface Box { x: number; y: number; width: number; height: number }
 /** What the overlay painted, each with where the pile stood at that moment. */
-interface Cue { kind: "swing" | "hit" | "death"; text: string; box: Box; pile: Box | null; attacker: Box | null; survivorShown: boolean }
+interface Cue { kind: "swing" | "hit" | "death"; text: string; box: Box; pile: Box | null; survivorShown: boolean }
 
 /** Records every swing, damage number and fallen card as it is mounted: each lasts well under a second. */
 async function recordCues(page: Page) {
-  await page.addInitScript(({ giant, shown }) => {
+  await page.addInitScript(({ shown }) => {
     const cues: Cue[] = [];
     (window as unknown as { __cues: Cue[] }).__cues = cues;
     const boxOf = (element: Element): Box => {
@@ -86,9 +86,8 @@ async function recordCues(page: Page) {
     };
     const record = (kind: Cue["kind"], text: string, box: Box) => {
       const pile = document.querySelector<HTMLElement>(`[data-permanent-card="${shown}"]`);
-      const attacker = document.querySelector<HTMLElement>(`[data-permanent-card="${giant}"]`);
       cues.push({
-        kind, text, box, pile: pile && boxOf(pile), attacker: attacker && boxOf(attacker),
+        kind, text, box, pile: pile && boxOf(pile),
         survivorShown: pile?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
       });
     };
@@ -96,8 +95,10 @@ async function recordCues(page: Page) {
       for (const change of changes) {
         const { target } = change;
         if (change.type === "attributes") {
-          if (target instanceof HTMLElement && target.dataset.swingOriginal !== undefined) {
-            record("swing", target.dataset.permanentCard ?? "", boxOf(target));
+          // A swing that leaves a scroll box marks the card its copy stands in for; any other marks the card itself.
+          if (target instanceof HTMLElement && target.dataset.permanentCard !== undefined
+            && (target.dataset.swingOriginal !== undefined || target.dataset.slamming !== undefined)) {
+            record("swing", target.dataset.permanentCard, boxOf(target));
           }
           continue;
         }
@@ -111,8 +112,8 @@ async function recordCues(page: Page) {
           if (position === "absolute" && node.parentElement?.style.zIndex === "45" && width !== "") record("death", text, at([width, height]));
         }
       }
-    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-swing-original"] });
-  }, { giant: GIANT, shown: BEARS[0] });
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-swing-original", "data-slamming"] });
+  }, { shown: BEARS[0] });
 }
 
 const cuesOf = (page: Page, kind: Cue["kind"]) => page.evaluate(
@@ -140,6 +141,8 @@ test("online combat behind a burst of passes shows its hit and one death at the 
   await expect(page.locator(`[data-permanent-card="${GIANT}"]`)).toBeVisible();
   // Let the board's entrance settle, so a cue is compared with where its card rests.
   await page.waitForTimeout(1500);
+  // The attacker itself moves when it swings in place, so its hit is compared with where it rested.
+  const attacker = await page.locator(`[data-permanent-card="${GIANT}"]`).boundingBox();
 
   // The life change is still playing when the rest arrives, so the passes and the combat queue behind it.
   deliver(boardState("blocked"), [
@@ -165,7 +168,7 @@ test("online combat behind a burst of passes shows its hit and one death at the 
   const hits = await cuesOf(page, "hit");
   expect(hits.map((cue) => cue.text).sort()).toEqual(["-2", "-3"]);
   for (const hit of hits) {
-    expect(inside(hit.box, hit.text === "-3" ? hit.pile : hit.attacker), JSON.stringify(hit)).toBe(true);
+    expect(inside(hit.box, hit.text === "-3" ? hit.pile : attacker), JSON.stringify(hit)).toBe(true);
   }
 
   const deaths = await cuesOf(page, "death");
