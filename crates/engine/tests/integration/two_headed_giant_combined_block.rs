@@ -6022,8 +6022,7 @@ fn completion_lookahead_finds_a_wide_completion_without_listing_subsets() {
 }
 
 /// The same four-menace shape with no filler (4 attackers) grants through the
-/// full search. (Two builds: the engine validates once pre-tax and once at
-/// landing.)
+/// full search. A declaration with no tax is validated once before landing.
 #[test]
 fn completion_lookahead_small_shape_grants_through_search() {
     let TripBoard {
@@ -6043,8 +6042,8 @@ fn completion_lookahead_small_shape_grants_through_search() {
         .expect("the small shape completes through the searched universe");
     let snap = perf_counters::snapshot();
     assert_eq!(
-        snap.block_lookahead_constraint_builds, 2,
-        "the small shape reaches the full search"
+        snap.block_lookahead_constraint_builds, 1,
+        "a declaration with no tax is validated once before landing"
     );
     assert!(
         snap.block_declaration_subset_choices_built < 1000,
@@ -7016,8 +7015,8 @@ fn completion_lookahead_exhibits_a_lone_avatar_quad() {
     declare_blockers_as(&mut runner, P2, &declaration).expect("the quad completes");
     let snap = perf_counters::snapshot();
     assert_eq!(
-        snap.block_lookahead_constraint_builds, 2,
-        "the full search runs (pre-tax plus landing validations)"
+        snap.block_lookahead_constraint_builds, 1,
+        "a declaration with no tax is validated once before landing"
     );
     assert!(
         snap.block_declaration_subset_choices_built < 1000,

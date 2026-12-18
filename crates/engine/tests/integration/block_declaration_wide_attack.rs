@@ -7,6 +7,8 @@
 //! Printed Oracle text (reminder text omitted) for every rules-bearing creature;
 //! Bears and Insects are vanilla load.
 
+use std::time::{Duration, Instant};
+
 use engine::ai_support::{legal_actions, legal_actions_for_viewer};
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
@@ -396,8 +398,19 @@ fn shared_team_first_declaration_cannot_ignore_its_own_lured_creatures() {
     let teammate = [bear(&mut sc, P3), bear(&mut sc, P3)];
     let mut runner = attack(sc, &all_at(&elves, P2));
 
-    declare(&runner, P2, &[]).expect_err("P2 can block the Elves");
-    declare(&runner, P2, &blocks(guard, &elves)).expect_err("P2's two Bears can still block");
+    let none = declare(&runner, P2, &[]).expect_err("P2 can block the Elves");
+    assert!(
+        none.to_string().contains("block requirement(s)"),
+        "expected a requirement rejection for declining, got: {none}"
+    );
+    let guard_only =
+        declare(&runner, P2, &blocks(guard, &elves)).expect_err("P2's two Bears can still block");
+    assert!(
+        guard_only
+            .to_string()
+            .contains("must be blocked by 2 or more creatures"),
+        "the Guard alone leaves every Elf one blocker short of menace, got: {guard_only}"
+    );
 
     let mut first = blocks(guard, &elves);
     first.push((own[0], elves[0]));
@@ -425,13 +438,44 @@ fn shared_team_first_declaration_cannot_ignore_its_own_lured_creatures_teammate_
     sc.add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS);
     let elves: Vec<ObjectId> = (0..4).map(|_| taunting_elf(&mut sc)).collect();
     let guard = palace_guard(&mut sc, P2);
-    let _own = [bear(&mut sc, P2), bear(&mut sc, P2)];
-    let _teammate_guard = palace_guard(&mut sc, P3);
-    let _teammate = [bear(&mut sc, P3), bear(&mut sc, P3)];
-    let runner = attack(sc, &all_at(&elves, P2));
+    let own = [bear(&mut sc, P2), bear(&mut sc, P2)];
+    let teammate_guard = palace_guard(&mut sc, P3);
+    let teammate = [bear(&mut sc, P3), bear(&mut sc, P3)];
+    let mut runner = attack(sc, &all_at(&elves, P2));
 
-    declare(&runner, P2, &[]).expect_err("P2 can block the Elves");
-    declare(&runner, P2, &blocks(guard, &elves)).expect_err("P2's two Bears can still block");
+    let none = declare(&runner, P2, &[]).expect_err("P2 can block the Elves");
+    assert!(
+        none.to_string().contains("block requirement(s)"),
+        "expected a requirement rejection for declining, got: {none}"
+    );
+    let guard_only =
+        declare(&runner, P2, &blocks(guard, &elves)).expect_err("P2's two Bears can still block");
+    assert!(
+        guard_only.to_string().contains("block requirement(s)"),
+        "expected a requirement rejection for the Guard alone, got: {guard_only}"
+    );
+
+    let mut first = blocks(guard, &elves);
+    first.push((own[0], elves[0]));
+    first.push((own[1], elves[1]));
+    let mut second = blocks(teammate_guard, &elves);
+    second.push((teammate[0], elves[2]));
+    second.push((teammate[1], elves[3]));
+    for (player, assignments) in [(P2, first), (P3, second)] {
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::DeclareBlockers { assignments },
+        )
+        .expect("the team's combined block is legal");
+    }
+    let combat = runner.state().combat.as_ref().expect("combat continues");
+    for elf in &elves {
+        assert!(
+            combat.blocker_assignments[elf].len() >= 2,
+            "every Elf must end with at least two blockers"
+        );
+    }
 }
 
 /// CR 509.1b + CR 509.1c: with room for two blockers, the two creatures that must
@@ -535,4 +579,360 @@ fn menace_attackers_that_must_be_blocked_take_the_most_requirements() {
         assert_small_work("judging the best block", || declare(&runner, P1, &best))
             .expect("the best block is legal");
     }
+}
+
+struct LuredTeamBoard {
+    runner: GameRunner,
+    elves: Vec<ObjectId>,
+    guard: ObjectId,
+    own_bears: Vec<ObjectId>,
+    teammate_bears: Vec<ObjectId>,
+    teammate_guard: Option<ObjectId>,
+}
+
+fn lured_team_board(elves: usize, bears: usize, teammate_guard: bool) -> LuredTeamBoard {
+    let mut sc = at_main(FormatConfig::two_headed_giant(), 4);
+    sc.add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS);
+    let elves: Vec<ObjectId> = (0..elves).map(|_| taunting_elf(&mut sc)).collect();
+    let guard = palace_guard(&mut sc, P2);
+    let own_bears: Vec<ObjectId> = (0..bears).map(|_| bear(&mut sc, P2)).collect();
+    let teammate_bears: Vec<ObjectId> = (0..bears).map(|_| bear(&mut sc, P3)).collect();
+    let teammate_guard = teammate_guard.then(|| palace_guard(&mut sc, P3));
+    let runner = attack(sc, &all_at(&elves, P2));
+    LuredTeamBoard {
+        runner,
+        elves,
+        guard,
+        own_bears,
+        teammate_bears,
+        teammate_guard,
+    }
+}
+
+fn lured_board_label(elves: usize, bears: usize, teammate_guard: bool) -> String {
+    format!("{elves} Elves, {bears} Bears per seat, teammate Guard: {teammate_guard}")
+}
+
+#[derive(Clone, Copy)]
+enum StepTiming {
+    Silent,
+    UnderFiveSeconds,
+    Measure,
+}
+
+fn timed_step<T>(board: &str, step: &str, timing: StepTiming, work: impl FnOnce() -> T) -> T {
+    match timing {
+        StepTiming::Silent => work(),
+        StepTiming::UnderFiveSeconds => {
+            let start = Instant::now();
+            let result = work();
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(5),
+                "{board}: {step} took {elapsed:?}"
+            );
+            result
+        }
+        StepTiming::Measure => {
+            let start = Instant::now();
+            let result = work();
+            eprintln!("{board}: {step} took {:?}", start.elapsed());
+            result
+        }
+    }
+}
+
+fn declare_engine_proposals(board: &mut LuredTeamBoard, board_label: &str, timing: StepTiming) {
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P2
+        ),
+        "{board_label}: expected P2 to declare blockers, got {:?}",
+        board.runner.state().waiting_for
+    );
+    declare_engine_proposal(board, board_label, P2, timing);
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P3
+        ),
+        "{board_label}: expected P3 to declare blockers, got {:?}",
+        board.runner.state().waiting_for
+    );
+    declare_engine_proposal(board, board_label, P3, timing);
+    assert!(
+        !matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P2 || player == P3
+        ),
+        "{board_label}: still declaring blockers after P3: {:?}",
+        board.runner.state().waiting_for
+    );
+}
+
+fn declare_engine_proposal(
+    board: &mut LuredTeamBoard,
+    board_label: &str,
+    player: PlayerId,
+    timing: StepTiming,
+) {
+    let result = timed_step(
+        board_label,
+        &format!("{player:?} legal_actions + apply"),
+        timing,
+        || {
+            let actions = legal_actions(board.runner.state());
+            let action = actions
+                .into_iter()
+                .find(|action| matches!(action, GameAction::DeclareBlockers { .. }))
+                .unwrap_or_else(|| {
+                    panic!("{board_label}: {player:?} has no DeclareBlockers proposal")
+                });
+            apply(board.runner.state_mut(), player, action)
+        },
+    );
+    result.unwrap_or_else(|error| {
+        panic!("{board_label}: {player:?}'s first DeclareBlockers proposal was refused: {error}")
+    });
+}
+
+/// A team block split by seat: the declaring player's half and the teammate's.
+struct TeamBlock {
+    own: Vec<(ObjectId, ObjectId)>,
+    teammate: Vec<(ObjectId, ObjectId)>,
+}
+
+fn hand_built_team_maximum(board: &LuredTeamBoard) -> TeamBlock {
+    let covered = board
+        .elves
+        .len()
+        .min(board.own_bears.len() + board.teammate_bears.len());
+    let mut own = Vec::new();
+    let mut teammate = Vec::new();
+    if covered > 0 {
+        let mut bear_index = 0;
+        for &bear_id in &board.own_bears {
+            own.push((bear_id, board.elves[bear_index % covered]));
+            bear_index += 1;
+        }
+        for &bear_id in &board.teammate_bears {
+            teammate.push((bear_id, board.elves[bear_index % covered]));
+            bear_index += 1;
+        }
+    }
+    if let Some(teammate_guard) = board.teammate_guard {
+        own.extend(blocks(board.guard, &board.elves));
+        teammate.extend(blocks(teammate_guard, &board.elves));
+    } else if covered > 0 {
+        own.extend(blocks(board.guard, &board.elves[..covered]));
+    }
+    TeamBlock { own, teammate }
+}
+
+fn declare_hand_built_team_maximum(
+    board: &mut LuredTeamBoard,
+    board_label: &str,
+    timing: StepTiming,
+) {
+    let TeamBlock { own, teammate } = hand_built_team_maximum(board);
+    for (player, assignments, step) in [
+        (P2, own, "P2 hand-built team maximum"),
+        (P3, teammate, "P3 hand-built team maximum"),
+    ] {
+        let result = timed_step(board_label, step, timing, || {
+            apply(
+                board.runner.state_mut(),
+                player,
+                GameAction::DeclareBlockers { assignments },
+            )
+        });
+        result.unwrap_or_else(|error| panic!("{board_label}: {step} was refused: {error}"));
+    }
+}
+
+fn assert_lured_team_block(board: &LuredTeamBoard, board_label: &str) {
+    let combat = board
+        .runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("the game stays in combat");
+    let mut blockers = vec![board.guard];
+    blockers.extend(&board.own_bears);
+    blockers.extend(&board.teammate_bears);
+    if let Some(guard) = board.teammate_guard {
+        blockers.push(guard);
+    }
+    for blocker in blockers {
+        assert!(
+            combat
+                .blocker_to_attacker
+                .get(&blocker)
+                .is_some_and(|attackers| !attackers.is_empty()),
+            "{board_label}: creature {blocker:?} did not block any Elf"
+        );
+    }
+    for &elf in &board.elves {
+        if let Some(assigned) = combat.blocker_assignments.get(&elf) {
+            assert!(
+                assigned.len() >= 2,
+                "{board_label}: Elf {elf:?} has only {} blocker(s): {assigned:?}",
+                assigned.len()
+            );
+        }
+    }
+}
+
+/// CR 805.10d + CR 509.1c + CR 702.111b: on the wide (12 Elves, 6 Bears)
+/// Two-Headed Giant board the engine offers at least one declaration for each
+/// seat and both declarations are accepted in order without hanging.
+#[test]
+fn lured_twelve_elf_board_offers_a_declaration() {
+    let label = lured_board_label(12, 6, false);
+    let mut board = lured_team_board(12, 6, false);
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P2
+        ),
+        "{label}: expected P2 to declare blockers, got {:?}",
+        board.runner.state().waiting_for
+    );
+    let p2_actions = timed_step(
+        &label,
+        "P2 legal_actions",
+        StepTiming::UnderFiveSeconds,
+        || legal_actions(board.runner.state()),
+    );
+    let p2_action = p2_actions
+        .into_iter()
+        .find(|action| matches!(action, GameAction::DeclareBlockers { .. }))
+        .unwrap_or_else(|| panic!("{label}: P2 has no DeclareBlockers proposal"));
+    let p2_result = timed_step(&label, "P2 apply", StepTiming::UnderFiveSeconds, || {
+        apply(board.runner.state_mut(), P2, p2_action)
+    });
+    p2_result.unwrap_or_else(|error| panic!("{label}: P2's declaration was refused: {error}"));
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P3
+        ),
+        "{label}: expected P3 to declare blockers, got {:?}",
+        board.runner.state().waiting_for
+    );
+    let p3_actions = timed_step(
+        &label,
+        "P3 legal_actions",
+        StepTiming::UnderFiveSeconds,
+        || legal_actions(board.runner.state()),
+    );
+    let p3_action = p3_actions
+        .into_iter()
+        .find(|action| matches!(action, GameAction::DeclareBlockers { .. }))
+        .unwrap_or_else(|| panic!("{label}: P3 has no DeclareBlockers proposal"));
+    let p3_result = timed_step(&label, "P3 apply", StepTiming::UnderFiveSeconds, || {
+        apply(board.runner.state_mut(), P3, p3_action)
+    });
+    p3_result.unwrap_or_else(|error| panic!("{label}: P3's declaration was refused: {error}"));
+    assert!(
+        !matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P2 || player == P3
+        ),
+        "{label}: still declaring blockers: {:?}",
+        board.runner.state().waiting_for
+    );
+}
+
+/// CR 805.10d + CR 509.1c + CR 702.111b: on a Two-Headed Giant team board where
+/// Goblin War Drums gives menace to N Taunting Elves, the combined block leaves
+/// every covered Elf with two or more blockers and none with one. Both the
+/// engine's own proposal on each seat and a hand-built team maximum are accepted
+/// without a hang across wide boards, with or without a Palace Guard on the
+/// teammate.
+#[test]
+fn lured_team_boards_accept_the_engines_own_declarations() {
+    for (elves, bears) in [(4, 2), (4, 6), (4, 10), (8, 2)] {
+        for teammate_guard in [false, true] {
+            let label = lured_board_label(elves, bears, teammate_guard);
+
+            let mut board = lured_team_board(elves, bears, teammate_guard);
+            declare_engine_proposals(&mut board, &label, StepTiming::UnderFiveSeconds);
+
+            let mut board = lured_team_board(elves, bears, teammate_guard);
+            declare_hand_built_team_maximum(&mut board, &label, StepTiming::Silent);
+            assert_lured_team_block(&board, &label);
+        }
+    }
+}
+
+/// CR 805.10d + CR 509.1c + CR 702.111b: the same legal team maximum and engine
+/// proposal acceptance on the largest boards, (8, 6) with a teammate Guard and
+/// (12, 6) without.
+///
+/// Slow measurement run, ignored by default: run with `--ignored`.
+#[test]
+#[ignore = "slow measurement run; run with --ignored"]
+fn lured_big_team_boards_accept_the_engines_own_declarations() {
+    for (elves, bears, teammate_guard) in [(8, 6, true), (12, 6, false)] {
+        let label = lured_board_label(elves, bears, teammate_guard);
+
+        let mut board = lured_team_board(elves, bears, teammate_guard);
+        // Time the strict-refusal path: the empty declaration is refused, so
+        // apply recomputes the last-resort offer on this clone without
+        // touching the board under test.
+        let mut refused_state = board.runner.state().clone();
+        let refused = timed_step(
+            &label,
+            "refused declaration (apply)",
+            StepTiming::Measure,
+            || {
+                apply(
+                    &mut refused_state,
+                    P2,
+                    GameAction::DeclareBlockers {
+                        assignments: Vec::new(),
+                    },
+                )
+            },
+        );
+        assert!(
+            refused.is_err(),
+            "{label}: the empty declaration must be refused so the refusal path is timed"
+        );
+        declare_engine_proposals(&mut board, &label, StepTiming::Measure);
+
+        let mut board = lured_team_board(elves, bears, teammate_guard);
+        declare_hand_built_team_maximum(&mut board, &label, StepTiming::Measure);
+        assert_lured_team_block(&board, &label);
+    }
+}
+
+/// CR 509.1c + CR 805.10d: on the wide (12 Elves, 6 Bears) Two-Headed Giant
+/// board the production budgets find a fully validated witness, so no
+/// last-resort offer exists, P2's first legal-actions declaration is accepted,
+/// and the last-resort acceptance counter stays zero.
+#[test]
+fn wide_team_board_needs_no_last_resort_at_production_budgets() {
+    use engine::game::combat::last_resort_block_offer_production_for_test;
+
+    let mut board = lured_team_board(12, 6, false);
+    perf_counters::reset();
+    let offer = last_resort_block_offer_production_for_test(board.runner.state(), P2);
+    assert!(
+        offer.is_none(),
+        "production budgets must find a fully validated witness: {offer:?}"
+    );
+    let actions = legal_actions(board.runner.state());
+    let action = actions
+        .into_iter()
+        .find(|action| matches!(action, GameAction::DeclareBlockers { .. }))
+        .expect("P2 has a DeclareBlockers proposal");
+    apply(board.runner.state_mut(), P2, action).expect("P2's declaration is accepted");
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the production accept path never uses the last-resort relaxation"
+    );
 }

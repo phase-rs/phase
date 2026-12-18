@@ -83,7 +83,7 @@ use super::run::{drive_game, resolve_matchup};
 /// the report shape or the counter field set changes (a changed field set is
 /// self-flagged by [`PerfCounters::from_snapshot`]'s struct destructure — the
 /// `Removed`/`New` classifications also warn to bump this).
-pub const PERF_SCHEMA_VERSION: u32 = 7; // was 6: added block declaration counters
+pub const PERF_SCHEMA_VERSION: u32 = 8; // was 7: added the block team-maximum-unproven and last-resort-offer counters
 
 /// Number of INDEPENDENT cold-process trajectory samples the gate aggregates by
 /// per-counter median. Independence is why each sample must be its own process
@@ -198,6 +198,7 @@ impl PerfCounters {
             block_lookahead_constraint_builds,
             block_completion_search_exhaustions,
             block_team_maximum_unproven,
+            block_last_resort_offer_accepted,
             activation_verdict_passes,
             activation_block_display_abilities_examined,
             activation_verdict_flush_clones,
@@ -360,6 +361,10 @@ impl PerfCounters {
         map.insert(
             "block_team_maximum_unproven".to_string(),
             block_team_maximum_unproven,
+        );
+        map.insert(
+            "block_last_resort_offer_accepted".to_string(),
+            block_last_resort_offer_accepted,
         );
         map.insert(
             "activation_verdict_passes".to_string(),
@@ -1248,6 +1253,7 @@ mod tests {
             block_lookahead_constraint_builds: 47,
             block_completion_search_exhaustions: 48,
             block_team_maximum_unproven: 49,
+            block_last_resort_offer_accepted: 50,
         };
         let counters = PerfCounters::from_snapshot(&snapshot);
 

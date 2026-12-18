@@ -457,7 +457,7 @@ pub(super) fn handle_declare_blockers(
 
     // CR 509.1a-c: Validate the submitted whole declaration before quoting a
     // cost. A tax prompt must never bless an illegal or incomplete proposal.
-    super::combat::validate_blockers_for_player(state, player, assignments)
+    super::combat::validate_block_declaration_for_apply(state, player, assignments)
         .map_err(EngineError::InvalidAction)?;
 
     // CR 509.1c + CR 509.1d: Enumerate UnlessPay block-tax static abilities after
@@ -475,7 +475,7 @@ pub(super) fn handle_declare_blockers(
             },
         });
     }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    super::combat::declare_blockers_for_player_validated(state, player, assignments, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)

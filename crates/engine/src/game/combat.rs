@@ -3740,6 +3740,17 @@ struct BlockDeclarationConstraints {
     requirements: Vec<BlockDeclarationRequirement>,
 }
 
+/// Whether the attacker-seat model enforces the CR 509.1b "blocked by all
+/// creatures ... or none" constraint. The single-seat model enforces it; the
+/// shared-team model relaxes it because one seat's creatures cannot stand in
+/// for the whole team, while the accept closure still judges the real combined
+/// rule.
+#[derive(Clone, Copy)]
+enum AllOrNone {
+    Enforce,
+    Relax,
+}
+
 /// CR 509.1a: the attackers one creature may block, ascending, and how many of
 /// them it may take.
 struct BlockerOptions {
@@ -4227,7 +4238,8 @@ impl BlockDeclarationConstraints {
     /// legal pairs.
     fn requirement_model(&self, state: &GameState, pairs: &[(ObjectId, ObjectId)]) -> BlockModel {
         let attacker_ids = pair_attacker_ids(pairs);
-        let attackers = Self::attacker_seats(state, self.player, &attacker_ids, pairs);
+        let attackers =
+            Self::attacker_seats(state, self.player, &attacker_ids, pairs, AllOrNone::Enforce);
         let helpers = self.helper_groups(state, &attacker_ids);
         build_requirement_model(
             state,
@@ -4237,6 +4249,7 @@ impl BlockDeclarationConstraints {
             attackers,
             helpers,
             self.max_new_blockers,
+            BandCredit::PairOnly,
         )
     }
 
@@ -4246,6 +4259,7 @@ impl BlockDeclarationConstraints {
         player: PlayerId,
         attacker_ids: &[ObjectId],
         pairs: &[(ObjectId, ObjectId)],
+        all_or_none: AllOrNone,
     ) -> Vec<AttackerSeat> {
         let restrictions = BlockRestrictions::from_statics(state);
         // CR 805.10d: the defending team's blocks are judged together.
@@ -4276,29 +4290,31 @@ impl BlockDeclarationConstraints {
                 // player it attacks controls, or by none. The ones `player`
                 // controls must block together; a teammate's are that
                 // teammate's to declare.
-                let needs_all = block_restriction_statics_against_from_precomputed(
-                    state,
-                    attacker,
-                    &restrictions.statics,
-                )
-                .into_iter()
-                .any(|(def, _)| def.mode == StaticMode::CantBeBlockedUnlessAllBlock);
-                if needs_all {
-                    let own = defending_creatures(state, attacker, player)
-                        .filter(|creature| {
-                            !committed.contains(creature)
-                                && state
-                                    .objects
-                                    .get(creature)
-                                    .is_some_and(|object| object.controller == player)
-                        })
-                        .map(|creature| pairs.binary_search(&(creature, attacker)).ok())
-                        .collect::<Option<Vec<usize>>>();
-                    match own {
-                        Some(own) => seat.all_of = own,
-                        // One of them can't block it, so nothing may.
-                        None => {
-                            seat = AttackerSeat::default();
+                if matches!(all_or_none, AllOrNone::Enforce) {
+                    let needs_all = block_restriction_statics_against_from_precomputed(
+                        state,
+                        attacker,
+                        &restrictions.statics,
+                    )
+                    .into_iter()
+                    .any(|(def, _)| def.mode == StaticMode::CantBeBlockedUnlessAllBlock);
+                    if needs_all {
+                        let own = defending_creatures(state, attacker, player)
+                            .filter(|creature| {
+                                !committed.contains(creature)
+                                    && state
+                                        .objects
+                                        .get(creature)
+                                        .is_some_and(|object| object.controller == player)
+                            })
+                            .map(|creature| pairs.binary_search(&(creature, attacker)).ok())
+                            .collect::<Option<Vec<usize>>>();
+                        match own {
+                            Some(own) => seat.all_of = own,
+                            // One of them can't block it, so nothing may.
+                            None => {
+                                seat = AttackerSeat::default();
+                            }
                         }
                     }
                 }
@@ -4367,37 +4383,77 @@ impl BlockDeclarationConstraints {
         free: Vec<(ObjectId, ObjectId)>,
         required: u32,
     ) -> Vec<(ObjectId, ObjectId)> {
-        if validate_blockers_core(state, self.player, &free).is_ok() {
-            return free;
+        self.fallback_declaration_with_steps(
+            state,
+            free,
+            required,
+            MAX_REQUIREMENT_SOLVER_STEPS,
+            MAX_PREFERRED_BLOCKER_PROPOSALS,
+            MAX_LAST_RESORT_VALIDATIONS,
+        )
+    }
+
+    /// CR 509.1c + CR 805.10d: the witness offered when a proposal is refused.
+    /// On a shared team turn the joint team solver's best declaration, restricted
+    /// to this seat, is tried first: the per-seat witness alone can leave a
+    /// teammate unable to reach the team maximum. CR 805.10e: each seat's
+    /// portion is still judged as that one defending player's declaration while
+    /// CR 805.10d judges the combined block. Every candidate is checked by the
+    /// production validator `validate_blockers_for_player` — the same check
+    /// `apply` runs — so a refused candidate is never offered. When all five
+    /// budgeted candidates and the capped validator-guided walk
+    /// (`exhaustive_valid_declaration`) fail to yield a fully validated
+    /// declaration, `search_witness_for_player` returns the deterministic best
+    /// hard-legal candidate (`best_last_resort_candidate`) instead.
+    fn fallback_declaration_with_steps(
+        &self,
+        state: &GameState,
+        free: Vec<(ObjectId, ObjectId)>,
+        required: u32,
+        solver_steps: usize,
+        search_steps: usize,
+        last_resort_validations: usize,
+    ) -> Vec<(ObjectId, ObjectId)> {
+        let budgets = BlockWitnessBudgets {
+            solver_steps,
+            search_steps,
+            last_resort_validations,
+        };
+        match search_witness_for_player(state, self, free, required, budgets) {
+            BlockWitness::Validated(declaration) | BlockWitness::LastResort(declaration) => {
+                declaration
+            }
         }
-        let memo = RefCell::new(CompletionMemo::default());
-        self.first_declaration(state, |proposed| {
-            blocker_proposal_is_accepted_memo(
-                state,
-                self,
-                required,
-                proposed,
-                CombatTaxPosture::Accept,
-                &mut memo.borrow_mut(),
-            )
-        })
-        .unwrap_or(free)
     }
 
     /// The first declaration `accepts` admits: the small probes first, then the
     /// budgeted search. `defender_has_legal_completion` searches in this same
     /// order, so a completion it grants a teammate can be found again here.
+    /// Production uses `MAX_PREFERRED_BLOCKER_PROPOSALS` for both budgets;
+    /// tests thread smaller values.
     fn first_declaration(
         &self,
         state: &GameState,
         accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
     ) -> Option<Vec<(ObjectId, ObjectId)>> {
+        self.first_declaration_with_steps(state, accepts, MAX_PREFERRED_BLOCKER_PROPOSALS)
+    }
+
+    fn first_declaration_with_steps(
+        &self,
+        state: &GameState,
+        accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+        search_steps: usize,
+    ) -> Option<Vec<(ObjectId, ObjectId)>> {
         let pairs = legal_block_pairs(&get_valid_block_targets_for_player(state, self.player));
-        let mut probe_budget = ProbeBudget::default();
+        let mut probe_budget = ProbeBudget {
+            validations: search_steps,
+            ..ProbeBudget::default()
+        };
         probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget)
             .or_else(|| {
                 let mut chosen = Vec::new();
-                let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+                let mut budget = search_steps;
                 self.find_declaration(
                     &SearchPruneBounds::collect(state),
                     0,
@@ -4408,6 +4464,92 @@ impl BlockDeclarationConstraints {
                 )
                 .then_some(chosen)
             })
+    }
+
+    /// CR 509.1c: bounded last-resort witness search. Walks the declaration
+    /// space (`self.options` in ascending blocker order; each blocker
+    /// contributes one of its finite non-empty attacker subsets, using at most
+    /// `self.max_new_blockers` distinct blockers) and returns the first
+    /// declaration `validate_blockers_for_player` accepts, making at most
+    /// `validations` validator calls. Every declaration the walk visits is
+    /// appended to `visited` so the caller can still rank the candidates seen
+    /// when the budget runs out.
+    ///
+    /// `BlockDeclarationConstraints::build` keeps every legal pair except
+    /// pairs on attackers already at their committed maximum, so any
+    /// declaration the production validator accepts lies in this walk; CR
+    /// 509.1c guarantees a legal declaration exists for a fresh declaration
+    /// state. Without a budget the walk is exponential (each wide blocker
+    /// contributes `2^N` subsets and every node runs the full validator), so
+    /// `validations` caps the work at `MAX_LAST_RESORT_VALIDATIONS` in
+    /// production; exhaustion returns `None` and the caller falls back to the
+    /// best hard-legal candidate seen.
+    fn exhaustive_valid_declaration(
+        &self,
+        state: &GameState,
+        validations: usize,
+        visited: &mut Vec<Vec<(ObjectId, ObjectId)>>,
+    ) -> Option<Vec<(ObjectId, ObjectId)>> {
+        let bounds = SearchPruneBounds::collect(state);
+        let mut chosen = Vec::new();
+        let mut budget = validations;
+        self.walk_every_declaration(
+            &bounds,
+            0,
+            self.max_new_blockers,
+            &mut chosen,
+            &mut budget,
+            &mut |candidate| {
+                visited.push(candidate.to_vec());
+                validate_blockers_for_player(state, self.player, candidate).is_ok()
+            },
+        )
+        .then_some(chosen)
+    }
+
+    fn walk_every_declaration(
+        &self,
+        bounds: &SearchPruneBounds,
+        start: usize,
+        remaining_blockers: usize,
+        chosen: &mut Vec<(ObjectId, ObjectId)>,
+        budget: &mut usize,
+        accept: &mut impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
+    ) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        if accept(chosen) {
+            return true;
+        }
+        if *budget == 0 || remaining_blockers == 0 || bounds.prefix_dead(chosen) {
+            return false;
+        }
+        for (index, options) in self.options.iter().enumerate().skip(start) {
+            for choice in options.subsets().skip(1) {
+                if *budget == 0 {
+                    return false;
+                }
+                let len = chosen.len();
+                chosen.extend(choice);
+                if self.walk_every_declaration(
+                    bounds,
+                    index + 1,
+                    remaining_blockers.saturating_sub(1),
+                    chosen,
+                    budget,
+                    accept,
+                ) {
+                    return true;
+                }
+                chosen.truncate(len);
+                if *budget == 0 {
+                    return false;
+                }
+            }
+        }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4465,6 +4607,294 @@ impl BlockDeclarationConstraints {
     }
 }
 
+/// Budgets for the bounded witness searches: the shared-team solver steps,
+/// the per-seat and validator-guided search steps, and the validator calls the
+/// last-resort walk may spend.
+#[derive(Clone, Copy)]
+struct BlockWitnessBudgets {
+    solver_steps: usize,
+    search_steps: usize,
+    last_resort_validations: usize,
+}
+
+impl BlockWitnessBudgets {
+    const PRODUCTION: Self = Self {
+        solver_steps: MAX_REQUIREMENT_SOLVER_STEPS,
+        search_steps: MAX_PREFERRED_BLOCKER_PROPOSALS,
+        last_resort_validations: MAX_LAST_RESORT_VALIDATIONS,
+    };
+}
+
+/// The witness a refused block proposal is replaced by.
+enum BlockWitness {
+    /// A declaration the production validator accepts.
+    Validated(Vec<(ObjectId, ObjectId)>),
+    /// CR 509.1c + CR 805.10d: no candidate passed the production validator
+    /// within budget; the engine's best hard-legal declaration, which apply
+    /// accepts only as this exact offer (`last_resort_block_offer`).
+    LastResort(Vec<(ObjectId, ObjectId)>),
+}
+
+/// CR 509.1c + CR 805.10d: the bounded witness search shared by
+/// `fallback_declaration_with_steps` and `last_resort_block_offer`.
+/// [`BlockWitness::Validated`] when a candidate passes the production
+/// validator `validate_blockers_for_player`; [`BlockWitness::LastResort`]
+/// when none did, holding the deterministic best hard-legal candidate seen
+/// (`best_last_resort_candidate`).
+fn search_witness_for_player(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    free: Vec<(ObjectId, ObjectId)>,
+    required: u32,
+    budgets: BlockWitnessBudgets,
+) -> BlockWitness {
+    let player = constraints.player;
+    let accepts = |candidate: &[(ObjectId, ObjectId)]| {
+        validate_blockers_for_player(state, player, candidate).is_ok()
+    };
+    let mut candidates: Vec<Vec<(ObjectId, ObjectId)>> = Vec::new();
+    // 1. Shared-team joint solver's portion for this seat.
+    if let Some(team_witness) = shared_team_witness_for_player(state, player, budgets.solver_steps)
+    {
+        if accepts(&team_witness) {
+            return BlockWitness::Validated(team_witness);
+        }
+        candidates.push(team_witness);
+    }
+    // 2. The best free per-seat declaration.
+    if accepts(&free) {
+        return BlockWitness::Validated(free);
+    }
+    candidates.push(free);
+    // 3. The existing per-seat search.
+    let memo = RefCell::new(CompletionMemo::default());
+    let per_seat = constraints.first_declaration_with_steps(
+        state,
+        |proposed| {
+            blocker_proposal_is_accepted_memo(
+                state,
+                constraints,
+                required,
+                proposed,
+                CombatTaxPosture::Accept,
+                &mut memo.borrow_mut(),
+            )
+        },
+        budgets.search_steps,
+    );
+    if let Some(candidate) = per_seat
+        .as_ref()
+        .filter(|candidate| accepts(candidate.as_slice()))
+    {
+        return BlockWitness::Validated(candidate.clone());
+    }
+    if let Some(candidate) = per_seat {
+        candidates.push(candidate);
+    }
+    // 4. The empty declaration.
+    if accepts(&[]) {
+        return BlockWitness::Validated(Vec::new());
+    }
+    candidates.push(Vec::new());
+    // 5. Bounded validator-guided search.
+    let guided = constraints.first_declaration_with_steps(
+        state,
+        |proposed| accepts(proposed),
+        budgets.search_steps,
+    );
+    if let Some(candidate) = guided
+        .as_ref()
+        .filter(|candidate| accepts(candidate.as_slice()))
+    {
+        return BlockWitness::Validated(candidate.clone());
+    }
+    if let Some(candidate) = guided {
+        candidates.push(candidate);
+    }
+    // First accepted among every candidate the five steps produced.
+    if let Some(candidate) = candidates
+        .iter()
+        .find(|candidate| accepts(candidate.as_slice()))
+    {
+        return BlockWitness::Validated(candidate.clone());
+    }
+    // 6. Capped validator-guided walk of the declaration space. Every visited
+    // candidate is retained for the last-resort ranking; the walk stops once
+    // `last_resort_validations` validator calls have been spent.
+    if let Some(candidate) = constraints.exhaustive_valid_declaration(
+        state,
+        budgets.last_resort_validations,
+        &mut candidates,
+    ) {
+        return BlockWitness::Validated(candidate);
+    }
+    BlockWitness::LastResort(best_last_resort_candidate(state, constraints, &candidates))
+}
+
+/// CR 509.1c + CR 805.10d: the deterministic best last-resort offer among
+/// `candidates`: pass every hard rule
+/// (`validate_blockers_for_player_hard_rules` — every production check except
+/// team-maximum preservation), then the highest per-seat requirement score
+/// (`BlockDeclarationConstraints::score_with_state`, the cheap per-seat score
+/// over the seat's own requirements), then fewest pairs, then lexicographically
+/// smallest sorted pair list. When no candidate passes the hard rules, debug
+/// builds assert the invariant and release returns the best-scoring candidate.
+fn best_last_resort_candidate(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    candidates: &[Vec<(ObjectId, ObjectId)>],
+) -> Vec<(ObjectId, ObjectId)> {
+    let mut ranked: Vec<(u32, Vec<(ObjectId, ObjectId)>)> = candidates
+        .iter()
+        .map(|candidate| {
+            let mut pairs = candidate.clone();
+            pairs.sort_unstable();
+            let score = constraints.score_with_state(state, &pairs);
+            (score, pairs)
+        })
+        .collect();
+    ranked.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| left.len().cmp(&right.len()))
+            .then_with(|| left.cmp(right))
+    });
+    ranked.dedup_by(|left, right| left.1 == right.1);
+    for (_, candidate) in &ranked {
+        if validate_blockers_for_player_hard_rules(state, constraints.player, candidate).is_ok() {
+            return candidate.clone();
+        }
+    }
+    // Reaching here means the hard-rules validator refused every declaration
+    // the bounded searches produced, including empty. For a live
+    // DeclareBlockers seat CR 509.1c guarantees a legal declaration exists, so
+    // this branch is unreachable whenever the hard-rules validator accepts
+    // legal declarations; it can only be reached when the validator itself
+    // refuses every declaration (for example a malformed or stranded
+    // committed partial block). Debug builds catch that invariant violation;
+    // release returns the best-scoring candidate so callers still get one
+    // action per proposal rather than panicking.
+    debug_assert!(
+        false,
+        "validate_blockers_for_player_hard_rules refused every last-resort candidate"
+    );
+    ranked
+        .into_iter()
+        .next()
+        .map(|(_, candidate)| candidate)
+        .unwrap_or_default()
+}
+
+fn sorted_block_pairs(assignments: &[(ObjectId, ObjectId)]) -> Vec<(ObjectId, ObjectId)> {
+    let mut sorted = assignments.to_vec();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// CR 509.1c + CR 805.10d: the deterministic last-resort block offer for
+/// `player`, a pure function of `state` and `budgets`. Returns `Some` only
+/// when the bounded searches (the shared-team solver, the per-seat and
+/// validator-guided searches, and the capped last-resort walk) exhibited no
+/// declaration the production validator `validate_blockers_for_player`
+/// accepts. The offer is the best hard-legal candidate among every
+/// declaration those searches considered, so `apply` can accept a submitted
+/// declaration that exactly matches the engine's own offer. `None` means a
+/// fully validated declaration exists and callers should use that instead.
+fn last_resort_block_offer(
+    state: &GameState,
+    player: PlayerId,
+    budgets: BlockWitnessBudgets,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    if let Some(judged) = block_judgement_state(state) {
+        return last_resort_block_offer(&judged, player, budgets);
+    }
+    let constraints = BlockDeclarationConstraints::build(state, player);
+    let (free, required) = constraints.best_free_declaration(state);
+    match search_witness_for_player(state, &constraints, free, required, budgets) {
+        BlockWitness::Validated(_) => None,
+        BlockWitness::LastResort(offer) => Some(offer),
+    }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static BLOCK_WITNESS_BUDGET_OVERRIDE: std::cell::Cell<Option<(usize, usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Witness-search budgets for the production declare path. Test builds can
+/// override them per thread through [`with_block_witness_budgets_for_test`];
+/// production always uses [`BlockWitnessBudgets::PRODUCTION`].
+fn current_block_witness_budgets() -> BlockWitnessBudgets {
+    #[cfg(feature = "test-support")]
+    {
+        if let Some((solver_steps, search_steps, last_resort_validations)) =
+            BLOCK_WITNESS_BUDGET_OVERRIDE.with(|cell| cell.get())
+        {
+            return BlockWitnessBudgets {
+                solver_steps,
+                search_steps,
+                last_resort_validations,
+            };
+        }
+    }
+    BlockWitnessBudgets::PRODUCTION
+}
+
+/// Test-support: run `work` with the declare path's witness-search budgets
+/// overridden on this thread. The previous budgets are restored on drop, so a
+/// failing assertion cannot leak the override into another test.
+#[cfg(feature = "test-support")]
+pub fn with_block_witness_budgets_for_test<R>(
+    solver_steps: usize,
+    search_steps: usize,
+    last_resort_validations: usize,
+    work: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<(usize, usize, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BLOCK_WITNESS_BUDGET_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = BLOCK_WITNESS_BUDGET_OVERRIDE
+        .with(|cell| cell.replace(Some((solver_steps, search_steps, last_resort_validations))));
+    let _restore = Restore(previous);
+    work()
+}
+
+/// Test-support: [`last_resort_block_offer`] with explicit budgets, so an
+/// integration test can compute the exact offer the declare path recomputes
+/// under a matching budget override.
+#[cfg(feature = "test-support")]
+pub fn last_resort_block_offer_for_test(
+    state: &GameState,
+    player: PlayerId,
+    solver_steps: usize,
+    search_steps: usize,
+    last_resort_validations: usize,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    last_resort_block_offer(
+        state,
+        player,
+        BlockWitnessBudgets {
+            solver_steps,
+            search_steps,
+            last_resort_validations,
+        },
+    )
+}
+
+/// Test-support: [`last_resort_block_offer`] under the production budgets, so
+/// an integration test can assert a board needs no last-resort offer.
+#[cfg(feature = "test-support")]
+pub fn last_resort_block_offer_production_for_test(
+    state: &GameState,
+    player: PlayerId,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    last_resort_block_offer(state, player, BlockWitnessBudgets::PRODUCTION)
+}
+
 /// The distinct attackers of `pairs`, ascending: the attacker-seat order.
 fn pair_attacker_ids(pairs: &[(ObjectId, ObjectId)]) -> Vec<ObjectId> {
     let mut attacker_ids: Vec<ObjectId> = pairs.iter().map(|&(_, attacker)| attacker).collect();
@@ -4473,10 +4903,25 @@ fn pair_attacker_ids(pairs: &[(ObjectId, ObjectId)]) -> Vec<ObjectId> {
     attacker_ids
 }
 
+/// How the requirement model credits a pair. It must match the scoring that
+/// judges the solver's candidates, or the model's bound and the real score
+/// disagree.
+#[derive(Clone, Copy)]
+enum BandCredit {
+    /// Only the pair itself: a single seat's declaration is scored on its own
+    /// pairs (`BlockDeclarationConstraints::score_with_state`).
+    PairOnly,
+    /// The pair and, per CR 702.22h, the same blocker on every other member of
+    /// the attacker's band: the team maximum scores settled, band-propagated
+    /// pairs (`joint_team_declaration_score`).
+    ThroughBand,
+}
+
 /// The solver's view of a declaration over `pairs`, the ascending tax-free legal
 /// pairs: `options` in ascending blocker order, `requirements` to score,
 /// `attackers` aligned with [`pair_attacker_ids`], plus the helper groups and
-/// distinct-blocker cap the caller's legality model honors.
+/// distinct-blocker cap the caller's legality model honors. `band_credit` says
+/// which pairs obey a requirement, matching how candidates are scored.
 #[allow(clippy::too_many_arguments)]
 fn build_requirement_model(
     state: &GameState,
@@ -4486,6 +4931,7 @@ fn build_requirement_model(
     mut attackers: Vec<AttackerSeat>,
     helpers: Vec<HelperGroup>,
     blocker_cap: usize,
+    band_credit: BandCredit,
 ) -> BlockModel {
     let attacker_ids = pair_attacker_ids(pairs);
     let mut blockers: Vec<BlockerSeat> = options
@@ -4507,10 +4953,37 @@ fn build_requirement_model(
             })
         })
         .collect();
+    // CR 702.22h: once any member of a band is blocked, the whole band is
+    // blocked and every member is considered blocked by the union of blockers
+    // on any member. Under `ThroughBand` a pair therefore also satisfies
+    // requirements written against another member of the attacker's band;
+    // expand each pair to the band-mates it implies so the model credits those
+    // too.
+    let expansions: Vec<Vec<(ObjectId, ObjectId)>> = pairs
+        .iter()
+        .map(|&(blocker, attacker)| {
+            let mut expansion = vec![(blocker, attacker)];
+            if let (BandCredit::ThroughBand, Some(combat)) = (band_credit, state.combat.as_ref()) {
+                if let Some(band_id) = combat
+                    .attackers
+                    .iter()
+                    .find(|info| info.object_id == attacker)
+                    .and_then(|info| info.band_id)
+                {
+                    for member in band_members(combat, band_id) {
+                        if member.object_id != attacker {
+                            expansion.push((blocker, member.object_id));
+                        }
+                    }
+                }
+            }
+            expansion
+        })
+        .collect();
     let mut any_of = Vec::new();
     for requirement in requirements {
         let obeying: Vec<usize> = (0..pairs.len())
-            .filter(|&index| requirement_is_satisfied(state, requirement, &[pairs[index]]))
+            .filter(|&index| requirement_is_satisfied(state, requirement, &expansions[index]))
             .collect();
         let Some(&first) = obeying.first() else {
             continue;
@@ -4520,7 +4993,13 @@ fn build_requirement_model(
                 blockers[offered[first].blocker].any_block_gain += 1;
             }
             BlockDeclarationRequirement::Exact { .. }
-            | BlockDeclarationRequirement::Every { .. } => offered[first].gain += 1,
+            | BlockDeclarationRequirement::Every { .. } => {
+                if obeying.len() == 1 {
+                    offered[first].gain += 1;
+                } else {
+                    any_of.push(obeying);
+                }
+            }
             BlockDeclarationRequirement::Attacker { .. } => {
                 let seat = offered[first].attacker;
                 let offers = offered.iter().filter(|pair| pair.attacker == seat).count();
@@ -4808,6 +5287,15 @@ pub const MAX_PREFERRED_BLOCKER_PROPOSALS: usize = 1024;
 /// Upper bound on the steps one CR 509.1c maximum search takes.
 const MAX_REQUIREMENT_SOLVER_STEPS: usize = 1024;
 
+/// Upper bound on `validate_blockers_for_player` calls the last-resort walk
+/// may make. Each call runs the full production validator, so the walk's cost
+/// is bounded by this count regardless of board size. 64 is enough to inspect
+/// the small declaration space of a typical exhausted seat (every single-pair
+/// and several multi-pair declarations) while staying far below the
+/// exponential blowup that froze WASM on wide boards; exhaustion falls back
+/// to the deterministic best hard-legal candidate instead of stalling.
+const MAX_LAST_RESORT_VALIDATIONS: usize = 64;
+
 /// CR 509.1b + CR 509.1c: the first legal declaration within the distinct-blocker
 /// allowance (in choice order) that satisfies the caller's preference and the
 /// same acceptance check as `complete_blocker_proposal`. Examines at most
@@ -4893,12 +5381,50 @@ pub fn complete_blocker_proposals(
     proposals: &[Vec<(ObjectId, ObjectId)>],
     posture: CombatTaxPosture,
 ) -> Vec<crate::types::actions::GameAction> {
+    complete_blocker_proposals_with_steps(
+        state,
+        player,
+        proposals,
+        posture,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+        MAX_PREFERRED_BLOCKER_PROPOSALS,
+        MAX_LAST_RESORT_VALIDATIONS,
+    )
+}
+
+/// [`complete_blocker_proposals`] with explicit team-solver, per-seat search,
+/// and last-resort validation budgets for tests that force the witness
+/// searches to exhaust.
+fn complete_blocker_proposals_with_steps(
+    state: &GameState,
+    player: PlayerId,
+    proposals: &[Vec<(ObjectId, ObjectId)>],
+    posture: CombatTaxPosture,
+    solver_steps: usize,
+    search_steps: usize,
+    last_resort_validations: usize,
+) -> Vec<crate::types::actions::GameAction> {
     if let Some(judged) = block_judgement_state(state) {
-        return complete_blocker_proposals(&judged, player, proposals, posture);
+        return complete_blocker_proposals_with_steps(
+            &judged,
+            player,
+            proposals,
+            posture,
+            solver_steps,
+            search_steps,
+            last_resort_validations,
+        );
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
     let (free, required) = constraints.best_free_declaration(state);
-    let witness = constraints.fallback_declaration(state, free, required);
+    let witness = constraints.fallback_declaration_with_steps(
+        state,
+        free,
+        required,
+        solver_steps,
+        search_steps,
+        last_resort_validations,
+    );
     proposals
         .iter()
         .map(|proposal| {
@@ -5147,11 +5673,26 @@ fn probe_singleton_pair_and_triple_completions(
     budget: &mut ProbeBudget,
 ) -> Option<Vec<(ObjectId, ObjectId)>> {
     let skip = ProbeSkipCache::collect(state, pairs);
+    if let Some(found) = probe_singleton_completions(pairs, &skip, accepts, budget) {
+        return Some(found);
+    }
+    if let Some(found) = probe_pair_completions(pairs, &skip, accepts, budget) {
+        return Some(found);
+    }
+    probe_triple_completions(pairs, &skip, accepts, budget)
+}
+
+fn probe_singleton_completions(
+    pairs: &[(ObjectId, ObjectId)],
+    skip: &ProbeSkipCache,
+    accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut ProbeBudget,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     for pair in pairs {
         if !budget.examine() {
             return None;
         }
-        if completion_probe_unusable(&skip, &[*pair]) {
+        if completion_probe_unusable(skip, &[*pair]) {
             continue;
         }
         budget.validations -= 1;
@@ -5159,13 +5700,22 @@ fn probe_singleton_pair_and_triple_completions(
             return Some(vec![*pair]);
         }
     }
+    None
+}
+
+fn probe_pair_completions(
+    pairs: &[(ObjectId, ObjectId)],
+    skip: &ProbeSkipCache,
+    accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut ProbeBudget,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             if !budget.examine() {
                 return None;
             }
             let candidate = [pairs[i], pairs[j]];
-            if completion_probe_unusable(&skip, &candidate) {
+            if completion_probe_unusable(skip, &candidate) {
                 continue;
             }
             budget.validations -= 1;
@@ -5174,6 +5724,15 @@ fn probe_singleton_pair_and_triple_completions(
             }
         }
     }
+    None
+}
+
+fn probe_triple_completions(
+    pairs: &[(ObjectId, ObjectId)],
+    skip: &ProbeSkipCache,
+    accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut ProbeBudget,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             for k in (j + 1)..pairs.len() {
@@ -5181,7 +5740,7 @@ fn probe_singleton_pair_and_triple_completions(
                     return None;
                 }
                 let candidate = [pairs[i], pairs[j], pairs[k]];
-                if completion_probe_unusable(&skip, &candidate) {
+                if completion_probe_unusable(skip, &candidate) {
                     continue;
                 }
                 budget.validations -= 1;
@@ -5277,16 +5836,62 @@ fn defender_has_legal_completion(
                 .count() as u32
                 >= score_bound
     };
+    let skip = ProbeSkipCache::collect(state, &pairs);
     let mut probe_budget = ProbeBudget::default();
-    if probe_singleton_pair_and_triple_completions(&pairs, state, &probe_accepts, &mut probe_budget)
-        .is_some()
-    {
-        return true;
+    let shared_team_completion = super::topology::side_takes_shared_turn(&future, player)
+        && !remaining_defenders_after(&future, player).is_empty();
+    let mut precomputed_constraints = None;
+    if shared_team_completion {
+        // Singleton probes stay ahead of the lookahead constraint build: a
+        // singleton hit must not materialize a wide blocker's universe.
+        if probe_singleton_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        let constraints = BlockDeclarationConstraints::build(&future, defender);
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_lookahead_constraint_build();
+        let required = constraints.max_free_score(&future);
+        let accepts = |candidate: &[(ObjectId, ObjectId)]| {
+            viable(candidate) && constraints.score_with_state(&future, candidate) >= required
+        };
+        // CR 509.1c + CR 805.10d + CR 805.10e: seed the completion with the
+        // joint team solver's best declaration, restricted to `defender`
+        // (computed on the future state with `player`'s assignments landed).
+        // It only speeds up the search: it must still pass the exact
+        // acceptance check the search applies.
+        if shared_team_completion_seed(&future, player, defender)
+            .is_some_and(|seed| accepts(seed.as_slice()))
+        {
+            return true;
+        }
+        if probe_pair_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        if probe_triple_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        precomputed_constraints = Some((constraints, required));
+    } else {
+        if probe_singleton_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        if probe_pair_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        if probe_triple_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
     }
-    let constraints = BlockDeclarationConstraints::build(&future, defender);
-    #[cfg(feature = "test-support")]
-    crate::game::perf_counters::record_block_lookahead_constraint_build();
-    let required = constraints.max_free_score(&future);
+    let (constraints, required) = match precomputed_constraints {
+        Some(pair) => pair,
+        None => {
+            let constraints = BlockDeclarationConstraints::build(&future, defender);
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_lookahead_constraint_build();
+            let required = constraints.max_free_score(&future);
+            (constraints, required)
+        }
+    };
     let accepts = |candidate: &[(ObjectId, ObjectId)]| {
         viable(candidate) && constraints.score_with_state(&future, candidate) >= required
     };
@@ -5354,17 +5959,27 @@ fn no_requirement_tax_free_satisfiable(
         .all(|requirement| !requirement_is_satisfied(state, requirement, &tax_free))
 }
 
+/// CR 509.1c + CR 805.10d: the joint team requirement maximum plus the best
+/// legal joint declaration found, split per seat (aligned with the solver's
+/// `seats`).
+struct TeamMaximum {
+    score: u32,
+    complete: bool,
+    per_seat: Vec<Vec<(ObjectId, ObjectId)>>,
+}
+
 /// CR 509.1c + CR 805.10d (R2-F3): cost-free team maximum over `seats`
 /// given the state's committed explicit pairs plus `extra_committed`.
 /// Banked (already satisfied) requirements plus the best joint declaration
-/// found by the block requirement solver. Returns (maximum, complete):
-/// `complete` is false when the solver's step budget cut the search short.
+/// found by the block requirement solver. `complete` is false when the
+/// solver's step budget cut the search short; `per_seat` still holds the best
+/// declaration found so far.
 fn team_requirement_maximum(
     state: &GameState,
     extra_committed: &[(ObjectId, ObjectId)],
     seats: &[PlayerId],
     team_set: &[BlockDeclarationRequirement],
-) -> (u32, bool) {
+) -> TeamMaximum {
     // CR 509.1c + CR 805.10d: production searches use the shared step bound;
     // the steps-taking helper exists so tests can force exhaustion.
     team_requirement_maximum_with_steps(
@@ -5386,7 +6001,27 @@ fn team_requirement_maximum_with_steps(
     seats: &[PlayerId],
     team_set: &[BlockDeclarationRequirement],
     solver_steps: usize,
-) -> (u32, bool) {
+) -> TeamMaximum {
+    team_requirement_maximum_with_steps_impl(
+        state,
+        extra_committed,
+        seats,
+        team_set,
+        solver_steps,
+        true,
+    )
+}
+
+fn team_requirement_maximum_with_steps_impl(
+    state: &GameState,
+    extra_committed: &[(ObjectId, ObjectId)],
+    seats: &[PlayerId],
+    team_set: &[BlockDeclarationRequirement],
+    solver_steps: usize,
+    record_exhaustion: bool,
+) -> TeamMaximum {
+    #[cfg(not(feature = "test-support"))]
+    let _ = record_exhaustion;
     let mut scratch = state.clone();
     let all_defenders = defending_players_in_turn_order(&scratch);
     if let Some(combat) = scratch.combat.as_mut() {
@@ -5448,7 +6083,11 @@ fn team_requirement_maximum_with_steps(
         .cloned()
         .collect();
     if outstanding.is_empty() {
-        return (banked, true);
+        return TeamMaximum {
+            score: banked,
+            complete: true,
+            per_seat: vec![Vec::new(); seats.len()],
+        };
     }
     // CR 509.1c + CR 805.10d: one block requirement model over every
     // undecided seat's tax-free pairs. Per-seat blocker caps, helper groups
@@ -5481,12 +6120,15 @@ fn team_requirement_maximum_with_steps(
         })
         .collect::<Vec<_>>();
     let attacker_ids = pair_attacker_ids(&pairs);
-    let mut attackers = seats.first().map_or_else(Vec::new, |&seat| {
-        BlockDeclarationConstraints::attacker_seats(&scratch, seat, &attacker_ids, &pairs)
+    let attackers = seats.first().map_or_else(Vec::new, |&seat| {
+        BlockDeclarationConstraints::attacker_seats(
+            &scratch,
+            seat,
+            &attacker_ids,
+            &pairs,
+            AllOrNone::Relax,
+        )
     });
-    for attacker in &mut attackers {
-        attacker.all_of.clear();
-    }
     let blocker_cap = max_blockers_each_combat(&scratch).map_or(usize::MAX, |max| {
         let committed_blockers: HashSet<ObjectId> =
             committed.iter().map(|(blocker, _)| *blocker).collect();
@@ -5500,6 +6142,7 @@ fn team_requirement_maximum_with_steps(
         attackers,
         Vec::new(),
         blocker_cap,
+        BandCredit::ThroughBand,
     );
     let mut chosen = vec![Vec::new(); seats.len()];
     let search = model.solve(solver_steps, |picked| {
@@ -5518,7 +6161,7 @@ fn team_requirement_maximum_with_steps(
     });
     let exhausted = search.exhausted;
     #[cfg(feature = "test-support")]
-    if exhausted {
+    if exhausted && record_exhaustion {
         crate::game::perf_counters::record_block_completion_search_exhaustion();
     }
     // CR 509.1c + CR 805.10d: an exhausted search is a lower bound, never
@@ -5542,14 +6185,84 @@ fn team_requirement_maximum_with_steps(
                 &committed,
                 &outstanding,
             )
-            .unwrap_or(0);
-            (banked + score, !exhausted)
+            .expect("the accept closure already judged this exact declaration legal");
+            TeamMaximum {
+                score: banked + score,
+                complete: !exhausted,
+                per_seat: chosen,
+            }
         }
         // Nothing legal beyond the committed blocks: the empty joint
         // declaration was checked by the closure.
-        None if !exhausted => (banked, true),
-        None => (banked, false),
+        None if !exhausted => TeamMaximum {
+            score: banked,
+            complete: true,
+            per_seat: vec![Vec::new(); seats.len()],
+        },
+        None => TeamMaximum {
+            score: banked,
+            complete: false,
+            per_seat: vec![Vec::new(); seats.len()],
+        },
     }
+}
+
+/// CR 509.1c + CR 805.10d: the joint team solver's best declaration restricted
+/// to `player`'s portion, for a player declaring as part of a shared team block
+/// whose teammates still have to finish. Identifies the seats and requirement
+/// set exactly as `enforce_team_maximum_preservation` does.
+fn shared_team_witness_for_player(
+    state: &GameState,
+    player: PlayerId,
+    solver_steps: usize,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    let remaining = remaining_defenders_after(state, player);
+    if remaining.is_empty() {
+        return None;
+    }
+    let mut undecided = vec![player];
+    undecided.extend(remaining.iter().copied());
+    let team_set = collect_team_block_requirements(state, &undecided);
+    if team_set.is_empty() {
+        return None;
+    }
+    let maximum =
+        team_requirement_maximum_with_steps(state, &[], &undecided, &team_set, solver_steps);
+    maximum.per_seat.into_iter().next()
+}
+
+/// CR 509.1c + CR 805.10d + CR 805.10e: on a shared team turn, the joint team
+/// solver's best declaration for the teammates still to declare in `future`
+/// (with the declaring player's assignments landed), restricted to `defender`'s
+/// portion. CR 805.10e: the completion is judged as that one defending player's
+/// declaration, while CR 805.10d judges the combined block. This is only a
+/// candidate: the caller must still pass it through the same acceptance check
+/// as any other completion.
+fn shared_team_completion_seed(
+    future: &GameState,
+    player: PlayerId,
+    defender: PlayerId,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    if !super::topology::side_takes_shared_turn(future, player) {
+        return None;
+    }
+    let remaining = remaining_defenders_after(future, player);
+    let index = remaining.iter().position(|&seat| seat == defender)?;
+    let team_set = collect_team_block_requirements(future, &remaining);
+    if team_set.is_empty() {
+        return None;
+    }
+    // The seed only accelerates the validator; its own exhaustion must not
+    // count as the validating search giving up, so it is not recorded here.
+    let maximum = team_requirement_maximum_with_steps_impl(
+        future,
+        &[],
+        &remaining,
+        &team_set,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+        false,
+    );
+    maximum.per_seat.get(index).cloned()
 }
 
 /// Sound lower bound on the team maximum when the joint search cannot
@@ -5558,11 +6271,11 @@ fn team_requirement_maximum_with_steps(
 /// strictly verify the whole witness with every seat decided (as in the
 /// search leaf). A strictly legal joint declaration's score can never
 /// exceed the true maximum, so a positive bound proves value the budgeted
-/// search could not exhibit — and a zero bound keeps the current fail-open. In
-/// particular, single-pair-satisfiable requirements (mandates, lures)
-/// are found exactly however large the joint space is, so an optional
-/// block that spends their only slot is rejected instead of accepted
-/// on an unexplored-zero fresh maximum. Bounded: at most 256 pairs
+/// search could not exhibit, while a zero bound adds nothing to the fresh
+/// lower bound. In particular, single-pair-satisfiable requirements
+/// (mandates, lures) are found exactly however large the joint space is, so
+/// an optional block that spends their only slot is rejected instead of
+/// accepted on an unexplored-zero fresh maximum. Bounded: at most 256 pairs
 /// scanned, 32 takes.
 fn greedy_feasible_team_score(
     state: &GameState,
@@ -5694,6 +6407,7 @@ fn joint_team_declaration_score(
     let saved_chosen = combat.chosen_block_pairs.replace(combined);
     let saved_assignments = combat.blocker_assignments.clone();
     let saved_to_attacker = combat.blocker_to_attacker.clone();
+    let saved_blocked: Vec<bool> = combat.attackers.iter().map(|info| info.blocked).collect();
     let mut legal = true;
     for (index, seat) in seats.iter().enumerate() {
         let chosen = &chosen_per_seat[index];
@@ -5735,6 +6449,15 @@ fn joint_team_declaration_score(
                     .entry(blocker)
                     .or_default()
                     .push(attacker);
+                if let Some(info) = combat
+                    .attackers
+                    .iter_mut()
+                    .find(|a| a.object_id == attacker)
+                {
+                    // CR 509.1h: a directly blocked attacker is blocked before
+                    // CR 702.22h blanketing propagates to its band-mates.
+                    info.blocked = true;
+                }
             }
             propagate_banding_block_state(combat);
         }
@@ -5760,6 +6483,9 @@ fn joint_team_declaration_score(
         combat.chosen_block_pairs = saved_chosen;
         combat.blocker_assignments = saved_assignments;
         combat.blocker_to_attacker = saved_to_attacker;
+        for (info, blocked) in combat.attackers.iter_mut().zip(saved_blocked) {
+            info.blocked = blocked;
+        }
     }
     score
 }
@@ -5832,24 +6558,26 @@ fn enforce_team_maximum_preservation_with_steps(
     }
     // CR 509.1c + CR 805.10d: compare the achievable team requirement maximum
     // before and after this declaration over the undecided team.
-    let (fresh_max, fresh_complete) =
-        team_requirement_maximum_with_steps(state, &[], &undecided, &team_set, fresh_steps);
-    let (after_max, after_complete) =
+    let fresh = team_requirement_maximum_with_steps(state, &[], &undecided, &team_set, fresh_steps);
+    let after =
         team_requirement_maximum_with_steps(state, assignments, &remaining, &team_set, after_steps);
     // An unexplored fresh maximum is not a proved zero: when the joint
     // search runs out of steps, a greedy feasible witness still
     // lower-bounds it, so a complete after-search at zero rejects only
     // against exhibited value, never against ignorance.
-    let fresh_lower = if fresh_complete {
-        fresh_max
+    let fresh_lower = if fresh.complete {
+        fresh.score
     } else {
-        fresh_max.max(greedy_feasible_team_score(state, &undecided, &team_set))
+        fresh
+            .score
+            .max(greedy_feasible_team_score(state, &undecided, &team_set))
     };
-    if team_maximum_survives(fresh_complete, fresh_lower, after_max, after_complete) {
+    if team_maximum_survives(fresh.complete, fresh_lower, after.score, after.complete) {
         Ok(())
     } else {
         Err(format!(
-            "Declaration leaves {after_max} of {fresh_lower} team block requirement(s) achievable (CR 509.1c)"
+            "Declaration leaves {} of {fresh_lower} team block requirement(s) achievable (CR 509.1c)",
+            after.score
         ))
     }
 }
@@ -5881,14 +6609,47 @@ fn team_maximum_survives(
     true
 }
 
+/// Whether [`validate_blockers_for_player_with_mode`] enforces CR 805.10d
+/// team-maximum preservation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TeamMaximumCheck {
+    /// Production: enforce every rule, including that a shared-team partial
+    /// declaration preserves the defending team's achievable requirement
+    /// maximum.
+    Enforce,
+    /// Last-resort witness selection: enforce every rule except team-maximum
+    /// preservation (and the team-maximum half of the shortfall deferral).
+    Relax,
+}
+
+/// CR 509.1c + CR 805.10d: every check `validate_blockers_for_player` makes
+/// except team-maximum preservation. Used only to choose a last-resort offer
+/// when the bounded searches could not exhibit a fully validated declaration.
+fn validate_blockers_for_player_hard_rules(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> Result<(), String> {
+    validate_blockers_for_player_with_mode(state, player, assignments, TeamMaximumCheck::Relax)
+}
+
 /// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
 pub fn validate_blockers_for_player(
     state: &GameState,
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
+    validate_blockers_for_player_with_mode(state, player, assignments, TeamMaximumCheck::Enforce)
+}
+
+fn validate_blockers_for_player_with_mode(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    team_maximum: TeamMaximumCheck,
+) -> Result<(), String> {
     if let Some(judged) = block_judgement_state(state) {
-        return validate_blockers_for_player(&judged, player, assignments);
+        return validate_blockers_for_player_with_mode(&judged, player, assignments, team_maximum);
     }
     // With no requirements to score, required and score are both zero. The
     // team-maximum gate below still runs (teammates may carry requirements of
@@ -5898,7 +6659,9 @@ pub fn validate_blockers_for_player(
     let requirements = collect_block_declaration_requirements(state, player, &valid, &pairs);
     validate_blockers_core(state, player, assignments)?;
     if requirements.is_empty() {
-        enforce_team_maximum_preservation(state, player, assignments)?;
+        if team_maximum == TeamMaximumCheck::Enforce {
+            enforce_team_maximum_preservation(state, player, assignments)?;
+        }
         return Ok(());
     }
     // F1: bounded max-zero proof shared with the decline helper, so direct
@@ -5909,7 +6672,9 @@ pub fn validate_blockers_for_player(
     // False falls through to the maximum search, preserving
     // stranded-split rollback.
     if no_requirement_tax_free_satisfiable(state, &requirements, &pairs) {
-        enforce_team_maximum_preservation(state, player, assignments)?;
+        if team_maximum == TeamMaximumCheck::Enforce {
+            enforce_team_maximum_preservation(state, player, assignments)?;
+        }
         return Ok(());
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
@@ -5956,19 +6721,30 @@ pub fn validate_blockers_for_player(
             let viable_exists = remaining.iter().any(|defender| {
                 defender_has_legal_completion(state, player, assignments, *defender, None)
             });
-            // CR 509.1c + CR 805.10d: judge the team requirement maximum
-            // before and after this declaration over the undecided team.
-            let (fresh_max, fresh_complete) =
-                team_requirement_maximum(state, &[], &undecided, &team_set);
-            let (after_max, after_complete) =
-                team_requirement_maximum(state, assignments, &remaining, &team_set);
-            let fresh_lower = if fresh_complete {
-                fresh_max
-            } else {
-                fresh_max.max(greedy_feasible_team_score(state, &undecided, &team_set))
-            };
-            viable_exists
-                && team_maximum_survives(fresh_complete, fresh_lower, after_max, after_complete)
+            match team_maximum {
+                TeamMaximumCheck::Relax => viable_exists,
+                TeamMaximumCheck::Enforce => {
+                    // CR 509.1c + CR 805.10d: judge the team requirement
+                    // maximum before and after this declaration over the
+                    // undecided team.
+                    let fresh = team_requirement_maximum(state, &[], &undecided, &team_set);
+                    let after = team_requirement_maximum(state, assignments, &remaining, &team_set);
+                    let fresh_lower = if fresh.complete {
+                        fresh.score
+                    } else {
+                        fresh
+                            .score
+                            .max(greedy_feasible_team_score(state, &undecided, &team_set))
+                    };
+                    viable_exists
+                        && team_maximum_survives(
+                            fresh.complete,
+                            fresh_lower,
+                            after.score,
+                            after.complete,
+                        )
+                }
+            }
         };
         if !completable {
             return Err(format!(
@@ -5976,7 +6752,9 @@ pub fn validate_blockers_for_player(
             ));
         }
     }
-    enforce_team_maximum_preservation(state, player, assignments)?;
+    if team_maximum == TeamMaximumCheck::Enforce {
+        enforce_team_maximum_preservation(state, player, assignments)?;
+    }
     Ok(())
 }
 
@@ -5999,6 +6777,68 @@ fn remaining_defenders_after(state: &GameState, player: PlayerId) -> Vec<PlayerI
         .collect()
 }
 
+/// CR 509.1c + CR 805.10d: production declaration acceptance for the apply
+/// path. The strict validator decides first and is unchanged on the accept
+/// path. Only when it refuses a declaration from `player` on a shared-team
+/// turn (a teammate still has to declare) does this recompute the engine's
+/// own last-resort offer from the same state with the active budgets: a
+/// submitted declaration identical to that offer (compared as sorted pair
+/// lists) and legal under every hard rule is accepted. CR 509.1c guarantees a
+/// legal declaration exists, the bounded search could not exhibit one, so the
+/// engine accepts its own best hard-legal declaration rather than stalling
+/// the game; this is the one place a block is not proven to preserve the
+/// team maximum (CR 805.10d). Otherwise the original error is returned.
+/// Nothing is stored in `GameState`: the offer is recomputed, so a client can
+/// only echo the engine's own offer.
+fn validate_blockers_for_player_or_last_resort(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    budgets: BlockWitnessBudgets,
+) -> Result<(), String> {
+    match validate_blockers_for_player(state, player, assignments) {
+        Ok(()) => Ok(()),
+        Err(original) => {
+            if remaining_defenders_after(state, player).is_empty() {
+                return Err(original);
+            }
+            let Some(offer) = last_resort_block_offer(state, player, budgets) else {
+                return Err(original);
+            };
+            if sorted_block_pairs(&offer) != sorted_block_pairs(assignments) {
+                return Err(original);
+            }
+            if validate_blockers_for_player_hard_rules(state, player, assignments).is_err() {
+                return Err(original);
+            }
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_last_resort_offer_accepted();
+            tracing::warn!(
+                ?player,
+                assignment_count = assignments.len(),
+                "accepted the engine's last-resort block declaration (CR 509.1c + CR 805.10d): the bounded search could not exhibit a fully validated declaration, so the engine's own best hard-legal declaration is accepted rather than stalling the game"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// CR 509.1c + CR 805.10d: validate a block declaration for the production
+/// declare path using the active witness-search budgets (production, or the
+/// test-support override).
+pub(crate) fn validate_block_declaration_for_apply(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> Result<(), String> {
+    validate_blockers_for_player_or_last_resort(
+        state,
+        player,
+        assignments,
+        current_block_witness_budgets(),
+    )
+}
+
 /// Memo of the CR 805.10d completion queries `validate_blockers_core` makes,
 /// keyed by the asked defender and the declaring player's sorted, deduplicated
 /// assignments. Valid only for one fixed `state` and declaring `player`, and
@@ -6007,7 +6847,7 @@ fn remaining_defenders_after(state: &GameState, player: PlayerId) -> Vec<PlayerI
 /// copies of a pair do not change the future combat state the query judges.
 #[derive(Default)]
 struct CompletionMemo {
-    completions: HashMap<(PlayerId, Vec<(ObjectId, ObjectId)>), bool>,
+    completions: std::collections::BTreeMap<(PlayerId, Vec<(ObjectId, ObjectId)>), bool>,
 }
 
 impl CompletionMemo {
@@ -10656,7 +11496,20 @@ pub fn declare_blockers_for_player(
     assignments: &[(ObjectId, ObjectId)],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
-    validate_blockers_for_player(state, player, assignments)?;
+    validate_block_declaration_for_apply(state, player, assignments)?;
+    declare_blockers_for_player_validated(state, player, assignments, events)
+}
+
+/// Land a block declaration that already passed
+/// [`validate_block_declaration_for_apply`], snapshotting the pre-split
+/// backup first (CR 509.1c + CR 805.10d). Callers must validate once before
+/// this call; the ordinary entry is [`declare_blockers_for_player`].
+pub(crate) fn declare_blockers_for_player_validated(
+    state: &mut GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    events: &mut Vec<GameEvent>,
+) -> Result<(), String> {
     snapshot_block_declaration_for_reopen(state, player);
     land_block_declaration(state, player, assignments, events)
 }
@@ -30081,9 +30934,13 @@ mod tests {
         );
     }
 
-    /// Small 2HG board: a few attackers at one defender, one to three creatures
-    /// for each defending teammate, mixing Taunting Elf lures, Palace Guard
-    /// "any number" grants, Goblin War Drums menace, and sometimes none.
+    /// Small 2HG board: one to three attackers aimed at either defending seat,
+    /// sometimes with two attackers in one band (one carrying Banding), an
+    /// all-or-none attacker, or a combat-wide blocker cap, and one to two
+    /// blockers per defending seat carrying some combination of Taunting Elf
+    /// "all able block" lures, must-be-blocked lures, "blocks each combat if
+    /// able" requirements, and Palace Guard "any number" grants. Sometimes P2
+    /// has already declared one legal block and only P3 remains.
     fn random_team_block_board(
         rng: &mut rand_chacha::ChaCha8Rng,
     ) -> (GameState, Vec<PlayerId>, Vec<BlockDeclarationRequirement>) {
@@ -30093,38 +30950,149 @@ mod tests {
         state.turn_number = 2;
         state.active_player = PlayerId(0);
         state.phase = Phase::DeclareBlockers;
-        let attackers: Vec<ObjectId> = (0..rng.random_range(1..=3))
+        let grant = |state: &mut GameState, id: ObjectId, mode: StaticMode| {
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(mode));
+        };
+
+        let attacker_count = rng.random_range(1..=3);
+        let attackers: Vec<ObjectId> = (0..attacker_count)
             .map(|_| create_creature(&mut state, PlayerId(0), "Attacker", 2, 2))
             .collect();
+        let mut defending: Vec<PlayerId> = (0..attacker_count)
+            .map(|_| {
+                if rng.random_range(0..2) == 0 {
+                    PlayerId(2)
+                } else {
+                    PlayerId(3)
+                }
+            })
+            .collect();
+        let band = if attacker_count >= 2 && rng.random_range(0..3) == 0 {
+            defending[1] = defending[0];
+            state
+                .objects
+                .get_mut(&attackers[0])
+                .unwrap()
+                .keywords
+                .push(Keyword::Banding);
+            Some((0usize, 1usize))
+        } else {
+            None
+        };
         let menace = rng.random_range(0..2) == 0;
+        let mut has_requirement = false;
         for &attacker in &attackers {
             if menace {
                 let object = state.objects.get_mut(&attacker).unwrap();
                 object.keywords.push(Keyword::Menace);
             }
-            if rng.random_range(0..2) == 0 {
-                add_must_be_blocked_by_all(&mut state, attacker);
+            match rng.random_range(0..4) {
+                0 | 1 => {
+                    add_must_be_blocked_by_all(&mut state, attacker);
+                    has_requirement = true;
+                }
+                2 => {
+                    add_must_be_blocked(&mut state, attacker);
+                    has_requirement = true;
+                }
+                _ => {}
             }
         }
+        if !has_requirement {
+            add_must_be_blocked(&mut state, attackers[0]);
+        }
+        if rng.random_range(0..5) == 0 {
+            let attacker = attackers[rng.random_range(0..attacker_count)];
+            grant(
+                &mut state,
+                attacker,
+                StaticMode::CantBeBlockedUnlessAllBlock,
+            );
+        }
+        if rng.random_range(0..4) == 0 {
+            grant(
+                &mut state,
+                attackers[0],
+                StaticMode::MaxBlockersEachCombat { max: 2 },
+            );
+        }
+        let mut p2_blockers = Vec::new();
+        let mut p3_blockers = Vec::new();
         for seat in [PlayerId(2), PlayerId(3)] {
-            for _ in 0..rng.random_range(1..=3) {
+            let created = if seat == PlayerId(2) {
+                &mut p2_blockers
+            } else {
+                &mut p3_blockers
+            };
+            for _ in 0..rng.random_range(1..=2) {
                 let creature = create_creature(&mut state, seat, "Blocker", 2, 2);
-                if rng.random_range(0..3) == 0 {
-                    let object = state.objects.get_mut(&creature).unwrap();
-                    object.static_definitions.push(StaticDefinition::new(
+                match rng.random_range(0..4) {
+                    0 => grant(
+                        &mut state,
+                        creature,
                         StaticMode::ExtraBlockers { count: None },
-                    ));
+                    ),
+                    1 => grant(
+                        &mut state,
+                        creature,
+                        StaticMode::ExtraBlockers { count: Some(1) },
+                    ),
+                    _ => {}
                 }
+                if rng.random_range(0..4) == 0 {
+                    grant(&mut state, creature, StaticMode::MustBlock);
+                }
+                created.push(creature);
             }
         }
         state.combat = Some(CombatState {
             attackers: attackers
                 .iter()
-                .map(|&attacker| AttackerInfo::attacking_player(attacker, PlayerId(2)))
+                .enumerate()
+                .map(|(index, &attacker)| {
+                    let mut info = AttackerInfo::attacking_player(attacker, defending[index]);
+                    if let Some((first, second)) = band {
+                        if index == first || index == second {
+                            info.band_id = Some(1);
+                        }
+                    }
+                    info
+                })
                 .collect(),
             ..Default::default()
         });
-        let seats = vec![PlayerId(2), PlayerId(3)];
+        let mut seats = vec![PlayerId(2), PlayerId(3)];
+        if rng.random_range(0..3) == 0 {
+            let attacker = attackers[0];
+            let committed = p2_blockers
+                .iter()
+                .copied()
+                .find(|&blocker| {
+                    validate_blockers_core(&state, PlayerId(2), &[(blocker, attacker)]).is_ok()
+                })
+                .map(|blocker| (blocker, attacker));
+            if let Some((blocker, attacker)) = committed {
+                let combat = state.combat.as_mut().unwrap();
+                combat.blocker_assignments.insert(attacker, vec![blocker]);
+                combat.blocker_to_attacker.insert(blocker, vec![attacker]);
+                combat.declared_block_pairs = vec![(blocker, attacker)];
+                if let Some(info) = combat
+                    .attackers
+                    .iter_mut()
+                    .find(|a| a.object_id == attacker)
+                {
+                    info.blocked = true;
+                }
+                combat.blockers_declared_by.push(PlayerId(2));
+                propagate_banding_block_state(combat);
+                seats = vec![PlayerId(3)];
+            }
+        }
         let team_set = collect_team_block_requirements(&state, &seats);
         (state, seats, team_set)
     }
@@ -30155,9 +31123,14 @@ mod tests {
                 ));
             }
             pairs.sort_unstable();
-            if pairs.len() > 12 {
+            if pairs.len() > 14 {
                 continue;
             }
+            let committed: Vec<(ObjectId, ObjectId)> = state
+                .combat
+                .as_ref()
+                .map(|combat| block_legality_pairs(combat).to_vec())
+                .unwrap_or_default();
             let mut scratch = state.clone();
             let all_defenders = defending_players_in_turn_order(&scratch);
             if let Some(combat) = scratch.combat.as_mut() {
@@ -30175,16 +31148,22 @@ mod tests {
                             chosen[blocker_seats[&pair.0]].push(pair);
                         }
                     }
-                    joint_team_declaration_score(&mut scratch, &seats, &chosen, &[], &team_set)
+                    joint_team_declaration_score(
+                        &mut scratch,
+                        &seats,
+                        &chosen,
+                        &committed,
+                        &team_set,
+                    )
                 })
                 .max()
                 .unwrap_or(0);
-            let (found, complete) = team_requirement_maximum(&state, &[], &seats, &team_set);
+            let maximum = team_requirement_maximum(&state, &[], &seats, &team_set);
             assert!(
-                complete,
+                maximum.complete,
                 "seed {seed} case {case}: the solver must be complete"
             );
-            assert_eq!(found, expected, "seed {seed} case {case}");
+            assert_eq!(maximum.score, expected, "seed {seed} case {case}");
             checked += 1;
         }
         checked
@@ -30195,7 +31174,7 @@ mod tests {
     #[test]
     fn team_requirement_maximum_matches_exhaustive_search() {
         let checked = check_team_maximum_against_exhaustive_search(805, 300);
-        assert!(checked > 50, "boards exercised: {checked}");
+        assert!(checked > 150, "boards exercised: {checked}");
     }
 
     /// CR 509.1c + CR 805.10d: wide seed sweep of the exhaustive comparison.
@@ -30279,20 +31258,122 @@ mod tests {
     /// banked requirements, never a zero-filled maximum.
     #[test]
     fn exhausted_team_maximum_search_returns_a_lower_bound() {
+        crate::game::perf_counters::reset();
         let (state, seats, team_set, attacker_a, p2_a) = all_or_none_team_block_board(true);
         let extra_committed = [(p2_a, attacker_a)];
         let banked = team_set
             .iter()
-            .filter(|requirement| requirement_is_satisfied(&state, *requirement, &extra_committed))
+            .filter(|requirement| requirement_is_satisfied(&state, requirement, &extra_committed))
             .count() as u32;
         assert_eq!(banked, 1, "the committed pair banks one requirement");
-        let (found, complete) =
+        let maximum =
             team_requirement_maximum_with_steps(&state, &extra_committed, &seats, &team_set, 1);
-        assert!(!complete, "one solver step cannot finish this board");
         assert!(
-            found >= banked,
-            "an exhausted search still returns at least the banked maximum: {found} < {banked}"
+            !maximum.complete,
+            "one solver step cannot finish this board"
         );
+        assert!(
+            maximum.score >= banked,
+            "an exhausted search still returns at least the banked maximum: {} < {banked}",
+            maximum.score
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().block_completion_search_exhaustions >= 1,
+            "the exhausted search is counted"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the per-seat portions of the team solver's best
+    /// joint declaration, applied P2 then P3, reach the team maximum score.
+    #[test]
+    fn team_maximum_per_seat_halves_apply_in_order_and_reach_the_maximum() {
+        let (mut state, seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        let maximum = team_requirement_maximum(&state, &[], &seats, &team_set);
+        assert!(
+            maximum.complete,
+            "the small board solver must complete within its budget"
+        );
+        assert!(maximum.score > 0, "the board has an achievable maximum");
+        let mut events = Vec::new();
+        for (seat_index, &seat) in seats.iter().enumerate() {
+            let portion = &maximum.per_seat[seat_index];
+            declare_blockers_for_player(&mut state, seat, portion, &mut events).unwrap_or_else(
+                |error| panic!("{seat:?}'s team-maximum portion was refused: {error}"),
+            );
+        }
+        let combined: Vec<(ObjectId, ObjectId)> = state
+            .combat
+            .as_ref()
+            .map(|combat| block_legality_pairs(combat).to_vec())
+            .unwrap_or_default();
+        let reached = team_set
+            .iter()
+            .filter(|requirement| requirement_is_satisfied(&state, requirement, &combined))
+            .count() as u32;
+        assert_eq!(
+            reached, maximum.score,
+            "applying both per-seat portions must reach the team maximum: {combined:?}"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: even when the shared-team witness solver and
+    /// P2's per-seat search are forced to zero budget, the offered witness is
+    /// non-empty and passes the production validator (the same check apply
+    /// runs). With both search budgets at zero the team seed is empty, the
+    /// per-seat and bounded validator-guided searches produce nothing, and the
+    /// answer comes from the capped validator-guided last resort, which
+    /// exhausts this tiny declaration space within `MAX_LAST_RESORT_VALIDATIONS`.
+    #[test]
+    fn exhausted_team_witness_still_offers_a_valid_declaration() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        let actions = complete_blocker_proposals_with_steps(
+            &state,
+            PlayerId(2),
+            &[Vec::new()],
+            CombatTaxPosture::Refuse,
+            0,
+            0,
+            MAX_LAST_RESORT_VALIDATIONS,
+        );
+        assert_eq!(actions.len(), 1, "one action per proposal");
+        let crate::types::actions::GameAction::DeclareBlockers { assignments } = &actions[0] else {
+            panic!("expected DeclareBlockers");
+        };
+        assert!(
+            !assignments.is_empty(),
+            "the offered declaration must not be empty"
+        );
+        assert!(
+            validate_blockers_for_player(&state, PlayerId(2), assignments).is_ok(),
+            "the offered declaration must pass the production validator: {assignments:?}"
+        );
+        let mut applied = state.clone();
+        applied.waiting_for = crate::types::game_state::WaitingFor::DeclareBlockers {
+            player: PlayerId(2),
+            valid_blocker_ids: Vec::new(),
+            valid_block_targets: Default::default(),
+            block_requirements: Default::default(),
+            blocker_constraints: Default::default(),
+            must_be_blocked_targets: Default::default(),
+            block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
+        };
+        crate::game::engine::apply(
+            &mut applied,
+            PlayerId(2),
+            crate::types::actions::GameAction::DeclareBlockers {
+                assignments: assignments.clone(),
+            },
+        )
+        .expect("apply accepts the offered declaration");
     }
 
     /// CR 509.1c + CR 805.10d: the residual fail-open case — an incomplete
@@ -30321,6 +31402,237 @@ mod tests {
         assert!(
             crate::game::perf_counters::snapshot().block_team_maximum_unproven >= 1,
             "the unproven acceptance is counted"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the fresh-incomplete branch — a fresh search
+    /// cut short by its step budget accepts a declaration whose complete
+    /// after-search cannot prove a drop, and counts the acceptance.
+    #[test]
+    fn unproven_team_maximum_fresh_search_is_accepted_and_counted() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(false);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        crate::game::perf_counters::reset();
+        let result = enforce_team_maximum_preservation_with_steps(
+            &state,
+            PlayerId(2),
+            &[],
+            1,
+            MAX_REQUIREMENT_SOLVER_STEPS,
+        );
+        assert!(
+            result.is_ok(),
+            "the unproven declaration fails open: {result:?}"
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().block_team_maximum_unproven >= 1,
+            "the unproven acceptance is counted"
+        );
+    }
+
+    fn declare_blockers_waiting_for_player(mut state: GameState, player: PlayerId) -> GameState {
+        state.waiting_for = crate::types::game_state::WaitingFor::DeclareBlockers {
+            player,
+            valid_blocker_ids: Vec::new(),
+            valid_block_targets: Default::default(),
+            block_requirements: Default::default(),
+            blocker_constraints: Default::default(),
+            must_be_blocked_targets: Default::default(),
+            block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
+        };
+        state
+    }
+
+    fn zero_budget_offer(state: &GameState, player: PlayerId) -> Option<Vec<(ObjectId, ObjectId)>> {
+        last_resort_block_offer(
+            state,
+            player,
+            BlockWitnessBudgets {
+                solver_steps: 0,
+                search_steps: 0,
+                last_resort_validations: 0,
+            },
+        )
+    }
+
+    /// CR 509.1c + CR 805.10d: on the all-or-none team board every search
+    /// budget at zero leaves no fully validated witness: the shared-team seed
+    /// is empty, the per-seat/guided searches spend nothing, the walk visits
+    /// nothing, and free fails the team-maximum gate. The hard-legal free
+    /// declaration is the last-resort offer, and apply accepts exactly it,
+    /// counting the acceptance once.
+    #[test]
+    fn last_resort_offer_is_accepted_on_exhausted_team_board() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+        assert!(
+            !offer.is_empty(),
+            "the hard-legal offer declares blockers: {offer:?}"
+        );
+        let mut applied = declare_blockers_waiting_for_player(state, PlayerId(2));
+        crate::game::perf_counters::reset();
+        let result = with_block_witness_budgets_for_test(0, 0, 0, || {
+            crate::game::engine::apply(
+                &mut applied,
+                PlayerId(2),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: offer.clone(),
+                },
+            )
+        });
+        result.expect("apply accepts the engine's own last-resort offer");
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            1,
+            "accepting the offer is counted exactly once"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: only the engine's own recomputed offer may pass
+    /// the last-resort path; a different declaration from the same seat is
+    /// still refused and leaves the acceptance counter untouched. Blocking the
+    /// all-or-none attacker with one blocker is core-invalid.
+    #[test]
+    fn a_different_declaration_is_not_accepted_by_the_last_resort_path() {
+        let (state, _seats, team_set, attacker_a, p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+        let different = vec![(p2_a, attacker_a)];
+        assert_ne!(
+            offer, different,
+            "the hard-legal offer cannot be the illegal single block"
+        );
+        crate::game::perf_counters::reset();
+        let mut rejected = declare_blockers_waiting_for_player(state, PlayerId(2));
+        let result = with_block_witness_budgets_for_test(0, 0, 0, || {
+            crate::game::engine::apply(
+                &mut rejected,
+                PlayerId(2),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: different,
+                },
+            )
+        });
+        assert!(
+            result.is_err(),
+            "a declaration other than the engine's own offer must still be refused"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0,
+            "a refused declaration must not move the acceptance counter"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the last-resort relaxation never applies to
+    /// another seat and never applies on a single-defender (non-shared) turn.
+    #[test]
+    fn last_resort_relaxation_never_applies_to_another_seat_or_a_single_defender() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+
+        // P3 cannot submit on P2's prompt.
+        crate::game::perf_counters::reset();
+        let mut rejected = declare_blockers_waiting_for_player(state.clone(), PlayerId(2));
+        let wrong_actor = with_block_witness_budgets_for_test(0, 0, 0, || {
+            crate::game::engine::apply(
+                &mut rejected,
+                PlayerId(3),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: offer.clone(),
+                },
+            )
+        });
+        assert!(
+            wrong_actor.is_err(),
+            "another seat may not submit P2's offer on P2's prompt"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0
+        );
+
+        // After P2's accepted offer, P3's prompt still refuses P2's blockers.
+        let mut applied = declare_blockers_waiting_for_player(state, PlayerId(2));
+        let accepted = with_block_witness_budgets_for_test(0, 0, 0, || {
+            crate::game::engine::apply(
+                &mut applied,
+                PlayerId(2),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: offer.clone(),
+                },
+            )
+        });
+        accepted.expect("P2's last-resort offer is accepted");
+        assert!(
+            matches!(
+                applied.waiting_for,
+                crate::types::game_state::WaitingFor::DeclareBlockers { player, .. }
+                    if player == PlayerId(3)
+            ),
+            "expected P3 to declare blockers, got {:?}",
+            applied.waiting_for
+        );
+        crate::game::perf_counters::reset();
+        let p3_refused = with_block_witness_budgets_for_test(0, 0, 0, || {
+            crate::game::engine::apply(
+                &mut applied,
+                PlayerId(3),
+                crate::types::actions::GameAction::DeclareBlockers { assignments: offer },
+            )
+        });
+        assert!(
+            p3_refused.is_err(),
+            "P3 cannot declare P2's blockers as its own"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0
+        );
+
+        // A single-defender (non-shared) turn: the free declaration validates
+        // strictly, so there is no last-resort offer, and a refused declaration
+        // is never accepted or counted.
+        let mut single = setup();
+        single.phase = Phase::DeclareBlockers;
+        let attacker = create_creature(&mut single, PlayerId(0), "Lure Beast", 3, 3);
+        add_must_be_blocked(&mut single, attacker);
+        let _blocker = create_creature(&mut single, PlayerId(1), "Bear", 2, 2);
+        single.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(attacker, PlayerId(1))],
+            ..Default::default()
+        });
+        assert!(
+            zero_budget_offer(&single, PlayerId(1)).is_none(),
+            "a single defender needs no last-resort offer"
+        );
+        crate::game::perf_counters::reset();
+        let mut refused = declare_blockers_waiting_for_player(single, PlayerId(1));
+        let result = with_block_witness_budgets_for_test(0, 0, 0, || {
+            crate::game::engine::apply(
+                &mut refused,
+                PlayerId(1),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: Vec::new(),
+                },
+            )
+        });
+        assert!(
+            result.is_err(),
+            "a single defender's refused declaration stays refused"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0
         );
     }
 }
