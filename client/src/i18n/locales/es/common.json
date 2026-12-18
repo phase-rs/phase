@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Terminar turno",
-        "body": "Terminar turno, en el turno de cualquier jugador, sigue pasando la prioridad hasta que termine el turno actual, a menos que lo interrumpa una elección, una parada, un hechizo o una habilidad de otro jugador o el Control total."
+        "body": "Terminar turno, en el turno de cualquier jugador, sigue pasando la prioridad hasta que termine el turno actual, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad, recibes la prioridad; con Menos paradas, solo si puedes responder."
       },
       "manaPayment": {
         "title": "Pago de maná",

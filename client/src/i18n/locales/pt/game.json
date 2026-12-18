@@ -257,9 +257,8 @@
     "resolveAllTooltip": "Continue passando a prioridade enquanto a pilha resolve. Uma escolha obrigatória ou parada pode interrompê-la.",
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "endTurn": "Encerrar turno",
-    "endTurnTooltip": "Encerre seu turno. Se um jogador responder, você recebe a prioridade; depois que isso resolver, seu turno continua terminando. Não passar cancela. Atalho: Espaço.",
     "stopPassing": "Não passar",
-    "passToEndTooltip": "Continue passando a prioridade até este turno terminar, a menos que uma escolha, uma parada, uma mágica ou habilidade de outro jogador ou o Controle Total interrompa. Atalho: Enter.",
+    "passToEndTooltip": "Continue passando a prioridade até este turno terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade, você recebe a prioridade; em Menos paradas, só se puder responder. Atalho: Enter.",
     "passing": "Passando…",
     "resolvingStack": "Resolvendo a Pilha..."
   },

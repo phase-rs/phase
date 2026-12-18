@@ -257,9 +257,8 @@
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "endTurn": "Finir le tour",
-    "endTurnTooltip": "Finissez votre tour. Si un joueur répond, vous recevez la priorité ; une fois la réponse résolue, votre tour continue de se finir. Ne plus passer annule. Raccourci : Espace.",
     "stopPassing": "Ne plus passer",
-    "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt, un sort ou une capacité d'un autre joueur ou le Contrôle total interrompt. Raccourci : Entrée.",
+    "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
     "passing": "En passe…",
     "resolvingStack": "Résolution de la pile..."
   },

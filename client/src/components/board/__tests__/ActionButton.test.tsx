@@ -169,6 +169,42 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
+  // The confirmation is its own action: a fast second click of a double click lands on words the player has not read and
+  // sends nothing, while a new press on the confirmation sends the empty declaration.
+  it("a double click on Attack with None arms it and sends nothing; the next press declares no attackers", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0 }, waitingFor });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    const press = (name: string, detail: number) => {
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail });
+    };
+    press("Attack with None", 1);
+    press("Tap Again: Attack with None", 2);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    press("Tap Again: Attack with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [] } });
+  });
+
+  it("a double click on Block with None arms it and sends nothing; the next press declares no blockers", () => {
+    const waitingFor = blockerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareBlockers", active_player: 1 }, waitingFor });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    const press = (name: string, detail: number) => {
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail });
+    };
+    press("Block with None", 1);
+    press("Tap Again: Block with None", 2);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    press("Tap Again: Block with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
     useGameStore.setState({
       gameMode: "online",

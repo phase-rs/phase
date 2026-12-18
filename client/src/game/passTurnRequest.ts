@@ -2,7 +2,7 @@ import type { AutoPassRequest } from "../adapter/types";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { useGameStore } from "../stores/gameStore";
-import { currentPassTurn, passEndsOwnTurn } from "../viewmodel/passAdmission";
+import { currentPassTurn } from "../viewmodel/passAdmission";
 import { holdAutomaticPass } from "./automaticPassHold";
 import { dispatchAction, dispatchPassTurnInteraction } from "./dispatch";
 
@@ -45,13 +45,4 @@ export async function dispatchPassTurn(): Promise<void> {
   } finally {
     release();
   }
-}
-
-/**
- * The main pass, for its button and for Space: the turn pass when it ends the viewer's own turn, else this one priority.
- * The button gives the answer its label was drawn from.
- */
-export function dispatchMainPass(endsOwnTurn = passEndsOwnTurn(useGameStore.getState())): void {
-  if (endsOwnTurn) void dispatchPassTurn();
-  else void dispatchAction({ type: "PassPriority" });
 }

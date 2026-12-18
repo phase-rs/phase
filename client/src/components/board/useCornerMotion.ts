@@ -5,7 +5,14 @@ import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 
 interface Box { x: number; y: number; w: number; h: number }
 /** One place in the panel, and what it last showed there. */
-interface Shown { face: string; box: Box; copy: HTMLElement; move?: { from: Box; animation: Animation } }
+interface Shown {
+  face: string; box: Box; copy: HTMLElement; visible: boolean; el: HTMLElement;
+  move?: { from: Box; animation: Animation };
+  /** A new button's fade-in, while it may still be running. */
+  enter?: Animation;
+}
+/** One fading picture, still tracked by its place so a later change can take over from it. */
+interface Picture { copy: HTMLElement; fade: Animation; layer: HTMLElement; from: Box; to: Box }
 
 /**
  * In the panel's own pixels, which the rail's scale and any running transform leave alone, and up from its bottom edge,
@@ -13,6 +20,42 @@ interface Shown { face: string; box: Box; copy: HTMLElement; move?: { from: Box;
  */
 const boxOf = (el: HTMLElement, panel: HTMLElement): Box =>
   ({ x: el.offsetLeft, y: el.offsetTop - panel.clientHeight, w: el.offsetWidth, h: el.offsetHeight });
+
+/**
+ * Whether the box lies inside a clipping ancestor's visible content. Both are in whole layout pixels, so a row that a
+ * fractional gap leaves one pixel short still counts.
+ */
+const inside = (content: Box, scroller: HTMLElement, panel: HTMLElement): boolean => {
+  const left = scroller.offsetLeft + scroller.clientLeft + scroller.scrollLeft;
+  const top = scroller.offsetTop + scroller.clientTop - panel.clientHeight + scroller.scrollTop;
+  return content.x >= left - 1 && content.x + content.w <= left + scroller.clientWidth + 1
+    && content.y >= top - 1 && content.y + content.h <= top + scroller.clientHeight + 1;
+};
+
+/**
+ * An element's box where it shows, after every scroll between it and the panel, and whether every clipping ancestor shows
+ * all of it. Taken again on each scroll, so a place is where the player last saw it even if its list is gone at the next
+ * change.
+ */
+function placeOf(el: HTMLElement, panel: HTMLElement): { box: Box; visible: boolean } {
+  const content = boxOf(el, panel);
+  let x = 0;
+  let y = 0;
+  let visible = true;
+  for (let node = el.parentElement; node && node !== panel; node = node.parentElement) {
+    x += node.scrollLeft;
+    y += node.scrollTop;
+    const style = getComputedStyle(node);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    if (!inside(content, node, panel)) visible = false;
+  }
+  return { box: { ...content, x: content.x - x, y: content.y - y }, visible };
+}
+
+const opacityOf = (el: HTMLElement): number => {
+  const value = getComputedStyle(el).opacity;
+  return value === "" ? 1 : Number(value);
+};
 const same = (a: Box, b: Box) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 const mixed = (from: Box, to: Box, t: number): Box => {
   const mix = (a: number, b: number) => a + (b - a) * t;
@@ -24,7 +67,7 @@ const FRAMES = 10;
  * Draws an element laid out at `at` going from one box to another, turning about its top left corner. Its label gets the
  * inverse scale about its own centre, so the button changes width while the words keep their shape.
  */
-function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, fade = false): Animation {
+function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, fade = false, start = 1): Animation {
   const boxes = Array.from({ length: FRAMES + 1 }, (_, i) => mixed(from, to, easeControlMotion(i / FRAMES)));
   const timing = { duration, easing: "linear", fill: fade ? "forwards" as const : "none" as const };
   const label = el.querySelector<HTMLElement>("[data-corner-label]")?.animate(
@@ -33,7 +76,7 @@ function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, f
     transformOrigin: "0 0",
     transform: `translate(${box.x - at.x}px, ${box.y - at.y}px) scale(${box.w / at.w}, ${box.h / at.h})`,
     // The old words are gone by half time, before the new ones begin to show (see `reveal`): never two at once.
-    ...(fade ? { opacity: i * 2 >= FRAMES ? 0 : 1 - easeControlMotion((i * 2) / FRAMES) } : {}),
+    ...(fade ? { opacity: i * 2 >= FRAMES ? 0 : start * (1 - easeControlMotion((i * 2) / FRAMES)) } : {}),
   })), timing);
   if (label) labelMoves.set(move, label);
   return move;
@@ -68,9 +111,33 @@ function reveal(el: HTMLElement, duration: number) {
 }
 
 /** Where the place is painted now: part way along if its last move is still running. */
-function paintedBox({ box, move }: Shown): Box {
+function paintedBox({ box, move }: Pick<Shown, "box" | "move">): Box {
   const done = move?.animation.effect?.getComputedTiming().progress;
   return move && done != null ? mixed(move.from, box, easeControlMotion(done)) : box;
+}
+
+/** Where a fading picture is painted now. */
+function paintedPicture({ from, to, fade }: Picture): Box {
+  const done = fade.effect?.getComputedTiming().progress;
+  return done != null ? mixed(from, to, easeControlMotion(done)) : to;
+}
+
+/** How far a new button's fade-in has brought it: nothing in its first half, all of it at the end or once it is over. */
+function enteredOpacity({ enter }: Shown): number {
+  const done = enter?.playState === "running" ? enter.effect?.getComputedTiming().progress : null;
+  return done == null ? 1 : Math.max(0, Math.min(1, (done - 0.5) * 2));
+}
+
+/** A label's current fade-in, read before it is cancelled. */
+function labelOpacity(el: HTMLElement): number {
+  const label = el.querySelector<HTMLElement>("[data-corner-label]");
+  if (!label) return 1;
+  if (label.isConnected) {
+    const value = getComputedStyle(label).opacity;
+    if (value !== "") return Number(value);
+  }
+  const done = reveals.get(label)?.effect?.getComputedTiming().progress;
+  return done == null ? 1 : Math.max(0, Math.min(1, (done - 0.5) * 2));
 }
 
 /**
@@ -103,19 +170,29 @@ function pictureOf(el: HTMLElement): HTMLElement {
 export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
   const pace = usePresentationPace();
   const shown = useRef(new Map<string, Shown>());
+  const pictures = useRef(new Map<string, Picture>());
   const width = useRef(0);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
     const before = shown.current;
+    const active = pictures.current;
+    const dropPicture = (slot: string) => {
+      const old = active.get(slot);
+      if (!old) return;
+      active.delete(slot);
+      old.fade.cancel();
+      old.copy.remove();
+      if (old.layer.childElementCount === 0) old.layer.remove();
+    };
     const elements = Array.from(panel.querySelectorAll<HTMLElement>("[data-corner-slot]"));
     const now = new Map(elements.map((el) => [el.dataset.cornerSlot!, el]));
     const changed = before.size !== now.size
       || elements.some((el) => before.get(el.dataset.cornerSlot!)?.face !== el.dataset.cornerFace);
     if (!changed) {
       // The same buttons, perhaps drawn anew (the attention glow, the board's size): the next change starts from these.
-      for (const [slot, el] of now) Object.assign(before.get(slot)!, { box: boxOf(el, panel), copy: pictureOf(el) });
+      for (const [slot, el] of now) Object.assign(before.get(slot)!, { el, ...placeOf(el, panel), copy: pictureOf(el) });
       width.current = panel.offsetWidth;
       return;
     }
@@ -124,57 +201,140 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
     const settled = before.size > 0 && width.current === panel.offsetWidth;
     width.current = panel.offsetWidth;
     const duration = settled && typeof panel.animate === "function" ? controlMotionMs(pace) : 0;
+    // Without a movement nothing keeps fading: the new buttons simply show.
+    if (!duration) for (const slot of [...active.keys()]) dropPicture(slot);
     const after = new Map<string, Shown>();
-    const pictures: { copy: HTMLElement; at: Box; from: Box; to: Box }[] = [];
+    const fades: { slot: string; copy: HTMLElement; at: Box; from: Box; to: Box; start: number }[] = [];
     for (const [slot, el] of now) {
       const was = before.get(slot);
-      const box = boxOf(el, panel);
-      const next: Shown = { face: el.dataset.cornerFace ?? "", box, copy: pictureOf(el) };
+      const place = placeOf(el, panel);
+      const box = place.box;
+      const next: Shown = { face: el.dataset.cornerFace ?? "", ...place, copy: pictureOf(el), el, enter: was?.enter };
       after.set(slot, next);
-      unreveal(el);
       if (!duration) {
         stop(was?.move);
+        unreveal(el);
+        dropPicture(slot);
         continue;
       }
       if (!was) {
+        unreveal(el);
+        const prev = active.get(slot);
+        if (prev) {
+          const opacity = opacityOf(prev.copy);
+          const cur = paintedPicture(prev);
+          const copy = opacity > 0 ? pictureOf(prev.copy) : prev.copy;
+          dropPicture(slot);
+          if (opacity > 0) fades.push({ slot, copy, at: cur, from: cur, to: cur, start: opacity });
+        }
         // A new button shows in the second half, after anything that left has faded out.
-        el.animate([{ opacity: 0, transform: "scaleX(.8)" }, { opacity: 0, transform: "scaleX(.9)", offset: 0.5 }, { opacity: 1, transform: "none" }],
+        next.enter = el.animate([{ opacity: 0, transform: "scaleX(.8)" }, { opacity: 0, transform: "scaleX(.9)", offset: 0.5 }, { opacity: 1, transform: "none" }],
           { duration, easing: CONTROL_MOTION_EASING });
         continue;
       }
       const from = paintedBox(was);
       stop(was.move);
       if (was.face !== next.face) {
-        pictures.push({ copy: was.copy, at: was.box, from, to: box });
-        // Only new words wait for the old ones to go; the same words in a new colour stay readable throughout.
-        if (was.copy.textContent !== next.copy.textContent) reveal(el, duration);
+        const prev = active.get(slot);
+        const prevOpacity = prev ? opacityOf(prev.copy) : 0;
+        const labelFade = labelOpacity(el);
+        let copy = was.copy;
+        let at = was.box;
+        let fadeFrom = from;
+        // A button still fading in leaves from the strength it has reached.
+        let start = Math.min(enteredOpacity(was), labelFade);
+        if (prev) {
+          if (prevOpacity > 0) {
+            copy = pictureOf(prev.copy);
+            at = paintedPicture(prev);
+            fadeFrom = at;
+            start = prevOpacity;
+          } else {
+            at = from;
+            start = labelFade;
+          }
+        }
+        dropPicture(slot);
+        if (was.visible && place.visible && start > 0) fades.push({ slot, copy, at, from: fadeFrom, to: box, start });
+        // New words wait for the outgoing ones to go, also when a change takes over a running crossfade. When the outgoing
+        // words are the ones coming back (a choice made and undone quickly) or only the colour changes, they stay readable
+        // throughout: any fade-in still running on them stops.
+        unreveal(el);
+        if (copy.textContent !== next.copy.textContent) reveal(el, duration);
       }
       if (!same(from, box)) {
         next.move = { from, animation: slide(el, box, from, box, duration) };
       }
     }
     if (duration) {
-      for (const [slot, was] of before) if (!now.has(slot)) pictures.push({ copy: was.copy, at: was.box, from: paintedBox(was), to: was.box });
+      for (const [slot, was] of before) {
+        if (now.has(slot)) continue;
+        const from = paintedBox(was);
+        const prev = active.get(slot);
+        if (!prev) {
+          // A button that leaves while it is still fading in starts from the strength it has reached.
+          const start = Math.min(enteredOpacity(was), labelOpacity(was.el));
+          if (was.visible && start > 0) fades.push({ slot, copy: was.copy, at: was.box, from, to: was.box, start });
+          continue;
+        }
+        const prevOpacity = opacityOf(prev.copy);
+        const labelFade = labelOpacity(was.el);
+        let copy = was.copy;
+        let at = from;
+        let fadeFrom = from;
+        let start = labelFade;
+        if (prevOpacity > 0) {
+          copy = pictureOf(prev.copy);
+          at = paintedPicture(prev);
+          fadeFrom = at;
+          start = prevOpacity;
+        }
+        dropPicture(slot);
+        if (was.visible && start > 0) fades.push({ slot, copy, at, from: fadeFrom, to: was.box, start });
+      }
     }
     shown.current = after;
-    if (pictures.length === 0) return;
+    if (fades.length === 0) return;
 
     const layer = document.createElement("div");
     layer.className = "corner-action-fading";
     layer.setAttribute("aria-hidden", "true");
     layer.inert = true;
-    for (const { copy, at } of pictures) {
+    for (const { copy, at } of fades) {
       Object.assign(copy.style, { position: "absolute", left: `${at.x}px`, top: `calc(100% + ${at.y}px)`, width: `${at.w}px`, height: `${at.h}px`, margin: "0" });
       layer.append(copy);
     }
     panel.append(layer);
-    const fades = pictures.map(({ copy, at, from, to }) => slide(copy, at, from, to, duration, true));
-    const clear = () => layer.remove();
-    void Promise.all(fades.map((fade) => fade.finished)).then(clear, clear);
+    for (const { slot, copy, at, from, to, start } of fades) {
+      const fade = slide(copy, at, from, to, duration, true, start);
+      const picture: Picture = { copy, fade, layer, from, to };
+      active.set(slot, picture);
+      const clear = () => {
+        if (active.get(slot) !== picture) return;
+        active.delete(slot);
+        copy.remove();
+        if (layer.childElementCount === 0) layer.remove();
+      };
+      void fade.finished.then(clear, () => {});
+    }
   });
 
   useLayoutEffect(() => {
     const places = shown.current;
-    return () => places.clear();
-  }, []);
+    const active = pictures.current;
+    const panel = panelRef.current;
+    // Scrolling the offers draws nothing new, so each place is taken again where the scroll left it: the list may be gone
+    // by the next change.
+    const scrolled = () => {
+      if (!panel) return;
+      for (const place of shown.current.values()) if (place.el.isConnected) Object.assign(place, placeOf(place.el, panel));
+    };
+    panel?.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    return () => {
+      panel?.removeEventListener("scroll", scrolled, { capture: true });
+      places.clear();
+      for (const picture of active.values()) picture.fade.cancel();
+      active.clear();
+    };
+  }, [panelRef]);
 }

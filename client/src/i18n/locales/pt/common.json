@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Encerrar turno",
-        "body": "Encerrar turno, no turno de qualquer jogador, continua passando a prioridade até o turno atual terminar, a menos que uma escolha, uma parada, uma mágica ou habilidade de outro jogador ou o Controle Total interrompa."
+        "body": "Encerrar turno, no turno de qualquer jogador, continua passando a prioridade até o turno atual terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade, você recebe a prioridade; em Menos paradas, só se puder responder."
       },
       "manaPayment": {
         "title": "Pagamento de mana",

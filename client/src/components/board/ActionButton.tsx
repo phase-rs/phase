@@ -10,8 +10,8 @@ import {
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
-import { dispatchMainPass, dispatchPassTurn } from "../../game/passTurnRequest.ts";
-import { isPassWithheld, passEndsOwnTurn } from "../../viewmodel/passAdmission.ts";
+import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
+import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -92,7 +92,7 @@ export function ActionButton() {
   const { t } = useTranslation("game");
   const panelRef = useRef<HTMLDivElement>(null);
   useCornerMotion(panelRef);
-  const pressGuard = useCornerPressGuard(panelRef);
+  const pressGuard = useCornerPressGuard();
   const priorityTooltipId = useId();
   const resolveTooltipId = useId();
   const resolveAllTooltipId = useId();
@@ -151,7 +151,6 @@ export function ActionButton() {
   const stackRunPause = useGameStore((s) => s.gameState?.derived?.stack_run_pause);
   const passWithheld = useGameStore(isPassWithheld);
   const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
-  const endsOwnTurn = useGameStore(passEndsOwnTurn);
   // On a turn that is not this side's the label names the submitted action, Pass Priority,
   // even when the published destination is a resolution or a step change: a last pass in
   // succession ends the step on any player's turn (CR 117.4). Whose turn it is comes from
@@ -161,7 +160,6 @@ export function ActionButton() {
   const otherTurn = stateDisplay.turn === "theirs" || stateDisplay.turn === "none";
   const passLabel = otherTurn
     ? t("advance.passPriority")
-    : endsOwnTurn ? t("actionButton.endTurn")
     : destination?.type === "Step"
       ? t(`advance.goTo.${destination.data}`)
       : destination?.type === "NextTurn"
@@ -358,13 +356,10 @@ export function ActionButton() {
   const showPriorityPanel = showStackPanel || showEmptyPanel;
   const primaryBlocked = (showStackPanel ? showIdle || actionBlocked : blocked) || passWithheld;
   const priorityLabel = showStackPanel && !otherTurn ? t("actionButton.resolve") : passLabel;
-  const loneEndTurn = showEmptyPanel && !showIdle && endsOwnTurn;
   // Each label keeps one colour: a plain pass is blue whether or not a stack waits.
   const priorityTone = otherTurn
     ? "step"
     : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step";
-  // Passing priority is one action whatever it is called, except where the label names where the game goes next.
-  const priorityPress = endsOwnTurn ? "endTurn" : priorityLabel;
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
   // The request ends when the current turn does, whoever's turn it is, and reads End turn on every turn (Howard 2026-12-18).
@@ -511,7 +506,7 @@ export function ActionButton() {
                 <CornerLabel>{t("actionButton.confirmAttackers", { count: selectedAttackers.length })}</CornerLabel>
               </button>
             ) : (
-              <button {...corner("main", "attackNone", String(skipArmed), "secondary")}
+              <button {...corner("main", skipArmed === "attackers" ? "attackNoneConfirm" : "attackNone", String(skipArmed), "secondary")}
                 disabled={actionBlocked}
                 onClick={() => handleSkipConfirm("attackers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
@@ -568,7 +563,7 @@ export function ActionButton() {
               </>
             ) : (
               <>
-                <button {...corner("main", "blockNone", String(skipArmed), "secondary")}
+                <button {...corner("main", skipArmed === "blockers" ? "blockNoneConfirm" : "blockNone", String(skipArmed), "secondary")}
                   disabled={actionBlocked}
                   onClick={() => handleSkipConfirm("blockers")}
                   className={cornerButtonClass("secondary", "primary", actionBlocked)}
@@ -588,9 +583,9 @@ export function ActionButton() {
           <>
             {engineOffers.length > 0 && <div className="corner-action-offers">{engineOffers}</div>}
             {/* Waiting offers no action: when priority arrives the button counts as a new offer, so a press made while Waiting still shows is dropped. */}
-            <button {...corner("main", showIdle ? "idle" : priorityPress, showIdle ? "idle" : priorityLabel, primaryBlocked ? "dim" : priorityTone)}
+            <button {...corner("main", showIdle ? "idle" : priorityLabel, showIdle ? "idle" : priorityLabel, primaryBlocked ? "dim" : priorityTone)}
               disabled={primaryBlocked}
-              onClick={showIdle ? undefined : () => dispatchMainPass(endsOwnTurn)}
+              onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
               aria-describedby={showIdle ? undefined : priorityDescriptionId}
               className={cornerButtonClass(
                 showIdle ? "secondary" : priorityTone,
@@ -602,18 +597,15 @@ export function ActionButton() {
               <CornerLabel>{showIdle ? t("playerLatency.waiting") : priorityLabel}</CornerLabel>
               {!showIdle && (
                 <GameplayTooltip id={priorityDescriptionId}>
-                  {showStackPanel ? t("actionButton.resolveTooltip") : endsOwnTurn ? t("actionButton.endTurnTooltip") : t("actionButton.priorityTooltip")}
+                  {showStackPanel ? t("actionButton.resolveTooltip") : t("actionButton.priorityTooltip")}
                 </GameplayTooltip>
               )}
             </button>
-            {/* In your own last step End turn is the main button, alone at the bottom of the panel. */}
-            {!loneEndTurn && (
-              <div className="corner-action-secondary">
-                {turnControl}
-                {resolveAllButton}
-                {autoPassControl}
-              </div>
-            )}
+            <div className="corner-action-secondary">
+              {turnControl}
+              {resolveAllButton}
+              {autoPassControl}
+            </div>
           </>
         )}
 

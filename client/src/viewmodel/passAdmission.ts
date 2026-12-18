@@ -1,8 +1,6 @@
 import type { InteractionSubmission } from "../adapter/types.ts";
-import { getPlayerId, perspectiveOf } from "../hooks/usePlayerId.ts";
-import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode.ts";
+import { getPlayerId } from "../hooks/usePlayerId.ts";
 import { isAuthorityRemote, type GameStore } from "../stores/gameStore.ts";
-import { turnDisplayFor } from "./stateDisplay.ts";
 
 type PassInputs = Pick<GameStore, "gameState" | "waitingFor" | "legalActions">
   & Partial<Pick<GameStore, "viewerInteraction" | "gameMode" | "adapter">>;
@@ -52,17 +50,4 @@ export function manualPassOffered(store: PassInputs): boolean {
  */
 export function isPassWithheld({ gameState }: Pick<GameStore, "gameState">): boolean {
   return gameState?.waiting_for?.type === "Priority" && gameState.derived?.pass_destination === null;
-}
-
-/**
- * True in the last step of the viewer's own turn, when the engine says the next pass ends that turn. The main button then
- * reads End turn and sends the turn pass, and Space does the same: after a response resolves the turn still ends by itself.
- * A turn pass the engine would not take (refused, or no "Fewer stops" submission published) leaves the plain pass.
- */
-export function passEndsOwnTurn({ adapter, gameState }: Pick<PassInputs, "adapter" | "gameState">): boolean {
-  const derived = gameState?.derived;
-  return derived?.pass_destination?.type === "NextTurn"
-    && derived.auto_pass_refusal == null
-    && turnDisplayFor(gameState, perspectiveOf(gameState, getPlayerId()), false).turn === "mine"
-    && (effectivePriorityPassingMode() !== "SkipLowUseWindows" || currentPassTurn({ adapter, gameState }) !== undefined);
 }

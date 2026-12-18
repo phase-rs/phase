@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Termina turno",
-        "body": "Termina turno, nel turno di qualsiasi giocatore, continua a passare la priorità fino alla fine del turno corrente, a meno che una scelta, uno stop, una magia o un'abilità di un altro giocatore o il Controllo totale non interrompa."
+        "body": "Termina turno, nel turno di qualsiasi giocatore, continua a passare la priorità fino alla fine del turno corrente, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità, ricevi la priorità; con Meno soste, solo se puoi rispondere."
       },
       "manaPayment": {
         "title": "Pagamento del mana",

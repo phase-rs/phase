@@ -509,7 +509,7 @@ type TurnDisplay = Pick<StateDisplay, "turn" | "turnTone" | "turnOwner" | "turnS
  * the rendered perspective. With no view, or a view with no owner, no seat is
  * marked: the client never names a turn from `active_player`.
  */
-export function turnDisplayFor(
+function turnDisplayFor(
   gameState: GameState | null,
   perspective: PlayerId,
   spectating: boolean,

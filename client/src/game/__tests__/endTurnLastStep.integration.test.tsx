@@ -1,14 +1,22 @@
+import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import init, { export_game_state_json, get_filtered_game_state, initialize_game, submit_action, submit_interaction_js } from "@wasm/engine";
 import type { ActionResult, GameAction, GameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
+import { ActionButton } from "../../components/board/ActionButton";
 import { formatMetadata } from "../../data/formatRegistry";
+import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
+import { useGameStore } from "../../stores/gameStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
+import { abandonPendingDispatches } from "../dispatch";
 
-// Your own last step, in the real engine: what End turn (and Space) sends there, beside the plain pass it replaced.
+// Your own last step, in the real engine: the plain pass (Go to Next Turn and Space) beside End turn's turn pass.
 const pass: GameAction = { type: "PassPriority" };
 const keep: GameAction = { type: "MulliganDecision", data: { choice: { type: "Keep" } } };
 const endTurn: GameAction = { type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } };
@@ -78,6 +86,8 @@ function respondWithBolt(): void {
 
 const turn = () => ({ active: state().active_player, phase: state().phase, stack: state().stack.length, life: state().players[0].life });
 
+let adapter: WasmAdapter;
+
 describe("your own last step in real WASM", () => {
   beforeAll(async () => {
     const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
@@ -86,11 +96,20 @@ describe("your own last step in real WASM", () => {
     const cards = JSON.stringify(Object.fromEntries(["forest", "island", "mountain", "lightning bolt", "counterspell"].map((name) => [name, faces[name]])));
     vi.stubGlobal("Worker", undefined);
     vi.stubGlobal("fetch", async () => new Response(cards));
-    const adapter = new WasmAdapter();
+    adapter = new WasmAdapter();
     await adapter.initialize();
     await adapter.warmCardDatabase();
   }, 120_000);
-  afterAll(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    cleanup();
+    abandonPendingDispatches();
+    useGameStore.setState({ adapter: null });
+    useGameStore.getState().reset();
+  });
+  afterAll(() => {
+    adapter?.dispose();
+    vi.unstubAllGlobals();
+  });
 
   it.each([["End turn", endTurn], ["the plain pass", pass]])("%s ends the turn when nobody responds", (_name, press) => {
     reachLastStep({ counterspell: false });
@@ -152,5 +171,59 @@ describe("your own last step in real WASM", () => {
     waitsFor(1);
     apply(1, pass);
     expect(turn().active).toBe(1);
+  });
+
+  // The real buttons and Space, through the store and the real adapter: each sends the action its label names.
+  describe("pressing the buttons", () => {
+    function Keys() {
+      useKeyboardShortcuts();
+      return null;
+    }
+    /** Seat 0's last step on screen, played by this client. */
+    async function show(mode: "Standard" | "SkipLowUseWindows" = "Standard") {
+      reachLastStep({ counterspell: true });
+      if (mode !== "Standard") apply(0, { type: "SetPriorityPassingMode", data: { mode } });
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0, priorityPassingMode: mode });
+      act(() => {
+        useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+        useGameStore.setState({ gameMode: "local" });
+      });
+      const checkpoint = JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
+      await expect(useGameStore.getState().resumeGame("last-step", adapter, checkpoint)).resolves.toBe("installed");
+      render(<><ActionButton /><Keys /></>);
+    }
+    const handedOn = () => vi.waitFor(() => waitsFor(1), { timeout: 15_000 });
+    const pressSpace = () => act(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    });
+
+    it.each([
+      ["Go to Next Turn", () => fireEvent.click(screen.getByRole("button", { name: "Go to Next Turn" }))],
+      ["Space", pressSpace],
+    ])("%s passes once: after the response resolves you are asked again", async (_name, press) => {
+      await show();
+      expect(screen.getByRole("button", { name: "End turn" })).toBeTruthy();
+      press();
+      await handedOn();
+      respondWithBolt();
+      waitsFor(0);
+      apply(0, pass);
+      expect(turn()).toEqual({ active: 0, phase: "End", stack: 0, life: 17 });
+      waitsFor(0);
+    }, 60_000);
+
+    it.each(["Standard", "SkipLowUseWindows"] as const)("End turn on %s: after the response resolves the turn ends without asking again", async (mode) => {
+      await show(mode);
+      fireEvent.click(screen.getByRole("button", { name: "End turn" }));
+      await handedOn();
+      respondWithBolt();
+      waitsFor(0);
+      expect(turn()).toEqual({ active: 0, phase: "End", stack: 1, life: 20 });
+      apply(0, pass);
+      expect(turn()).toEqual({ active: 0, phase: "End", stack: 0, life: 17 });
+      waitsFor(1);
+      apply(1, pass);
+      expect(turn().active).toBe(1);
+    }, 60_000);
   });
 });

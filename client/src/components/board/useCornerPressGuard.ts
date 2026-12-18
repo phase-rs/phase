@@ -1,45 +1,39 @@
-import { type MouseEvent, type PointerEvent, type RefObject, useLayoutEffect, useRef } from "react";
+import { type MouseEvent, type PointerEvent, useRef } from "react";
 
-import { controlMotionMs } from "../../animation/controlMotion.ts";
-import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
-
-interface Offer { press: string; since: number }
 const buttonOf = (target: EventTarget) => (target as Element).closest<HTMLElement>("button[data-corner-press]");
+
+/** An opacity animation still in its first half: the words it brings in are not showing yet. */
+const hidesWords = (animation: Animation) => {
+  const effect = animation.effect as KeyframeEffect | null;
+  if (animation.playState !== "running" || typeof effect?.getKeyframes !== "function") return false;
+  const progress = effect.getComputedTiming().progress;
+  return progress != null && progress < 0.5 && effect.getKeyframes().some((frame) => "opacity" in frame);
+};
+
+/** True while the crossfade still shows the button's old words over it (or nothing yet, for a new button). */
+const wordsHidden = (button: HTMLElement) =>
+  [button, ...button.querySelectorAll<HTMLElement>("[data-corner-label]")]
+    .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
 
 /**
  * Keeps a pointer press on the action the player could see when they made it. The panel's buttons change under a resting
  * pointer as the game moves on, so a click is dropped when:
  * - the button offered another action when the pointer went down than it does on release;
- * - the pointer went down in the first half of the crossfade to another action, while the old words still showed;
+ * - the pointer went down in the first half of a crossfade on that button, while its old words still showed;
  * - it is the fast second click of a double click, and the first one landed on another action (End turn turns into
- *   Stop passing in the same place, and the second click would undo the first).
- * Any other press acts at once, also during the rest of the movement. Actions are told apart by `data-corner-press`.
+ *   Stop passing in the same place, and Attack with None into its confirmation: the second click would act on words
+ *   the player had not read).
+ * Any other press acts at once: during the rest of the movement, and whenever no crossfade runs (the panel's first
+ * buttons, a change of screen size, no animations). Actions are told apart by `data-corner-press`.
  */
-export function useCornerPressGuard(panelRef: RefObject<HTMLElement | null>) {
-  const pace = usePresentationPace();
-  const offers = useRef(new Map<string, Offer>());
+export function useCornerPressGuard() {
   const down = useRef<{ press: string | null; early: boolean } | null>(null);
   const clicked = useRef<string | null>(null);
-
-  useLayoutEffect(() => {
-    const before = offers.current;
-    const now = new Map<string, Offer>();
-    for (const button of panelRef.current?.querySelectorAll<HTMLElement>("button[data-corner-press]") ?? []) {
-      const slot = button.dataset.cornerSlot!, press = button.dataset.cornerPress!;
-      const was = before.get(slot);
-      now.set(slot, was?.press === press ? was : { press, since: performance.now() });
-    }
-    offers.current = now;
-  });
 
   return {
     onPointerDownCapture: (event: PointerEvent) => {
       const button = buttonOf(event.target);
-      const offer = button && offers.current.get(button.dataset.cornerSlot!);
-      down.current = {
-        press: button?.dataset.cornerPress ?? null,
-        early: !!offer && performance.now() - offer.since < controlMotionMs(pace) / 2,
-      };
+      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && wordsHidden(button) };
     },
     onClickCapture: (event: MouseEvent) => {
       // A keyboard or scripted click has no pointer press behind it.

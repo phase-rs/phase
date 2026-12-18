@@ -239,12 +239,8 @@ export function getCanActForWaitingState(): boolean {
 export function usePerspectivePlayerId(): PlayerId {
   const playerId = usePlayerId();
   const gameState = useGameStore((s) => s.gameState);
-  return perspectiveOf(gameState, playerId);
-}
-
-/** The seat `playerId` plays and sees the board from: the controlled one during a turn it controls. */
-export function perspectiveOf(gameState: GameState | null, playerId: PlayerId): PlayerId {
-  return gameState?.turn_decision_controller === playerId ? gameState.active_player : playerId;
+  if (!gameState) return playerId;
+  return gameState.turn_decision_controller === playerId ? gameState.active_player : playerId;
 }
 
 export function useCanActForWaitingState(): boolean {

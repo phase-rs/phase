@@ -9,7 +9,7 @@ import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effe
 import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
-import { dispatchMainPass, dispatchPassTurn } from "../game/passTurnRequest";
+import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { isSpectatorModeNow } from "./useSpectatorMode";
@@ -37,7 +37,7 @@ export function keepActivationKeysLocal(event: ReactKeyboardEvent<HTMLElement>):
  * Registers global keyboard shortcuts for the game.
  * - ?: Open help and shortcuts
  * - Alt: Toggle parsed-abilities preview (shared via useAltToggle)
- * - Space: Pass priority / advance phase; in your own last step, end the turn
+ * - Space: Pass priority / advance phase
  * - Enter: Toggle end-turn mode
  * - F: Toggle full control
  * - Z: Undo last unrevealed-info action
@@ -205,7 +205,7 @@ export function useKeyboardShortcuts({
             // Space stays claimed so it cannot activate a focused button instead.
             e.preventDefault();
             // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
-            if (!isPassWithheld(useGameStore.getState())) dispatchMainPass();
+            if (!isPassWithheld(useGameStore.getState())) dispatchAction({ type: "PassPriority" });
           }
           break;
 

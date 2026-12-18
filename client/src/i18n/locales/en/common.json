@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "End turn",
-        "body": "End turn keeps passing priority until the current turn ends, on any player's turn, unless a choice, a stop, another player's spell or ability, or Full Control interrupts."
+        "body": "End turn keeps passing priority until the current turn ends, on any player's turn, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability, you get priority; on Fewer stops, only if you can respond to it."
       },
       "manaPayment": {
         "title": "Mana payment",

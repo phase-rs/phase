@@ -296,7 +296,8 @@ describe("Enter for a teammate with no manual pass left", () => {
   });
 });
 
-// The last step of the viewer's own turn: the main button reads End turn, and Space is that button.
+// The last step of the viewer's own turn: Space is the main button, Go to Next Turn, a one-time pass, as on main.
+// End turn beside it sends the turn pass.
 describe("Space in your own last step", () => {
   const lastStep = (owner: number, derived: object = {}) => seatState(0, {
     active_player: owner, phase: "End",
@@ -305,12 +306,16 @@ describe("Space in your own last step", () => {
   const pressSpace = () => act(() => {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
   });
-  /** What one press sends, and then what the main button sends on the same state. */
-  async function spaceThenButton(state: GameState) {
+  /** What Space sends, what the main button sends, and what End turn sends, each on the same state. */
+  async function presses(state: GameState) {
     mountSeat(0, state);
     const out = [];
     const { container } = render(<ActionButton />);
-    for (const press of [pressSpace, () => fireEvent.click(container.querySelector(".corner-action-primary")!)]) {
+    for (const press of [
+      pressSpace,
+      () => fireEvent.click(container.querySelector(".corner-action-primary")!),
+      () => fireEvent.click(container.querySelector(".corner-action-turn")!),
+    ]) {
       vi.mocked(dispatchAction).mockClear();
       vi.mocked(dispatchPassTurnInteraction).mockClear();
       press();
@@ -319,27 +324,16 @@ describe("Space in your own last step", () => {
     }
     return out;
   }
+  const plain = { sent: [{ type: "PassPriority" }], submitted: [] };
 
-  it.each(["Standard", "FullControl"] as const)("%s: Space and End turn both send the turn pass", async (mode) => {
+  it.each(["Standard", "FullControl"] as const)("%s: Space and Go to Next Turn pass once, End turn sends the turn pass", async (mode) => {
     usePreferencesStore.setState({ priorityPassingMode: mode });
     const turnPass = { sent: [{ type: "SetAutoPass", data: { mode: BASE_MODE } }], submitted: [] };
-    expect(await spaceThenButton(lastStep(0))).toEqual([turnPass, turnPass]);
+    expect(await presses(lastStep(0))).toEqual([plain, plain, turnPass]);
   });
 
-  it("Fewer stops: Space and End turn both send the engine's own turn pass", async () => {
+  it("Fewer stops: Space and Go to Next Turn pass once, End turn sends the engine's own turn pass", async () => {
     usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
-    const turnPass = { sent: [], submitted: [PASS_TURN] };
-    expect(await spaceThenButton(lastStep(0))).toEqual([turnPass, turnPass]);
-  });
-
-  it.each([
-    ["on another player's turn", "Standard", lastStep(1)],
-    ["when the turn may not end", "Standard", lastStep(0, { pass_destination: { type: "Unknown" } })],
-    ["when the engine refuses a turn pass", "Standard", lastStep(0, { auto_pass_refusal: "NoDecision" })],
-    ["on Fewer stops with no turn pass published", "SkipLowUseWindows", lastStep(0, { pass_turn_submission: null })],
-  ] as const)("both send the plain pass %s", async (_name, mode, state) => {
-    usePreferencesStore.setState({ priorityPassingMode: mode });
-    const plain = { sent: [{ type: "PassPriority" }], submitted: [] };
-    expect(await spaceThenButton(state)).toEqual([plain, plain]);
+    expect(await presses(lastStep(0))).toEqual([plain, plain, { sent: [], submitted: [PASS_TURN] }]);
   });
 });

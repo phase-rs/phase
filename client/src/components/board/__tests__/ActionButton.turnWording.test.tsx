@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AutoPassMode, DerivedViews, GameState, TurnOwner, ViewerInteraction, WaitingFor } from "../../../adapter/types";
 import { dispatchAction } from "../../../game/dispatch.ts";
-import { CONTROL_MOTION_MS } from "../../../animation/controlMotion";
-import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import {
@@ -103,11 +101,13 @@ describe.each([2, 4])("the pass buttons with %i seats", (seats) => {
       expect(labels()).toEqual(["Go to Combat", "End turn"]);
     });
 
-    it("has one End turn button in the last step, which sends the turn pass", () => {
+    it("keeps a one-time pass beside End turn in the last step, as main does", () => {
       const { container } = mount({ seats, owner: seat(0), derived: toNextTurn });
-      // No smaller row under it: it sits at the bottom of the panel.
-      expect(rows(container)).toHaveLength(1);
-      expect(labels()).toEqual(["End turn"]);
+      expect(rows(container)).toHaveLength(2);
+      expect(labels()).toEqual(["Go to Next Turn", "End turn"]);
+      fireEvent.click(screen.getByRole("button", { name: "Go to Next Turn" }));
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
+      vi.mocked(dispatchAction).mockClear();
       fireEvent.click(screen.getByRole("button", { name: "End turn" }));
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "SetAutoPass", data: { mode: PASS_REST } });
     });
@@ -202,32 +202,28 @@ describe.each([2, 4])("the pass buttons with %i seats", (seats) => {
     });
 
     it("a press while Waiting still fades out is dropped when priority arrives; a press after it passes", () => {
-      let now = 1000;
-      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
-      try {
-        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
-        mount({ seats, owner: seat(other), holder: other });
-        now += 1000;
-        const mine = buildPriorityWaitingFor({ data: { player: 0 } });
-        act(() => useGameStore.setState({
-          waitingFor: mine,
-          gameState: { ...useGameStore.getState().gameState!, priority_player: 0, waiting_for: mine },
-        }));
-        expect(labels()[0]).toBe("Pass Priority");
-        const face = () => screen.getByRole("button", { name: "Pass Priority" }).querySelector("[data-corner-label]")!;
-        now += CONTROL_MOTION_MS / 2 - 1;
-        fireEvent.pointerDown(face());
-        fireEvent.click(face(), { detail: 1 });
-        expect(dispatchAction).not.toHaveBeenCalled();
-        now += 1;
-        fireEvent.pointerDown(face());
-        fireEvent.click(face(), { detail: 1 });
-        expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
-      } finally {
-        clock.mockRestore();
-        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
-      }
+      mount({ seats, owner: seat(other), holder: other });
+      const mine = buildPriorityWaitingFor({ data: { player: 0 } });
+      act(() => useGameStore.setState({
+        waitingFor: mine,
+        gameState: { ...useGameStore.getState().gameState!, priority_player: 0, waiting_for: mine },
+      }));
+      expect(labels()[0]).toBe("Pass Priority");
+      const face = () => screen.getByRole("button", { name: "Pass Priority" }).querySelector<HTMLElement>("[data-corner-label]")!;
+      // The crossfade's fade-in on the new words, as the browser runs it (jsdom has no animations): Waiting still shows
+      // over the button until half time.
+      const fadeIn = (progress: number) => Object.assign(face(), { getAnimations: () => [{
+        playState: "running",
+        effect: { getComputedTiming: () => ({ progress }), getKeyframes: () => [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }] },
+      }] });
+      fadeIn(0.49);
+      fireEvent.pointerDown(face());
+      fireEvent.click(face(), { detail: 1 });
+      expect(dispatchAction).not.toHaveBeenCalled();
+      fadeIn(0.5);
+      fireEvent.pointerDown(face());
+      fireEvent.click(face(), { detail: 1 });
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
     });
 
     it("the viewer's own paused Resolve All run says Pass Priority beside its cancel", () => {
@@ -322,7 +318,7 @@ describe("what goes with the label", () => {
     expect(tone("Resolve")).toEqual(["bg-[#006b48]"]);
     stack.unmount();
     mount({ owner: seat(0), derived: toNextTurn });
-    expect(tone("End turn")).toEqual(["bg-[#934a00]"]);
+    expect(tone("Go to Next Turn")).toEqual(["bg-[#934a00]"]);
   });
 
   it.each([
@@ -394,9 +390,9 @@ describe("the frozen label table", () => {
       expect(labels()).toEqual([main, "End turn"]);
     });
 
-    it("your turn's last step: one End turn", () => {
+    it("your turn's last step: Go to Next Turn, then End turn", () => {
       mount({ seats, owner: seat(0), derived: toNextTurn });
-      expect(labels()).toEqual(["End turn"]);
+      expect(labels()).toEqual(["Go to Next Turn", "End turn"]);
     });
 
     it("your turn with a stack: Resolve, then End turn and Resolve all", () => {

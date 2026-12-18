@@ -206,7 +206,7 @@ test.describe("step names", () => {
     ["Upkeep", "Go to Draw", 2, false],
     ["PreCombatMain", "Go to Combat", 3, false],
     ["PostCombatMain", "Go to End Step", 2, false],
-    ["End", "End turn", 2, false],
+    ["End", "Go to Next Turn", 2, false],
     ["PreCombatMain", "Go to Combat", 4, true],
   ] as const) {
     test(`${phase}, ${seats} seats${populated ? ", populated hand and board" : ""}: names the step the engine publishes`, async ({ page }) => {
@@ -352,6 +352,201 @@ test.describe("the change between button sets", () => {
       expect(overlaps).toEqual([]);
     });
   }
+
+  const attackerPrompt = () => ({
+    ...state(2, "DeclareAttackers", { populated: true, active: 0 }),
+    waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [101], valid_attack_targets: [{ type: "Player", data: 1 }] } },
+    priority_passing_modes: { 0: "FullControl" },
+  });
+
+  const offerState = (count: number) => {
+    const base = state(4, "PreCombatMain", { populated: true, active: 1, stack: true });
+    const colors = ["White", "Red"];
+    const sources = Array.from({ length: count }, (_, i) => ({
+      ...object("grizzly bears", 150 + i, 0, "Battlefield"),
+      name: `Offer ${i + 1}`, base_name: `Offer ${i + 1}`, tapped: true,
+    }));
+    return {
+      ...base,
+      objects: { ...base.objects, ...Object.fromEntries(sources.map((source) => [source.id, source])) },
+      battlefield: [...base.battlefield, ...sources.map((source) => source.id)],
+      players: base.players.map((player: Record<string, unknown>, seat: number) => seat === 0 ? {
+        ...player,
+        mana_pool: { mana: sources.map((_, i) => ({ color: colors[i % 2], source_id: 0, pip_id: i + 1, snow: false, restrictions: [] })) },
+      } : player),
+      transient_continuous_effects: sources.map((source, i) => ({
+        id: i + 1, source_id: source.id, source_name: `Offer ${i + 1}`, controller: 0,
+        timestamp: source.timestamp, duration: "UntilHostLeavesPlay",
+        affected: { type: "SpecificObject", id: source.id },
+        affected_recipient: { object_id: source.id, incarnation: 0 },
+        modifications: [],
+        end_permission: { group: i + 1, cost: { type: "Cost", generic: 0, shards: [colors[i % 2]] } },
+      })),
+      next_continuous_effect_id: count + 1,
+      next_end_effect_group_id: count + 1,
+    };
+  };
+
+  /**
+   * Holds the panel's running change at `at` of its length (almost still), so the next press lands in the half a test
+   * names however slow the runner is. Returns how many animations it holds: none means no change was running.
+   */
+  const holdChange = (page: Page, at: number) => page.evaluate((at) => {
+    const running = document.querySelector("[data-action-button-panel]")!.getAnimations({ subtree: true })
+      .filter((animation) => animation.playState === "running");
+    for (const animation of running) {
+      animation.currentTime = Number(animation.effect!.getComputedTiming().duration) * at;
+      animation.playbackRate = 0.001;
+    }
+    return running.length;
+  }, at);
+  const releaseChange = (page: Page) => page.evaluate(() => {
+    for (const animation of document.querySelector("[data-action-button-panel]")!.getAnimations({ subtree: true })) animation.playbackRate = 1;
+  });
+
+  // Selecting a creature changes the panel; clicking it again in the middle of that change must not stack a second
+  // picture on the same place. Every frame is read until the fading layer is gone.
+  for (const { half, at } of [{ half: "first", at: 0.25 }, { half: "second", at: 0.75 }]) {
+    test(`interrupting a crossfade in the ${half} half keeps one picture per place and one readable label`, async ({ page }) => {
+      await load(page, attackerPrompt(), "en", false, 4);
+      const panel = page.locator("[data-action-button-panel]");
+      const bears = page.locator('[data-permanent-card="101"]');
+      await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeEnabled();
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => {
+        const seen = window as unknown as { overlaps: string[]; doubles: string[]; frames: number; recording: boolean };
+        Object.assign(seen, { overlaps: [], doubles: [], frames: 0, recording: true });
+        const root = document.querySelector("[data-action-button-panel]")!;
+        // What the eye gets: the label's own opacity times every ancestor's, animations included.
+        const shown = (el: Element) => {
+          let opacity = 1;
+          for (let at: Element | null = el; at && at !== root.parentElement; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
+          return opacity;
+        };
+        const frame = () => {
+          seen.frames++;
+          const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({ text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el) }))
+            .filter((label) => label.text && label.box.width && label.opacity > 0.2);
+          for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
+            if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
+              seen.overlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
+            }
+          }
+          const slots = Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"), (el) => ({ slot: el.dataset.cornerSlot!, box: el.getBoundingClientRect() }));
+          const counts = new Map<string, number>();
+          for (const picture of Array.from(root.querySelectorAll(".corner-action-fading > *"))) {
+            const box = picture.getBoundingClientRect();
+            let best = "", bestArea = 0;
+            for (const slot of slots) {
+              const w = Math.min(box.right, slot.box.right) - Math.max(box.left, slot.box.left);
+              const h = Math.min(box.bottom, slot.box.bottom) - Math.max(box.top, slot.box.top);
+              const area = Math.max(0, w) * Math.max(0, h);
+              if (area > bestArea) { bestArea = area; best = slot.slot; }
+            }
+            if (!best) continue;
+            const count = (counts.get(best) ?? 0) + 1;
+            counts.set(best, count);
+            if (count > 1) seen.doubles.push(`${best} has ${count} fading pictures`);
+          }
+          if (seen.recording) requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      });
+      await bears.click();
+      await expect(panel.getByRole("button", { name: "Confirm Attackers (1)", exact: true })).toBeVisible();
+      expect(await holdChange(page, at), "the first change is still running when the second begins").toBeGreaterThan(0);
+      await bears.click();
+      await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeVisible();
+      await releaseChange(page);
+      await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+      const { overlaps, doubles, frames } = await page.evaluate(() => {
+        const seen = window as unknown as { overlaps: string[]; doubles: string[]; frames: number; recording: boolean };
+        seen.recording = false;
+        return { overlaps: seen.overlaps, doubles: seen.doubles, frames: seen.frames };
+      });
+      expect(frames).toBeGreaterThan(20);
+      expect(overlaps).toEqual([]);
+      expect(doubles).toEqual([]);
+    });
+  }
+
+  test("a press while the new words are still hidden is dropped, and one after the half acts", async ({ page }) => {
+    await observeEngine(page);
+    await load(page, attackerPrompt(), "en", false, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const bears = page.locator('[data-permanent-card="101"]');
+    await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    await bears.click();
+    const confirm = panel.getByRole("button", { name: "Confirm Attackers (1)", exact: true });
+    await expect(confirm).toBeVisible();
+    expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+    const box = (await confirm.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(false);
+    expect(await holdChange(page, 0.75)).toBeGreaterThan(0);
+    await page.mouse.click(x, y);
+    await releaseChange(page);
+    await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
+  });
+
+  test("fading offer pictures stay inside a scrolled offers list and hidden rows do not appear", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await load(page, offerState(6), "en", true, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const offers = page.locator(".corner-action-offers");
+    await expect(offers.locator("button")).toHaveCount(6);
+    await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    expect(await offers.evaluate((el) => el.scrollHeight > el.clientHeight + 1)).toBe(true);
+    await offers.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect.poll(() => offers.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const listBox = (await offers.boundingBox())!;
+    const labels = await offers.locator("button").evaluateAll((buttons) => buttons.map((button) => (button.querySelector("[data-corner-label]")?.textContent ?? "").trim()));
+    const boxes = await offers.locator("button").evaluateAll((buttons) => buttons.map((button) => {
+      const r = button.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    }));
+    const hidden = labels.filter((_, i) => boxes[i].bottom <= listBox.y + 1 || boxes[i].top >= listBox.y + listBox.height - 1);
+    expect(hidden.length).toBeGreaterThan(0);
+    await page.evaluate(({ labels, hidden, clip }) => {
+      const seen = window as unknown as { frames: number; fading: number; offer: number; outside: string[]; hidden: string[]; recording: boolean };
+      Object.assign(seen, { frames: 0, fading: 0, offer: 0, outside: [], hidden: [], recording: true });
+      const frame = () => {
+        seen.frames++;
+        const pictures = Array.from(document.querySelectorAll(".corner-action-fading > *"));
+        if (pictures.length) seen.fading++;
+        for (const picture of pictures) {
+          const text = (picture.querySelector("[data-corner-label]")?.textContent ?? picture.textContent ?? "").trim();
+          const isOffer = labels.some((label) => label.length > 0 && (text.includes(label) || label.includes(text)));
+          if (!isOffer) continue;
+          seen.offer++;
+          if (hidden.some((label) => label.length > 0 && (text.includes(label) || label.includes(text)))) seen.hidden.push(text);
+          const box = picture.getBoundingClientRect();
+          if (box.left < clip.left - 1.5 || box.right > clip.right + 1.5 || box.top < clip.top - 1.5 || box.bottom > clip.bottom + 1.5) {
+            seen.outside.push(`${text} ${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.width)}x${Math.round(box.height)}`);
+          }
+        }
+        if (seen.recording) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    }, { labels, hidden, clip: { left: listBox.x, top: listBox.y, right: listBox.x + listBox.width, bottom: listBox.y + listBox.height } });
+    await panel.getByRole("button", { name: "Pass Priority", exact: true }).click();
+    await expect(page.locator(".corner-action-fading")).not.toHaveCount(0);
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+    const { frames, fading, offer, outside, hidden: hiddenSeen } = await page.evaluate(() => {
+      const seen = window as unknown as { frames: number; fading: number; offer: number; outside: string[]; hidden: string[]; recording: boolean };
+      seen.recording = false;
+      return { frames: seen.frames, fading: seen.fading, offer: seen.offer, outside: seen.outside, hidden: seen.hidden };
+    });
+    expect(frames).toBeGreaterThan(20);
+    expect(fading, "the offers fade when priority passes").toBeGreaterThan(0);
+    expect(offer, "offer pictures were recorded").toBeGreaterThan(0);
+    expect(outside).toEqual([]);
+    expect(hiddenSeen).toEqual([]);
+  });
 });
 
 // Every language's words in the real buttons at main's corner sizes, with a mouse and on touch: each label takes two

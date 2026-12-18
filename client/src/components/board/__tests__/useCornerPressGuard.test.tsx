@@ -1,51 +1,37 @@
-import { useRef } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CONTROL_MOTION_MS } from "../../../animation/controlMotion";
-import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useCornerPressGuard } from "../useCornerPressGuard";
 
 const act = vi.fn();
 function Panel({ press }: { press: string }) {
-  const ref = useRef<HTMLDivElement>(null);
   return (
-    <div ref={ref} {...useCornerPressGuard(ref)}>
-      <button data-corner-slot="main" data-corner-press={press} onClick={() => act(press)}><span>{press}</span></button>
+    <div {...useCornerPressGuard()}>
+      <button data-corner-slot="main" data-corner-press={press} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
     </div>
   );
 }
-const label = () => screen.getByRole("button").firstElementChild!;
+const label = () => screen.getByRole("button").firstElementChild as HTMLElement;
 const down = () => fireEvent.pointerDown(label());
 const click = (detail = 1) => fireEvent.click(label(), { detail });
 
+/** The label's crossfade, as the motion hook runs it: an opacity animation at `progress`. jsdom has no animations. */
+function fading(progress: number | null, keyframes: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }]) {
+  const animation = {
+    playState: progress === null ? "finished" : "running",
+    effect: { getComputedTiming: () => ({ progress }), getKeyframes: () => keyframes },
+  } as unknown as Animation;
+  Object.assign(label(), { getAnimations: () => [animation] });
+}
+
 describe("useCornerPressGuard", () => {
-  let now = 0;
-  beforeEach(() => {
-    now = 1000;
-    act.mockClear();
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
-  });
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-  });
-  /** A panel at rest on `press`, then changed to `next`, `after` ms ago. */
-  function changed(press: string, next: string, after: number) {
-    const view = render(<Panel press={press} />);
-    now += 1000;
-    view.rerender(<Panel press={next} />);
-    now += after;
-    return view;
-  }
+  beforeEach(() => act.mockClear());
+  afterEach(() => cleanup());
 
   it("drops a click whose button changed action while the pointer was down", () => {
     const view = render(<Panel press="pass" />);
-    now += 1000;
     down();
     view.rerender(<Panel press="endTurn" />);
-    now += 1000;
     click();
     expect(act).not.toHaveBeenCalled();
     // The next whole press on the new button works.
@@ -54,45 +40,48 @@ describe("useCornerPressGuard", () => {
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });
 
-  it("drops a press made while the old words still showed, and takes one made later in the movement", () => {
-    changed("pass", "endTurn", CONTROL_MOTION_MS / 2 - 1);
+  it("drops a press made while the crossfade still hides the new words, and takes one made later in the movement", () => {
+    const view = render(<Panel press="pass" />);
+    view.rerender(<Panel press="endTurn" />);
+    fading(0.49);
     down();
     click();
     expect(act).not.toHaveBeenCalled();
-    now += 1;
+    fading(0.5);
     down();
     click();
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });
 
-  it("takes a press at once when the action is the same, and when there is no animation", () => {
-    changed("pass", "pass", 0);
-    down();
-    click();
-    expect(act).toHaveBeenCalledExactlyOnceWith("pass");
-    cleanup();
-    act.mockClear();
-    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-    changed("pass", "endTurn", 0);
+  it("takes a press at once when no crossfade runs: a new action on the first draw, after a resize, or with no animations", () => {
+    const view = render(<Panel press="pass" />);
+    view.rerender(<Panel press="endTurn" />);
     down();
     click();
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+    act.mockClear();
+    // A finished fade, and a running movement that only slides the button, hide no words either.
+    for (const scene of [() => fading(null), () => fading(0.1, [{ transform: "none" }, { transform: "scale(2)" }])]) {
+      scene();
+      down();
+      click();
+    }
+    expect(act).toHaveBeenCalledTimes(2);
   });
 
   it("drops the second click of a double click that landed on another action", () => {
     const view = render(<Panel press="endTurn" />);
-    now += 1000;
     down();
     click(1);
     view.rerender(<Panel press="stopPassing" />);
-    now += 120;
     down();
     click(2);
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });
 
   it("leaves keyboard clicks alone", () => {
-    changed("pass", "endTurn", 0);
+    render(<Panel press="endTurn" />);
+    fading(0.1);
     click(0);
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });

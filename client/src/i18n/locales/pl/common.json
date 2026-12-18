@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Zakończ turę",
-        "body": "„Zakończ turę” w turze dowolnego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie, czar lub zdolność innego gracza lub Pełna kontrola."
+        "body": "„Zakończ turę” w turze dowolnego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć."
       },
       "manaPayment": {
         "title": "Płatność many",

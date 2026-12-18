@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Zug beenden",
-        "body": "„Zug beenden“ gibt in jedem Zug die Priorität weiter ab, bis der aktuelle Zug endet, sofern keine Wahl, kein Stopp, kein Zauberspruch und keine Fähigkeit eines anderen Spielers und keine volle Kontrolle unterbricht."
+        "body": "„Zug beenden“ gibt in jedem Zug die Priorität weiter ab, bis der aktuelle Zug endet, sofern keine Wahl, kein Stopp und keine volle Kontrolle unterbrechen. Wirkt ein anderer Spieler einen Zauberspruch oder aktiviert eine Fähigkeit, erhältst du Priorität; bei „Weniger Stopps“ nur, wenn du darauf antworten kannst."
       },
       "manaPayment": {
         "title": "Manabezahlung",

@@ -257,9 +257,8 @@
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "endTurn": "End turn",
-    "endTurnTooltip": "End your turn. If a player responds, you get priority; after that resolves, your turn keeps ending. Stop passing cancels it. Shortcut: Space.",
     "stopPassing": "Stop passing",
-    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop, another player's spell or ability, or Full Control interrupts. Shortcut: Enter.",
+    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
     "passing": "Passing…",
     "resolvingStack": "Resolving Stack..."
   },
