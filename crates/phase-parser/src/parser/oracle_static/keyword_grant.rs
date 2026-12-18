@@ -1549,7 +1549,7 @@ pub(super) fn parse_continuous_modifications_for(
         modifications.push(ContinuousModification::RemoveType { core_type });
     }
 
-    // CR 510.1c: Aura/Equipment-style compound statics can attach the
+    // CR 510.1a + CR 101.1: Aura/Equipment-style compound statics can attach the
     // toughness-combat-damage rule to the same affected object as a P/T
     // modification ("Enchanted creature gets +0/+2 and assigns…"). The same
     // predicate also rides one-shot duration-bound continuous effects whose

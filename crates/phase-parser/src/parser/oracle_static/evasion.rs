@@ -2192,8 +2192,8 @@ pub(crate) fn parse_assigns_damage_from_toughness_predicate(input: &str) -> Orac
     .parse(input)
 }
 
-/// CR 510.1c: Parse "each creature [you control] [with condition] assigns combat damage
-/// equal to its toughness rather than its power" patterns.
+/// CR 510.1a + CR 101.1: Parse "each creature [you control] [with condition] assigns combat
+/// damage equal to its toughness rather than its power" patterns.
 ///
 /// Supports Oracle patterns:
 /// - "each creature you control assigns combat damage equal to its toughness..."
@@ -2208,7 +2208,7 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     let suffix = "assigns combat damage equal to its toughness rather than its power";
     let suffix_alt = "assign combat damage equal to their toughness rather than their power";
 
-    // CR 510.1c: Self-referential variant — "This creature assigns..." or
+    // CR 510.1a + CR 101.1: Self-referential variant — "This creature assigns..." or
     // the canonical "~ assigns..." form (post-self-noun normalization).
     if let Some(rest) =
         nom_tag_lower(lower, lower, "this creature ").or_else(|| nom_tag_lower(lower, lower, "~ "))

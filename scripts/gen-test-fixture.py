@@ -94,7 +94,10 @@ ALWAYS_SCAN_SRC_FILES = [
 
 # Phase AI owns a small number of real-card scenarios that load the engine
 # fixture directly, rather than through the engine test-support wrapper.
-FIXTURE_CONSUMER_TEST_FILES = [REPO_ROOT / "crates/phase-ai/src/search.rs"]
+FIXTURE_CONSUMER_TEST_FILES = [
+    REPO_ROOT / "crates/phase-ai/src/search.rs",
+    REPO_ROOT / "crates/phase-ai/tests/scenarios.rs",
+]
 
 # Double-quoted Rust string literal contents (handles \" escapes).
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')

@@ -84,9 +84,9 @@ created card definitions.
 - **Covers:** the pre-typed `{"type":"AssignDamageFromToughness"}` unit tag,
   read as `AssignDamageFrom { basis: Toughness }`; the legacy
   `assigns_damage_from_toughness: true` object field, read as
-  `damage_assignment_basis: Some(Toughness)`. Saved games and committed
-  integration-card fixtures carry the old tag; rewrite the fixtures in place
-  when the shim is removed.
+  `damage_assignment_basis: Some(Toughness)`. Frozen `.json.gz` saves and
+  scenarios carry the old tag/bool; committed integration-card fixtures were
+  regenerated to the typed form.
 - **Added in:** 0.147.0.
 - **Removal trigger:** the compile-time check fails after 0.161.x.
 - **Source:** `crates/phase-ast/src/types/ability.rs`

@@ -1256,7 +1256,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 510.1c: Attached-object conditional variants must precede the generic
+    // CR 510.1a + CR 101.1: Attached-object conditional variants must precede the generic
     // inverted "As long as ..." rewrite so the condition binds to the
     // enchanted/equipped creature rather than becoming an unrecognized SelfRef
     // condition.
@@ -2135,7 +2135,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "Each creature you control [with condition] assigns combat damage equal to its toughness" ---
-    // CR 510.1c: Doran-class effects that cause creatures to use toughness for combat damage.
+    // CR 510.1a + CR 101.1: Doran-class effects that cause creatures to use toughness for combat damage.
     if let Some(rest_tp) = nom_tag_tp(&tp, "during your turn, ") {
         if let Some(def) = parse_assigns_damage_from_toughness(rest_tp.lower, rest_tp.original) {
             return Some(

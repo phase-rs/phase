@@ -16629,11 +16629,11 @@ fn parse_compound_static_counter_minimum_variants() {
         .contains(&ContinuousModification::SetPower { value: 2 }));
 }
 
-// ── CR 510.1c: AssignDamageFromToughness (Doran-class) ─────────────
+// ── CR 510.1a + CR 101.1: AssignDamageFrom { basis: Toughness } (Doran-class) ─────────────
 
 #[test]
 fn static_assigns_damage_from_toughness_basic() {
-    // CR 510.1c: "Each creature you control assigns combat damage equal to its toughness"
+    // CR 510.1a + CR 101.1: "Each creature you control assigns combat damage equal to its toughness"
     let def = parse_static_line(
             "Each creature you control assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16654,7 +16654,7 @@ fn static_assigns_damage_from_toughness_basic() {
 
 #[test]
 fn static_assigns_damage_from_toughness_with_defender() {
-    // CR 510.1c: "Each creature you control with defender assigns combat damage..."
+    // CR 510.1a + CR 101.1: "Each creature you control with defender assigns combat damage..."
     let def = parse_static_line(
             "Each creature you control with defender assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16679,7 +16679,7 @@ fn static_assigns_damage_from_toughness_with_defender() {
 
 #[test]
 fn static_assigns_damage_from_toughness_gt_power() {
-    // CR 510.1c: "Each creature you control with toughness greater than its power..."
+    // CR 510.1a + CR 101.1: "Each creature you control with toughness greater than its power..."
     let def = parse_static_line(
             "Each creature you control with toughness greater than its power assigns combat damage equal to its toughness rather than its power.",
         )
@@ -26429,11 +26429,11 @@ fn max_hand_size_set_to_five() {
     );
 }
 
-// --- Group A: AssignDamageFromToughness global and self-referential variants ---
+// --- Group A: AssignDamageFrom { basis: Toughness } global and self-referential variants ---
 
 #[test]
 fn static_assigns_damage_from_toughness_all_creatures() {
-    // CR 510.1c: Global variant without "you control" — affects all creatures.
+    // CR 510.1a + CR 101.1: Global variant without "you control" — affects all creatures.
     let def = parse_static_line(
         "Each creature assigns combat damage equal to its toughness rather than its power.",
     )
@@ -26452,7 +26452,7 @@ fn static_assigns_damage_from_toughness_all_creatures() {
 
 #[test]
 fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
-    // CR 510.1c + CR 611.3a: Baldin's global toughness-damage static is
+    // CR 510.1a + CR 101.1 + CR 611.3a: Baldin's global toughness-damage static is
     // active only during its controller's turn.
     let def = parse_static_line(
         "During your turn, each creature assigns combat damage equal to its toughness rather than its power.",
@@ -26473,7 +26473,7 @@ fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
 
 #[test]
 fn static_assigns_damage_from_toughness_self() {
-    // CR 510.1c: Self-referential variant — "This creature assigns..."
+    // CR 510.1a + CR 101.1: Self-referential variant — "This creature assigns..."
     let def = parse_static_line(
         "This creature assigns combat damage equal to its toughness rather than its power.",
     )
