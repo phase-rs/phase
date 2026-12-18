@@ -221,6 +221,7 @@ mod face_down_spell_cost_filter;
 mod face_up_exile_and_two_other_target_witnesses;
 mod fact_or_fiction_pile_separation;
 mod fall_from_favor_monarch_untap;
+mod fall_of_kroog_retarget;
 mod fallaji_archaeologist_up_to_may_put;
 mod false_peace_skips_all_combat_phases;
 mod fan_out_pause_this_way;

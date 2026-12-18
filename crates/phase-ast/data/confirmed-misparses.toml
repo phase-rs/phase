@@ -2494,6 +2494,5 @@ face = [
   { key = "zuko, firebending master", class = "dropped_qualifier", clauses = ["Whenever you cast a spell during combat, you get an experience counter."] },
   { key = "zur the enchanter", class = "wrong_object", clauses = ["Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle."] },
   { key = "zurgo and ojutai", class = "dropped_qualifier", clauses = ["Put one of them into your hand and the rest on the bottom of your library in any order.", "You may return one of those Dragons to its owner's hand."] },
-  { key = "zurgo, thunder's decree", class = "wrong_object", clauses = ["During your end step, Warrior tokens you control have \"This token can't be sacrificed.\""] },
   { key = "zzzyxas's abyss", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, destroy all nonland permanents with the first name alphabetically among nonland permanents."] },
 ]
