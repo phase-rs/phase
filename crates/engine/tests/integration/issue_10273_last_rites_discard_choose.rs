@@ -255,29 +255,33 @@ fn last_rites_zero_discards_reveal_and_discard_nothing() {
     );
 }
 
-/// CR 609.3: two discards against a hand with one nonland card choose that
-/// card only. P1 discards it and keeps both Forests.
+/// CR 609.3: three discards against a hand with two nonland cards choose both
+/// of them. Two is neither the printed count read uncapped (three) nor a fixed
+/// single pick. P1 discards both and keeps the Forest.
 #[test]
 fn last_rites_short_hand_chooses_every_eligible_card() {
     let mut t = table(
-        &["Forest", "Lightning Bolt"],
-        &["Shock", "Forest", "Forest"],
+        &["Forest", "Lightning Bolt", "Grizzly Bears"],
+        &["Shock", "Counterspell", "Forest"],
     );
-    let (forest, bolt) = (t.caster_hand[0], t.caster_hand[1]);
-    let shock = t.target_hand[0];
+    let discards = t.caster_hand.clone();
+    let (shock, counterspell, their_forest) =
+        (t.target_hand[0], t.target_hand[1], t.target_hand[2]);
 
-    t.cast_and_discard(&[forest, bolt]);
+    t.cast_and_discard(&discards);
     assert_reveal_choice(
         &t.runner,
-        &[shock],
-        ObjectSelectionCardinality::Exactly { count: 1 },
+        &[shock, counterspell],
+        ObjectSelectionCardinality::Exactly { count: 2 },
     );
 
-    t.choose(&[shock]);
+    t.choose(&[shock, counterspell]);
 
     t.assert_spell_finished();
-    assert!(t.in_graveyard(shock));
-    let mut forests = t.target_hand[1..].to_vec();
-    forests.sort();
-    assert_eq!(t.hand(P1), forests, "both Forests stay in P1's hand");
+    assert!(t.in_graveyard(shock) && t.in_graveyard(counterspell));
+    assert_eq!(
+        t.hand(P1),
+        vec![their_forest],
+        "the Forest stays in P1's hand"
+    );
 }
