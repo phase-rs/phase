@@ -1346,6 +1346,17 @@ describe('registered supplementary decks', () => {
     expect(mixed.contraption_deck).toEqual(Array(200).fill('Arms Depot'));
   });
 
+  it.each([
+    ['.dck', '', '[Sideboard]'],
+    ['MTGA', ' (UNF) 235', 'Sideboard'],
+  ])('bounds the main deck and sideboard of an imported %s list', (_format, suffix, heading) => {
+    const list = (islands: number) => `1500 Plains${suffix}\n${heading}\n${islands} Island${suffix}`;
+    const deck = detectAndParseDeck(list(500));
+    expect(deck.main).toEqual([expect.objectContaining({ count: 1500, name: 'Plains' })]);
+    expect(deck.sideboard).toEqual([expect.objectContaining({ count: 500, name: 'Island' })]);
+    expect(() => detectAndParseDeck(list(501))).toThrow(RangeError);
+  });
+
   it('round-trips a mixed deck and the entire sheet registration in both formats', () => {
     const expected = {
       main: [{ count: 1, name: 'Island' }], sideboard: [{ count: 1, name: 'Forest' }],

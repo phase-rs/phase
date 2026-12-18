@@ -11850,6 +11850,7 @@ fn instruction_outlives_declined_gate(
         optional_player,
         optional_for,
         optional,
+        printed_clause: _,
         accepted_counter_placement: _, // resolution-only acceptance
         unless_pay,
         modal,
@@ -14009,6 +14010,7 @@ fn static_condition_reads_filter_population(
         | StaticCondition::EnchantedIsFaceDown
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -16872,6 +16874,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         modal: _,
         mode_abilities: _,
         // ---- inert for a seat: bound `_` with a one-line justification ----
+        printed_clause: _,
         accepted_counter_placement: _,   // resolution-only acceptance
         optional_player: _, // selects the optional actor; `optional` records the choice
         sibling_condition: _, // replication marker for `condition`, evaluates nothing itself
@@ -18686,6 +18689,25 @@ fn rewrite_commander_mana_value_reads(
         node = current.sub_ability.as_deref_mut();
     }
     true
+}
+
+/// CR 608.2d + CR 400.7: a resolution choice supersedes inherited
+/// targets and names the incarnation chosen before any replacement.
+/// CR 609.3: an empty choice must also reach the first dependent node
+/// before the chain walker checks it for a missing referent.
+fn bind_resolution_object_choice(
+    state: &GameState,
+    bound: &mut ResolvedAbility,
+    chosen: Option<ObjectId>,
+) {
+    let result = ForwardedResultContext::from_object_ids(state, chosen.as_slice());
+    bound.target_choice_timing = TargetChoiceTiming::Resolution;
+    bound.set_unpinned_targets(result.targets.clone());
+    bound.set_target_incarnations_recursive(result.object_incarnations.clone());
+    if let Some(child) = bound.sub_ability.as_mut() {
+        child.context.forwarded_result_context = Some(Box::new(result.clone()));
+    }
+    bound.context.forwarded_result_context = Some(Box::new(result));
 }
 
 /// CR 608.2d: park `continuation` (the node the pick will be bound to) and
@@ -34028,6 +34050,24 @@ fn resolve_chain_body(
             }
         }
     }
+
+    // CR 701.39a + CR 608.2c: publish the choice before counters can
+    // be replaced or pause. The normal handoff then carries the same
+    // occurrence into both an immediate rider and a parked continuation.
+    let bolster_choice;
+    let ability = match &ability.effect {
+        Effect::Bolster { count } if ability.sub_ability.is_some() => {
+            let chosen = match bolster::choose(state, ability, count) {
+                Ok(chosen) => chosen,
+                Err(waiting) => return Ok(waiting),
+            };
+            bolster_choice = rebound_ability(ability, |bound| {
+                bind_resolution_object_choice(state, bound, chosen);
+            });
+            &*bolster_choice
+        }
+        _ => ability,
+    };
 
     // CR 608.2d + CR 115.10a: An untargeted `PutCounter` recipient ("any
     // creature you control", no literal "target") or the object whose counter

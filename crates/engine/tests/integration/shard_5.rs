@@ -589,5 +589,6 @@ mod zhulodok_double_cascade;
 mod zilortha_lethal_damage_by_power;
 mod zimone_all_questioning;
 mod zone_change_reflexive_this_way;
+mod zurgo_thunders_decree;
 
 mod x_tap_restore;

@@ -35654,6 +35654,7 @@ macro_rules! declare_game_state {
         )*
     ) => {
         #[derive(Debug, Serialize)]
+        #[serde(remote = "Self")]
         #[cfg_attr(not(feature = "test-support"), derive(Clone))]
         pub struct GameState {
             $(
@@ -35728,7 +35729,24 @@ macro_rules! declare_game_state {
     };
 }
 
+/// Also marks unseated projections, whose viewer_projection is None.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewerSerialization;
+
+impl Serialize for GameState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let serialize = || GameState::serialize(self, serializer);
+        if self.viewer_serialization.is_some() {
+            crate::types::ability::without_printed_clauses(serialize)
+        } else {
+            serialize()
+        }
+    }
+}
+
 declare_game_state! {
+    #[serde(skip)]
+    pub(crate) viewer_serialization: Option<ViewerSerialization>,
     pub turn_number: u32,
     pub active_player: PlayerId,
     pub phase: Phase,
@@ -49170,6 +49188,7 @@ impl GameState {
             },
             game_end: None,
             next_resolve_all_consent_epoch: initial_resolve_all_consent_epoch(),
+            viewer_serialization: None,
             viewer_projection: None,
             resolve_all_consent_run: None,
             stack_resolution_session: None,
@@ -49780,11 +49799,7 @@ impl GameState {
             return None;
         }
         let source = self.objects.get(&key.source_id)?;
-        let carries = source.incarnation == definition_ref.source.incarnation
-            && source
-                .trigger_definitions
-                .iter_all()
-                .any(|entry| source.trigger_definition_ref(entry) == *definition_ref);
+        let carries = source.carries_trigger_definition(definition_ref);
         if !carries && !self.is_own_move_successor(source, definition_ref) {
             return None;
         }
@@ -53893,6 +53908,7 @@ impl GameState {
             waiting_for: _,
             game_end: _,
             next_resolve_all_consent_epoch: _,
+            viewer_serialization: _,
             viewer_projection: _,
             resolve_all_consent_run: _,
             interaction_session_id: _,
@@ -55293,6 +55309,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // state, so every loop-detection sample compares `None == None` and COMPARING it
         // can never suppress a legitimate CR 104.4b repeat. It is not an accumulator.
         viewer_projection: _,
+        viewer_serialization: _,
         resolve_all_consent_run: _,
         stack_resolution_session: _,
         interaction_session_id: _,
