@@ -23,22 +23,11 @@ use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarit
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
 
-/// The entry identifies the resolution context (including LKI). Two
-/// instructions on that entry may deal different amounts to the same object.
-#[derive(Hash, PartialEq, Eq)]
-struct StackHit {
-    entry: ObjectId,
-    dealer: Option<ObjectId>,
-    recipient: ObjectId,
-    amount: u32,
-}
-
 /// Shared by the gate and policies for one immutable decision. Cache the
 /// resolution walk as well as the result of each budgeted damage probe.
 pub(crate) struct StackForecast<'a> {
     pub(super) damage: CombatDamageForecast<'a>,
     reaches: HashMap<ObjectId, Vec<NodeReach<'a>>>,
-    hits: HashMap<StackHit, Option<DamageOutcome>>,
 }
 
 impl<'a> StackForecast<'a> {
@@ -46,7 +35,6 @@ impl<'a> StackForecast<'a> {
         Self {
             damage: CombatDamageForecast::new(state),
             reaches: HashMap::new(),
-            hits: HashMap::new(),
         }
     }
 
@@ -164,11 +152,10 @@ fn score_target_redundancy(
         return 0.0;
     }
 
-    if will_target_die_from_stack(stack, target_id) {
-        0.0
-    } else {
-        // Pending removal that might not kill — still penalize but less
+    if stack_lethality(stack, target_id) == Some(false) {
         ctx.penalties().redundant_damage_penalty * 0.5
+    } else {
+        0.0
     }
 }
 
@@ -303,8 +290,8 @@ fn score_pump_response(
         return 0.0;
     }
 
-    // Skip if target is already dying — redundancy penalty handles that case
-    if will_target_die_from_stack(stack, target_id) {
+    // The bonus assumes the target survives the pending removal.
+    if stack_lethality(stack, target_id) != Some(false) {
         return 0.0;
     }
 
@@ -547,38 +534,40 @@ pub(crate) fn will_target_die_from_stack(
     stack: &mut StackForecast<'_>,
     target_id: ObjectId,
 ) -> bool {
-    let state = stack.state();
-    let Some(object) = state.objects.get(&target_id) else {
-        return false;
-    };
+    stack_lethality(stack, target_id) == Some(true)
+}
 
-    let mut dealt = Vec::new();
+/// A definite removal settles the question even if a damage hit is unknown.
+fn stack_lethality(stack: &mut StackForecast<'_>, target_id: ObjectId) -> Option<bool> {
+    let state = stack.state();
+    let object = state.objects.get(&target_id)?;
+    let mut hits = Vec::new();
 
     for (step, entry, reach) in removal_steps_acting_on(stack, target_id) {
         match step {
             // Destroy is lethal unless target is indestructible
             RemovalStep::Destroy if can_be_destroyed(object) => {
-                return true;
+                return Some(true);
             }
             // Counter removes the spell from the stack. CR 101.2: unless
             // it can't be countered.
-            RemovalStep::Counter if spell_can_be_countered(state, target_id) => return true,
+            RemovalStep::Counter if spell_can_be_countered(state, target_id) => return Some(true),
             // Bounce removes from battlefield
-            RemovalStep::Bounce => return true,
+            RemovalStep::Bounce => return Some(true),
             // ChangeZone to non-battlefield removes from battlefield
             RemovalStep::ChangeZone {
                 destination: Zone::Exile | Zone::Graveyard | Zone::Hand | Zone::Library,
             } => {
-                return true;
+                return Some(true);
             }
-            RemovalStep::Damage => dealt.extend(node_damage(stack, entry, &reach, object)),
+            RemovalStep::Damage => hits.push((entry, reach)),
             // An indestructible object, a spell that can't be countered and a
             // move to another zone: the read goes on.
             RemovalStep::Destroy | RemovalStep::Counter | RemovalStep::ChangeZone { .. } => {}
         }
     }
 
-    damage_kills(object, &dealt, 0)
+    stack_damage(stack, object, hits).map(|dealt| damage_kills(object, &dealt, 0))
 }
 
 /// CR 702.12b: a permanent with indestructible can't be destroyed.
@@ -614,39 +603,41 @@ pub(crate) fn nodes_acting_on<'a>(
         .collect()
 }
 
+/// CR 704.5g: only a complete total can establish that damage is nonlethal.
+/// An unknown amount, unresolved placement or exhausted probe invalidates
+/// the total. No hits and fully prevented hits both have a known zero total.
+pub(crate) fn stack_damage<'a>(
+    stack: &mut StackForecast<'_>,
+    object: &GameObject,
+    hits: impl IntoIterator<Item = (ObjectId, NodeReach<'a>)>,
+) -> Option<Vec<DamageOutcome>> {
+    hits.into_iter()
+        .map(|(entry, reach)| node_damage(stack, entry, &reach, object))
+        .collect()
+}
+
 /// CR 120.3: what a `DealDamage` node with a known amount does to `object`, on
-/// the scale [`outcome_is_lethal`] judges. `None` for any other node.
+/// the scale [`outcome_is_lethal`] judges.
 ///
 /// CR 702.16e + CR 120.3d + CR 702.2b: use the bound dealer for protection
 /// prevention, the damage result, and deathtouch. Recipient-wide statics can
 /// still change the damage result when the dealer is unknown.
-pub(crate) fn node_damage(
+fn node_damage(
     stack: &mut StackForecast<'_>,
     entry: ObjectId,
     reach: &NodeReach<'_>,
     object: &GameObject,
 ) -> Option<DamageOutcome> {
     let amount = reach.damage_to(&TargetRef::Object(object.id))?;
-    let key = StackHit {
-        entry,
-        dealer: reach.damage_source.map(|dealer| dealer.source_id),
-        recipient: object.id,
-        amount,
-    };
-    if let Some(hit) = stack.hits.get(&key) {
-        return hit.clone();
-    }
     let hit = stack
         .damage
-        .stack_hit(reach.damage_source, object.id, amount)?;
+        .stack_hit(entry, reach.damage_source, object.id, amount)?;
     // CR 702.2b: uncertain counter placement still permits deathtouch.
-    let outcome = (hit.minus_counters.is_some() || hit.deathtouch).then_some(DamageOutcome {
+    (hit.minus_counters.is_some() || hit.deathtouch).then_some(DamageOutcome {
         marked: hit.marked,
         minus_counters: hit.minus_counters.unwrap_or_default(),
         deathtouch: hit.deathtouch,
-    });
-    stack.hits.insert(key, outcome.clone());
-    outcome
+    })
 }
 
 /// CR 704.5f + CR 704.5g + CR 704.5h: whether `dealt`, dealt together, kills
@@ -907,22 +898,39 @@ mod tests {
         let targets: Vec<_> = (0..40)
             .map(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
             .collect();
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); targets.len()],
+        );
+        let shocks: Vec<_> = targets
+            .iter()
+            .map(|_| {
+                scenario
+                    .add_spell_to_hand_from_oracle(
+                        P1,
+                        "Shock",
+                        true,
+                        "Shock deals 2 damage to any target.",
+                    )
+                    .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+                    .id()
+            })
+            .collect();
         let mut runner = scenario.build();
-        for &target in &targets {
-            push_spell(
-                runner.state_mut(),
-                P1,
-                1,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 2 },
-                    target: TargetFilter::Any,
-                    damage_source: None,
-                    excess: None,
-                },
-                vec![TargetRef::Object(target)],
-            );
+        runner
+            .pass_holding_team()
+            .expect("pass to the Shock caster");
+        for (shock, &target) in shocks.into_iter().zip(&targets) {
+            runner.cast(shock).target_object(target).commit();
         }
-        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .pass_holding_team()
+            .expect("pass to the Murder caster");
+        assert_eq!(runner.state().stack.len(), targets.len());
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
         runner
             .act(GameAction::CastSpell {
                 object_id: spell,
@@ -1090,27 +1098,50 @@ mod tests {
 
     #[test]
     fn exhausted_stack_forecast_keeps_cached_hits_and_declines_new_ones() {
-        let mut state = make_state();
-        let first = add_creature(&mut state, P0, 2, 2);
-        let second = add_creature(&mut state, P0, 2, 2);
-        for target in [first, second] {
-            push_stack_entry(
-                &mut state,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 2 },
-                    target: TargetFilter::Any,
-                    damage_source: None,
-                    excess: None,
-                },
-                vec![TargetRef::Object(target)],
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+        use engine::types::phase::Phase;
+
+        for torment in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            if torment {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            let first = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let second = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let spells = [first, second].map(|target| {
+                scenario.add_basic_land(P0, ManaColor::Red);
+                let spell = scenario
+                    .add_spell_to_hand_from_oracle(
+                        P0,
+                        "Shock",
+                        true,
+                        "Shock deals 2 damage to any target.",
+                    )
+                    .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+                    .id();
+                (spell, target)
+            });
+            let mut runner = scenario.build();
+            for (spell, target) in spells {
+                runner.cast(spell).target_object(target).commit();
+            }
+            let state = runner.state();
+            assert_eq!(state.stack.len(), 2);
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            let mut stack = StackForecast::new(state);
+            assert_eq!(stack_lethality(&mut stack, first), Some(true));
+            while stack.damage.reserve_projection().is_some() {}
+            assert_eq!(stack_lethality(&mut stack, first), Some(true));
+            assert_eq!(
+                stack_lethality(&mut stack, second),
+                (!torment).then_some(true)
             );
+            assert!(will_target_die_from_stack(state, second));
         }
-        let mut stack = StackForecast::new(&state);
-        assert!(super::will_target_die_from_stack(&mut stack, first));
-        while stack.damage.reserve_projection().is_some() {}
-        assert!(super::will_target_die_from_stack(&mut stack, first));
-        assert!(!super::will_target_die_from_stack(&mut stack, second));
-        assert!(will_target_die_from_stack(&state, second));
     }
 
     #[test]

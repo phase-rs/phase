@@ -38,8 +38,8 @@ use crate::policies::effect_classify::{
     effect_polarity, extract_target_filter, lethal_to_creature, EffectPolarity,
 };
 use crate::policies::stack_awareness::{
-    damage_kills, is_creature_permanent_controlled_by, is_damage, is_harmful, node_damage,
-    nodes_acting_on,
+    damage_kills, is_creature_permanent_controlled_by, is_damage, is_harmful, nodes_acting_on,
+    stack_damage,
 };
 
 /// Threat-level threshold above which protection casts/activations are unblocked.
@@ -475,13 +475,9 @@ fn any_stack_harmful_answerable_by_grants(
                 if !is_creature_permanent_controlled_by(obj, ai_player) {
                     return false;
                 }
-                // Whether the stack's damage kills the creature: `None` when a
-                // damage node's amount is not fixed.
-                let lethal = nodes_acting_on(stack, *obj_id, is_damage)
-                    .iter()
-                    .map(|(entry, other)| node_damage(stack, *entry, other, obj))
-                    .collect::<Option<Vec<_>>>()
-                    .map(|dealt| damage_kills(obj, &dealt, 0));
+                let hits = nodes_acting_on(stack, *obj_id, is_damage);
+                let lethal =
+                    stack_damage(stack, obj, hits).map(|dealt| damage_kills(obj, &dealt, 0));
                 harmful_effect_answerable_by_grants(
                     state,
                     &reach.node.effect,

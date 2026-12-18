@@ -1705,11 +1705,22 @@ pub fn damage_counter_placement_can_change(
 /// static lists and empty placement buckets need neither a probe nor a memo.
 const MAX_COMBAT_PROBES: usize = 32;
 
+/// The stack entry binds the resolution context, including last-known information.
+/// Two instructions on it may deal different amounts to the same recipient.
+#[derive(Hash, PartialEq, Eq)]
+struct StackHit {
+    entry: ObjectId,
+    dealer: Option<ObjectId>,
+    recipient: ObjectId,
+    amount: u32,
+}
+
 /// Independent combat hits on one immutable board. Only costly queries are
 /// cached, so storage stays bounded even for a full attacker × blocker matrix.
 pub struct CombatDamageForecast<'a> {
     replacements: replacement::PreparedDamageReplacements<'a>,
     probes_left: usize,
+    stack_hits: HashMap<StackHit, CreatureDamageForecast>,
     results: HashMap<(ObjectId, TargetRef), bool>,
     placements: HashMap<(PlayerId, ObjectId, u32), bool>,
 }
@@ -1719,6 +1730,7 @@ impl<'a> CombatDamageForecast<'a> {
         Self {
             replacements: replacement::PreparedDamageReplacements::new(state),
             probes_left: MAX_COMBAT_PROBES,
+            stack_hits: HashMap::new(),
             results: HashMap::new(),
             placements: HashMap::new(),
         }
@@ -1741,13 +1753,38 @@ impl<'a> CombatDamageForecast<'a> {
 
     /// CR 608.2h + CR 702.16e + CR 120.3d: use the bound dealer, including
     /// last-known keywords. One miss covers prevention, result and placement.
+    /// Exhaustion returns `None`; prevented damage is a known zero hit.
     pub fn stack_hit(
         &mut self,
+        entry: ObjectId,
         source: Option<DamageContextSnapshot>,
         recipient: ObjectId,
         amount: u32,
     ) -> Option<CreatureDamageForecast> {
         let object = self.original().objects.get(&recipient)?;
+        let target = TargetRef::Object(recipient);
+        let deathtouch = source.is_some_and(|dealer| dealer.has_deathtouch);
+        // CR 120.3e: ordinary marked damage needs no discovery or memo, even
+        // after all probes have been spent on other hits.
+        if keywords::protection_qualities(object).next().is_none()
+            && !damage_result_static_may_apply(self.original(), &target)
+            && !stack_damage_with_statics(self.original(), source, &target, Some(&[]))
+        {
+            return Some(CreatureDamageForecast {
+                marked: amount,
+                minus_counters: Some(0),
+                deathtouch: amount > 0 && deathtouch,
+            });
+        }
+        let key = StackHit {
+            entry,
+            dealer: source.map(|dealer| dealer.source_id),
+            recipient,
+            amount,
+        };
+        if let Some(&hit) = self.stack_hits.get(&key) {
+            return Some(hit);
+        }
         self.reserve_projection()?;
         let statics = Some(self.replacements.damage_statics());
         let prevented = replacement::protection_prevents_stack_damage_with_statics(
@@ -1757,13 +1794,8 @@ impl<'a> CombatDamageForecast<'a> {
             statics,
         );
         let delivered = if prevented { 0 } else { amount };
-        let counters = delivered > 0
-            && stack_damage_with_statics(
-                self.original(),
-                source,
-                &TargetRef::Object(recipient),
-                statics,
-            );
+        let counters =
+            delivered > 0 && stack_damage_with_statics(self.original(), source, &target, statics);
         let uncertain = counters
             && damage_counter_placement_can_change(
                 self.replacements.prepare(),
@@ -1772,11 +1804,13 @@ impl<'a> CombatDamageForecast<'a> {
                 delivered,
                 CounterCause::ResolvingEffect,
             );
-        Some(CreatureDamageForecast {
+        let hit = CreatureDamageForecast {
             marked: if counters { 0 } else { delivered },
             minus_counters: (!uncertain).then_some(if counters { delivered } else { 0 }),
-            deathtouch: delivered > 0 && source.is_some_and(|dealer| dealer.has_deathtouch),
-        })
+            deathtouch: delivered > 0 && deathtouch,
+        };
+        self.stack_hits.insert(key, hit);
+        Some(hit)
     }
 
     /// CR 609.4 + CR 120.3b + CR 120.3d: hypothetical characteristics are

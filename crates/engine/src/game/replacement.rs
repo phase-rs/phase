@@ -33060,14 +33060,34 @@ mod tests {
     /// when neither has an additional effect. Reuse discovery for both stores.
     #[test]
     fn prepared_damage_discovery_shares_statics_across_prevention_stores() {
+        use crate::types::game_state::WaitingFor;
+        use crate::types::phase::Phase;
+
         for unpreventable in [false, true] {
             let mut scenario = GameScenario::new();
-            let shield = ReplacementDefinition::new(ReplacementEvent::DamageDone)
-                .prevention_shield(PreventionAmount::All);
-            let source = scenario.add_creature(P0, "Attacker", 2, 2).id();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
             let recipient = scenario
-                .add_creature(P1, "Blocker", 1, 1)
-                .with_replacement_definition(shield.clone())
+                .add_creature_from_oracle(
+                    P1,
+                    "Dawn Elemental",
+                    3,
+                    3,
+                    "Flying\nPrevent all damage that would be dealt to this creature.",
+                )
+                .id();
+            scenario.add_basic_land(P1, ManaColor::White);
+            let captain = scenario
+                .add_creature_from_oracle(
+                    P1, "Knight-Captain of Eos", 2, 2,
+                    "When this creature enters, create two 1/1 white Soldier creature tokens.\n{W}, Sacrifice a Soldier: Prevent all combat damage that would be dealt this turn.",
+                )
+                .with_subtypes(vec!["Human", "Knight"])
+                .id();
+            let soldier = scenario
+                .add_creature(P1, "Soldier", 1, 1)
+                .with_subtypes(vec!["Soldier"])
+                .with_color(vec![ManaColor::White])
                 .id();
             if unpreventable {
                 scenario.add_enchantment_from_oracle(
@@ -33076,9 +33096,19 @@ mod tests {
                 );
             }
             let mut runner = scenario.build();
-            crate::game::layers::evaluate_layers(runner.state_mut());
-            runner.state_mut().pending_damage_replacements.push(shield);
+            runner
+                .pass_holding_team()
+                .expect("pass to the Captain's controller");
+            let outcome = runner.activate(captain, 0).pay_with(&[soldier]).resolve();
+            outcome.assert_zone(&[soldier], Zone::Graveyard);
             let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.pending_damage_replacements.len(), 1);
+            assert_eq!(
+                state.pending_damage_replacements[0].source_object,
+                Some(captain)
+            );
             let proposed = ProposedEvent::Damage {
                 source_id: source,
                 target: TargetRef::Object(recipient),
