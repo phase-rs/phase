@@ -12887,6 +12887,7 @@ pub(crate) fn run_batch_completion(
             source_id,
             removed_exile_links,
             looked_at_bottom_selection,
+            settled_zone_changed_ids,
         } => {
             if let Some((pile, chosen)) = looked_at_bottom_selection {
                 publish_looked_at_bottom_remainder(state, Some(pile), &chosen);
@@ -12894,6 +12895,17 @@ pub(crate) fn run_batch_completion(
             state.exile_links.retain(|link| {
                 link.source_id != source_id || !removed_exile_links.contains(&link.exiled_id)
             });
+            // CR 608.2c + CR 614.6: republish the resolution-local "moved this
+            // way" ledger from the moves THIS batch completed, mirroring the
+            // synchronous publish `resolve_ability_chain` runs after a pause-free
+            // PutAtLibraryPosition. A delivery that paused for a CR 616.1 / CR
+            // 903.9b replacement choice stamped an empty ledger from its
+            // pre-delivery event slice, so a following "didn't put the card on
+            // top of their library" / "this way" head would otherwise read no
+            // arrival even when the card settled into the library.
+            state.last_zone_changed_ids =
+                settled_zone_changed_ids.expect("PutAtLibraryPosition completion must be settled");
+            state.supersede_discard_zone_change_ledger();
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::PutAtLibraryPosition,
                 source_id,

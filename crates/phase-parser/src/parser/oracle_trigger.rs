@@ -3488,20 +3488,31 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // invariant, not for a live card.
     if let Some(optional_player) = &modifiers.optional_player {
         if let Some(ability) = execute.as_deref_mut() {
-            if ability.optional_player.is_none() && ability.optional_for.is_none() {
-                ability.optional_player = Some(optional_player.clone());
-                // CR 608.2d + CR 118.12: the stamped announcer is also the payer
-                // when the head is a still-default-payer `PayCost` — the "they
-                // may <cost>" shape in a trigger whose subject names no player
-                // (Bow to My Command's "they may tap … with total power 8 or
-                // greater" under a phase head). Subject injection never rebound
-                // the payer there (no player `affected`), so without this the
-                // stamped opponent would announce whether the CONTROLLER pays.
-                // Heads whose payer subject injection already bound (Horn of
-                // Plenty, Wandering Archaic: TriggeringPlayer) are untouched.
+            if ability.optional_for.is_none() {
+                // CR 608.2d + CR 118.12: the trigger head's "they may" names the
+                // triggering player. A clause-subject producer may already have
+                // written the generic loop-iterator `ScopedPlayer` for the same
+                // pronoun (Jace, Multiverse Architect's phase head); the
+                // trigger-head provenance is the precise replacement in that
+                // one shape. Every other pre-existing clause anaphor is kept.
+                let announcer = match ability.optional_player.take() {
+                    None | Some(TargetFilter::ScopedPlayer) => optional_player.clone(),
+                    Some(actor) => actor,
+                };
+                ability.optional_player = Some(announcer.clone());
+                // CR 608.2d + CR 118.12: the same stamped announcer is also the
+                // payer when the head is a still-default-payer `PayCost` — the
+                // "they may <cost>" shape in a trigger whose subject names no
+                // player (Bow to My Command's "they may tap … with total power 8
+                // or greater" under a phase head). Subject injection never
+                // rebound the payer there (no player `affected`), so without
+                // this the stamped opponent would announce whether the
+                // CONTROLLER pays. Heads whose payer subject injection already
+                // bound (Horn of Plenty, Wandering Archaic: TriggeringPlayer)
+                // are untouched.
                 if let Effect::PayCost { payer, cost, .. } = ability.effect.as_mut() {
                     if matches!(payer, TargetFilter::Controller) {
-                        *payer = optional_player.clone();
+                        *payer = announcer;
                         // CR 805.4 + CR 805.6: under a phase head, "they" is the
                         // team whose turn it is — not the singular active seat
                         // `TriggeringPlayer` resolves to. The stamped announcer

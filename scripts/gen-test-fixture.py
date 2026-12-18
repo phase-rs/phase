@@ -76,6 +76,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "rona, disciple of gix",
     "sakashima of a thousand faces",
     "sphinx of foresight",
+    "urza's rage",
     "voltaic visionary",
     "witherbloom apprentice",
 }

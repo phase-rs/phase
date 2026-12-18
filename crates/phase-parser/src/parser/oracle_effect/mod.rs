@@ -32680,11 +32680,17 @@ fn replace_target_with_parent(effect: &mut Effect) {
         }
         // Damage is the only one of these whose subject can be a player
         // (CR 120.1 — damage is dealt to a player, planeswalker, or
-        // creature). Spells and abilities can deal damage to players;
-        // a player-scope target must never be rebound to ParentTarget, so
-        // the object-effect guard does not apply here.
+        // creature). A single direct player reference must never be rebound
+        // to ParentTarget, so it is preserved. Composite filters containing a
+        // player leg stay on this rewriter's existing ParentTarget path: that
+        // preserves the pre-PR shapes for anaphoric composites ("that permanent
+        // or player", Urza's Rage / Cragganwick Cremator) and avoids minting a
+        // second target slot on nested damage instructions. Fresh per-kick
+        // "target player or planeswalker" declarations (Goblin Barrage,
+        // Unstable Footing) still collapse here as a pre-existing parser gap,
+        // not as correct shared-parent-target behavior.
         Effect::DealDamage { target, .. }
-            if !target_filter_can_target_player(target)
+            if !target_filter_is_single_player_reference(target)
                 // CR 608.2c: a numbered chain slot names a specific earlier
                 // declared target; it is not a generic parent-target anaphor,
                 // so collapse would lose the slot.
@@ -39753,6 +39759,30 @@ fn target_filter_can_target_player(filter: &TargetFilter) -> bool {
         TargetFilter::Not { filter } => target_filter_can_target_player(filter),
         _ => false,
     }
+}
+
+/// CR 608.2c + CR 120.1: whether `filter` is a single direct player reference
+/// (an anaphor or player-population leaf), as opposed to a composite target
+/// filter that merely contains a player leg. Damage riders that keep a direct
+/// player anaphor ("them" → `ParentTargetOwner`, "that player" →
+/// `DeclaredPlayer`) need that reference. Composite filters stay on the
+/// rewrite's existing `ParentTarget` path, preserving pre-PR shapes for
+/// anaphoric composites ("that permanent or player") while leaving fresh
+/// per-kick "target player or planeswalker" declarations as a pre-existing gap.
+fn target_filter_is_single_player_reference(filter: &TargetFilter) -> bool {
+    filter.is_player_scope()
+        || matches!(
+            filter,
+            TargetFilter::Opponent
+                | TargetFilter::ScopedPlayer
+                | TargetFilter::TriggeringSpellController
+                | TargetFilter::TriggeringSpellOwner
+                | TargetFilter::TriggeringPlayer
+                | TargetFilter::DefendingPlayer { .. }
+                | TargetFilter::ParentTargetController
+                | TargetFilter::ParentTargetOwner
+                | TargetFilter::DeclaredPlayer { .. }
+        )
 }
 
 /// CR 608.2c: Match an announced player population whose predicate is

@@ -668,6 +668,7 @@ pub fn resolve(
             source_id: ability.source_id,
             removed_exile_links,
             looked_at_bottom_selection,
+            settled_zone_changed_ids: None,
         }),
         events,
     );

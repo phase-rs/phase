@@ -12086,6 +12086,21 @@ pub(crate) fn settle_batch_delivery_outcome(
             );
             *settled_records = Some(settled_logical_zone_change_records(group));
         }
+        BatchCompletion::PutOnTopComplete {
+            settled_zone_changed_ids,
+            ..
+        } => {
+            assert!(
+                settled_zone_changed_ids.is_none(),
+                "PutAtLibraryPosition completion settled twice"
+            );
+            *settled_zone_changed_ids = Some(
+                settled_logical_zone_change_records(group)
+                    .into_iter()
+                    .map(|record| record.object_id)
+                    .collect(),
+            );
+        }
         BatchCompletion::RevealRestPile {
             delivery_stage: DigDeliveryStage::Kept,
             kept_delivery,
@@ -12500,6 +12515,11 @@ pub enum BatchCompletion {
         /// The looked-at pile and the cards this bottom step took from it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         looked_at_bottom_selection: Option<(TrackedSetId, Vec<ObjectId>)>,
+        /// CR 608.2c + CR 614.6: exact objects this batch moved, settled from
+        /// the logical zone-change group before the continuation resumes so a
+        /// paused library placement still publishes its "this way" ledger.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled_zone_changed_ids: Option<Vec<ObjectId>>,
     },
     /// CR 614.1 + CR 616.1: A PutOnTopOrBottom object's Library delivery has settled, so
     /// its chained resolution tail may run exactly once.
