@@ -33135,6 +33135,8 @@ pub(super) fn find_eligible_tap_creatures_for_cost(
     filter: &TargetFilter,
     direction: TapStateChange,
 ) -> Vec<ObjectId> {
+    let ctx = super::filter::FilterContext::from_source_with_controller(source, player)
+        .with_granting_object(granting_object);
     tap_creature_cost_candidates(
         state,
         player,
@@ -33144,8 +33146,16 @@ pub(super) fn find_eligible_tap_creatures_for_cost(
         filter,
         direction,
     )
+    .into_iter()
+    .filter(|&id| tap_state_change_cost_eligible(state, id, player, filter, &ctx, direction))
+    .collect()
 }
 
+/// Control/filter-matching permanents for a `TapCreatures` cost leg, before
+/// its current rotation state is applied. Callers that need payable choices
+/// use [`find_eligible_tap_creatures_for_cost`]; callers that intentionally
+/// preview a future rotation state (for example Replicate's option to untap a
+/// tapped `{Q}` source during the mana-ability window) retain this broader set.
 pub(super) fn tap_creature_cost_candidates(
     state: &GameState,
     player: PlayerId,
@@ -33168,7 +33178,10 @@ pub(super) fn tap_creature_cost_candidates(
             if exclude_source && id == source {
                 return false;
             }
-            tap_state_change_cost_eligible(state, id, player, filter, &ctx, direction)
+            state.objects.get(&id).is_some_and(|obj| {
+                obj.controller == player
+                    && super::filter::matches_target_filter(state, id, filter, &ctx)
+            })
         })
         .collect()
 }

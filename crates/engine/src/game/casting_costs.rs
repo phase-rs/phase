@@ -7013,7 +7013,7 @@ fn validate_deferred_spell_tap_reservations(
         // only be tapped once; aggregate costs must still meet their threshold (CR 208.1).
         let still_payable = super::casting::find_tap_creatures_cost(&tap.cost).is_some_and(
             |(requirement, filter, direction)| {
-                let candidates = super::casting::tap_creature_cost_candidates(
+                let candidates = super::casting::find_eligible_tap_creatures_for_cost(
                     state,
                     player,
                     pending.object_id,
