@@ -33151,8 +33151,10 @@ pub(super) fn find_eligible_tap_creatures_for_cost(
     .collect()
 }
 
-/// Control/filter-matching permanents for a `TapCreatures` cost leg, before
-/// its current rotation state is applied. Callers that need payable choices
+/// Filter-matching permanents for a `TapCreatures` cost leg, before its
+/// current rotation state is applied. `Tap` requires payer control; `Untap`
+/// relies on the filter's controller scope (matching
+/// [`tap_state_change_cost_eligible`]). Callers that need payable choices
 /// use [`find_eligible_tap_creatures_for_cost`]; callers that intentionally
 /// preview a future rotation state (for example Replicate's option to untap a
 /// tapped `{Q}` source during the mana-ability window) retain this broader set.
@@ -33179,8 +33181,11 @@ pub(super) fn tap_creature_cost_candidates(
                 return false;
             }
             state.objects.get(&id).is_some_and(|obj| {
-                obj.controller == player
-                    && super::filter::matches_target_filter(state, id, filter, &ctx)
+                let payer_controlled = match direction {
+                    TapStateChange::Tap => obj.controller == player,
+                    TapStateChange::Untap => true,
+                };
+                payer_controlled && super::filter::matches_target_filter(state, id, filter, &ctx)
             })
         })
         .collect()
