@@ -599,13 +599,24 @@ export function PlayerArea({
       // board off, a rail-padded row first tries shrinking the cards until
       // lands and support share one line; otherwise (or when that fit is below
       // the readable floor), keep the natural wrap and shrink the whole row
-      // until the seat's height fits. Below MIN_HEIGHT_FIT the remainder is
-      // clipped by design.
+      // until the seat's height fits. If even MIN_HEIGHT_FIT overflows, keep
+      // the width fit so the board scrolls as before.
       const scroller = middle.closest<HTMLElement>("[data-seat-rows-scroller]");
       const landCard = landCell.querySelector<HTMLElement>("[data-permanent-card]");
       const supportCard = supportCell.querySelector<HTMLElement>("[data-permanent-card]");
-      const landsWrapped = !!landCard && landCell.scrollHeight > landCard.offsetHeight * 1.5;
-      const supportWrapped = !!supportCard && supportCell.scrollHeight > supportCard.offsetHeight * 1.5;
+      // A stretched neighbouring cell inflates scrollHeight without wrapping
+      // these cards, so detect wrapping from the cards' own rows: the tops of
+      // a wrapped row span more than half a card's height.
+      const cellWrapped = (cell: HTMLElement) => {
+        const cards = Array.from(cell.querySelectorAll<HTMLElement>("[data-permanent-card]"));
+        if (cards.length === 0) return false;
+        const boxes = cards.map((card) => card.getBoundingClientRect());
+        const top = Math.min(...boxes.map((box) => box.top));
+        const bottom = Math.max(...boxes.map((box) => box.top));
+        return bottom - top > boxes[0].height / 2;
+      };
+      const landsWrapped = cellWrapped(landCell);
+      const supportWrapped = cellWrapped(supportCell);
       if (mode === "full" && !isCompactHeight && scroller
         && scroller.scrollHeight > scroller.clientHeight + 1
         && (landsWrapped || supportWrapped)) {
@@ -629,8 +640,8 @@ export function PlayerArea({
             return scroller.scrollHeight <= scroller.clientHeight + 1;
           };
           // Never grow past the width fit: it already bounds how wide the
-          // wrapped row may be. If even the floor overflows, stay at it and
-          // leave the remainder clipped by design.
+          // wrapped row may be. If even the floor overflows, keep the width fit
+          // so the board scrolls as before instead of pinning it at the floor.
           let low = Math.min(fit, MIN_HEIGHT_FIT);
           let high = fit;
           if (fitsHeight(low)) {
@@ -639,8 +650,8 @@ export function PlayerArea({
               if (fitsHeight(mid)) low = mid;
               else high = mid;
             }
+            fit = low;
           }
-          fit = low;
         }
         middle.style.setProperty("--middle-row-fit", String(fit));
       }
@@ -651,7 +662,7 @@ export function PlayerArea({
       // Glide from the scale that was on screen; the first fit just appears.
       // The variable already holds the new fit (written with the transition off),
       // so a settled re-measure that changes nothing starts no transition.
-      const glide = !first && shown !== "" && Number(shown) !== fit;
+      const glide = !first && shown !== "" && Math.abs(Number(shown) - fit) >= 1e-3;
       if (glide) middle.style.setProperty("--middle-row-fit", shown);
       void middle.offsetWidth;
       middle.style.transition = "";
@@ -681,7 +692,11 @@ export function PlayerArea({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       frame ||= requestAnimationFrame(() => {
         frame = 0;
-        if (gliding || fitTransitionRunning()) return;
+        // Defer only while a fit transition is actually running. A lost end
+        // event must not leave gliding stuck true; with no running transition
+        // the flag clears here.
+        if (fitTransitionRunning()) return;
+        gliding = false;
         measure();
       });
     });

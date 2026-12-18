@@ -263,10 +263,15 @@ test.describe("1024x768 crowded viewer board", () => {
   test("a crowded viewer board shows nothing cut off at 1024x768", async ({ page }) => {
     for (const log of [false, true]) {
       await open(page, 2, 7, log, undefined, true);
+      const row = page.getByTestId("player-area-0").locator("[data-middle-row-fit]");
+      const fit = () => row.evaluate((el) => Number(el.getAttribute("data-middle-row-fit")));
       await expect(async () => {
         const read = await measure(page);
         expect(read.count).toBeGreaterThan(0);
         expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
+        const value = await fit();
+        expect(value).toBeLessThan(1);
+        expect(value).toBeGreaterThanOrEqual(0.55);
       }).toPass({ timeout: 10_000 });
     }
   });
@@ -313,3 +318,33 @@ for (const [width, height, fitted] of [[1024, 768, true], [1366, 768, false], [1
     });
   });
 }
+
+test.describe("1024x768 glide loop", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+  test("a settled fit does not keep restarting the glide", async ({ page }) => {
+    await open(page, 2, 7, true, { reduced: false, speed: 1 });
+    const row = page.getByTestId("player-area-0").locator("[data-middle-row-fit]");
+    const fit = () => row.evaluate((el) => Number(el.getAttribute("data-middle-row-fit")));
+    await expect.poll(fit).toBeLessThan(1);
+    await page.waitForTimeout(1500);
+    await row.evaluate((el) => {
+      const counters = { run: 0, cancel: 0 };
+      const onTransition = (event: Event) => {
+        const property = (event as TransitionEvent).propertyName;
+        if (property !== "--middle-row-fit") return;
+        if (event.type === "transitionrun") counters.run++;
+        if (event.type === "transitioncancel") counters.cancel++;
+      };
+      el.addEventListener("transitionrun", onTransition);
+      el.addEventListener("transitioncancel", onTransition);
+      (el as HTMLElement & { __fitGlideCounters?: { run: number; cancel: number } }).__fitGlideCounters = counters;
+    });
+    await page.waitForTimeout(2000);
+    const counters = await row.evaluate((el) => {
+      const { __fitGlideCounters } = el as HTMLElement & { __fitGlideCounters?: { run: number; cancel: number } };
+      return __fitGlideCounters ?? { run: -1, cancel: -1 };
+    });
+    expect(counters.run).toBe(0);
+    expect(counters.cancel).toBe(0);
+  });
+});

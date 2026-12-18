@@ -903,11 +903,9 @@ test.describe("desktop fan hit areas", () => {
     await expect(layer).toHaveAttribute("data-hand-peek", "active");
     await restingBox(page, shown[7]);
     // Only a point outside the grown face proves the layer's hold kept it: inside the face the
-    // lifted card itself holds it. If the geometry offers no such exposed point, the scan says so
-    // and the strip assertion below still runs; no point is faked.
-    if (points!.outsideGrownFace) {
-      expect(await layer.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), points!)).toBe(true);
-    }
+    // lifted card itself holds it, so the geometry must offer such an exposed point.
+    expect(points!.outsideGrownFace, "the resting hand offers no exposed point outside the grown face").toBe(true);
+    expect(await layer.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), points!)).toBe(true);
     expect(await page.evaluate((p) => document.elementFromPoint(p.strip, p.below)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), points!)).toBe(String(shown[8]));
   });
 
