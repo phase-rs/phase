@@ -472,7 +472,7 @@ impl ProposedEvent {
     /// three `Modified` arms and `apply_compleated_replacement`); every other
     /// shape — including the move's remove stage, which is not a "put" — is
     /// returned unchanged. The placement's `ability_tag` is preserved: a
-    /// modified placement is still proposed by the same ability (CR 616.2).
+    /// modified placement is still proposed by the same ability (CR 616.1f + CR 616.2).
     pub fn promote_counter_placement_cause(mut event: ProposedEvent) -> ProposedEvent {
         match &mut event {
             ProposedEvent::AddCounter { placement, .. } => match placement {

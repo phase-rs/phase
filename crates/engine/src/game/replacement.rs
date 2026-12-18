@@ -783,7 +783,7 @@ fn apply_compleated_replacement(
                 event_type: ReplacementEvent::AddCounter.to_string(),
             });
             ProposedEvent::promote_counter_placement_cause(ProposedEvent::AddCounter {
-                // CR 616.2: the modified placement keeps its proposing ability's origin.
+                // CR 616.1f + CR 616.2: the modified placement keeps its proposing ability's origin, so origin-gated replacements stay applicable.
                 placement: CounterPlacement::Object {
                     actor,
                     object_id,
