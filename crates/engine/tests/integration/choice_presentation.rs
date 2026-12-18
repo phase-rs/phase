@@ -1842,7 +1842,7 @@ fn intervening_instruction_consumes_the_handoff_and_optional_draw_is_not_preview
         );
         decide(&mut r, false);
         if !intervening {
-            assert_eq!(choice(&r, P0)["question"]["type"], "DrawCards");
+            draw_prompt(&r, P0, P0, 1, None);
             decide(&mut r, true);
             assert!(r.state().players[0].hand.contains(&cards[0]));
         }
@@ -3293,10 +3293,12 @@ fn printed_draw_vex_and_retargeted_copy_have_distinct_authority() {
         for accept in [false, true] {
             let mut s = GameScenario::new();
             s.at_phase(Phase::PreCombatMain)
+                .with_library_top(P0, &["Plains", "Mountain"])
                 .with_library_top(P1, &["Island", "Forest"]);
-            let fog = card(&mut s, P1, "Fog", Zone::Hand);
+            let fog_controller = if copy { P0 } else { P1 };
+            let fog = card(&mut s, fog_controller, "Fog", Zone::Hand);
             let vex = card(&mut s, P0, "Vex", Zone::Hand);
-            card(&mut s, P1, "Forest", Zone::Battlefield);
+            card(&mut s, fog_controller, "Forest", Zone::Battlefield);
             let pair = copy.then(|| {
                 card(&mut s, P1, "Mountain", Zone::Battlefield);
                 (
@@ -3306,10 +3308,13 @@ fn printed_draw_vex_and_retargeted_copy_have_distinct_authority() {
             });
             mana(&mut s, ManaType::Blue, 5);
             let mut r = build(s);
-            r.act(GameAction::PassPriority).unwrap();
+            if fog_controller == P1 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
             r.cast(fog).commit();
             let fog_id = r.state().stack.back().unwrap().id;
             if let Some((bolt, _)) = pair {
+                r.act(GameAction::PassPriority).unwrap();
                 r.cast(bolt).target_player(P0).commit();
             }
             let target = r.state().stack.back().unwrap().id;
@@ -3340,8 +3345,8 @@ fn printed_draw_vex_and_retargeted_copy_have_distinct_authority() {
                 assert_eq!(r.state().objects[&bolt].zone, Zone::Stack);
                 let a = &r.state().active_optional_effect_frame().unwrap().ability;
                 assert!(a.cast_occurrence.is_none() && a.printed_clause.is_none());
-                draw_prompt(&r, P1, P1, 1, None);
-                answer_draw(&mut r, P1, !accept);
+                draw_prompt(&r, P0, P0, 1, None);
+                answer_draw(&mut r, P0, !accept);
                 assert_eq!(r.state().stack.back().unwrap().id, original);
             }
             r.advance_until_stack_empty();

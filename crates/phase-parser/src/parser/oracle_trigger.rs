@@ -14337,10 +14337,16 @@ pub(crate) fn printed_trigger_body(
     card_name: &str,
     trigger: &TriggerIr,
 ) -> Option<String> {
-    let lower = line.to_lowercase();
-    if line.len() != lower.len() {
+    // split_trigger slices the original at lowercase byte offsets. Width
+    // changes on opposite sides of the comma can cancel in the total length.
+    if !line.is_ascii()
+        && line
+            .chars()
+            .any(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8())
+    {
         return None;
     }
+    let lower = line.to_lowercase();
     let (head, effect) = split_trigger(TextPair::new(line, &lower));
     if trigger.modifiers.intervening_if.is_none() {
         return Some(effect);

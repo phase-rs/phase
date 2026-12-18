@@ -4510,6 +4510,25 @@ mod codec_bridge_tests {
             let json = live_handle(viewer).json_inner();
             assert!(json.contains("Bident of Thassa"));
             assert!(!json.contains("printed_clause"));
+
+            let viewer = viewer.map(PlayerId);
+            let envelope =
+                engine::game::derived_views::ClientGameStateRef::wrap(runner.state(), viewer);
+            let wire = serde_json::to_value(envelope).unwrap();
+            assert!(!wire.to_string().contains("printed_clause"));
+            let derived = &wire["derived"];
+            if viewer == Some(P0) {
+                assert_eq!(
+                    derived["choice_presentation"]["rules_text"],
+                    serde_json::json!({
+                        "before": "Whenever a creature you control deals combat damage to a player, ",
+                        "highlighted": "you may draw a card.",
+                        "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able."
+                    })
+                );
+            } else {
+                assert!(derived.get("choice_presentation").is_none(), "{viewer:?}");
+            }
         }
         let top = runner.state().library_of(PlayerId(0))[0];
         runner
