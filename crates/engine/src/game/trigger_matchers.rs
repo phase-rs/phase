@@ -2383,7 +2383,7 @@ enum SpellOnStackClass {
     Copy,
 }
 
-// CR 603.6a + CR 707.10: spell-on-stack trigger. `SpellCast` fires only on a
+// CR 601.2i + CR 707.10: spell-on-stack trigger. `SpellCast` fires only on a
 // cast, `SpellCopy` only on a copy, and `SpellCastOrCopy` (Magecraft) on both.
 pub(super) fn match_spell_cast(
     event: &GameEvent,

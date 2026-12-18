@@ -52817,8 +52817,8 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
         rest.trim().is_empty(),
         "Fin Fang Foom's relative clause must parse completely: remainder={rest:?}"
     );
-    assert!(
-        filter_contains_filter_prop(&filter, &|prop| matches!(
+    let targets_artifact_or_land = |prop: &FilterProp| {
+        matches!(
             prop,
             FilterProp::Targets { filter }
                 if matches!(filter.as_ref(), TargetFilter::Or { filters }
@@ -52826,11 +52826,44 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
                         if type_filters.contains(&TypeFilter::Artifact)))
                     && filters.iter().any(|leg| matches!(leg, TargetFilter::Typed(TypedFilter { type_filters, .. })
                         if type_filters.contains(&TypeFilter::Land))))
-        )),
+        )
+    };
+    assert!(
+        filter_contains_filter_prop(&filter, &targets_artifact_or_land),
         "Fin Fang Foom's Targets predicate must hold artifact or land, got {filter:?}"
     );
     assert!(
         super::parse_spell_quality_disjunction(text).is_none(),
         "property-level or inside a relative clause must stay in parse_type_phrase_folding"
     );
+
+    // The installed trigger restricts both spell types: an unrestricted sorcery
+    // leg would copy an untargeted Divination.
+    let def = parse_trigger_line(
+        "Whenever you cast an instant or sorcery spell that targets an artifact or land, copy that spell. You may choose new targets for the copy. Put two +1/+1 counters on Fin Fang Foom.",
+        "Fin Fang Foom",
+    );
+    let valid_card = def
+        .valid_card
+        .expect("Fin Fang Foom's trigger must scope the cast spell");
+    let TargetFilter::Or { filters } = &valid_card else {
+        panic!("expected Or[instant, sorcery], got {valid_card:?}");
+    };
+    let [instant_leg, sorcery_leg] = filters.as_slice() else {
+        panic!("expected exactly the instant and sorcery legs, got {filters:?}");
+    };
+    for (leg, spell_type) in [
+        (instant_leg, TypeFilter::Instant),
+        (sorcery_leg, TypeFilter::Sorcery),
+    ] {
+        assert!(
+            matches!(leg, TargetFilter::Typed(TypedFilter { type_filters, .. })
+                if type_filters.contains(&spell_type)),
+            "expected the {spell_type:?} leg, got {leg:?}"
+        );
+        assert!(
+            filter_contains_filter_prop(leg, &targets_artifact_or_land),
+            "the {spell_type:?} leg must keep the artifact-or-land target restriction, got {leg:?}"
+        );
+    }
 }
