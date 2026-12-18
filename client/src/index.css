@@ -1821,7 +1821,13 @@ select.select-dark option {
 /* The amber tick that glides between the phase tiles, and the one-shot flash
    of a tile that has just become current (mock-up `.flash`). Display only. */
 .phase-tick {
-  position: fixed;
+  position: absolute;
+  /* One size on every screen, 5px above its tile, whatever the screen, a fitted
+     seat or a resized widget scales that tile by. */
+  --tile-scale: calc(var(--screen-scale, 1) * var(--seat-zoom, 1) * var(--widget-scale, 1));
+  zoom: calc(1 / var(--tile-scale));
+  left: 50%;
+  top: calc(-5px - 1px * var(--tile-scale));
   z-index: 40;
   width: 12px;
   height: 4px;

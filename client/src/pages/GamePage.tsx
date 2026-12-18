@@ -56,6 +56,7 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
+import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
@@ -95,7 +96,7 @@ import { isFocusTargetAvailable } from "../components/ui/focusTarget.ts";
 import { ActionButton } from "../components/board/ActionButton.tsx";
 import { ActionRailStatusRow } from "../components/board/ActionRailStatusRow.tsx";
 import { PriorityModeChip } from "../components/controls/PriorityModeChip.tsx";
-import { CombatPhaseIndicator, PhaseTick } from "../components/controls/PhaseStopBar.tsx";
+import { CombatPhaseIndicator, PhaseTickTrack } from "../components/controls/PhaseStopBar.tsx";
 import { MobilePhaseChip } from "../components/controls/MobilePhaseChip.tsx";
 import { MayTriggerAutoChoiceList } from "../components/board/MayTriggerAutoChoiceList.tsx";
 import { PriorityYieldList } from "../components/board/PriorityYieldList.tsx";
@@ -1167,6 +1168,8 @@ function GamePageContent({
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
+  // The same landscape the rail's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the tick.
+  const isLandscape = useMediaQuery("(orientation: landscape)");
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
@@ -2107,7 +2110,6 @@ function GamePageContent({
       )}
 
       <DebugModeBanner />
-      <PhaseTick />
 
       {/* Full-screen board layout — CSS Grid with 3 rows: opp hand, battlefield, player hand.
           Board choices lift the grid above normal HUD rails, but must stay below
@@ -2433,9 +2435,11 @@ function GamePageContent({
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
           {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
-              short desktop); only landscape phones keep this copy in the rail. */}
+              short desktop); only landscape phones keep this copy in the rail.
+              On a short screen the strip hides itself (its steps are the status
+              row's chip), so only a strip that shows carries the tick. */}
           <div data-tap-through className="hidden max-lg:landscape:block">
-            <CombatPhaseIndicator />
+            <PhaseTickTrack enabled={isMobile && isLandscape && !isCompactHeight}><CombatPhaseIndicator /></PhaseTickTrack>
           </div>
           {isSpectatorMode ? (
             <div data-tap-through className="flex flex-row items-center gap-1.5">

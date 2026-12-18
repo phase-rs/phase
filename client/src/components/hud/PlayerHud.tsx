@@ -21,7 +21,7 @@ import { LifeBarTrack } from "../controls/LifeBar.tsx";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
-import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator } from "../controls/PhaseStopBar.tsx";
+import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator, PhaseTickTrack } from "../controls/PhaseStopBar.tsx";
 import { CityBlessingBadge, ConditionBadge, CounterBadge, DungeonBadge, EnduringStoryBadge, InitiativeBadge, MonarchBadge, PendingSpellBadge, PoisonCounterBadge, RingBenefitsBadge, StatusBadge, UnboundedBadge } from "./HudBadges.tsx";
 import { EnchantmentsBadge } from "./EnchantmentsBadge.tsx";
 import { HudPlate } from "./HudPlate.tsx";
@@ -303,9 +303,11 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
               className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex`}
             >
               <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
-                <PhaseIndicatorLeft />
-                <CombatPhaseIndicator />
-                <PhaseIndicatorRight />
+                <PhaseTickTrack>
+                  <PhaseIndicatorLeft />
+                  <CombatPhaseIndicator />
+                  <PhaseIndicatorRight />
+                </PhaseTickTrack>
               </div>
             </div>
           )}

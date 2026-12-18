@@ -8,7 +8,7 @@ import {
   CombatPhaseIndicator,
   PhaseIndicatorLeft,
   PhaseIndicatorRight,
-  PhaseTick,
+  PhaseTickTrack,
 } from "../PhaseStopBar.tsx";
 
 describe("PhaseStopBar", () => {
@@ -402,43 +402,93 @@ describe("PhaseStopBar", () => {
   });
 });
 
-describe("PhaseTick", () => {
+describe("PhaseTickTrack", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it("stays where the player sees the phase while the seat is measured at another size", () => {
-    useGameStore.setState({ gameState: buildGameState() });
+  it("marks only the eligible inline tile across phase changes, never a seat or popover copy", () => {
+    useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) });
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     const { container } = render(
-      <div data-testid="seat"><div data-phase-current="true" data-rect="100,50,40,30" /><PhaseTick /></div>,
+      <>
+        <div data-testid="seat"><PhaseIndicatorLeft /></div>
+        <div data-testid="inline"><PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack></div>
+        <div data-testid="popover"><PhaseIndicatorLeft /></div>
+      </>,
     );
-    const tile = container.querySelector<HTMLElement>("[data-phase-current]")!;
-    let rect = new DOMRect(100, 50, 40, 30);
-    vi.spyOn(tile, "getBoundingClientRect").mockImplementation(() => rect);
-    vi.useFakeTimers();
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
     const tick = () => container.querySelector<HTMLElement>(".phase-tick");
-    expect(tick()?.style.left).toBe("120px");
-    expect(tick()?.style.top).toBe("45px");
-    // The seat is laid out at a trial zoom behind its copy: the live tile moves, the picture does not.
-    container.firstElementChild!.setAttribute("data-seat-held", "");
-    rect = new DOMRect(300, 200, 20, 15);
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-      vi.advanceTimersByTime(600);
+    const expectInline = (name: RegExp) => {
+      expect(container.querySelectorAll("[data-phase-current]")).toHaveLength(3);
+      expect(container.querySelectorAll(".phase-tick")).toHaveLength(1);
+      const current = screen.getByTestId("inline").querySelector("[data-phase-current]");
+      expect(current).toHaveAccessibleName(name);
+      expect(tick()?.parentElement).toBe(current);
+      for (const copy of ["seat", "popover"]) expect(screen.getByTestId(copy)).not.toContainElement(tick());
+    };
+    expectInline(/Draw step/);
+    act(() => useGameStore.setState({ gameState: buildGameState({ phase: "PreCombatMain" }) }));
+    expectInline(/First main phase/);
+    act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Untap" }) }));
+    expect(tick()).toBeNull();
+  });
+
+  it("cancels a flight when its track leaves and suppresses it for speed zero and reduced motion", () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    // Tiles drawn at twice their layout size: the flight still covers screen px.
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(20);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const draw = this.getAttribute("aria-label")?.includes("Draw step");
+      const shifted = this.parentElement?.firstElementChild?.hasAttribute("data-phase-current");
+      return new DOMRect(draw ? (shifted ? 180 : 100) : 20, 50, 40, 30);
     });
-    expect(tick()?.style.left, "the tick did not follow the hidden tile").toBe("120px");
-    expect(tick()?.style.top).toBe("45px");
-    container.firstElementChild!.removeAttribute("data-seat-held");
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect(tick()?.style.left).toBe("310px");
-    vi.useRealTimers();
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+      useGameStore.setState({ gameState: buildGameState({ phase: "Upkeep" }) });
+      const view = render(<PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack>);
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) }));
+      expect(animate).toHaveBeenCalledTimes(1);
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Upkeep" }) }));
+      expect(animate).toHaveBeenLastCalledWith([
+        { transform: "translate(80px, 0px)" },
+        expect.anything(),
+        { transform: "translate(0, 0)" },
+      ], expect.anything());
+      cancel.mockClear();
+      view.rerender(<PhaseTickTrack enabled={false}><PhaseIndicatorLeft /></PhaseTickTrack>);
+      expect(cancel).toHaveBeenCalled();
+      expect(view.container.querySelector(".phase-tick")).toBeNull();
+      view.rerender(<PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack>);
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "PreCombatMain" }) }));
+      media.matches = true;
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 1 }));
+      act(() => useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) }));
+      expect(animate).toHaveBeenCalledTimes(2);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("reads no document-wide tile and starts no timer", () => {
+    vi.useFakeTimers();
+    try {
+      useGameStore.setState({ gameState: buildGameState({ phase: "Draw" }) });
+      const search = vi.spyOn(document, "querySelectorAll");
+      const { container } = render(<PhaseTickTrack><PhaseIndicatorLeft /></PhaseTickTrack>);
+      expect(container.querySelector(".phase-tick")).not.toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(search.mock.calls.filter(([selector]) => selector.includes("data-phase-current"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
-
