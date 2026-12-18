@@ -34218,6 +34218,164 @@ fn parsed_delayed_conditions(
         .collect()
 }
 
+fn assert_turn_damage_watcher(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> &AbilityDefinition {
+    let watchers = parsed_delayed_triggers(parsed);
+    let [(condition, payload)] = watchers.as_slice() else {
+        panic!("expected one turn-long damage watcher, got {watchers:?}");
+    };
+    assert_turn_damage_condition(condition);
+    payload
+}
+
+fn assert_turn_damage_condition(condition: &DelayedTriggerCondition) {
+    let DelayedTriggerCondition::WheneverEvent {
+        trigger,
+        expiry: WheneverEventExpiry::EndOfTurn,
+    } = condition
+    else {
+        panic!("expected a repeating watch through end of turn, got {condition:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(
+        trigger.damage_kind,
+        crate::types::ability::DamageKindFilter::CombatOnly
+    );
+    assert_eq!(trigger.valid_source, Some(TargetFilter::ParentTarget));
+    assert_eq!(trigger.valid_target, Some(TargetFilter::Player));
+}
+
+/// SHAPE: CR 701.39a + CR 603.7b: both riders read the choice, and the
+/// turn window permits repeated damage triggers.
+#[test]
+fn delayed_turn_damage_after_bolster() {
+    let parsed = parse_named_face(
+        "Living metal (During your turn, this Vehicle is also a creature.)\nTrample\nWhenever you attack, bolster 2. The chosen creature gains trample until end of turn. When that creature deals combat damage to a player this turn, convert Optimus Prime.",
+        "Optimus Prime, Autobot Leader", &["Artifact"],
+    );
+    let [attack] = parsed.triggers.as_slice() else {
+        panic!("expected one attack trigger")
+    };
+    assert_eq!(attack.mode, TriggerMode::YouAttack);
+    let chain = chain_defs(attack.execute.as_deref().unwrap());
+    let [bolster, grant, delayed] = chain.as_slice() else {
+        panic!("unexpected chain {chain:?}")
+    };
+    assert!(matches!(
+        bolster.effect.as_ref(),
+        Effect::Bolster {
+            count: QuantityExpr::Fixed { value: 2 }
+        }
+    ));
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = grant.effect.as_ref()
+    else {
+        panic!("expected temporary grant")
+    };
+    assert!(static_abilities
+        .iter()
+        .any(|s| s.affected == Some(TargetFilter::ParentTarget)
+            && s.modifications
+                .contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Trample
+                })));
+    assert!(
+        matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { .. }),
+        "{delayed:?}"
+    );
+    assert!(matches!(
+        assert_turn_damage_watcher(&parsed).effect.as_ref(),
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn delayed_turn_damage_preserves_existing_heads() {
+    let captain = parse_named_face(
+        "Ward—{2}, Pay 2 life.\nWhenever you discard one or more cards, target creature gets +2/+0 until end of turn for each card discarded this way. Whenever that creature deals combat damage to a player this turn, you draw a card.",
+        "Captain Howler, Sea Scourge", &["Creature"],
+    );
+    assert!(matches!(
+        assert_turn_damage_watcher(&captain).effect.as_ref(),
+        Effect::Draw { .. }
+    ));
+    let death = parse_named_face("Target creature gets +2/+0 until end of turn. When that creature dies this turn, you draw a card.", "A Good Day to Die", &["Instant"]);
+    assert!(
+        matches!(parsed_delayed_conditions(&death).as_slice(), [DelayedTriggerCondition::WheneverEvent { trigger, .. }] if trigger.mode == TriggerMode::ChangesZone && trigger.valid_card == Some(TargetFilter::ParentTargetSlot { index: 0 }))
+    );
+    for (name, ty, text, mode) in [
+        ("Doublecast", "Sorcery", "When you next cast an instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy.", TriggerMode::SpellCast),
+        ("Twinferno", "Instant", "Choose one —\n• When you cast your next instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy.\n• Target creature you control gains double strike until end of turn. (It deals both first-strike and regular combat damage.)", TriggerMode::SpellCast),
+        ("All-Out Assault", "Enchantment", "Creatures you control get +1/+1 and have deathtouch.\nWhen this enchantment enters, if it's your main phase, there is an additional combat phase after this phase followed by an additional main phase. When you next attack this turn, untap each creature you control.", TriggerMode::YouAttack),
+    ] {
+        let parsed = parse_named_face(text, name, &[ty]);
+        assert!(matches!(parsed_delayed_conditions(&parsed).as_slice(), [DelayedTriggerCondition::WhenNextEvent { trigger, .. }] if trigger.mode == mode), "{name}");
+    }
+    // CR 603.12: the reflexive body stays attached to the action.
+    let reflexive = parse_named_face("Draw two cards. Then you may discard a nonland card. When you do, Hypothesizzle deals 4 damage to target creature.", "Hypothesizzle", &["Instant"]);
+    assert!(chain_defs(&reflexive.abilities[0])
+        .iter()
+        .any(|node| node.condition == Some(AbilityCondition::WhenYouDo)
+            && matches!(node.effect.as_ref(), Effect::DealDamage { .. })));
+}
+
+#[test]
+fn delayed_turn_damage_requires_a_complete_event_and_window() {
+    // SHAPE: normalize the printed self-reference before clause parsing.
+    let printed =
+        "When that creature deals combat damage to a player this turn, convert Optimus Prime.";
+    let normalized = crate::parser::oracle_util::normalize_card_name_refs(
+        printed,
+        "Optimus Prime, Autobot Leader",
+    );
+    let text = normalized.trim_end_matches('.');
+    let clause = try_parse_whenever_this_turn(TextPair::new(text, &text.to_lowercase()))
+        .expect("the printed damage clause must enter the repeating path");
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = clause.effect
+    else {
+        panic!("expected a delayed trigger")
+    };
+    assert_turn_damage_condition(&condition);
+    assert!(matches!(
+        effect.effect.as_ref(),
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+
+    // Synthetic clauses isolate the admission checks. The nearest printed
+    // card is Optimus Prime, Autobot Leader.
+    for text in [
+        // The event has no duration.
+        "when that creature deals combat damage to a player, draw a card",
+        // The window ends at combat instead of cleanup.
+        "when that creature deals combat damage to a player this combat, draw a card",
+        // The recipient has an unconsumed qualifier.
+        "when that creature deals damage to a player of your choice this turn, draw a card",
+        // The turn belongs to the intervening condition.
+        "when that creature deals damage, if you attacked this turn, draw a card",
+        // The event is a zone change.
+        "when that creature dies this turn, draw a card",
+        // Only the reflexive trigger’s body mentions this turn.
+        "when you do, creatures you control gain haste this turn",
+    ] {
+        assert!(
+            try_parse_whenever_this_turn(TextPair::new(text, text)).is_none(),
+            "{text}"
+        );
+    }
+}
+
 /// CR 603.7b + CR 514.2: a fallback-built "When <subject> <event> this turn, …"
 /// head states a duration, so its filter-based condition carries `ThisTurn` —
 /// for each zone-change kind the fallback emits (dies, leaves the battlefield,

@@ -3886,6 +3886,25 @@ fn try_parse_whenever_this_turn_from<'a>(
     tp: TextPair<'a>,
     unwindowed: UnwindowedWhenever,
 ) -> Option<(ParsedEffectClause, Option<&'a str>)> {
+    // CR 603.7b: only a complete damage event with its own turn
+    // window joins the repeating path. Other "when" heads retain their
+    // specialized handlers, even if a later instruction mentions this turn.
+    if tag::<_, _, OracleError<'_>>("when ")
+        .parse(tp.lower)
+        .is_ok()
+    {
+        let (head, body) = parse_delayed_this_turn_head(tp)?;
+        let mut ctx = delayed_condition_context();
+        let trigger = super::oracle_trigger::parse_delayed_damage_event(head, &mut ctx)?;
+        return lower_whenever_event(
+            head,
+            body,
+            trigger,
+            WheneverEventExpiry::EndOfTurn,
+            ctx,
+            None,
+        );
+    }
     let source_text = tp.original;
     // CR 603.7b: capture a leading stated duration as the delayed trigger's
     // EXPIRY (its own lifetime), not the enclosing clause's duration. This runs
@@ -4007,19 +4026,14 @@ fn try_parse_whenever_this_turn_from<'a>(
     // ("he"/"she" → SelfRef, "those creatures" → ParentTarget) that is valid only as
     // a back-reference to the creating ability. (Parser scaffolding — no CR citation:
     // this selects a parsing mode, it does not implement a rule.)
-    let mut inner_ctx = ParseContext {
-        trigger_condition_scope: TriggerConditionScope::Delayed,
-        // CR 603.7 + CR 608.2k: delayed body, no announced parent target.
-        spell_anaphor_binding: SpellAnaphorBinding::EventSource,
-        ..ParseContext::default()
-    };
+    let mut inner_ctx = delayed_condition_context();
     let admission = if leading.is_none() {
         parse_delayed_this_turn_head(tp)
             .map(|(head, body)| (delayed_player_damage_admission(head), body))
     } else {
         None
     };
-    let (strict_body, mut trigger_def, effect_text) = match admission {
+    let (strict_body, trigger_def, effect_text) = match admission {
         Some((DelayedPlayerDamageAdmission::Admitted(trigger), body)) => (true, *trigger, body),
         Some((DelayedPlayerDamageAdmission::Unsupported, _)) => {
             return Some((
@@ -4043,6 +4057,34 @@ fn try_parse_whenever_this_turn_from<'a>(
             effect_text,
         ),
     };
+    lower_whenever_event(
+        condition_text,
+        effect_text,
+        trigger_def,
+        expiry,
+        inner_ctx,
+        strict_body.then_some(source_text),
+    )
+}
+
+fn delayed_condition_context() -> ParseContext {
+    ParseContext {
+        trigger_condition_scope: TriggerConditionScope::Delayed,
+        // CR 603.7 + CR 608.2k: delayed body, no announced parent target.
+        spell_anaphor_binding: SpellAnaphorBinding::EventSource,
+        ..ParseContext::default()
+    }
+}
+
+fn lower_whenever_event<'a>(
+    condition_text: &str,
+    effect_text: &str,
+    mut trigger_def: TriggerDefinition,
+    expiry: WheneverEventExpiry,
+    mut inner_ctx: ParseContext,
+    strict_source: Option<&'a str>,
+) -> Option<(ParsedEffectClause, Option<&'a str>)> {
+    let strict_body = strict_source.is_some();
     trigger_def.execute = None; // Effect lives in DelayedTrigger.ability, not here
 
     // CR 109.4 + CR 115.1 + CR 506.2: The trigger condition may
@@ -4167,7 +4209,7 @@ fn try_parse_whenever_this_turn_from<'a>(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     };
-    Some((clause, strict_body.then_some(source_text)))
+    Some((clause, strict_source))
 }
 
 /// Decompose the spell qualifier from `"when you next cast a <payload> this turn, ..."`
