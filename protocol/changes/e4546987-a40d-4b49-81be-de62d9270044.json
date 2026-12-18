@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Combat-damage assignment uses typed DamageAssignmentBasis values: ContinuousModification now serializes AssignDamageFrom { basis: Toughness | PositivePower } and GameObject replaces the two amount flags with damage_assignment_basis; older readers cannot parse the new tag or field."
+}

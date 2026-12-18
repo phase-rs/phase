@@ -1563,7 +1563,9 @@ pub(super) fn parse_continuous_modifications_for(
     )
     .is_some()
     {
-        modifications.push(ContinuousModification::AssignDamageFromToughness);
+        modifications.push(ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness,
+        });
     }
 
     // CR 701.15b: Positive goaded designation on token anaphors and compound

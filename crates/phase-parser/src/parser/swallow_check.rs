@@ -53,9 +53,9 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, ActivationRestriction, CastManaObjectScope,
     CastManaSpentMetric, CastingPermission, ChooseFromZoneConstraint, CoinFlipRun,
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
-    CopyRetargetPermission, DamageModification, DelayedTriggerCondition, Duration, Effect,
-    FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope, ParsedCondition,
-    PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
+    CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
+    Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
+    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
     ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
     StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
     TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
@@ -3597,8 +3597,7 @@ fn detect_dynamic_qty(
         matches!(
             m,
             ContinuousModification::AddKeywordWithDerivedCost { .. }
-                | ContinuousModification::AssignDamageFromToughness
-                | ContinuousModification::AssignDamageFromPositivePower
+                | ContinuousModification::AssignDamageFrom { .. }
                 | ContinuousModification::AssignDamageAsThoughUnblocked
         )
     }) {
@@ -6287,7 +6286,7 @@ fn any_static_has_per_object_as_long_as_gate(parsed: &ParsedAbilities) -> bool {
             .is_some_and(|description| description.to_ascii_lowercase().contains("as long as ")) // allow-noncombinator: swallow detector marker scan on parsed static description
             && static_def
                 .modifications
-                .contains(&ContinuousModification::AssignDamageFromToughness)
+                .contains(&ContinuousModification::AssignDamageFrom { basis: DamageAssignmentBasis::Toughness })
             && static_def
                 .affected
                 .as_ref()

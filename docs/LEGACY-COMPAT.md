@@ -79,6 +79,20 @@ created card definitions.
   (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
   carry the old tags; rewrite them in place when the shim is removed.
 
+### `LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`
+
+- **Covers:** the pre-typed `{"type":"AssignDamageFromToughness"}` unit tag,
+  read as `AssignDamageFrom { basis: Toughness }`; the legacy
+  `assigns_damage_from_toughness: true` object field, read as
+  `damage_assignment_basis: Some(Toughness)`. Saved games and committed
+  integration-card fixtures carry the old tag; rewrite the fixtures in place
+  when the shim is removed.
+- **Added in:** 0.147.0.
+- **Removal trigger:** the compile-time check fails after 0.161.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`) and
+  `crates/engine/src/game/game_object.rs` (`damage_assignment_basis_serde`).
+
 ## Removed shims
 
 ### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4` — REMOVED after v0.141.0

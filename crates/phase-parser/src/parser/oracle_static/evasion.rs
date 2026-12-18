@@ -9,7 +9,7 @@ use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::parser::oracle_nom::target::{controller_phrase_among_mixed_case, ControllerPhrase};
 use crate::parser::oracle_target::scope_target_spell_phrase;
 #[allow(unused_imports)]
-use crate::types::ability::AttachmentReferent;
+use crate::types::ability::{AttachmentReferent, DamageAssignmentBasis};
 
 /// CR 509.1b / CR 702.111b: "<N> or more creatures" minimum-blocker phrase.
 /// Composed from `parse_number` + `tag(" or more creatures")`.
@@ -2159,7 +2159,7 @@ pub(crate) fn try_parse_compound_subtypes(
 /// rather than <poss> power" predicate. CR 510.1a is the default ("assigns combat
 /// damage equal to its power"); this is a continuous rule-modification effect
 /// (CR 613.11) that substitutes toughness for power. All surface forms map to the
-/// same [`ContinuousModification::AssignDamageFromToughness`] rule.
+/// same [`ContinuousModification::AssignDamageFrom`] rule (basis `Toughness`).
 ///
 /// The phrase is decoupled into two independent axes rather than enumerated as
 /// whole-string permutations:
@@ -2218,7 +2218,9 @@ pub(crate) fn parse_assigns_damage_from_toughness(
             return Some(
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SelfRef)
-                    .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+                    .modifications(vec![ContinuousModification::AssignDamageFrom {
+                        basis: DamageAssignmentBasis::Toughness,
+                    }])
                     .description(text.to_string()),
             );
         }
@@ -2268,7 +2270,9 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     Some(
         StaticDefinition::continuous()
             .affected(TargetFilter::Typed(filter))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }])
             .description(text.to_string()),
     )
 }
@@ -2310,7 +2314,9 @@ pub(crate) fn parse_assigns_damage_as_though_power_positive(
     Some(
         StaticDefinition::continuous()
             .affected(TargetFilter::SelfRef)
-            .modifications(vec![ContinuousModification::AssignDamageFromPositivePower])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::PositivePower,
+            }])
             .description(text.to_string()),
     )
 }
@@ -2369,7 +2375,9 @@ pub(crate) fn parse_attached_assigns_damage_from_toughness(
             .affected(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![attachment_prop, condition_prop]),
             ))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }])
             .description(text.to_string()),
     )
 }

@@ -230,8 +230,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
-        | ContinuousModification::AssignDamageFromPositivePower
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -16648,7 +16647,9 @@ fn static_assigns_damage_from_toughness_basic() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16671,7 +16672,9 @@ fn static_assigns_damage_from_toughness_with_defender() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16692,7 +16695,9 @@ fn static_assigns_damage_from_toughness_gt_power() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16716,7 +16721,9 @@ fn static_enchanted_creature_gets_pt_and_assigns_damage_from_toughness() {
         .contains(&ContinuousModification::AddToughness { value: 2 }));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16748,7 +16755,9 @@ fn static_attached_conditional_assigns_damage_from_toughness() {
         );
         assert!(def
             .modifications
-            .contains(&ContinuousModification::AssignDamageFromToughness));
+            .contains(&ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness
+            }));
     }
 }
 
@@ -26436,7 +26445,9 @@ fn static_assigns_damage_from_toughness_all_creatures() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -26454,7 +26465,9 @@ fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
     assert_eq!(def.condition, Some(StaticCondition::DuringYourTurn));
 }
 
@@ -26469,7 +26482,9 @@ fn static_assigns_damage_from_toughness_self() {
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -26483,7 +26498,9 @@ fn static_assigns_damage_as_though_positive_power_conditional() {
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
     assert_eq!(def.condition, None);
 }
 
@@ -26496,7 +26513,9 @@ fn static_assigns_damage_as_though_positive_power_self() {
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
     assert_eq!(def.condition, None);
 }
 
@@ -26513,7 +26532,9 @@ fn printed_positive_power_cards_route_static_and_leave_no_unimplemented() {
     assert_eq!(loot.statics.len(), 1, "{:#?}", loot.statics);
     assert!(loot.statics[0]
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
     assert_eq!(loot.statics[0].affected, Some(TargetFilter::SelfRef));
     assert_eq!(
         loot.abilities.len(),
@@ -26537,7 +26558,9 @@ fn printed_positive_power_cards_route_static_and_leave_no_unimplemented() {
     assert_eq!(zimone.statics.len(), 1, "{:#?}", zimone.statics);
     assert!(zimone.statics[0]
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromPositivePower));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
     assert_eq!(zimone.statics[0].affected, Some(TargetFilter::SelfRef));
     assert_eq!(
         zimone.triggers.len(),
@@ -46755,7 +46778,9 @@ fn lethal_damage_determined_by_power_parses_the_subject_filter() {
     .expect("Doran's static parses");
     assert!(doran
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]

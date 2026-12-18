@@ -1082,8 +1082,7 @@ fn continuous_modification_dynamic_quantity_mut(
         // Granted object-hosted replacement: no dynamic magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
-        | ContinuousModification::AssignDamageFromPositivePower
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

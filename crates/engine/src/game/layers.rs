@@ -37,6 +37,8 @@ use crate::game::quantity::{
 use crate::game::speed::{effective_speed, has_max_speed};
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
+#[cfg(test)]
+use crate::types::ability::DamageAssignmentBasis;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_grammar_any, player_filter_grammar_any, quantity_expr_uses_recipient, AbilityCost,
@@ -6441,8 +6443,7 @@ fn reset_recipient_to_base(obj: &mut crate::game::game_object::GameObject) {
     obj.controller = obj.base_controller.unwrap_or(obj.owner);
     // CR 613.11 + CR 510.1a: combat-assignment rule effects are re-derived every
     // pass, so the previous pass's grants must not persist through the reset.
-    obj.assigns_damage_from_toughness = false;
-    obj.assigns_damage_from_positive_power = false;
+    obj.damage_assignment_basis = None;
     obj.assigns_damage_as_though_unblocked = false;
     obj.assigns_no_combat_damage = false;
     // CR 701.60c: re-derive the suspected designation's menace + "can't block"
@@ -7238,8 +7239,7 @@ fn modification_characteristic_writes_at(
 
         // ---- Writes no characteristic. ----
         // CR 510.1a: combat damage ASSIGNMENT rules, not characteristics.
-        ContinuousModification::AssignDamageFromToughness
-        | ContinuousModification::AssignDamageFromPositivePower
+        ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         // CR 121.1 + CR 613.1: consumed as an entry replacement at resolution and
@@ -10724,8 +10724,7 @@ fn push_effect(
 fn is_combat_assignment_rule_modification(modification: &ContinuousModification) -> bool {
     matches!(
         modification,
-        ContinuousModification::AssignDamageFromToughness
-            | ContinuousModification::AssignDamageFromPositivePower
+        ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
     )
@@ -10779,11 +10778,8 @@ fn apply_combat_assignment_rule_effects_filtered(
         for id in affected_ids {
             if let Some(obj) = state.objects.get_mut(&id) {
                 match effect.modification {
-                    ContinuousModification::AssignDamageFromToughness => {
-                        obj.assigns_damage_from_toughness = true;
-                    }
-                    ContinuousModification::AssignDamageFromPositivePower => {
-                        obj.assigns_damage_from_positive_power = true;
+                    ContinuousModification::AssignDamageFrom { basis } => {
+                        obj.apply_damage_assignment_basis(basis);
                     }
                     ContinuousModification::AssignDamageAsThoughUnblocked => {
                         obj.assigns_damage_as_though_unblocked = true;
@@ -14869,8 +14865,7 @@ fn apply_continuous_effect_filtered(
                 obj.set_power(t);
                 obj.set_toughness(p);
             }
-            ContinuousModification::AssignDamageFromToughness
-            | ContinuousModification::AssignDamageFromPositivePower
+            ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage => unreachable!(
                 "combat-damage assignment rule modifications are applied after layer evaluation"
@@ -15215,8 +15210,7 @@ pub(super) fn apply_type_or_color_values(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
-        | ContinuousModification::AssignDamageFromPositivePower
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -19544,7 +19538,9 @@ mod tests {
             source,
             StaticDefinition::continuous()
                 .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+                .modifications(vec![ContinuousModification::AssignDamageFrom {
+                    basis: DamageAssignmentBasis::Toughness,
+                }])
                 .condition(six_unspent_mana_condition()),
         );
         add_unspent_blue_mana(&mut state, P0, 5);
@@ -19562,8 +19558,9 @@ mod tests {
 
         let source = &state.objects[&source];
         assert_eq!(source.controller, P1);
-        assert!(
-            source.assigns_damage_from_toughness,
+        assert_eq!(
+            source.damage_assignment_basis,
+            Some(DamageAssignmentBasis::Toughness),
             "post-layer combat rules must use the layer-2 controller for their condition"
         );
     }
@@ -19578,7 +19575,9 @@ mod tests {
             P0,
             Duration::Permanent,
             TargetFilter::SpecificObject { id: source },
-            vec![ContinuousModification::AssignDamageFromToughness],
+            vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }],
             Some(six_unspent_mana_condition()),
         );
         state.add_transient_continuous_effect(
@@ -19595,7 +19594,7 @@ mod tests {
         let source = &state.objects[&source];
         assert_eq!(source.controller, P1);
         assert!(
-            !source.assigns_damage_from_toughness,
+            source.damage_assignment_basis.is_none(),
             "a transient combat rule must remain gated by its captured P0 controller"
         );
     }
@@ -19614,7 +19613,9 @@ mod tests {
             P0,
             Duration::Permanent,
             creature_you_ctrl(),
-            vec![ContinuousModification::AssignDamageFromToughness],
+            vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }],
             None,
         );
         state.add_transient_continuous_effect(
@@ -19629,12 +19630,15 @@ mod tests {
         evaluate_layers(&mut state);
 
         assert_eq!(state.objects[&source].controller, P1);
-        assert!(
-            state.objects[&p0_recipient].assigns_damage_from_toughness,
+        assert_eq!(
+            state.objects[&p0_recipient].damage_assignment_basis,
+            Some(DamageAssignmentBasis::Toughness),
             "the captured P0 controller determines the transient effect's recipients"
         );
         assert!(
-            !state.objects[&p1_recipient].assigns_damage_from_toughness,
+            state.objects[&p1_recipient]
+                .damage_assignment_basis
+                .is_none(),
             "stealing the source must not retarget the transient effect to P1's creatures"
         );
     }
@@ -19649,7 +19653,9 @@ mod tests {
             .affected(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::ToughnessGTPower]),
             ))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness]);
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }]);
         {
             let obj = state.objects.get_mut(&source_id).unwrap();
             Arc::make_mut(&mut obj.base_static_definitions).push(brontodon_static.clone());
@@ -19670,8 +19676,9 @@ mod tests {
         let target = &state.objects[&target_id];
         assert_eq!(target.power(Reader::Outside), Some(2));
         assert_eq!(target.toughness(Reader::Outside), Some(3));
-        assert!(
-            target.assigns_damage_from_toughness,
+        assert_eq!(
+            target.damage_assignment_basis,
+            Some(DamageAssignmentBasis::Toughness),
             "post-layer rule effect must match the target after layer 7c toughness changes"
         );
     }
@@ -19705,7 +19712,9 @@ mod tests {
                     .affected(TargetFilter::Typed(
                         TypedFilter::creature().controller(ControllerRef::You),
                     ))
-                    .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+                    .modifications(vec![ContinuousModification::AssignDamageFrom {
+                        basis: DamageAssignmentBasis::Toughness,
+                    }])
                     .active_zones(combat_active_zones),
             );
             state.players[0].graveyard.push_back(source_id);
@@ -19720,7 +19729,7 @@ mod tests {
             evaluate_layers(&mut state);
 
             assert!(
-                !state.objects[&target_id].assigns_damage_from_toughness,
+                state.objects[&target_id].damage_assignment_basis.is_none(),
                 "empty active_zones defaults to battlefield-only and must not \
                  leak a combat-assignment rule from the graveyard"
             );
@@ -19733,8 +19742,9 @@ mod tests {
 
             evaluate_layers(&mut state);
 
-            assert!(
-                state.objects[&target_id].assigns_damage_from_toughness,
+            assert_eq!(
+                state.objects[&target_id].damage_assignment_basis,
+                Some(DamageAssignmentBasis::Toughness),
                 "a combat-assignment rule that explicitly opts into the \
                  graveyard still functions from the graveyard"
             );
