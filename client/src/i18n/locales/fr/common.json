@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Finir le tour",
-        "body": "Finir le tour, pendant le tour de n'importe quel joueur, continue de passer la priorité jusqu'à la fin du tour en cours, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre."
+        "body": "Finir le tour, pendant le tour de n'importe quel joueur, continue de passer la priorité jusqu'à la fin du tour en cours, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre."
       },
       "manaPayment": {
         "title": "Paiement du mana",

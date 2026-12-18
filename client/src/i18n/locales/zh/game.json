@@ -29,7 +29,7 @@
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "endContinuousEffect": "结束{{source}}的效应 ——",
     "endTurn": "结束回合",
-    "passToEndTooltip": "持续让过优先权直到本回合结束，除非被选择、停止点或完全操控中断。其他牌手施放咒语或起动异能时，你会获得优先权；在“减少停顿”下，仅当你能响应时。快捷键：Enter。",
+    "passToEndTooltip": "持续让过优先权直到本回合结束，除非被选择、停止点或完全操控中断。其他牌手施放咒语或起动非法术力异能时，你会获得优先权；在“减少停顿”下，仅当你能响应时。快捷键：Enter。",
     "passing": "让过中…",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",

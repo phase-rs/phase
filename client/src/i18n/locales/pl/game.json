@@ -258,7 +258,7 @@
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
     "endTurn": "Zakończ turę",
     "stopPassing": "Nie pasuj",
-    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
+    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
     "passing": "Pasowanie…",
     "resolvingStack": "Rozpatrywanie stosu..."
   },

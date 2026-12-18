@@ -258,7 +258,7 @@
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "endTurn": "Terminar turno",
     "stopPassing": "Dejar de pasar",
-    "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
+    "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
     "passing": "Pasando…",
     "resolvingStack": "Resolviendo la pila..."
   },

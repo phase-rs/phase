@@ -258,7 +258,7 @@
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
     "endTurn": "Termina turno",
     "stopPassing": "Non passare",
-    "passToEndTooltip": "Continua a passare la priorità fino alla fine di questo turno, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità, ricevi la priorità; con Meno soste, solo se puoi rispondere. Scorciatoia: Invio.",
+    "passToEndTooltip": "Continua a passare la priorità fino alla fine di questo turno, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere. Scorciatoia: Invio.",
     "passing": "Passaggio…",
     "resolvingStack": "Risoluzione della pila..."
   },

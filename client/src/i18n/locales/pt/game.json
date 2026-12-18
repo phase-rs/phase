@@ -258,7 +258,7 @@
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "endTurn": "Encerrar turno",
     "stopPassing": "Não passar",
-    "passToEndTooltip": "Continue passando a prioridade até este turno terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade, você recebe a prioridade; em Menos paradas, só se puder responder. Atalho: Enter.",
+    "passToEndTooltip": "Continue passando a prioridade até este turno terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade que não seja de mana, você recebe a prioridade; em Menos paradas, só se puder responder. Atalho: Enter.",
     "passing": "Passando…",
     "resolvingStack": "Resolvendo a Pilha..."
   },

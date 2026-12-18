@@ -258,7 +258,7 @@
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "endTurn": "End turn",
     "stopPassing": "Stop passing",
-    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
+    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
     "passing": "Passing…",
     "resolvingStack": "Resolving Stack..."
   },
