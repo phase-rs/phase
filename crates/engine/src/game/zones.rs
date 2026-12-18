@@ -4869,8 +4869,9 @@ pub(crate) fn can_enter_battlefield(
     } else {
         &obj.card_types.core_types
     };
-    // CR 304.4 + CR 307.4 + CR 400.4a + CR 110.4: Instants and sorceries
-    // stay in their zone unless entering face down or with a permanent type.
+    // CR 304.4 + CR 307.4 + CR 400.4a: Instants and sorceries stay in their
+    // zone, judged by the types of the face that would enter. The engine also
+    // admits a face-down entry and a face that has a permanent type (CR 110.4).
     obj.face_down
         || types.iter().any(|ty| ty.is_permanent_type())
         || !(types.contains(&CoreType::Instant) || types.contains(&CoreType::Sorcery))
