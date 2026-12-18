@@ -157,6 +157,12 @@ export function DialogHost({ children }: { children: ReactNode }) {
     setAbilityChoicePeeked(peeked && choicePending);
     return () => setAbilityChoicePeeked(false);
   }, [peeked, choicePending, setAbilityChoicePeeked]);
+  const schemesOpen = useUiStore((s) => s.schemesDialogOpen);
+  const setSchemesDialogPeeked = useUiStore((s) => s.setSchemesDialogPeeked);
+  useEffect(() => {
+    setSchemesDialogPeeked(peeked && schemesOpen);
+    return () => setSchemesDialogPeeked(false);
+  }, [peeked, schemesOpen, setSchemesDialogPeeked]);
 
   const dialogVisible =
     (isDialogVisibleFor(waitingFor) && canActForWaitingState) || hasUiDialog;

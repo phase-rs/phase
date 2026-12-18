@@ -431,6 +431,10 @@ interface UiStoreState {
    *  reason as `enchantmentsDialogPlayer`: the dialog must render inside
    *  `<DialogHost>` to anchor to the viewport. */
   schemesDialogOpen: boolean;
+  /** True while the open `SchemesDialog` is slid away by the dialog host's
+   *  peek. Mirrored by `DialogHost`; the keyboard hook lets only a visible
+   *  viewer own Escape. */
+  schemesDialogPeeked: boolean;
   /** When non-null, the AttachmentFan is open: a centered spread of this host
    *  plus every permanent (Aura / Equipment / Fortification) attached to it,
    *  each card carrying its own live selection affordance. Opened by clicking
@@ -602,6 +606,7 @@ interface UiStoreActions {
   setAbilityChoicePeeked: (peeked: boolean) => void;
   setEnchantmentsDialogPlayer: (id: number | null) => void;
   setSchemesDialogOpen: (open: boolean) => void;
+  setSchemesDialogPeeked: (peeked: boolean) => void;
   setAttachmentFanHost: (id: ObjectId | null) => void;
   setMobileHandOpen: (open: boolean) => void;
   setMobileHandGesture: (gesture: MobileHandGesture | null) => void;
@@ -715,6 +720,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   abilityChoicePeeked: false,
   enchantmentsDialogPlayer: null,
   schemesDialogOpen: false,
+  schemesDialogPeeked: false,
   attachmentFanHostId: null,
   mobileHandOpen: false,
   mobileHandGesture: null,
@@ -1202,6 +1208,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setAbilityChoicePeeked: (peeked) => set({ abilityChoicePeeked: peeked }),
   setEnchantmentsDialogPlayer: (id) => set({ enchantmentsDialogPlayer: id }),
   setSchemesDialogOpen: (open) => set({ schemesDialogOpen: open }),
+  setSchemesDialogPeeked: (peeked) => set({ schemesDialogPeeked: peeked }),
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
   setMobileHandGesture: (gesture) => set({ mobileHandGesture: gesture }),

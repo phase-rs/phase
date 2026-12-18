@@ -4,18 +4,29 @@
 //! down to the bottom of the scheme deck (CR 904.10), where viewer filtering
 //! redacts the object itself.
 //!
+//! The history is display-only (`DisplayOnly`): two states that differ only in
+//! it are the same state for rules equality and repetition (CR 104.4b), yet
+//! each saves and publishes its own history.
+//!
 //! Revert-to-red: drop either `record_set_in_motion` call in `archenemy` (an
-//! entry goes missing), or derive the view from scheme object ids (the
-//! recycled scheme's name is redacted for the hero viewer).
+//! entry goes missing), derive the view from scheme object ids (the recycled
+//! scheme's name and printing are redacted for the hero viewer), or store the
+//! history outside `DisplayOnly` (the identity test fails). The re-fire
+//! through My Laughter Echoes is played through public actions in
+//! `my_laughter_echoes`.
 
+use engine::analysis::repetition_delta::repetition_states_equal;
 use engine::database::synthesis::synthesize_archenemy;
+use engine::game::archenemy::SchemeHistoryEntry;
 use engine::game::archenemy::{check_scheme_abandon_sba, set_in_motion, set_in_motion_again};
 use engine::game::deck_loading::create_scheme_deck_card;
 use engine::game::derived_views::derive_filtered_views;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::card::CardFace;
+use engine::types::card::{CardFace, PrintedCardRef};
+use engine::types::card_printing::CardPrinting;
 use engine::types::card_type::CoreType;
+use engine::types::display_only::DisplayOnly;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::GameState;
@@ -42,13 +53,16 @@ fn set_in_motion_and_turn_down(state: &mut GameState, turn: u32) {
     assert!(performed, "the non-ongoing scheme must be turned face down");
 }
 
-fn history_for_hero(state: &GameState) -> Vec<(String, u32)> {
+fn entries_for_hero(state: &GameState) -> Vec<SchemeHistoryEntry> {
     let filtered = filter_state_for_viewer(state, P1);
-    let views = derive_filtered_views(state, &filtered, Some(P1));
-    views
+    derive_filtered_views(state, &filtered, Some(P1))
         .archenemy
         .expect("archenemy view in an Archenemy game")
         .scheme_history
+}
+
+fn history_for_hero(state: &GameState) -> Vec<(String, u32)> {
+    entries_for_hero(state)
         .into_iter()
         .map(|entry| (entry.name, entry.turn_number))
         .collect()
@@ -95,6 +109,9 @@ fn precombat_main_turn_based_action_records_the_scheme() {
     );
 }
 
+/// Building-block test of the two recording seams in order; the re-fire's
+/// trigger, "you may" and "that scheme" binding are covered by
+/// `my_laughter_echoes`, which asserts the same history through play.
 #[test]
 fn scheme_history_lists_recycled_schemes_most_recent_first() {
     let mut format = FormatConfig::archenemy();
@@ -138,5 +155,102 @@ fn scheme_history_lists_recycled_schemes_most_recent_first() {
             ("First Scheme".to_string(), 1),
         ],
         "every set-in-motion is listed, most recent first, for a hero viewer"
+    );
+}
+
+/// A recorded entry keeps the scheme's identity, printing and turn after the
+/// scheme returns face down (where filtering redacts the object), through a
+/// save round trip of the authoritative state, a hero's filtered view, and the
+/// published JSON.
+#[test]
+fn recorded_printing_survives_save_round_trip_and_viewer_filtering() {
+    let mut format = FormatConfig::archenemy();
+    format.archenemy_player = Some(P0);
+    let mut runner = GameScenario::new_with_format(format, 2, 42).build();
+    let state = runner.state_mut();
+    let scheme = create_scheme_deck_card(state, &scheme_face("Printed Scheme"), P0);
+    let printed_ref = PrintedCardRef {
+        oracle_id: "scheme-oracle-id".to_string(),
+        face_name: "Printed Scheme".to_string(),
+    };
+    let object = state.objects.get_mut(&scheme).expect("scheme object");
+    object.printed_ref = Some(printed_ref.clone());
+    object.printing = DisplayOnly::new(Some(CardPrinting::owner("OARC", "7").into()));
+    state.archenemy = Some(P0);
+    state.active_player = P0;
+
+    set_in_motion_and_turn_down(state, 4);
+    assert!(
+        state.objects[&scheme].face_down,
+        "reach guard: the scheme is face down again, so filtering redacts it"
+    );
+
+    let json = serde_json::to_string(runner.state()).expect("save");
+    let restored: GameState = serde_json::from_str(&json).expect("restore");
+    let entries = entries_for_hero(&restored);
+    let [entry] = entries.as_slice() else {
+        panic!("one recorded entry, got {entries:?}");
+    };
+    assert_eq!(entry.name, "Printed Scheme");
+    assert_eq!(entry.turn_number, 4);
+    assert_eq!(entry.printed_ref.as_ref(), Some(&printed_ref));
+    assert_eq!(
+        entry.printing.get().as_ref().map(|printing| (
+            printing.set_code.as_str(),
+            printing.collector_number.as_str()
+        )),
+        Some(("OARC", "7")),
+        "the printing survives the round trip and the hero's filtering"
+    );
+    let published = serde_json::to_value(entry).expect("publish");
+    assert_eq!(published["printing"]["set_code"], "OARC");
+    assert_eq!(published["printed_ref"]["oracle_id"], "scheme-oracle-id");
+    assert_eq!(published["turn_number"], 4);
+}
+
+/// CR 104.4b: scheme history is display data, so it never makes two otherwise
+/// identical states differ for rules equality or repetition; each state still
+/// saves and publishes its own history.
+#[test]
+fn scheme_history_is_not_part_of_state_identity() {
+    let mut format = FormatConfig::archenemy();
+    format.archenemy_player = Some(P0);
+    let mut runner = GameScenario::new_with_format(format, 2, 42).build();
+    let state = runner.state_mut();
+    create_scheme_deck_card(state, &scheme_face("Identity Scheme"), P0);
+    state.archenemy = Some(P0);
+    state.active_player = P0;
+    set_in_motion_and_turn_down(state, 2);
+
+    let recorded = runner.state().clone();
+    let mut unrecorded = recorded.clone();
+    unrecorded.scheme_history = DisplayOnly::default();
+
+    assert_eq!(
+        history_for_hero(&recorded),
+        vec![("Identity Scheme".to_string(), 2)],
+        "reach guard: one state holds a history"
+    );
+    assert!(
+        history_for_hero(&unrecorded).is_empty(),
+        "reach guard: the other holds none"
+    );
+    assert!(
+        recorded == unrecorded,
+        "rules equality ignores scheme history"
+    );
+    assert!(
+        repetition_states_equal(&recorded, &unrecorded),
+        "the repetition comparator ignores scheme history"
+    );
+    let saved = serde_json::to_value(&recorded).expect("save");
+    assert_eq!(
+        saved["scheme_history"][0]["name"], "Identity Scheme",
+        "the save still carries the history"
+    );
+    let saved_empty = serde_json::to_value(&unrecorded).expect("save");
+    assert!(
+        saved_empty.get("scheme_history").is_none(),
+        "an empty history is omitted from the save"
     );
 }

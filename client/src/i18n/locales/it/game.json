@@ -2989,8 +2989,8 @@
     "dialogEyebrow": "Archenemy",
     "dialogTitle": "Schemes",
     "activeSchemes": "Active schemes",
-    "history": "Scheme history (most recent first)",
-    "noHistory": "No schemes have been set in motion yet.",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
     "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {

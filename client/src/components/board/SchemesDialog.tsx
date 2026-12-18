@@ -23,8 +23,10 @@ function cardSizeStyle(widthPx: number): CSSProperties {
 
 /**
  * Archenemy scheme viewer: the schemes currently set in motion at full size,
- * then every scheme set in motion this game (most recent first, as the engine
- * orders `scheme_history`) labelled with its turn.
+ * then the recorded schemes (most recent first, as the engine orders
+ * `scheme_history`) labelled with their turn. The record may start partway
+ * through a game resumed from an older save, so the copy never calls it
+ * complete.
  *
  * Opened from `ArchenemyPanel` via `uiStore.schemesDialogOpen` and mounted
  * inside `<DialogHost>` so its `fixed inset-0` shell anchors to the viewport.

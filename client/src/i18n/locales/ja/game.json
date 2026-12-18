@@ -2971,8 +2971,8 @@
     "dialogEyebrow": "アーチエネミー",
     "dialogTitle": "計略",
     "activeSchemes": "現在の計略",
-    "history": "計略の履歴（新しい順）",
-    "noHistory": "まだ実行された計略はありません。",
+    "history": "記録された計略（新しい順）",
+    "noHistory": "記録された計略はありません。",
     "turnLabel": "ターン{{turn}}"
   },
   "debugPanel": {

@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject } from "../../adapter/types.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { CardImage } from "../card/CardImage.tsx";
@@ -31,9 +32,17 @@ function SchemeThumbnail({
       type="button"
       {...handlers}
       aria-label={t("archenemy.openScheme", { name: scheme.name })}
+      // Enter / Space activate this button natively; they must not also reach
+      // the window shortcuts (pass priority, arm pass-turn).
+      onKeyDown={keepActivationKeysLocal}
       onClick={() => {
-        // A long-press already opened the sticky preview; don't also open the dialog.
-        if (!firedRef.current) onOpen();
+        // A long-press already opened the sticky preview; don't also open the
+        // dialog. Consume the flag so the next activation opens it.
+        if (firedRef.current) {
+          firedRef.current = false;
+          return;
+        }
+        onOpen();
       }}
       className={`block cursor-pointer rounded-md ring-purple-400/0 transition-shadow hover:ring-2 hover:ring-purple-400/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${thumbClassName}`}
     >
@@ -106,6 +115,7 @@ export function ArchenemyPanel() {
         </div>
         <button
           type="button"
+          onKeyDown={keepActivationKeysLocal}
           onClick={openDialog}
           className="self-start rounded-md border border-purple-400/40 bg-purple-500/10 px-2 py-1 text-xs font-semibold text-purple-200 transition-colors hover:bg-purple-500/25"
         >

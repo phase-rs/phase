@@ -90,6 +90,10 @@ export function useKeyboardShortcuts({
     // not fall through to the game shortcuts. Cleared only by that key's
     // keyup or by window blur.
     const suppressedKeys = new Set<string>();
+    // Escapes owned by the visible scheme viewer, decided in the capture phase:
+    // its shell's window listener may run first and close it, so by the time
+    // this hook's bubbling handler runs the store can no longer say it was open.
+    const viewerEscapes = new WeakSet<KeyboardEvent>();
     let mounted = true;
     let tapping = false;
 
@@ -183,6 +187,13 @@ export function useKeyboardShortcuts({
       if (uiState.flexEditMode && e.key === "Escape") {
         e.preventDefault();
         uiState.setFlexEditMode(false);
+        return;
+      }
+
+      // An Escape the visible scheme viewer took (see the capture handler):
+      // its own shell closes it, and nothing behind it is cancelled.
+      if (viewerEscapes.has(e)) {
+        e.preventDefault();
         return;
       }
 
@@ -353,6 +364,13 @@ export function useKeyboardShortcuts({
     // Capture held activation keys before native button activation.
     const captureHeldKeyHandler = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
+      // The scheme viewer is read-only and its shell closes on Escape. While it
+      // is visible it owns Escape, so closing it never also cancels a pending
+      // cast or target pick behind it (the target picker is click-through, so
+      // the viewer can be opened mid-cast). A peeked viewer owns nothing.
+      if (e.key === "Escape" && ui.schemesDialogOpen && !ui.schemesDialogPeeked) {
+        viewerEscapes.add(e);
+      }
       // A chooser peeked off-screen is not in front of the player: it owns no
       // keys, so controls and dialogs on the visible page keep theirs.
       const choosing = ui.pendingAbilityChoice != null && !ui.abilityChoicePeeked;
