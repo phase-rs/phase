@@ -27,7 +27,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -58,8 +58,8 @@ fn tap(runner: &mut GameRunner, id: ObjectId) {
     runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
 }
 
-fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
-    runner.state().objects[&id].tapped
+fn tapped(state: &GameState, id: ObjectId) -> bool {
+    state.objects[&id].tapped
 }
 
 fn offers(runner: &GameRunner, source: ObjectId, ability_index: usize) -> bool {
@@ -160,8 +160,8 @@ fn halo_fountain_untap_cost_creates_token() {
         .expect("Halo Fountain created a Citizen token");
     let token_ref = &outcome.state().objects[&token];
     assert!(token_ref.zone == Zone::Battlefield);
-    assert!(token_ref.colors.contains(&ManaColor::Green));
-    assert!(token_ref.colors.contains(&ManaColor::White));
+    assert!(token_ref.color.contains(&ManaColor::Green));
+    assert!(token_ref.color.contains(&ManaColor::White));
     assert_eq!(token_ref.power(Reader::Ability), Some(1));
     assert_eq!(token_ref.toughness(Reader::Ability), Some(1));
     assert_eq!(outcome.state().players[0].mana_pool.total(), 0);
@@ -313,7 +313,7 @@ fn halo_fountain_manual_mana_before_cost_can_untap_mana_creature() {
         .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE)
         .id();
     let mut runner = scenario.build();
-    assert!(!tapped(&runner, pilgrim));
+    assert!(!tapped(runner.state(), pilgrim));
     let actions = legal_actions(runner.state());
     assert!(
         actions.iter().any(|action| matches!(
@@ -345,7 +345,7 @@ fn halo_fountain_manual_mana_before_cost_can_untap_mana_creature() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("tap Avacyn's Pilgrim for its {W} during the mana window");
-    assert!(tapped(&runner, pilgrim));
+    assert!(tapped(runner.state(), pilgrim));
     let result = runner
         .act(GameAction::PassPriority)
         .expect("finalize the manual mana payment");
@@ -380,8 +380,8 @@ fn halo_fountain_manual_mana_before_cost_can_untap_mana_creature() {
         ),
         "paying the untap cost emits PermanentUntapped"
     );
-    assert!(!tapped(&runner, pilgrim));
-    assert!(tapped(&runner, halo));
+    assert!(!tapped(runner.state(), pilgrim));
+    assert!(tapped(runner.state(), halo));
     resolve_priority(&mut runner);
     assert_eq!(citizen_count(&runner), 1, "the token was created");
 }
@@ -621,9 +621,9 @@ fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
         );
     };
     assert!(options.contains(&ManaType::White));
-    assert!(tapped(&runner, drum), "Drum paid its own {{T}}");
+    assert!(tapped(runner.state(), drum), "Drum paid its own {{T}}");
     assert!(
-        tapped(&runner, creature),
+        tapped(runner.state(), creature),
         "the creature was tapped for Drum"
     );
     let result = runner
@@ -677,8 +677,8 @@ fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
         ),
         "paying the untap cost emits PermanentUntapped"
     );
-    assert!(!tapped(&runner, creature), "the creature untapped");
-    assert!(tapped(&runner, halo), "Halo's {{T}} cost tapped it");
+    assert!(!tapped(runner.state(), creature), "the creature untapped");
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
     assert!(
         matches!(result.waiting_for, WaitingFor::Priority { .. }),
         "Halo's ability reached the stack at priority, got {:?}",
@@ -785,7 +785,7 @@ fn halo_fountain_prevented_candidate_not_offered_and_no_partial_payment() {
         1,
         "no partial payment"
     );
-    assert!(!tapped(&runner, halo), "Halo's {{T}} was not paid");
+    assert!(!tapped(runner.state(), halo), "Halo's {{T}} was not paid");
 
     // Paired positive on the same board shape without the prevention Aura.
     let mut okay = GameScenario::new();
@@ -1007,11 +1007,11 @@ fn crackleburr_q_ability_untaps_two_other_blue_creatures() {
     ));
     resolve_priority(&mut runner);
     assert!(
-        !tapped(&runner, crackleburr),
+        !tapped(runner.state(), crackleburr),
         "the {{Q}} source untapped as its symbol cost"
     );
-    assert!(!tapped(&runner, blue_a));
-    assert!(!tapped(&runner, blue_b));
+    assert!(!tapped(runner.state(), blue_a));
+    assert!(!tapped(runner.state(), blue_b));
     assert_eq!(
         runner.state().objects[&target].zone,
         Zone::Hand,
@@ -1142,7 +1142,7 @@ fn crackleburr_q_targeted_auto_pays_mana_before_untap_prompt() {
     // At the moment the Untap prompt is surfaced, the non-empty mana leg has
     // already been paid: the two Islands are tapped (or the pool was debited).
     assert!(
-        tapped(&runner, island_a) && tapped(&runner, island_b),
+        tapped(runner.state(), island_a) && tapped(runner.state(), island_b),
         "CR 601.2g: mana payment precedes the Untap cost prompt in targeted Auto mode"
     );
 }

@@ -42678,7 +42678,9 @@ its replicate cost was paid.)\nDraw a card.";
                 let mut scenario = GameScenario::new();
                 scenario.at_phase(Phase::PreCombatMain);
                 let spell = add_provisional_spell(&mut scenario);
-                let wastes = scenario.add_land_from_oracle(P1, "Wastes", WASTES_ORACLE);
+                let wastes = scenario
+                    .add_land_from_oracle(P1, "Wastes", WASTES_ORACLE)
+                    .id();
                 let (mut state, card_id) = spell_on_stack(scenario, spell);
                 state.objects.get_mut(&wastes).unwrap().tapped = true;
                 let definition = benthic_ability_definition();
@@ -42796,7 +42798,9 @@ its replicate cost was paid.)\nDraw a card.";
             scenario.at_phase(Phase::PreCombatMain);
             let spell = add_provisional_spell(&mut scenario);
             let earlier = scenario.add_basic_land(P1, ManaColor::Blue);
-            let wastes = scenario.add_land_from_oracle(P1, "Wastes", WASTES_ORACLE);
+            let wastes = scenario
+                .add_land_from_oracle(P1, "Wastes", WASTES_ORACLE)
+                .id();
             let (mut state, card_id) = spell_on_stack(scenario, spell);
             state.objects.get_mut(&wastes).unwrap().tapped = true;
 

@@ -102,9 +102,9 @@ fn offers(runner: &GameRunner, source: ObjectId, ability_index: usize) -> bool {
             action,
             GameAction::ActivateAbility {
                 source_id,
-                ability_index,
+                ability_index: index,
                 ..
-            } if *source_id == source && *ability_index == ability_index
+            } if *source_id == source && *index == ability_index
         )
     })
 }
