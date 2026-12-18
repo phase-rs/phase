@@ -120,6 +120,13 @@ function flushDrawCues() {
   if (count > 0) audioManager.playDraws(count);
 }
 
+/** Cut every in-flight draw tail and drop the active step's draw wait,
+ *  leaving its other effects their own time. */
+export function cancelDrawPresentation(): void {
+  cancelPresentationTails();
+  dropActiveDraw?.();
+}
+
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
 }
@@ -283,8 +290,7 @@ const unsubscribeSpeed = usePreferencesStore.subscribe((next, previous) => {
   if (next.animationSpeedMultiplier > 0 || previous.animationSpeedMultiplier <= 0) return;
   // Work already running keeps its own clock at speed zero (main's rule), except draws: their
   // flights are cut, so a step no longer waits for them.
-  cancelPresentationTails();
-  dropActiveDraw?.();
+  cancelDrawPresentation();
 });
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", handleVisibilityChange);

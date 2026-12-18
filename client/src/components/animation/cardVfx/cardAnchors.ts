@@ -1,4 +1,4 @@
-import type { ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import type { GameState, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
 import { carryFace } from "../../../animation/cardCarry.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -339,6 +339,15 @@ const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
 
+/** Whether `post` leaves this seat at a mulligan prompt (CR 103.5): the
+ *  review row (`data-draw-review-hand`) or the bottom-cards prompt, never the
+ *  board hand behind the overlay. */
+function awaitsMulliganReview(post: GameState | null | undefined, ownerId: PlayerId): boolean {
+  const waiting = post?.waiting_for;
+  if (waiting?.type !== "MulliganDecision") return false;
+  return waiting.data.pending.some((entry) => entry.player === ownerId);
+}
+
 function drawerHand(ownerId: PlayerId): HTMLElement | null {
   if (!useUiStore.getState().mobileHandOpen) return null;
   const grid = firstRendered(drawerHandSelector(ownerId));
@@ -440,7 +449,14 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   const poses = new Map<ObjectId, CardPose>();
   const { animationNewState: post, animationLegalActionsByObject: actions } = useAnimationStore.getState();
   const player = post?.players[ownerId];
-  if (!post || !player || measureReviewHand(ownerId, player.hand, poses)) return poses;
+  if (!post || !player) return poses;
+  // A redraw bound for the review prompt has no board destination: before the
+  // prompt mounts its row is absent, and the review plays its own entrance.
+  if (awaitsMulliganReview(post, ownerId)) {
+    measureReviewHand(ownerId, player.hand, poses);
+    return poses;
+  }
+  if (measureReviewHand(ownerId, player.hand, poses)) return poses;
   const drawer = drawerHand(ownerId);
   const container = drawer ?? firstRendered(`[data-draw-hand="${ownerId}"]`);
   if (!container || !onScreen(container) || (!drawer && !container.hasAttribute("data-player-hand"))) return poses;
@@ -553,10 +569,11 @@ export interface DrawAnchors {
 export function drawAnchors(route: CardFlightRoute, id: ObjectId, to: CardPose): DrawAnchors {
   const source = sourceElement(route, id);
   const review = firstRendered(reviewHandSelector(route.ownerId));
+  const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, route.ownerId);
   return {
     from: source && onScreen(source) ? measureCardPose(source, viewportOrigin) : null,
     to,
-    layer: review && onScreen(review) ? "review" : drawerHand(route.ownerId) ? "drawer" : "board",
+    layer: (review && onScreen(review)) || reviewBound ? "review" : drawerHand(route.ownerId) ? "drawer" : "board",
   };
 }
 

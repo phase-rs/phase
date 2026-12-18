@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { director } from "../../../animation/director.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { trackFlight } from "../../../animation/presentationTail.ts";
+import type { AnimationStep } from "../../../animation/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { drawAnchors, resolveDrawAim } from "../../animation/cardVfx/cardAnchors.ts";
@@ -86,6 +89,95 @@ it("settles a draw still in flight when the drawer covers or uncovers the fan it
     expect(cancel).toHaveBeenCalledTimes(1);
     cancel.mockClear();
   }
+});
+
+/** CR 504.1: the turn's draw of a Forest during upkeep. */
+function forestDraw() {
+  const forestLibrary = {
+    ...gameObjectFactory.land().withId(41).named("Forest").inLibrary().build(),
+    display_visible_to_viewer: false,
+  };
+  const forestHand = {
+    ...gameObjectFactory.land().withId(41).named("Forest").inHand().build(),
+    display_visible_to_viewer: true,
+  };
+  const pre = gameStateFactory
+    .withPlayers({ id: 0, hand: [], library: [41] }, 1)
+    .withObjects(forestLibrary)
+    .priority()
+    .build();
+  const post = gameStateFactory
+    .withPlayers({ id: 0, hand: [41], library: [] }, 1)
+    .withObjects(forestHand)
+    .priority()
+    .build();
+  const [step] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: 41, from: "Library", to: "Hand" } },
+    { type: "CardDrawn", data: { object_id: 41, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+  ], { preEventState: pre, postEventState: post });
+  return { step, post };
+}
+
+describe("mobile hand drawer draw cancel", () => {
+  it("ends the active draw wait at once while another effect in the step keeps its remaining time", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const detach = director.attachPresenter();
+    try {
+      render(<MobileHandDrawer />);
+      const { step: draw, post } = forestDraw();
+      expect(draw.duration).toBe(450);
+      const other = {
+        event: { type: "ZoneChanged" as const, data: { object_id: 99, from: "Hand" as const, to: "Graveyard" as const } },
+        duration: 300,
+      };
+      const mixed: AnimationStep = { effects: [...draw.effects, other], duration: draw.duration };
+      let run!: Promise<void>;
+      act(() => {
+        run = director.play({ steps: [mixed], snapshotSeq: 1, state: post });
+      });
+      const active = useAnimationStore.getState().activeStep!;
+      act(() => director.presented(active));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+
+      act(() => { useUiStore.getState().setMobileHandOpen(false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+      expect(useAnimationStore.getState().activeStep, "still waiting for the other effect").not.toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(useAnimationStore.getState().activeStep, "advances at the other effect's end").toBeNull();
+      await act(async () => { await run; });
+    } finally {
+      detach();
+      director.abandon();
+      useAnimationStore.getState().clearQueue();
+      vi.useRealTimers();
+    }
+  });
+
+  it("advances a draw-only step as soon as the drawer closes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const detach = director.attachPresenter();
+    try {
+      render(<MobileHandDrawer />);
+      const { step: draw, post } = forestDraw();
+      let run!: Promise<void>;
+      act(() => {
+        run = director.play({ steps: [draw], snapshotSeq: 1, state: post });
+      });
+      act(() => director.presented(useAnimationStore.getState().activeStep!));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(useAnimationStore.getState().activeStep).not.toBeNull();
+
+      act(() => { useUiStore.getState().setMobileHandOpen(false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+      await act(async () => { await run; });
+    } finally {
+      detach();
+      director.abandon();
+      useAnimationStore.getState().clearQueue();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("mobile hand drawer reorder", () => {

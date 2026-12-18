@@ -13,7 +13,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
-import { cancelPresentationTails } from "../../animation/presentationTail.ts";
+import { cancelDrawPresentation } from "../../animation/director.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
@@ -56,12 +56,13 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const closeRef = useRef<HTMLButtonElement>(null);
   const isOpen = useUiStore((s) => s.mobileHandOpen);
   // A draw in flight aims at the surface that was showing. Settle it when that
-  // surface changes, so its card is not missing from the drawer or the fan.
+  // surface changes, so its card is not missing from the drawer or the fan,
+  // and drop its wait from the active step.
   const drawSurfaceOpen = useRef(isOpen);
   useLayoutEffect(() => {
     if (drawSurfaceOpen.current === isOpen) return;
     drawSurfaceOpen.current = isOpen;
-    cancelPresentationTails();
+    cancelDrawPresentation();
   }, [isOpen]);
   const setOpen = useUiStore((s) => s.setMobileHandOpen);
   const playerId = usePerspectivePlayerId();

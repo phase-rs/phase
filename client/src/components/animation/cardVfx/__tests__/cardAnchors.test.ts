@@ -9,6 +9,7 @@ import { buildGameObject, buildObjectMap } from "../../../../test/factories/game
 import { buildGameState, buildPlayers } from "../../../../test/factories/gameStateFactory.ts";
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
 import {
+  drawAnchors,
   faceImages,
   faceImagesSettled,
   measureCardPose,
@@ -331,6 +332,108 @@ describe("zone-scoped anchors", () => {
 
     expect(pose).toBeDefined();
     expect(pose!.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
+  });
+
+  it("predicts no poses or board layer for a simultaneous-mulligan redraw whose review row is not on screen yet", () => {
+    const ids = [101, 102, 103, 104, 105, 106, 107];
+    const cards = ids.map((id) => buildGameObject({
+      id, name: id === 101 ? "Dandân" : "Island", owner: 1, zone: "Hand",
+    }));
+    const reviewWaiting = {
+      type: "MulliganDecision" as const,
+      data: {
+        pending: [{ player: 1, mulligan_count: 1, phase: { type: "Declare" as const } }],
+        free_first_mulligan: false,
+      },
+    };
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...cards),
+      players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+      waiting_for: reviewWaiting,
+    }));
+    usePreferencesStore.setState({ handSort: "none" });
+    useUiStore.setState({ handFilter: "none", mobileHandOpen: false });
+
+    // Seat 1's board hand is behind the pre-commit "opponent deciding" view.
+    const CONTAINER_TOP = 500;
+    const container = document.createElement("div");
+    container.setAttribute("data-player-hand", "");
+    container.setAttribute("data-draw-hand", "1");
+    Object.defineProperty(container, "offsetWidth", { configurable: true, value: 1000 });
+    container.getBoundingClientRect = () => new DOMRect(0, CONTAINER_TOP, 1000, 227);
+    document.body.append(container);
+    // Lay the board prediction row out as a browser would, so the old fallback
+    // would have produced poses without the fix.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === container) {
+        Object.defineProperty(this, "offsetWidth", { configurable: true, value: 156.8 });
+        Object.defineProperty(this, "offsetHeight", { configurable: true, value: 227.36 });
+        return new DOMRect(0, CONTAINER_TOP + 4, 156.8, 227.36);
+      }
+      return new DOMRect(0, CONTAINER_TOP, 1000, 227);
+    });
+
+    const route = { from: "Library", to: "Hand", ownerId: 1 } as const;
+    const pose = { x: 300, y: 200, w: 120, h: 168, angleDeg: 0 };
+    expect(measureDrawHand(1).size).toBe(0);
+    expect(drawAnchors(route, 101, pose).layer).toBe("review");
+
+    // A seat that must put cards on the bottom (CR 103.5) is at its own prompt, also not on the board.
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...cards),
+      players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+      waiting_for: { ...reviewWaiting, data: { ...reviewWaiting.data, pending: [{
+        player: 1, mulligan_count: 1,
+        phase: { type: "BottomCards" as const, count: 1, then: { type: "Keep" as const } },
+      }] } },
+    }));
+    expect(measureDrawHand(1).size).toBe(0);
+    expect(drawAnchors(route, 101, pose).layer).toBe("review");
+
+    // An ordinary draw (no review prompt) still predicts the board hand and stays on the board.
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...cards),
+      players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+    }));
+    expect(measureDrawHand(1).size).toBe(7);
+    expect(drawAnchors(route, 101, pose).layer).toBe("board");
+  });
+
+  it("keeps flying a simultaneous-mulligan redraw into an on-screen review row", () => {
+    const ids = [101, 102];
+    const cards = ids.map((id) => buildGameObject({
+      id, name: id === 101 ? "Dandân" : "Island", owner: 1, zone: "Hand",
+    }));
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...cards),
+      players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+      waiting_for: {
+        type: "MulliganDecision",
+        data: {
+          pending: [{ player: 1, mulligan_count: 1, phase: { type: "Declare" } }],
+          free_first_mulligan: false,
+        },
+      },
+    }));
+    usePreferencesStore.setState({ handSort: "none" });
+    useUiStore.setState({ handFilter: "none", mobileHandOpen: false });
+
+    const panel = mount({ "data-mulligan-panel": "open" }, null);
+    const review = mount({ "data-draw-review-hand": "1" }, { left: 100, top: 200, width: 800, height: 280 }, panel);
+    mount({ "data-draw-hand-card": "101" }, { left: 100, top: 200, width: 120, height: 168 }, review);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === panel) {
+        const index = [...row.children].indexOf(this);
+        return new DOMRect(100 + index * 84, 200, 120, 168);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    const poses = measureDrawHand(1);
+    expect(poses.get(101)).toEqual({ x: 160, y: 284, w: 120, h: 168, angleDeg: 0 });
+    expect(drawAnchors({ from: "Library", to: "Hand", ownerId: 1 }, 101, poses.get(101)!).layer).toBe("review");
   });
 
   it("V16-4: the separate rotate and scale properties a slam or knockback sets count too", () => {
