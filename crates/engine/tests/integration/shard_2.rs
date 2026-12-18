@@ -138,6 +138,7 @@ mod aura_co_entry_hosts;
 mod aura_explicit_host_entry_legality;
 mod aura_graft_enchant_restriction;
 mod aura_on_player;
+mod aura_pump_color;
 mod aura_token_attach_guard;
 mod aurification_gold_counter_defender_cant_attack;
 mod aurora_awakener_reveal_until_n_permanents;
