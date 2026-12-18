@@ -8399,6 +8399,7 @@ fn batch_completion_matches(
                 )
         }
         BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -19952,11 +19953,11 @@ pub(crate) fn this_way_cause_for_effect(effect: &Effect) -> Option<ThisWayCause>
     }
 }
 
-/// The destination a destination-bearing effect declares. `BounceAll` is the
-/// one arm whose AST destination is optional, and an absent one is the AST's
-/// own mass-bounce convention for the owner's hand — not a rule, so it carries
-/// no number — resolved HERE, where the declared destination is read. That
-/// keeps the convention in one place and leaves `None` at
+/// The destination a destination-bearing effect declares. `Bounce` and
+/// `BounceAll` are the arms whose AST destination is optional, and an absent
+/// one is the AST's own bounce convention for the owner's hand — not a rule, so
+/// it carries no number — resolved HERE, where the declared destination is
+/// read. That keeps the convention in one place and leaves `None` at
 /// [`this_way_cause_for_action`] meaning only "no destination", which is what a
 /// completion seam holding no destination hands it.
 fn declared_this_way_destination(effect: &Effect) -> Option<Zone> {
@@ -19964,7 +19965,9 @@ fn declared_this_way_destination(effect: &Effect) -> Option<Zone> {
         Effect::Mill { destination, .. }
         | Effect::ChangeZone { destination, .. }
         | Effect::ChangeZoneAll { destination, .. } => Some(*destination),
-        Effect::BounceAll { destination, .. } => Some(destination.unwrap_or(Zone::Hand)),
+        Effect::Bounce { destination, .. } | Effect::BounceAll { destination, .. } => {
+            Some(destination.unwrap_or(Zone::Hand))
+        }
         _ => None,
     }
 }
@@ -19997,9 +20000,10 @@ pub(crate) fn this_way_cause_for_action(
         // No destination convention lives here: an absent `destination` means
         // the caller holds none (see [`declared_this_way_destination`], which
         // resolves the mass-bounce one), so these arms name no action.
-        EffectKind::ChangeZone | EffectKind::ChangeZoneAll | EffectKind::BounceAll => {
-            destination.and_then(this_way_cause_for_zone)
-        }
+        EffectKind::ChangeZone
+        | EffectKind::ChangeZoneAll
+        | EffectKind::Bounce
+        | EffectKind::BounceAll => destination.and_then(this_way_cause_for_zone),
         EffectKind::ExileTop | EffectKind::ExileFromTopUntil => Some(ThisWayCause::Exiled),
         // CR 608.2c: a coercion (mass MustAttack) names no "<verb>ed this way" set —
         // "those creatures" is a bare frozen population, so its members carry no
@@ -20624,10 +20628,12 @@ fn affected_objects_from_events(
                 Effect::Discard { .. } | Effect::DiscardCard { .. } => {
                     Some(crate::types::zones::Zone::Graveyard)
                 }
-                // CR 400.7: Mass-bounce destination defaults to
-                // Hand; downstream "those creatures" / "for each of those
-                // permanents" tracking must filter by the actual landing zone.
-                Effect::BounceAll { destination, .. } => {
+                // The AST bounce convention defaults the destination to Hand
+                // (not a rule); downstream "those creatures" / "for each of
+                // those permanents" / "returned this way" tracking must filter
+                // by the actual landing zone (CR 614.6: a commander redirected
+                // to the command zone did not arrive in hand).
+                Effect::Bounce { destination, .. } | Effect::BounceAll { destination, .. } => {
                     Some(destination.unwrap_or(crate::types::zones::Zone::Hand))
                 }
                 _ => None,
@@ -21430,6 +21436,41 @@ pub(crate) fn publish_tracked_set_with_causes(
     let ids: Vec<ObjectId> = affected.iter().map(|(id, _)| *id).collect();
     let stamps = member_stamps(state, affected);
     publish_chain_tracked_set(state, ids, Some(stamps), |_| {});
+}
+
+/// CR 608.2c + CR 614.6: Publish the terminal "this way" outcome of a
+/// replacement-paused zone-change instruction once its whole batch has settled,
+/// mirroring the un-paused post-effect publication. The zone-change ledger
+/// records every object that actually moved; when the following instruction
+/// consumes the tracked set, only members that arrived in the declared
+/// destination join it, stamped with the producer action the destination names.
+pub(crate) fn publish_paused_zone_change_outcome(
+    state: &mut GameState,
+    publication: crate::types::game_state::PausedZonePublication,
+    records: &[ZoneChangeRecord],
+) {
+    use crate::types::game_state::PausedZonePublication;
+    state.last_zone_changed_ids = records.iter().map(|record| record.object_id).collect();
+    state.supersede_discard_zone_change_ledger();
+    let PausedZonePublication::TrackedSet {
+        effect_kind,
+        destination,
+    } = publication
+    else {
+        return;
+    };
+    let cause = this_way_cause_for_action(effect_kind, Some(destination));
+    let arrivals = records
+        .iter()
+        .filter(|record| {
+            state
+                .objects
+                .get(&record.object_id)
+                .is_some_and(|object| object.zone == destination)
+        })
+        .map(|record| (record.object_id, cause))
+        .collect();
+    publish_tracked_set_with_causes(state, arrivals);
 }
 
 /// CR 608.2c: stamp each member's producer action into the published row so an
@@ -50143,6 +50184,10 @@ mod tests {
         // Both legs are the live controls, in this same row: a table answering
         // `Some` for everything, or `None` for everything, fails one of them.
         assert_eq!(
+            this_way_cause_for_action(EffectKind::Bounce, Some(Zone::Hand)),
+            Some(ThisWayCause::Bounced)
+        );
+        assert_eq!(
             this_way_cause_for_action(EffectKind::BounceAll, Some(Zone::Hand)),
             Some(ThisWayCause::Bounced)
         );
@@ -50153,17 +50198,31 @@ mod tests {
     }
 
     /// CR 608.2c: the `&Effect` entry projects each arm's destination, resolving
-    /// the AST's mass-bounce convention for an absent one so the table never
-    /// has to. Reds when `declared_this_way_destination` stops supplying that
-    /// destination: a mass bounce declaring none would then answer no action at
-    /// all.
+    /// the AST's bounce convention for an absent one so the table never has to.
+    /// Reds when `declared_this_way_destination` stops supplying that
+    /// destination: a bounce declaring none would then answer no action at all.
     #[test]
     fn this_way_cause_for_effect_projects_the_declared_destination() {
+        let bounce = |destination| Effect::Bounce {
+            target: TargetFilter::Any,
+            destination,
+            selection: BounceSelection::AtResolution,
+        };
         let bounce_all = |destination| Effect::BounceAll {
             target: TargetFilter::Any,
             destination,
             count: None,
         };
+        assert_eq!(
+            this_way_cause_for_effect(&bounce(Some(Zone::Library))),
+            None,
+            "a declared library return must not read as the hand default"
+        );
+        assert_eq!(
+            this_way_cause_for_effect(&bounce(None)),
+            Some(ThisWayCause::Bounced),
+            "a targeted bounce declaring no destination still names the hand"
+        );
         assert_eq!(
             this_way_cause_for_effect(&bounce_all(Some(Zone::Library))),
             None,

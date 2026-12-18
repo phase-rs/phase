@@ -1,12 +1,15 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest, ZoneMoveResult};
+use crate::game::zone_pipeline::{
+    self, BatchMoveResult, PausedMoveOwner, SimultaneousMoveResult, ZoneMoveRequest, ZoneMoveResult,
+};
 use crate::types::ability::{
     BounceSelection, ControllerRef, Effect, EffectError, EffectKind, FilterProp, ResolvedAbility,
     TargetChoiceTiming, TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastingVariant, GameState, PendingPlayerScopeChoice, StackEntryKind, WaitingFor,
+    BatchCompletion, CastingVariant, GameState, PausedZonePublication, PendingPlayerScopeChoice,
+    StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -451,13 +454,32 @@ pub fn resolve(
         })
         .collect();
 
-    if !reqs.is_empty()
-        && matches!(
-            zone_pipeline::move_objects_simultaneously_then(state, reqs, None, events),
-            BatchMoveResult::NeedsChoice
-        )
-    {
-        return Ok(());
+    if !reqs.is_empty() {
+        match zone_pipeline::move_objects_simultaneously(state, reqs, events) {
+            SimultaneousMoveResult::Done => {}
+            SimultaneousMoveResult::NeedsChoice(owner) => {
+                // CR 608.2c + CR 616.1: The paused batch drains the events of
+                // targets already moved, so the producer's "this way" outcome
+                // must be published from the settled member records once every
+                // target has finished, before the following instruction reads it.
+                zone_pipeline::defer_completion_on_paused_move(
+                    state,
+                    PausedMoveOwner::Batch(owner),
+                    BatchCompletion::PublishPausedZoneResult {
+                        publication: if super::resolution_next_needs_tracked_set(state, ability) {
+                            PausedZonePublication::TrackedSet {
+                                effect_kind: EffectKind::from(&ability.effect),
+                                destination,
+                            }
+                        } else {
+                            PausedZonePublication::LedgerOnly
+                        },
+                        settled_records: None,
+                    },
+                );
+                return Ok(());
+            }
+        }
     }
 
     events.push(GameEvent::EffectResolved {

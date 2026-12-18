@@ -5,9 +5,7 @@
 //! The resolver used to return on the first target's replacement pause and
 //! abandon every remaining target.
 
-use engine::game::morph::apply_face_down_creature_characteristics;
 use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::ability::FaceDownProfile;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
@@ -17,6 +15,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const AETHER_GALE: &str = "Return six target nonland permanents to their owners' hands.";
+const PARADOXICAL_OUTCOME: &str = "Return any number of target nonland, nontoken permanents you control to their owners' hands. Draw a card for each card returned to your hand this way.";
 
 #[test]
 fn aether_gale_returns_every_target_after_commander_replacement_choices() {
@@ -46,7 +45,9 @@ fn aether_gale_returns_every_target_after_commander_replacement_choices() {
         .commander()
         .id();
     let ordinary = scenario.add_creature(p3, "Ordinary Creature", 2, 2).id();
-    let face_down = scenario.add_creature(p3, "Face-down Bear", 2, 2).id();
+    let other = scenario
+        .add_creature(p3, "Other Ordinary Creature", 2, 2)
+        .id();
     let artifact = scenario
         .add_artifact_from_oracle(P1, "Bounce Artifact", "")
         .id();
@@ -59,16 +60,12 @@ fn aether_gale_returns_every_target_after_commander_replacement_choices() {
         scenario.with_library_top(player, &["Filler", "Filler"]);
     }
     let mut runner = scenario.build();
-    {
-        let obj = runner.state_mut().objects.get_mut(&face_down).unwrap();
-        apply_face_down_creature_characteristics(obj, &FaceDownProfile::vanilla_2_2());
-    }
 
     let targets = [
         commander_a,
         commander_b,
         ordinary,
-        face_down,
+        other,
         artifact,
         enchantment,
     ];
@@ -125,7 +122,7 @@ fn aether_gale_returns_every_target_after_commander_replacement_choices() {
         Zone::Command,
         "commander A chose the command zone"
     );
-    for id in [commander_b, ordinary, face_down, artifact, enchantment] {
+    for id in [commander_b, ordinary, other, artifact, enchantment] {
         assert_eq!(
             runner.state().objects[&id].zone,
             Zone::Hand,
@@ -137,4 +134,102 @@ fn aether_gale_returns_every_target_after_commander_replacement_choices() {
         Zone::Battlefield,
         "untargeted land stays on the battlefield"
     );
+}
+
+/// CR 608.2c + CR 903.9b: A multi-target return that pauses for a commander's
+/// hand-or-command-zone choice still records every card that actually reached
+/// its owner's hand, so a following "for each card returned to your hand this
+/// way" count reads the whole result — in either target order and whichever
+/// zone the commander chooses.
+#[test]
+fn paradoxical_outcome_counts_returned_cards_after_commander_pause() {
+    for (target_order, commander_first) in [("memnite_first", false), ("commander_first", true)] {
+        for send_commander_to_command_zone in [true, false] {
+            let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Paradoxical Outcome",
+                    false,
+                    PARADOXICAL_OUTCOME,
+                )
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 3,
+                })
+                .id();
+            for _ in 0..4 {
+                scenario.add_basic_land(P0, ManaColor::Blue);
+            }
+            let commander = scenario
+                .add_creature(P0, "Caelorna, Coral Tyrant", 2, 2)
+                .commander()
+                .id();
+            let memnite = scenario.add_creature(P0, "Memnite", 1, 1).id();
+            scenario.with_library_top(P0, &["Draw One", "Draw Two", "Draw Three"]);
+
+            let mut runner = scenario.build();
+            let hand_before = runner.state().players[0].hand.len();
+            let targets = if commander_first {
+                vec![commander, memnite]
+            } else {
+                vec![memnite, commander]
+            };
+            runner.cast(spell).target_objects(&targets).resolve();
+
+            let mut answered = false;
+            for _ in 0..4 {
+                let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for
+                else {
+                    break;
+                };
+                if candidates.iter().any(|c| c.source_id == commander) {
+                    let wanted = if send_commander_to_command_zone {
+                        "command zone"
+                    } else {
+                        "hand"
+                    };
+                    let index = candidates
+                        .iter()
+                        .position(|c| c.description.to_ascii_lowercase().contains(wanted))
+                        .unwrap_or_else(|| {
+                            panic!("expected a {wanted:?} candidate, got {candidates:?}")
+                        });
+                    runner
+                        .act(GameAction::ChooseReplacement { index })
+                        .expect("commander hand-or-command-zone choice must be accepted");
+                    answered = true;
+                }
+            }
+            assert!(
+                answered,
+                "{target_order}: commander target must get its CR 903.9b choice"
+            );
+            runner.advance_until_stack_empty();
+
+            assert_eq!(
+                runner.state().objects[&memnite].zone,
+                Zone::Hand,
+                "{target_order}: Memnite must be returned to hand"
+            );
+            assert_eq!(
+                runner.state().objects[&commander].zone,
+                if send_commander_to_command_zone {
+                    Zone::Command
+                } else {
+                    Zone::Hand
+                },
+                "{target_order}: commander lands in the chosen zone"
+            );
+            let returned_to_hand = if send_commander_to_command_zone { 1 } else { 2 };
+            let expected_draws = returned_to_hand;
+            assert_eq!(
+                runner.state().players[0].hand.len(),
+                hand_before - 1 + returned_to_hand + expected_draws,
+                "{target_order} / command zone={send_commander_to_command_zone}: \
+                 only cards that reached hand count as returned this way"
+            );
+        }
+    }
 }

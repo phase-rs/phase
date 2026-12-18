@@ -7645,6 +7645,7 @@ fn settle_batch_owner(
         | Some(
             BatchCompletion::CounterDelivery { .. }
             | BatchCompletion::RecordInstructionZoneResult { .. }
+            | BatchCompletion::PublishPausedZoneResult { .. }
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
             | BatchCompletion::ExploreLandDeliveryComplete { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }
