@@ -2616,8 +2616,10 @@ pub fn resolve_add_all(
         };
 
     // Collect matching IDs first to avoid borrow conflict during mutation.
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per scan.
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &target_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     let matching_ids: Vec<crate::types::identifiers::ObjectId> =
         if let TargetFilter::TrackedSet { id } = target_filter {
             state

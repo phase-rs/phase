@@ -1204,7 +1204,11 @@ test.describe("stacked log Restore clear of the board", () => {
     await page.getByLabel(PEEK).tap();
     await openLog(page);
     await page.addStyleTag({ content: "html { font-size: 40px }" });
-    const pile = (await page.locator('[data-graveyard-pile="0"]').boundingBox())!;
+    // At this font size the board's tracks outgrow the half the log leaves it, so the board
+    // scrolls: bring the pile into view as a player would before touching it.
+    const graveyard = page.locator('[data-graveyard-pile="0"]');
+    await graveyard.scrollIntoViewIfNeeded();
+    const pile = (await graveyard.boundingBox())!;
     await page.touchscreen.tap(pile.x + pile.width / 2, pile.y + pile.height / 2);
     await expect(page.getByRole("dialog").filter({ hasText: /Graveyard/i })).toBeVisible();
     await expect(page.getByLabel(RESTORE)).toHaveCount(1);
@@ -1767,7 +1771,11 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
       expect(tab.tall, "and that height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
-      const count = (await page.getByRole("button", { name: "Expand Mountain group", exact: true }).boundingBox())!;
+      // The open log leaves the board too short for its tracks, so the board scrolls: bring the
+      // pile's count into view before touching it.
+      const expand = page.getByRole("button", { name: "Expand Mountain group", exact: true });
+      await expand.scrollIntoViewIfNeeded();
+      const count = (await expand.boundingBox())!;
       await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
       await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
       if (width === 568) {
@@ -1817,6 +1825,9 @@ test.describe("log filter space", () => {
       const land = handCard(id);
       // The mobile fan takes the gesture on its hand surface. Lift the land
       // while the filter still hides the list, without resizing to desktop.
+      // The open log leaves the board short enough to scroll, so bring the
+      // hand into view first.
+      await land.scrollIntoViewIfNeeded();
       const from = await land.evaluate((card) => {
         const box = card.getBoundingClientRect();
         const x = box.left + box.width / 2;

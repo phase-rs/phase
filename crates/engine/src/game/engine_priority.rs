@@ -3,7 +3,10 @@ use crate::types::game_state::{GameState, PendingCostMoveResume, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
-use super::engine::{begin_pending_trigger_target_selection, check_exile_returns, EngineError};
+use super::engine::{
+    begin_pending_trigger_target_selection, check_exile_returns, CarrierSettlement, EngineError,
+    SpellFinalPartRun,
+};
 use super::match_flow;
 use super::players;
 use super::sba;
@@ -520,8 +523,14 @@ fn run_post_action_pipeline_core(
     // CR 117.3b + CR 117.5: set only when this pass retires its exact carrier.
     let mut completion_recipient = None;
     let carrier_before_final_part = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
-    let final_part_ran = super::engine::run_spell_final_part_if_due(state, events)
+    let final_part_run =
+        super::engine::run_spell_final_part_if_due_for_priority_boundary(state, events);
+    let final_part_ran = !matches!(final_part_run, SpellFinalPartRun::NotRun)
         || final_part_boundary == SpellFinalPartBoundary::RanBeforePass;
+    let carrier_settlement_deferred = matches!(
+        final_part_run,
+        SpellFinalPartRun::Completed(CarrierSettlement::DeferredUntilAfterPlacement)
+    );
     if carrier_before_final_part.is_some()
         && state.resolving_stack_entry.is_none()
         && matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -1065,6 +1074,16 @@ fn run_post_action_pipeline_core(
         }
         if let Some(wf) = place_priority_batch(state, batch, answer_delayed_events, events) {
             state.set_waiting_for(wf);
+        }
+        if carrier_settlement_deferred && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
+            if carrier_before_final_part.is_some()
+                && state.resolving_stack_entry.is_none()
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                effective_default = state.waiting_for.clone();
+                completion_recipient = completed_priority_recipient(state);
+            }
         }
     }
 
