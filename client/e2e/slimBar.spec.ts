@@ -479,7 +479,19 @@ test.describe("beside the plate on a portrait touch tablet", () => {
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
-      await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }));
+      const manual = page.getByTestId("bar-manual").filter({ visible: true });
+      try {
+        await expectReach44(manual);
+      } catch (error) {
+        const where = await page.evaluate(() => {
+          const rect = (node: Element | null) => node ? JSON.stringify(node.getBoundingClientRect()) : "none";
+          const chip = document.querySelector("[data-testid='bar-manual']");
+          const chain: string[] = [];
+          for (let node = chip; node && chain.length < 8; node = node.parentElement) chain.push(`${node.tagName}.${(node.getAttribute("class") ?? "").slice(0, 40)} ${rect(node)}`);
+          return `${rect(document.querySelector("[data-player-bar-slot]"))} bar ${rect(document.querySelector("[data-player-bar-layout]"))}\n${chain.join("\n")}`;
+        });
+        throw new Error(`${(error as Error).message}\nwhere: ${where}`);
+      }
     });
   }
 });
@@ -1325,7 +1337,8 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
       const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
       if (await more.count()) await more.click();
       const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.phaseStops as { phase: string; scope: string }[]);
-      const steps = page.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+      // Folded, the bar also shows main's current-step tile outside the popover: count the popover's own.
+      const steps = (await more.count() ? page.getByTestId("bar-phase-stops") : bar).getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
       const names = await steps.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase") ?? node.getAttribute("aria-label")));
       expect(names, "the eleven steps, once each").toHaveLength(11);
       // A press that cannot land says where the tile is and what covers it.
@@ -1349,12 +1362,6 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
         for (const [round, scope] of scopes.entries()) {
           await press(step, phase);
           expect(await saved()).toEqual([{ phase, scope }]);
-          const shown = await step.evaluate((node) => {
-            return getComputedStyle(node).borderColor;
-          });
-          // Bar steps are outlined or ringed in the scope colour; main's tiles keep their coloured border.
-          const inPopover = await step.evaluate((node) => node.closest("[data-testid='bar-phase-stops']") !== null);
-          const border = inPopover ? await step.evaluate((node) => getComputedStyle(node).borderColor) : shown;
           // Tailwind's colours compute to oklch, so compare with the class's own colour.
           const hue = await page.evaluate((name) => {
             const probe = document.createElement("i");
@@ -1364,7 +1371,8 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
             probe.remove();
             return colour;
           }, hues[round]);
-          expect(border, `${phase} ${scope}`).toContain(hue);
+          // The outline eases in (150ms): wait for it to settle on the scope's colour.
+          await expect.poll(() => step.evaluate((node) => getComputedStyle(node).borderColor), `${phase} ${scope}`).toContain(hue);
         }
         await press(step, phase);
         expect(await saved()).toEqual([]);

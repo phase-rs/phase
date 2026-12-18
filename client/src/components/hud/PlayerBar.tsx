@@ -552,7 +552,7 @@ export function PlayerBar({
         </span>
         </div>
         {layout === "collapsed" ? (
-          <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mr-3">
+          <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mx-3">
             {stepChip}
             {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
           </div>

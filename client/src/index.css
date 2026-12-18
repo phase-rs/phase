@@ -2570,6 +2570,7 @@ select.select-dark option {
 @media (pointer: coarse) {
   .two-mains-track, .two-mains-group { gap: 18px; }
   .two-mains-left, .two-mains-right { gap: 20px; }
+  .two-mains-track { margin: 0 12px; }
   .two-mains-step { min-width: 28px; }
   .two-mains-step::before { inset: -11px -9px; }
 }
