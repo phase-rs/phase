@@ -51,23 +51,26 @@ fn each_aura_replaces_only_its_hosts_colors_and_modifies_its_stats_until_removed
     );
     let theirs = scenario.add_real_card(P1, "Watchwolf", Zone::Battlefield, db);
     let ours = scenario.add_real_card(P0, "Watchwolf", Zone::Battlefield, db);
+    // CR 303.4a: supply the MTGJSON keyword hint so "Enchant creature" defines the target.
     let strength = scenario
-        .add_enchantment_to_hand_from_oracle(
-            P0,
-            "Sinister Strength",
+        .add_spell_to_hand(P0, "Sinister Strength", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
+        .from_oracle_text_with_keywords(
+            &["enchant"],
             "Enchant creature\nEnchanted creature gets +3/+1 and is black.",
         )
-        .with_subtypes(vec!["Aura"])
-        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
         .id();
     let servitude = scenario
-        .add_enchantment_to_hand_from_oracle(
-            P0,
-            "Grave Servitude",
-            "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nEnchant creature\nEnchanted creature gets +3/-1 and is black.",
-        )
+        .add_spell_to_hand(P0, "Grave Servitude", false)
+        .as_enchantment()
         .with_subtypes(vec!["Aura"])
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
+        .from_oracle_text_with_keywords(
+            &["enchant"],
+            "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nEnchant creature\nEnchanted creature gets +3/-1 and is black.",
+        )
         .id();
     let disenchant = scenario
         .add_spell_to_hand_from_oracle(
