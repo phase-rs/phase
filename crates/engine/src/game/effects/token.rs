@@ -388,7 +388,7 @@ fn materialize_predefined_token_payload(
     materialized
 }
 
-fn materialize_catalog_token_payload(
+pub(crate) fn materialize_catalog_token_payload(
     preset: &crate::game::token_presets::TokenPreset,
 ) -> TokenAbilityMaterialization {
     let mut materialized = TokenAbilityMaterialization::none();

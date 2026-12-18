@@ -557,6 +557,7 @@ export function BattlefieldRow({
     <div
       ref={containerRef}
       data-battlefield-row={rowType}
+      data-card-swing-clip={creatureScrolls ? "" : undefined}
       data-rail-targets={railTargets ? "" : undefined}
       data-expanded-groups={expandedGroupIds.size || undefined}
       data-opponent-cards={opponentCards ? "" : undefined}

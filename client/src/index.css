@@ -2232,6 +2232,10 @@ select.select-dark option {
   transform: none !important;
 }
 
+[data-swing-original] {
+  visibility: hidden;
+}
+
 /* The combat swing and the struck card's knockback (CardSlamAnimation) move the card itself with the separate translate, scale
    and rotate properties, which `transform` does not cover: a card mid-swing would read as outside its seat. A rule of their own
    (the card's other name, data-object-id, is on the same element): in the block above, the build's CSS minifier folds them

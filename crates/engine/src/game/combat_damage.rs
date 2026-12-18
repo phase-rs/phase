@@ -89,18 +89,59 @@ fn process_combat_damage_triggers(
         &before_priority_events,
     ));
 
-    // Steps 2-4: SBA/trigger loop per CR 704.3.
+    if let Some(wait) = check_state_based_actions_before_combat_batch(
+        state,
+        &mut pending,
+        &mut before_priority_events,
+        all_events,
+    ) {
+        return Some(wait);
+    }
+
+    let outcome = triggers::process_collected_triggers_with_delayed_events(
+        state,
+        pending,
+        &before_priority_events,
+        all_events,
+    );
+    let prompt = outcome
+        .prompt
+        .filter(|wf| !matches!(wf, WaitingFor::Priority { .. }));
+    if let Some(ref wf) = prompt {
+        triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
+    prompt
+}
+
+/// CR 117.5 + CR 704.3 + CR 603.3b: state-based actions are performed before the
+/// abilities a combat turn-based action triggered are put on the stack, and what
+/// those actions trigger joins the same batch. Shared by the combat damage step
+/// and the attack and block declarations.
+///
+/// `pending` is the batch collected so far and `delayed_events` the input of its
+/// delayed-trigger scan; both grow by what the state-based actions caused.
+/// Returns the wait the step stops at instead of placing the batch: the end of
+/// the game, or a choice a state-based action opened, behind which the batch is
+/// parked.
+pub(super) fn check_state_based_actions_before_combat_batch(
+    state: &mut GameState,
+    pending: &mut Vec<triggers::PendingTriggerContext>,
+    delayed_events: &mut Vec<GameEvent>,
+    all_events: &mut Vec<GameEvent>,
+) -> Option<WaitingFor> {
+    // SBA/trigger loop per CR 704.3.
     // SBAs may generate events (ZoneChanged for dying creatures) that need trigger
     // processing (dies triggers). Repeat until no new SBAs and no new triggers.
     let waiting_before_sba = state.waiting_for.clone();
+    let mut unreturned_from = 0;
     loop {
         let events_before = all_events.len();
-        // CR 704.3 + CR 510.3a + CR 704.5v: SBAs run before this batch is put
+        // CR 704.3 + CR 508.2b + CR 509.2a + CR 510.3a + CR 704.5v: SBAs run before this batch is put
         // on the stack, but its abilities have already triggered — a Siege
         // whose CR 310.12b victory trigger waits here is not put into its
         // owner's graveyard.
         let departure_queued =
-            sba::check_state_based_actions_with_waiting_triggers(state, all_events, &pending);
+            sba::check_state_based_actions_with_waiting_triggers(state, all_events, pending);
 
         // If SBAs generated new events, process triggers for those events.
         if all_events.len() > events_before {
@@ -122,7 +163,7 @@ fn process_combat_damage_triggers(
                 events_before,
                 &consumed,
             );
-            before_priority_events.extend(triggers::filter_consumed_trigger_events_from(
+            delayed_events.extend(triggers::filter_consumed_trigger_events_from(
                 all_events,
                 events_before,
                 triggers::TriggerCollectionRequester::Delayed,
@@ -133,7 +174,20 @@ fn process_combat_damage_triggers(
             // Do not let an open trigger-ordering prompt make the generic
             // action collector observe the same deaths again.
             claim_combat_batch_events_for_ordinary_collection(state, all_events, events_before);
-        } else {
+        }
+        // CR 610.3: what those actions, or the turn-based action's own costs, ended
+        // returns at once. The step can stop at a prompt below, after which no later
+        // pass reads these events.
+        let returns_before = all_events.len();
+        return_exiled_before_combat_batch(
+            state,
+            pending,
+            delayed_events,
+            all_events,
+            unreturned_from,
+        );
+        unreturned_from = returns_before;
+        if all_events.len() == events_before {
             break;
         }
         // CR 704.3 + CR 903.9a + CR 704.5j + CR 310.11: stop re-running SBAs
@@ -152,7 +206,7 @@ fn process_combat_damage_triggers(
     ) {
         return Some(state.waiting_for.clone());
     }
-    // CR 800.4a: If combat-damage SBAs eliminated a player before this
+    // CR 800.4a: If these SBAs eliminated a player before this
     // collect-only batch is put on the stack, drop triggers controlled by that
     // player before constructing the APNAP ordering pass.
     pending.retain(|ctx| crate::game::players::is_alive(state, ctx.pending.controller));
@@ -162,37 +216,76 @@ fn process_combat_damage_triggers(
     {
         // CR 117.5 + CR 510.3 + CR 510.3a + CR 603.3b + CR 603.7a + CR 704.3 + CR 903.9a:
         // State-based actions must finish before triggered abilities are put on
-        // the stack. Park the collected normal and delayed combat-damage
+        // the stack. Park the collected normal and delayed combat
         // triggers behind the SBA prompt and preserve the living active
         // priority seat so answering the SBA prompt(s) and any subsequent
         // trigger prompts hands first ordinary priority in this step to the
         // active player.
         let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
-        triggers::queue_parked_trigger_contexts(state, pending, origin);
-        triggers::collect_parked_delayed_triggers_into_deferred(
-            state,
-            &before_priority_events,
-            origin,
-        );
+        triggers::queue_parked_trigger_contexts(state, std::mem::take(pending), origin);
+        triggers::collect_parked_delayed_triggers_into_deferred(state, delayed_events, origin);
         triggers::stamp_priority_boundary_batch(state, origin);
         let wf = state.waiting_for.clone();
         triggers::publish_step_entry_settlement_prompt(state, &wf);
         return Some(wf);
     }
+    None
+}
 
-    let outcome = triggers::process_collected_triggers_with_delayed_events(
-        state,
-        pending,
-        &before_priority_events,
-        all_events,
-    );
-    let prompt = outcome
-        .prompt
-        .filter(|wf| !matches!(wf, WaitingFor::Priority { .. }));
-    if let Some(ref wf) = prompt {
-        triggers::publish_step_entry_settlement_prompt(state, wf);
+/// CR 610.3 + CR 603.3b: return the cards exiled until something in
+/// `all_events[ended_from..]` happened. The batch waits in the queue meanwhile only
+/// when a waiting "until" ability needs to learn of that event (CR 610.3b); what the
+/// return queues, the returned card's enters trigger, joins the batch in both cases
+/// (CR 603.3b).
+fn return_exiled_before_combat_batch(
+    state: &mut GameState,
+    pending: &mut Vec<triggers::PendingTriggerContext>,
+    delayed_events: &mut Vec<GameEvent>,
+    all_events: &mut Vec<GameEvent>,
+    ended_from: usize,
+) {
+    let ended = all_events[ended_from..].iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                from: Some(crate::types::zones::Zone::Battlefield),
+                ..
+            } | GameEvent::MonarchChanged { .. }
+        )
+    });
+    if !ended || state.game_end.is_some() {
+        return;
     }
-    prompt
+    let returns_before = all_events.len();
+    let parks = pending
+        .iter()
+        .any(|context| super::engine::holds_latchable_duration(&context.pending.ability));
+    let first_queued = state.deferred_triggers.len();
+    if parks {
+        triggers::defer_pending(state, std::mem::take(pending));
+    }
+    super::engine::check_exile_returns(state, all_events);
+    let queued = triggers::withdraw_deferred(state, |index, _| index >= first_queued);
+    if parks {
+        *pending = queued;
+    } else {
+        pending.extend(queued);
+    }
+    if all_events.len() == returns_before {
+        return;
+    }
+    let consumed = state.consumed_before_priority_trigger_events.clone();
+    let returned = triggers::filter_consumed_trigger_events_from(
+        all_events,
+        returns_before,
+        triggers::TriggerCollectionRequester::Ordinary,
+        &consumed,
+    );
+    // CR 603.7: the return's own delivery claimed the entry after collecting only its
+    // ordinary triggers, so this batch's delayed scan reads every event of it.
+    delayed_events.extend_from_slice(&all_events[returns_before..]);
+    pending.extend(triggers::collect_triggers_for_batch(state, &returned));
+    claim_combat_batch_events_for_ordinary_collection(state, all_events, returns_before);
 }
 
 /// Resolve combat damage with first strike / double strike support (CR 510.1).

@@ -598,6 +598,9 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             .departed_activated_abilities_this_game
             .insert((key, departed_incarnation), count);
     }
+    // CR 400.7 + CR 701.26a: the tap tally is keyed by incarnation, so the
+    // departed object's taps stay under its own key and the new object starts
+    // with none; nothing is cleared here.
     retire_damage_history_on_zone_change(state, object_id, from, to);
     // CR 400.7 + CR 702.187b: The "discarded this turn" mark (Mayhem's gate)
     // belongs to the old object. Clear it on any zone change so a card that
@@ -1865,6 +1868,10 @@ pub(crate) fn move_to_zone_with_entry_flags(
         return;
     }
 
+    if to == Zone::Battlefield && !can_enter_battlefield(state, object_id, enter_transformed) {
+        return;
+    }
+
     // CR 614.12 + CR 701.42: a meld result is projected while its two physical
     // cards remain in exile. Once its approved battlefield delivery commits,
     // that projection is the authority for the entry snapshot; the source
@@ -1897,63 +1904,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
                 })
         })
         .flatten();
-
-    // CR 614.1d: Check CantEnterBattlefieldFrom statics before allowing the move.
-    // e.g., Grafdigger's Cage: "Creature cards in graveyards and libraries can't enter the battlefield."
-    if to == Zone::Battlefield {
-        if let Some(obj) = liminal_entry_projection
-            .as_ref()
-            .or_else(|| state.objects.get(&object_id))
-        {
-            if is_blocked_from_entering_battlefield(state, obj) {
-                return;
-            }
-            // CR 712.14a (2nd sentence) + CR 712.8e: a transformed entry reads
-            // the BACK face's card types for the CR 307.4 / CR 400.4a
-            // eligibility check (CR 712.8e: "read from its back face"). A
-            // single-faced object instructed to enter transformed has no back
-            // face, so it can never enter that way — and its FRONT face's
-            // permanent types must NOT be consulted as a fallback (CR 712.14a
-            // 2nd sentence). This asymmetric guard precedes any core-type
-            // consult so the front face is never used for a transformed entry.
-            if enter_transformed && obj.back_face.is_none() {
-                return; // CR 712.14a: no back face -> remain in previous zone
-            }
-            let entry_core_types = if enter_transformed {
-                // CR 712.14a + CR 712.8e: eligibility reads the back face's core
-                // types. `back_face` is guaranteed `Some` after the guard above;
-                // the `unwrap_or_default()` empty-slice is an unreachable
-                // safeguard (present only so the borrow stays total).
-                obj.back_face
-                    .as_ref()
-                    .map(|b| b.card_types.core_types.as_slice())
-                    .unwrap_or_default()
-            } else {
-                obj.card_types.core_types.as_slice()
-            };
-            // CR 304.4 / CR 307.4 / CR 400.4a: Instants and sorceries can't enter
-            // the battlefield. Skip for face-down (morph/manifest) and objects with
-            // a permanent type (DFC/MDFC back faces).
-            if !obj.face_down
-                && (entry_core_types.contains(&CoreType::Instant)
-                    || entry_core_types.contains(&CoreType::Sorcery))
-                && !entry_core_types.iter().any(|ct| {
-                    matches!(
-                        ct,
-                        // CR 110.4: Permanent types
-                        CoreType::Creature
-                            | CoreType::Artifact
-                            | CoreType::Enchantment
-                            | CoreType::Planeswalker
-                            | CoreType::Land
-                            | CoreType::Battle
-                    )
-                })
-            {
-                return; // CR 400.4a: Remain in previous zone
-            }
-        }
-    }
 
     // CR 730.3: When a merged permanent leaves the battlefield, each absorbed
     // component is routed to its own owner's destination zone before the surviving
@@ -4901,6 +4851,37 @@ pub fn apply_resolved_library_arrangement(
         crate::game::layers::LayerInvalidationDimension::TopOfLibrary,
     );
     Ok(())
+}
+
+/// CR 614.17d: Check entry prohibitions against the entrant projected for
+/// delivery after replacement effects have modified the event.
+pub(crate) fn can_enter_battlefield(
+    state: &GameState,
+    object_id: ObjectId,
+    enter_transformed: bool,
+) -> bool {
+    let Some(obj) = state.entering_or_live_object(object_id) else {
+        return false;
+    };
+    if is_blocked_from_entering_battlefield(state, obj) {
+        return false;
+    }
+    // CR 712.14a + CR 712.8e: Transformed entry requires a back face and
+    // uses that face's types, never the front face as a fallback.
+    let types = if enter_transformed {
+        let Some(back) = &obj.back_face else {
+            return false;
+        };
+        &back.card_types.core_types
+    } else {
+        &obj.card_types.core_types
+    };
+    // CR 304.4 + CR 307.4 + CR 400.4a: Instants and sorceries stay in their
+    // zone, judged by the types of the face that would enter. The engine also
+    // admits a face-down entry and a face that has a permanent type (CR 110.4).
+    obj.face_down
+        || types.iter().any(|ty| ty.is_permanent_type())
+        || !(types.contains(&CoreType::Instant) || types.contains(&CoreType::Sorcery))
 }
 
 /// CR 614.17d: Check if any active CantEnterBattlefieldFrom static prevents this
