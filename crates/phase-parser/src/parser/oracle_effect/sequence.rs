@@ -6306,13 +6306,14 @@ pub(super) fn apply_clause_continuation(
             card_filter,
             choice_optional,
             binding: _,
+            choice_count,
         } => {
             let Some(previous) = defs.last_mut() else {
                 return;
             };
             let reveal_scope = previous.player_scope.clone();
             let Effect::RevealHand {
-                choice_count: None,
+                choice_count: existing_choice_count,
                 target,
                 card_filter: existing,
                 choice_optional: existing_choice_optional,
@@ -6332,7 +6333,7 @@ pub(super) fn apply_clause_continuation(
                     let mut choice = AbilityDefinition::new(
                         kind,
                         Effect::RevealHand {
-                            choice_count: None,
+                            choice_count,
                             target: target.clone(),
                             card_filter,
                             count: None,
@@ -6351,6 +6352,7 @@ pub(super) fn apply_clause_continuation(
                 _ => {
                     *existing = card_filter;
                     *existing_choice_optional = choice_optional;
+                    *existing_choice_count = choice_count;
                     None
                 }
             };
@@ -10886,7 +10888,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 || nom_primitives::scan_contains(&lower, "one of them")
                 || nom_primitives::scan_contains(&lower, "one of those") =>
         {
-            let card_filter = if nom_primitives::scan_at_word_boundaries(&lower, |input| {
+            // CR 608.2c + CR 608.2d: "… card from it for each <quantity>" (Last
+            // Rites) chooses that many cards; the filter is read without the count.
+            let (lower, choice_count) = super::split_reveal_choice_for_each(&lower, ctx);
+            let card_filter = if nom_primitives::scan_at_word_boundaries(lower, |input| {
                 alt((
                     tag::<_, _, OracleError<'_>>("one of them"),
                     tag("one of those"),
@@ -10902,18 +10907,19 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 tag("may choose "),
                 tag("choose "),
             ))
-            .parse(lower.as_str())
+            .parse(lower)
             .is_ok()
             {
-                Some(super::parse_choose_filter(&lower, ctx))
+                Some(super::parse_choose_filter(lower, ctx))
             } else {
-                Some(super::parse_choose_filter_from_sentence(&lower, ctx))
+                Some(super::parse_choose_filter_from_sentence(lower, ctx))
             };
-            let choice_optional = reveal_choice_is_optional(&lower);
+            let choice_optional = reveal_choice_is_optional(lower);
             Some(ContinuationAst::RevealHandFilter {
                 card_filter,
                 choice_optional,
                 binding: RevealChoiceBinding::FromIt,
+                choice_count,
             })
         }
         // CR 608.2c + CR 701.20a: "<verb> a <type> card [they] revealed this way"
@@ -10926,6 +10932,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 card_filter: Some(card_filter),
                 choice_optional: reveal_choice_is_optional(&lower),
                 binding: RevealChoiceBinding::RevealedThisWay,
+                choice_count: None,
             })
         }
         Effect::Mana { .. } => {

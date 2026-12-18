@@ -165,14 +165,6 @@ pub fn resolve(
     // choice, and the chosen cards become the tracked set ("for each card
     // revealed this way"). Revealing is the hand owner's action, so the hand
     // owner chooses.
-    // Resolve dynamic choice_count if present, overriding static cardinality.
-    let effective_cardinality = if let Some(qty) = &choice_count {
-        let resolved = resolve_quantity_with_targets(state, qty, ability).max(0) as u32;
-        ObjectSelectionCardinality::Exactly { count: resolved }
-    } else {
-        cardinality
-    };
-
     if cardinality == ObjectSelectionCardinality::AnyNumber {
         // CR 400.2: hand size is public, eligibility is not — so the prompt
         // exists for every non-empty hand, even when no card matches (the
@@ -195,7 +187,7 @@ pub fn resolve(
                 filter: card_filter,
                 optional: false,
                 decline_runs_continuation: false,
-                cardinality: effective_cardinality,
+                cardinality,
                 pending_mana_ability: None,
             });
         }
@@ -206,6 +198,17 @@ pub fn resolve(
         });
         return Ok(());
     }
+
+    // CR 608.2c + CR 608.2d: a printed "for each <quantity>" choice count
+    // ("choose a nonland card from it for each card discarded this way" — Last
+    // Rites) is read now, as the instruction is followed, and is the exact
+    // number of cards chosen.
+    let effective_cardinality = match &choice_count {
+        Some(qty) => ObjectSelectionCardinality::Exactly {
+            count: u32::try_from(resolve_quantity_with_targets(state, qty, ability)).unwrap_or(0),
+        },
+        None => cardinality,
+    };
 
     let mut hand = full_hand;
     if random {
@@ -346,7 +349,13 @@ pub fn resolve(
         return Ok(());
     }
 
-    if eligible.is_empty() {
+    // CR 609.3: an exact count above the eligible cards takes all of them, so
+    // the published prompt is always answerable.
+    let cardinality = achievable_cardinality(effective_cardinality, eligible.len());
+    // CR 608.2c: a choice of zero cards ("for each card discarded this way"
+    // after discarding none) chooses nothing, exactly like an empty eligible
+    // set — the hand stays revealed, but no card is chosen for the follow-up.
+    if eligible.is_empty() || cardinality == (ObjectSelectionCardinality::Exactly { count: 0 }) {
         if !is_reveal {
             state.private_look_ids.clear();
             state.private_look_player = None;
@@ -379,14 +388,13 @@ pub fn resolve(
         return Ok(());
     }
 
-    let _cardinality = achievable_cardinality(effective_cardinality, eligible.len());
     state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,
         cards: eligible,
         filter: card_filter,
         optional: choice_optional,
         decline_runs_continuation: false,
-        cardinality: effective_cardinality,
+        cardinality,
         pending_mana_ability: None,
     });
 

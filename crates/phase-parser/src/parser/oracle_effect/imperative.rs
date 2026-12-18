@@ -5715,31 +5715,12 @@ fn parse_hand_reveal_target_and_card_filter(
                     .is_ok();
 
             if chooses_card_from_it {
-                // Check for "for each card discarded this way" suffix
-                let (card_filter, choice_count) = if let Ok((_after_choose, _)) = preceded(
-                    nom::combinator::rest,
-                    tag::<_, _, OracleError<'_>>("for each card discarded this way"),
-                )
-                .parse(choose)
-                {
-                    // "for each card discarded this way" — use FilteredTrackedSetSize with Discarded cause
-                    // and the same card filter that was parsed from "choose a [filter] card from it"
-                    let filter = super::parse_choose_filter(choose, ctx);
-                    let choice_count = Some(QuantityExpr::Ref {
-                        qty: QuantityRef::FilteredTrackedSetSize {
-                            filter: Box::new(filter.clone()),
-                            caused_by: Some(ThisWayCause::Discarded),
-                            destination: None,
-                        },
-                    });
-                    (filter, choice_count)
-                } else {
-                    let filter = super::parse_choose_filter(choose, ctx);
-                    (filter, None)
-                };
+                // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" sets
+                // how many cards are chosen; the card filter is read without it.
+                let (choose, choice_count) = super::split_reveal_choice_for_each(choose, ctx);
                 return (
                     target,
-                    card_filter,
+                    super::parse_choose_filter(choose, ctx),
                     ObjectSelectionCardinality::SINGLE,
                     choice_count,
                 );
