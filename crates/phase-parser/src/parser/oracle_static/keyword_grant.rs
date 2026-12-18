@@ -1522,10 +1522,29 @@ pub(super) fn parse_continuous_modifications_for(
     } else if let Some(rest_tp) =
         nom_tag_tp(&unquoted_tp, "gets ").or_else(|| nom_tag_tp(&unquoted_tp, "get "))
     {
-        let after = rest_tp.original.trim();
-        if let Some((p, t)) = parse_pt_mod(after) {
+        let (pt, colors) =
+            if let Ok((suffix, pt)) = nom_primitives::parse_pt_modifier(rest_tp.lower.trim()) {
+                // Leave longer predicates such as "is a black Zombie in addition to ..."
+                // to the additive type and color parser below.
+                let colors = all_consuming(preceded(
+                    (tag(" and "), alt((tag("is "), tag("are ")))),
+                    parse_clause_before_optional_period,
+                ))
+                .parse(suffix)
+                .ok()
+                .and_then(|(_, predicate)| parse_color_predicate(predicate));
+                (Some(pt), colors)
+            } else {
+                (parse_pt_mod(rest_tp.original.trim()), None)
+            };
+        if let Some((p, t)) = pt {
+            // CR 208.1 + CR 613.4c: signed adjustments modify power and toughness in layer 7c.
             modifications.push(ContinuousModification::AddPower { value: p });
             modifications.push(ContinuousModification::AddToughness { value: t });
+            // CR 105.3 + CR 613.1e: a bare color predicate replaces all previous colors in layer 5.
+            if let Some(colors) = colors {
+                modifications.push(ContinuousModification::SetColor { colors });
+            }
         }
     } else if let Some((p, t)) = parse_fixed_pt_in_text(unquoted_tp.lower) {
         modifications.push(ContinuousModification::AddPower { value: p });
