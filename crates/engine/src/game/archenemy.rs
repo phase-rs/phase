@@ -65,8 +65,8 @@ use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::triggers::TriggerMode;
 
-/// One scheme the archenemy set in motion this game, recorded by value at the
-/// moment it turned face up (CR 701.32b / CR 904.9).
+/// One set-in-motion of a scheme this game, recorded by value when it happens
+/// (CR 701.32b / CR 904.9), including a scheme that was already face up.
 ///
 /// The identity is snapshotted rather than referenced by `ObjectId` because a
 /// non-ongoing scheme returns face down to the bottom of the scheme deck
@@ -191,9 +191,10 @@ pub fn set_in_motion(state: &mut GameState, events: &mut Vec<GameEvent>) {
     events.push(event);
 }
 
-/// CR 701.32b: append the face-up `scheme_id` to `GameState::scheme_history`.
-/// Called for every set-in-motion, including "set that scheme in motion
-/// again", which CR 701.32b counts as setting it in motion.
+/// CR 701.32b: snapshot the public display identity of `scheme_id` and the
+/// current turn into `GameState::scheme_history`. Called for every
+/// set-in-motion, including "set that scheme in motion again" on a scheme that
+/// is already face up, which CR 701.32b counts as setting it in motion.
 fn record_set_in_motion(state: &mut GameState, scheme_id: ObjectId) {
     let Some(obj) = state.objects.get(&scheme_id) else {
         return;

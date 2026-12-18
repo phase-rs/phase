@@ -38763,8 +38763,9 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub scheme_deck: im::Vector<ObjectId>,
     /// CR 701.32b / CR 904.9: Every scheme set in motion this game, oldest first,
-    /// snapshotted by value when it turned face up. Public history for the
-    /// Archenemy presentation; no rules path reads it.
+    /// snapshotted by value each time, including a re-fire of a scheme that was
+    /// already face up. Public history for the Archenemy presentation; no rules
+    /// path reads it.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub scheme_history: im::Vector<crate::game::archenemy::SchemeHistoryEntry>,
     /// CR 904.2a: The archenemy — owner/controller of all scheme cards

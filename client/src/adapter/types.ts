@@ -4541,8 +4541,8 @@ export interface ArchenemyView {
   active_scheme_ids?: ObjectId[];
   hero_player_ids?: PlayerId[];
   /** Every scheme set in motion this game, most recent first. Snapshotted by
-   *  the engine when each scheme turned face up, so it stays readable after a
-   *  non-ongoing scheme returns face down to the scheme deck. */
+   *  the engine each time a scheme is set in motion, so it stays readable after
+   *  a non-ongoing scheme returns face down to the scheme deck. */
   scheme_history?: SchemeHistoryEntry[];
 }
 
