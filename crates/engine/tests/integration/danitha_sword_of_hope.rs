@@ -1,6 +1,7 @@
-//! CR 601.2 + CR 603.2: Danitha, Sword of Hope draws for casting an
-//! Equipment spell or a spell that targets a creature you control, at most
-//! once each turn across both disjuncts of the cast-trigger condition.
+//! CR 601.2 + CR 603.2: disjunctive spell-cast triggers. Danitha, Sword of
+//! Hope draws for casting an Equipment spell or a spell that targets a
+//! creature you control, at most once each turn across both disjuncts.
+//! Runescale Stormbrood gets +2/+0 for a noncreature spell or a Dragon spell.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -14,6 +15,8 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const DANITHA_SWORD_OF_HOPE_ORACLE: &str = "First strike\nWhenever you cast an Equipment spell or a spell that targets a creature you control, draw a card. This ability triggers only once each turn.";
+
+const RUNESCALE_STORMBROOD_ORACLE: &str = "Flying\nWhenever you cast a noncreature spell or a Dragon spell, this creature gets +2/+0 until end of turn.";
 
 fn mana(red: usize, blue: usize) -> Vec<ManaUnit> {
     (0..red)
@@ -104,12 +107,19 @@ fn spell_targeting_creature_you_control_triggers_and_shares_the_turn_limit() {
 fn nonqualifying_spells_do_not_trigger_danitha() {
     let db = shared_card_db().expect("integration fixture contains the real test cards");
     let mut scenario = danitha_scenario(
-        &["P0 Library A", "P0 Library B", "P0 Library C"],
+        &[
+            "P0 Library A",
+            "P0 Library B",
+            "P0 Library C",
+            "P0 Library D",
+        ],
         mana(4, 2),
     );
     let opponent_creature = scenario.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+    let own_creature = scenario.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
     let opponent_shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
     let divination = scenario.add_real_card(P0, "Divination", Zone::Hand, db);
+    let qualifying_shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
     let mut runner = scenario.build();
 
     let targeted_opponent = runner
@@ -125,4 +135,87 @@ fn nonqualifying_spells_do_not_trigger_danitha() {
 
     let non_targeting = runner.cast(divination).resolve();
     non_targeting.assert_hand_drawn(P0, 2);
+
+    // Positive reach guard: after the two negative casts Danitha's trigger is
+    // still live and draws exactly one card for a spell targeting our creature.
+    let qualifying = runner
+        .cast(qualifying_shock)
+        .target_object(own_creature)
+        .resolve();
+    qualifying.assert_hand_drawn(P0, 1);
+    assert_eq!(
+        qualifying.state().objects[&own_creature].damage_marked(Reader::Outside),
+        2,
+        "the qualifying Shock must resolve"
+    );
+}
+
+/// CR 601.2: Runescale Stormbrood's cast trigger adds +2/+0 for both a Dragon
+/// spell (Shivan Dragon, a creature spell) and a noncreature spell
+/// (Divination), and does not trigger for a non-Dragon creature spell
+/// (Hill Giant).
+#[test]
+fn runescale_stormbrood_triggers_for_dragon_and_noncreature_spells() {
+    let db = shared_card_db().expect("integration fixture contains the real test cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let runescale = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Runescale Stormbrood",
+            2,
+            4,
+            RUNESCALE_STORMBROOD_ORACLE,
+        )
+        .id();
+    let shivan_dragon = scenario.add_real_card(P0, "Shivan Dragon", Zone::Hand, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Hand, db);
+    let hill_giant = scenario.add_real_card(P0, "Hill Giant", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(15, 4));
+    scenario.with_library_top(
+        P0,
+        &[
+            "P0 Library A",
+            "P0 Library B",
+            "P0 Library C",
+            "P0 Library D",
+        ],
+    );
+    let mut runner = scenario.build();
+    assert_eq!(
+        runner.state().objects[&runescale].power(Reader::Outside),
+        Some(2)
+    );
+
+    let dragon_cast = runner.cast(shivan_dragon).resolve();
+    assert_eq!(
+        dragon_cast.state().objects[&runescale].power(Reader::Outside),
+        Some(4),
+        "Shivan Dragon is a Dragon spell and must pump Runescale by +2/+0"
+    );
+    assert_eq!(
+        dragon_cast.state().objects[&shivan_dragon].zone,
+        Zone::Battlefield,
+        "Shivan Dragon must resolve"
+    );
+
+    let noncreature_cast = runner.cast(divination).resolve();
+    assert_eq!(
+        noncreature_cast.state().objects[&runescale].power(Reader::Outside),
+        Some(6),
+        "Divination is a noncreature spell and must add another +2/+0"
+    );
+    noncreature_cast.assert_hand_drawn(P0, 2);
+
+    let non_dragon_creature_cast = runner.cast(hill_giant).resolve();
+    assert_eq!(
+        non_dragon_creature_cast.state().objects[&runescale].power(Reader::Outside),
+        Some(6),
+        "Hill Giant is a non-Dragon creature spell and must not pump Runescale"
+    );
+    assert_eq!(
+        non_dragon_creature_cast.state().objects[&hill_giant].zone,
+        Zone::Battlefield,
+        "Hill Giant must resolve so the unchanged-power assertion is not vacuous"
+    );
 }

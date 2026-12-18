@@ -24030,31 +24030,13 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
 
         // CR 601.2: A top-level "or" may disjoin two complete spell qualities
         // ("an Equipment spell or a spell that targets a creature you
-        // control", "a noncreature spell or a Dragon spell"). Parse both legs
-        // before the single-leg paths below, which would otherwise drop the
-        // article-led right leg and narrow the trigger to the left leg alone.
-        if let Some(filter) = parse_spell_quality_disjunction(payload) {
-            let filter = if is_another {
-                add_another_prop(filter)
-            } else {
-                filter
-            };
-            let filter = with_spell_designation(filter, designation);
-            let filter = if spell_not_owned_by_you {
-                conjoin_filter_property(
-                    filter,
-                    super::oracle_util::not_owned_by(ControllerRef::You),
-                )
-            } else {
-                filter
-            };
-            def.valid_card = Some(filter);
-            return Some((TriggerMode::SpellCast, def));
-        }
-
-        // First, try the post-spell-modifier-aware decomposition for shapes
-        // that include "with {X} in its mana cost" etc.
-        if let Some(filter) = parse_spell_qualifier_payload(payload) {
+        // control", "a noncreature spell or a Dragon spell"). Try that first,
+        // then the post-spell-modifier-aware decomposition for shapes that
+        // include "with {X} in its mana cost" etc.; both share the same
+        // qualifier/owner wrapping below.
+        let filter = parse_spell_quality_disjunction(payload)
+            .or_else(|| parse_spell_qualifier_payload(payload));
+        if let Some(filter) = filter {
             let filter = if is_another {
                 add_another_prop(filter)
             } else {
@@ -25216,11 +25198,11 @@ fn parse_spell_quality_disjunction(payload: &str) -> Option<TargetFilter> {
 fn parse_spell_quality_leg(leg: &str) -> Option<TargetFilter> {
     let leg = leg.trim();
     // A non-initial disjunct restates its indefinite article while the trigger
-    // head already stripped the left leg's article. Remove one article with a
-    // nom tag so the shared payload parsers see the canonical spell phrase.
-    let article_stripped = alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))
-        .parse(leg)
-        .map(|(rest, _)| rest.trim_start())
+    // head already stripped the left leg's article. Remove one article with
+    // the shared article combinator so the payload parsers see the canonical
+    // spell phrase.
+    let article_stripped = nom_primitives::parse_article(leg)
+        .map(|(rest, ())| rest.trim_start())
         .unwrap_or(leg);
     for candidate in [article_stripped, leg] {
         if let Some(filter) = parse_spell_that_clause_filter(candidate) {
