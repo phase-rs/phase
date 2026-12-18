@@ -65,6 +65,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "case of the gateway express",
     "chancellor of the dross",
     "chancellor of the tangle",
+    "clash of elements",
     "colfenor's urn",
     "dawnhand dissident",
     "flourishing grapple",
