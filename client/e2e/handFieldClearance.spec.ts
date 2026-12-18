@@ -167,33 +167,50 @@ function handState(seats: number, crowdedViewer = false) {
 
 /** How far past a card's box its playable outline is drawn. */
 const OUTLINE_PX = 3;
-const SIZES = [[1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1366, 768, false], [1180, 820, true], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false]] as const;
+/** A portrait tablet with the game log docked leaves the board 190-240px for two seats, on main as well
+ *  as here. These legs are expected to fail until the follow-up branch caps the docked log and floats the
+ *  rail hint (ledger row X-portrait-docked-log-squeezes-board); test.fail makes them fail loudly the day
+ *  they start passing, so the marker cannot rot. */
+const PORTRAIT_LOG_KNOWN_FAILING = "portrait docked log squeezes the board (X-portrait-docked-log-squeezes-board)";
+const SIZES = [[768, 1024, true], [1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1366, 768, false], [1180, 820, true], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false]] as const;
 
 async function open(page: Page, seats: number, cards: number, log: boolean,
   motion: { reduced: boolean; speed: number } = { reduced: true, speed: 0 },
-  crowdedViewer = false) {
+  crowdedViewer = false, nudges = false) {
   handCount = cards;
   await page.emulateMedia({ reducedMotion: motion.reduced ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ choice, speed }) => {
+  await page.addInitScript(({ choice, speed, nudges }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 43,
       state: {
         language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        // A new player sees the rail's first-run hints; the default legs run as a player who dismissed them.
+        dismissedFlowHelpNudge: !nudges, dismissedSandboxToolsNudge: !nudges, dismissedReportCardNudge: !nudges,
         animationSpeedMultiplier: speed, battlefieldCardDisplay: "art_crop", cardPreviewMode: "side", boardBackground: "none",
         nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: choice,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
       },
     }));
-  }, { choice: log ? "open" : "closed", speed: motion.speed });
+  }, { choice: log ? "open" : "closed", speed: motion.speed, nudges });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, crowdedViewer)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
   await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible();
+  // Below 1024px the saved choice does not open the log (GameLogPanel ignores it on mobile),
+  // so open it the way a player does; otherwise a "log open" leg would run with the log closed.
+  if (log) {
+    const panel = page.getByRole("region", { name: "Game log panel", exact: true });
+    if (!(await panel.isVisible())) {
+      await page.getByRole("button", { name: "Game menu", exact: true }).click();
+      await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    }
+    await expect(panel).toBeVisible();
+  }
 }
 
 /** Every battlefield card the resting hand covers, or that a clipping box cuts. */
@@ -242,6 +259,7 @@ for (const [width, height, touch] of SIZES) {
       for (const cards of [7, 12]) {
         for (const log of [true, false]) {
           test(`${seats} seats, ${cards} in hand, log ${log ? "open" : "closed"}: the resting hand leaves the battlefield clear`, async ({ page }) => {
+            test.fail(width === 768 && log, PORTRAIT_LOG_KNOWN_FAILING);
             await open(page, seats, cards, log);
             // The layout settles once the fan has published its own measurements.
             await expect(async () => {
@@ -258,9 +276,10 @@ for (const [width, height, touch] of SIZES) {
 }
 
 
-test.describe("1024x768 crowded viewer board", () => {
-  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
-  test("a crowded viewer board shows nothing cut off at 1024x768", async ({ page }) => {
+for (const [width, height] of [[1024, 768], [820, 1180]] as const) test.describe(`${width}x${height} crowded viewer board`, () => {
+  test.use({ viewport: { width, height }, hasTouch: true });
+  test(`a crowded viewer board shows nothing cut off at ${width}x${height}`, async ({ page }) => {
+    test.fail(width === 820, PORTRAIT_LOG_KNOWN_FAILING);
     for (const log of [false, true]) {
       await open(page, 2, 7, log, undefined, true);
       const row = page.getByTestId("player-area-0").locator("[data-middle-row-fit]");
@@ -270,7 +289,8 @@ test.describe("1024x768 crowded viewer board", () => {
         expect(read.count).toBeGreaterThan(0);
         expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
         const value = await fit();
-        expect(value).toBeLessThan(1);
+        // Only the 1024x768 board is too tall to fit unshrunk; at 820x1180 it fits at full size.
+        if (width === 1024) expect(value).toBeLessThan(1);
         // Above the floor: a board pinned at MIN_HEIGHT_FIT would also be clipped-free only by luck; the fit must find a real scale (about 0.84 here).
         expect(value).toBeGreaterThan(0.6);
       }).toPass({ timeout: 10_000 });
@@ -349,3 +369,23 @@ test.describe("1024x768 glide loop", () => {
     expect(counters.cancel).toBe(0);
   });
 });
+
+// A new player sees the rail's first-run hint. With the log docked on a portrait tablet the
+// hint must not squeeze the board: nothing may be cut or covered while it shows.
+for (const [width, height] of [[820, 1180], [768, 1024]] as const) {
+  test.describe(`${width}x${height} with a first-run hint showing`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true });
+    for (const log of [false, true]) {
+      test(`the hint leaves the battlefield clear, log ${log ? "open" : "closed"}`, async ({ page }) => {
+        test.fail(log, PORTRAIT_LOG_KNOWN_FAILING);
+        await open(page, 2, 7, log, undefined, false, true);
+        await expect(page.getByText("Learn Flow", { exact: true })).toBeVisible();
+        await expect(async () => {
+          const read = await measure(page);
+          expect(read.count).toBeGreaterThan(0);
+          expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
+        }).toPass({ timeout: 10_000 });
+      });
+    }
+  });
+}
