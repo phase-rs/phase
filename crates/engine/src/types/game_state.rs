@@ -75724,7 +75724,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_grants() {
         use crate::types::ability::{TriggerConstraint, TriggerLimitSpend};
-        let db = crate::test_support::shared_card_db();
+        let db = crate::test_support::load_fixture();
         let mut scout = db.get_face_by_name("Sand Scout").unwrap().triggers[1].clone();
         let mut first = db.get_face_by_name("Crawling Sensation").unwrap().triggers[1].clone();
         let mut state = GameState::new_two_player(42);
