@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Rootweaver Druid search split controller overrides (primary_enters_under/rest_enters_under)"
+}

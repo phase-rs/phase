@@ -3334,9 +3334,12 @@ fn apply_search_partition(
     events: &mut Vec<GameEvent>,
 ) -> Result<crate::game::zone_pipeline::BatchMoveResult, EngineError> {
     // Resolve controller refs for this partition.
-    // The searcher is `controller`; the ability's controller is the source object's controller.
-    let source_controller = state.objects.get(&source_id).map(|o| o.controller);
+    // The searcher is `controller`; "you"/"your" binds to the resolving ability's
+    // controller (CR 109.5), not the source object's live controller, because
+    // control of the source may change between the trigger going on the stack
+    // and resolution (Rootweaver Druid case).
     let ability = state.resolution_stack.last_ability();
+    let source_controller = ability.map(|a| a.controller);
     let primary_enters_under = split.primary_enters_under.as_ref().and_then(|cr| {
         crate::game::filter::controller_ref_player(state, source_id, source_controller, ability, cr)
     });

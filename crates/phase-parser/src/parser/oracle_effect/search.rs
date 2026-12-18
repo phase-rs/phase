@@ -2828,8 +2828,25 @@ struct RawSearchDestinationSplit {
 /// rest zone is parsed from the "...and the rest/other into <zone>" tail.
 ///
 /// All-nom; consumes via `scan_preceded`, which strips the leading "put ".
+/// Optional counted-card reference between a split count and its destination,
+/// e.g. "one **of those cards** onto the battlefield" (Rootweaver Druid).
+/// Cultivate's shorter "one onto ..." form is preserved because this is optional.
+fn parse_of_those_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
+    value(
+        (),
+        alt((
+            tag::<_, _, OracleError<'_>>(" of those cards"),
+            tag(" of those"),
+        )),
+    )
+    .parse(input)
+}
+
 fn parse_search_split_destination_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = nom_primitives::parse_number(input)?;
+    // Optional counted-card reference: "one **of those cards** onto ..." (Rootweaver Druid).
+    // Cultivate's shorter "one onto ..." form is preserved because this is optional.
+    let (input, _) = opt(parse_of_those_cards_reference).parse(input)?;
     // Primary is always the battlefield for the A/B/C split cluster.
     let (input, _) =
         alt((tag(" onto the battlefield"), tag(" to the battlefield"))).parse(input)?;
@@ -2885,6 +2902,8 @@ fn parse_choice_partition_destination_with_control(
 
 fn parse_zone_pair_search_split_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = nom_primitives::parse_number(input)?;
+    // Optional counted-card reference: "one **of those cards** into ..." (Rootweaver Druid class).
+    let (input, _) = opt(parse_of_those_cards_reference).parse(input)?;
     // Parse primary destination with optional control clause
     let (input, (primary_destination, primary_control)) =
         parse_choice_partition_destination_with_control(input)?;
@@ -2924,12 +2943,10 @@ fn bind_search_split_destination(
     let antecedent = name_entry_control_antecedent(None, ctx);
     let primary_enters_under = raw
         .primary_control_possessor
-        .map(|p| bind_control_clause(Some(p), antecedent.clone()).as_controller_ref())
-        .flatten();
+        .and_then(|p| bind_control_clause(Some(p), antecedent.clone()).as_controller_ref());
     let rest_enters_under = raw
         .rest_control_possessor
-        .map(|p| bind_control_clause(Some(p), antecedent).as_controller_ref())
-        .flatten();
+        .and_then(|p| bind_control_clause(Some(p), antecedent).as_controller_ref());
     SearchDestinationSplit {
         primary_destination: raw.primary_destination,
         primary_count: raw.primary_count,
@@ -6412,5 +6429,36 @@ mod tests {
             bare.filter,
             TargetFilter::Typed(TypedFilter::new(TypeFilter::Card))
         );
+    }
+
+    #[test]
+    fn rootweaver_druid_split_accepts_of_those_cards() {
+        // "put one of those cards onto the battlefield tapped under your control
+        // and the rest onto the battlefield tapped under their control."
+        let fragment =
+            "put one of those cards onto the battlefield tapped under your control and the rest onto the battlefield tapped under their control";
+        let raw = detect_search_split_destination_raw(fragment)
+            .expect("Rootweaver Druid split destination should be detected");
+        assert_eq!(raw.primary_count, 1);
+        assert_eq!(raw.primary_destination, Zone::Battlefield);
+        assert_eq!(
+            raw.primary_control_possessor,
+            Some(ControlClausePossessor::You)
+        );
+        assert_eq!(
+            raw.rest_control_possessor,
+            Some(ControlClausePossessor::TheirAnaphor)
+        );
+        assert_eq!(raw.rest_destination, Zone::Battlefield);
+
+        // bind produces the controller overrides: primary under "you" (the
+        // resolving ability's controller), rest under the scoped opponent.
+        let mut ctx = ParseContext {
+            relative_player_scope: Some(ControllerRef::ScopedPlayer),
+            ..Default::default()
+        };
+        let split = bind_search_split_destination(raw, &mut ctx);
+        assert_eq!(split.primary_enters_under, Some(ControllerRef::You));
+        assert_eq!(split.rest_enters_under, Some(ControllerRef::ScopedPlayer));
     }
 }
