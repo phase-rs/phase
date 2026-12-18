@@ -5575,19 +5575,38 @@ pub(crate) fn face_filter_read(filter: &TargetFilter) -> FaceFilterRead {
     }
 }
 
-/// Three-state evaluation of a `TargetFilter` against a bare `CardFace`.
+/// CR 111.1 + CR 108.2: whether the object a face read stands for is a token or is
+/// represented by a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ObjectStatus {
+    Card,
+    Token,
+}
+
+/// Three-state evaluation of a `TargetFilter` against a bare `CardFace`: a card's face.
+fn target_filter_face_state(
+    face: &CardFace,
+    filter: &TargetFilter,
+    scope: FaceControllerScope,
+) -> Option<bool> {
+    object_face_state(Some(face), ObjectStatus::Card, filter, scope)
+}
+
+/// Three-state evaluation of a `TargetFilter` against an object's face, `None` when the face
+/// is unknown, and its token status, which is always known.
 ///
 /// `Some(true)`/`Some(false)` = definitely matches / definitely does not.
 /// `None` = the filter's answer depends on a live object that does not exist
-/// here, so there IS no answer.
+/// here, or on the unknown face, so there IS no answer.
 ///
 /// The distinction is load-bearing under negation. Collapsing unknown to `false`
 /// before recursing means `Not(<unknown>)` reads as `true`, so a face would be
 /// admitted by a filter whose only predicate needs a live object. Threading the
 /// third state through `Typed`/`Or`/`And`/`Not` and collapsing once, at the
 /// boolean boundary, keeps the fail-closed contract intact at every depth.
-fn target_filter_face_state(
-    face: &CardFace,
+pub(crate) fn object_face_state(
+    face: Option<&CardFace>,
+    status: ObjectStatus,
     filter: &TargetFilter,
     scope: FaceControllerScope,
 ) -> Option<bool> {
@@ -5601,35 +5620,55 @@ fn target_filter_face_state(
                     .type_filters
                     .iter()
                     // CR 205: the printed type line is always readable from a face.
-                    .map(|tf| Some(matches_type_filter_against_face(face, tf))),
+                    .map(|tf| face.map(|face| matches_type_filter_against_face(face, tf))),
             );
             terms.extend(
                 typed
                     .properties
                     .iter()
-                    .map(|property| context_free_prop_matches_face(face, property)),
+                    .map(|property| object_prop_state(face, status, property)),
             );
             kleene_and(terms)
         }
         TargetFilter::Or { filters } => kleene_or(
             filters
                 .iter()
-                .map(|inner| target_filter_face_state(face, inner, scope)),
+                .map(|inner| object_face_state(face, status, inner, scope)),
         ),
         TargetFilter::And { filters } => kleene_and(
             filters
                 .iter()
-                .map(|inner| target_filter_face_state(face, inner, scope)),
+                .map(|inner| object_face_state(face, status, inner, scope)),
         ),
         // Negating an unknown stays unknown — never `true`.
         TargetFilter::Not { filter } => {
-            target_filter_face_state(face, filter, scope).map(|matched| !matched)
+            object_face_state(face, status, filter, scope).map(|matched| !matched)
         }
         // Every remaining variant (`SelfRef`, player-scoped forms, event/LKI
         // references) needs a live object or resolution context, so a bare face
         // yields no answer rather than a definite `false` — otherwise an outer
         // `Not` would turn "cannot tell" into "matches".
         _ => None,
+    }
+}
+
+/// One `FilterProp` against an object's face, when known, and its token status.
+fn object_prop_state(
+    face: Option<&CardFace>,
+    status: ObjectStatus,
+    prop: &FilterProp,
+) -> Option<bool> {
+    match prop {
+        // CR 111.1 + CR 108.2: a token is not represented by a card.
+        FilterProp::Token => Some(status == ObjectStatus::Token),
+        FilterProp::NonToken | FilterProp::RepresentedByCard => Some(status == ObjectStatus::Card),
+        FilterProp::Not { prop } => object_prop_state(face, status, prop).map(|m| !m),
+        FilterProp::AnyOf { props } => kleene_or(
+            props
+                .iter()
+                .map(|inner| object_prop_state(face, status, inner)),
+        ),
+        _ => face.and_then(|face| context_free_prop_matches_face(face, prop)),
     }
 }
 
@@ -30789,6 +30828,64 @@ mod tests {
                 FaceControllerScope::AssumeOwn
             ),
             "a definitely-matching alternative must admit the face"
+        );
+    }
+
+    /// CR 111.1 + CR 108.2: with no face, only the token status and the face-free forms answer.
+    #[test]
+    fn object_face_state_reads_the_token_status_with_or_without_a_face() {
+        let with = |prop: FilterProp| {
+            TargetFilter::Typed(TypedFilter {
+                properties: vec![prop],
+                ..Default::default()
+            })
+        };
+        let read = |face: Option<&CardFace>, status, filter: &TargetFilter| {
+            object_face_state(face, status, filter, FaceControllerScope::AssumeOwn)
+        };
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        let face = CardFace {
+            card_type: crate::types::card_type::CardType {
+                core_types: vec![CoreType::Creature],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            read(None, ObjectStatus::Token, &with(FilterProp::NonToken)),
+            Some(false)
+        );
+        assert_eq!(
+            read(None, ObjectStatus::Card, &with(FilterProp::NonToken)),
+            Some(true)
+        );
+        assert_eq!(
+            read(None, ObjectStatus::Card, &with(FilterProp::Token)),
+            Some(false)
+        );
+        assert_eq!(
+            read(Some(&face), ObjectStatus::Token, &with(FilterProp::Token)),
+            Some(true)
+        );
+        assert_eq!(
+            read(
+                None,
+                ObjectStatus::Token,
+                &with(FilterProp::Not {
+                    prop: Box::new(FilterProp::Token)
+                })
+            ),
+            Some(false)
+        );
+        assert_eq!(read(None, ObjectStatus::Card, &creature), None);
+        assert_eq!(read(Some(&face), ObjectStatus::Card, &creature), Some(true));
+        assert_eq!(
+            read(None, ObjectStatus::Token, &TargetFilter::Any),
+            Some(true)
+        );
+        assert_eq!(
+            read(None, ObjectStatus::Card, &TargetFilter::None),
+            Some(false)
         );
     }
 

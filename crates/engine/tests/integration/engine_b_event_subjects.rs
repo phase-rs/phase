@@ -1,0 +1,686 @@
+//! Engine B reads which object each zone-change event is about, and whether a node's object can
+//! reach a zone its ability functions from (#12214). Every board plants real cards for P0 and
+//! reads the sources `refresh_carrying` builds: one per `object_sources` key over P0's objects
+//! outside the library.
+
+use engine::analysis::ability_graph::{
+    ability_graph_from_sources, candidate_cycles_from_sources, object_sources, AbilityGraph,
+    AbilitySlot, AbilitySource, AxisKey, CandidateCycle, NodeOrigin,
+};
+use engine::analysis::resource::ResourceAxis;
+use engine::database::card_db::CardDatabase;
+use engine::game::deck_loading::create_object_from_card_face;
+use engine::game::game_object::GameObject;
+use engine::game::scenario::{GameScenario, P0};
+use engine::types::game_state::GameState;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("integration fixture")
+}
+
+/// How a card is planted.
+#[derive(Clone, Copy)]
+enum Plant {
+    Card,
+    /// A token with the card's characteristics (CR 111.1).
+    Token,
+    /// The card transformed, back face up.
+    Transformed,
+}
+
+fn plant(state: &mut GameState, name: &str, zone: Zone, how: Plant) {
+    let face = db()
+        .get_face_by_name(name)
+        .unwrap_or_else(|| panic!("fixture lacks {name}"));
+    let id = create_object_from_card_face(state, face, P0);
+    engine::game::zones::move_to_zone(state, id, zone, &mut Vec::new());
+    match how {
+        Plant::Card => {}
+        Plant::Token => state.objects.get_mut(&id).expect("planted").is_token = true,
+        Plant::Transformed => {
+            engine::game::printed_cards::populate_back_face_if_dfc(
+                state.objects.get_mut(&id).expect("planted"),
+                db(),
+                face,
+            );
+            engine::game::transform::transform_permanent(state, id, &mut Vec::new())
+                .expect("a transforming double-faced card");
+        }
+    }
+}
+
+fn board(cards: &[(&str, Zone)]) -> GameState {
+    board_planted(
+        &cards
+            .iter()
+            .map(|(name, zone)| (*name, *zone, Plant::Card))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn board_planted(cards: &[(&str, Zone, Plant)]) -> GameState {
+    let mut state = GameScenario::new().build().state().clone();
+    for (name, zone, how) in cards {
+        plant(&mut state, name, *zone, *how);
+    }
+    state.layers_dirty = engine::types::game_state::LayersDirty::full();
+    engine::game::layers::evaluate_layers(&mut state);
+    state
+}
+
+/// A node selector: the object's label (`name@Zone`, `[token]` for a token) and its slot.
+#[derive(Clone, Copy)]
+enum Slot {
+    Is(AbilitySlot),
+    AnyGranted,
+    AnyTrigger,
+    AnyAbility,
+}
+
+impl Slot {
+    fn admits(self, slot: AbilitySlot) -> bool {
+        match self {
+            Slot::Is(want) => slot == want,
+            Slot::AnyGranted => matches!(slot, AbilitySlot::Granted { .. }),
+            Slot::AnyTrigger => matches!(slot, AbilitySlot::Trigger(_)),
+            Slot::AnyAbility => matches!(slot, AbilitySlot::Ability(_)),
+        }
+    }
+}
+
+const fn ability(i: usize) -> Slot {
+    Slot::Is(AbilitySlot::Ability(i))
+}
+
+const fn trigger(i: usize) -> Slot {
+    Slot::Is(AbilitySlot::Trigger(i))
+}
+
+const fn replacement(i: usize) -> Slot {
+    Slot::Is(AbilitySlot::Replacement(i))
+}
+
+struct Read {
+    labels: Vec<String>,
+    graph: AbilityGraph,
+    cycles: Vec<CandidateCycle>,
+}
+
+fn label(object: &GameObject) -> String {
+    format!(
+        "{}@{:?}{}",
+        object.name,
+        object.zone,
+        if object.is_token { "[token]" } else { "" }
+    )
+}
+
+fn read(state: &GameState) -> Read {
+    let objects: Vec<&GameObject> = object_sources(
+        state
+            .objects
+            .values()
+            .filter(|o| (o.owner == P0 || o.controller == P0) && o.zone != Zone::Library),
+    )
+    .into_iter()
+    .map(|(_, object)| object)
+    .collect();
+    let sources: Vec<AbilitySource<'_>> = objects
+        .iter()
+        .map(|object| AbilitySource::of_object(object))
+        .collect();
+    Read {
+        labels: objects.iter().map(|object| label(object)).collect(),
+        graph: ability_graph_from_sources(&sources),
+        cycles: candidate_cycles_from_sources(&sources),
+    }
+}
+
+impl Read {
+    fn is(&self, origin: NodeOrigin, who: &str, slot: Slot) -> bool {
+        self.labels[origin.source] == who && slot.admits(origin.slot)
+    }
+
+    fn admitted(&self, who: &str, slot: Slot) -> bool {
+        self.graph
+            .node_weights()
+            .any(|node| self.is(node.origin, who, slot))
+    }
+
+    /// An edge from `from` to `to`, through `axis` when one is named.
+    fn edge(&self, from: (&str, Slot), to: (&str, Slot), axis: Option<AxisKey>) -> bool {
+        self.graph.edge_indices().any(|e| {
+            let (a, b) = self.graph.edge_endpoints(e).expect("an edge has endpoints");
+            self.is(self.graph[a].origin, from.0, from.1)
+                && self.is(self.graph[b].origin, to.0, to.1)
+                && axis.is_none_or(|axis| self.graph[e].via.contains(&axis))
+        })
+    }
+
+    fn cycle_with(&self, members: &[(&str, Slot)]) -> bool {
+        self.cycles
+            .iter()
+            .any(|cycle| self.holds_all(cycle, members))
+    }
+
+    fn holds_all(&self, cycle: &CandidateCycle, members: &[(&str, Slot)]) -> bool {
+        members.iter().all(|(who, slot)| {
+            cycle
+                .members
+                .iter()
+                .any(|origin| self.is(*origin, who, *slot))
+        })
+    }
+
+    /// Whether any cycle holds a node of an object whose label starts with one of `prefixes`.
+    fn any_cycle_holds(&self, prefixes: &[&str]) -> bool {
+        self.cycles.iter().any(|cycle| {
+            cycle.members.iter().any(|origin| {
+                prefixes
+                    .iter()
+                    .any(|prefix| self.labels[origin.source].starts_with(prefix))
+            })
+        })
+    }
+}
+
+/// The #12214 board.
+const F1: [(&str, Zone); 7] = [
+    ("Cauldron Familiar", Zone::Battlefield),
+    ("Carrion Feeder", Zone::Battlefield),
+    ("Samwise Gamgee", Zone::Battlefield),
+    ("Samwise Gamgee", Zone::Graveyard),
+    ("Marsh Flats", Zone::Graveyard),
+    ("Windswept Heath", Zone::Graveyard),
+    ("Young Wolf", Zone::Hand),
+];
+
+const EXCLUDED: [&str; 4] = [
+    "Marsh Flats",
+    "Windswept Heath",
+    "Samwise Gamgee@Graveyard",
+    "Young Wolf",
+];
+
+fn feeder_loop(r: &Read, familiar: &str) -> bool {
+    r.cycle_with(&[
+        ("Carrion Feeder@Battlefield", ability(0)),
+        (familiar, ability(0)),
+        ("Samwise Gamgee@Battlefield", trigger(0)),
+    ])
+}
+
+fn f1_with(zone: Zone) -> Vec<(&'static str, Zone)> {
+    let mut cards = F1.to_vec();
+    cards[0].1 = zone;
+    cards
+}
+
+#[test]
+fn f1_the_feeder_loop_cycles_without_graveyard_or_hand_objects() {
+    let f1 = read(&board(&F1));
+    assert!(feeder_loop(&f1, "Cauldron Familiar@Battlefield"));
+    assert!(!f1.any_cycle_holds(&EXCLUDED));
+}
+
+#[test]
+fn f2_without_the_feeder_no_cycle_holds_the_familiars_return() {
+    let cards: Vec<_> = F1
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != "Carrion Feeder")
+        .collect();
+    let f2 = read(&board(&cards));
+    assert!(!f2
+        .cycles
+        .iter()
+        .any(|cycle| cycle.members.iter().any(|origin| {
+            f2.labels[origin.source].starts_with("Cauldron Familiar")
+                && origin.slot == AbilitySlot::Ability(0)
+        })));
+}
+
+#[test]
+fn f3_an_exiled_familiar_makes_no_cycle() {
+    let f3 = read(&board(&f1_with(Zone::Exile)));
+    assert!(f3.cycles.is_empty());
+}
+
+#[test]
+fn f4_a_graveyard_familiar_is_in_the_feeder_loop() {
+    let f4 = read(&board(&f1_with(Zone::Graveyard)));
+    assert!(feeder_loop(&f4, "Cauldron Familiar@Graveyard"));
+}
+
+fn f1_plus(extra: (&'static str, Zone)) -> Read {
+    let mut cards = F1.to_vec();
+    cards.push(extra);
+    read(&board(&cards))
+}
+
+#[test]
+fn gf_ghostly_flicker_in_hand_brings_no_graveyard_or_hand_card() {
+    let r = f1_plus(("Ghostly Flicker", Zone::Hand));
+    assert!(feeder_loop(&r, "Cauldron Familiar@Battlefield"));
+    assert!(!r.any_cycle_holds(&EXCLUDED));
+}
+
+#[test]
+fn cc_conjurers_closet_brings_no_graveyard_or_hand_card() {
+    let r = f1_plus(("Conjurer's Closet", Zone::Battlefield));
+    assert!(feeder_loop(&r, "Cauldron Familiar@Battlefield"));
+    assert!(!r.any_cycle_holds(&EXCLUDED));
+}
+
+#[test]
+fn fw_flickerwisp_brings_no_graveyard_or_hand_card() {
+    let r = f1_plus(("Flickerwisp", Zone::Battlefield));
+    assert!(feeder_loop(&r, "Cauldron Familiar@Battlefield"));
+    assert!(!r.any_cycle_holds(&EXCLUDED));
+}
+
+#[test]
+fn kj_kiki_jiki_brings_no_graveyard_or_hand_card_and_feeds_no_nontoken_trigger() {
+    let r = f1_plus(("Kiki-Jiki, Mirror Breaker", Zone::Battlefield));
+    assert!(feeder_loop(&r, "Cauldron Familiar@Battlefield"));
+    assert!(!r.any_cycle_holds(&EXCLUDED));
+    assert!(!r.edge(
+        ("Kiki-Jiki, Mirror Breaker@Battlefield", ability(0)),
+        ("Samwise Gamgee@Battlefield", trigger(0)),
+        None,
+    ));
+}
+
+fn kiki_pestermite_samwise() -> Read {
+    read(&board(&[
+        ("Kiki-Jiki, Mirror Breaker", Zone::Battlefield),
+        ("Pestermite", Zone::Battlefield),
+        ("Samwise Gamgee", Zone::Battlefield),
+    ]))
+}
+
+#[test]
+fn ks_a_token_copy_does_not_feed_another_nontoken_creature() {
+    let ks = kiki_pestermite_samwise();
+    assert!(!ks.edge(
+        ("Kiki-Jiki, Mirror Breaker@Battlefield", ability(0)),
+        ("Samwise Gamgee@Battlefield", trigger(0)),
+        None,
+    ));
+}
+
+#[test]
+fn ks_reach_a_token_copy_fires_the_copied_creatures_enters_trigger() {
+    let ks = kiki_pestermite_samwise();
+    assert!(ks.edge(
+        ("Kiki-Jiki, Mirror Breaker@Battlefield", ability(0)),
+        ("Pestermite@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    ));
+    assert!(ks.cycle_with(&[
+        ("Kiki-Jiki, Mirror Breaker@Battlefield", ability(0)),
+        ("Pestermite@Battlefield", trigger(0)),
+    ]));
+}
+
+#[test]
+fn rh0_nothing_brings_archaeomancer_back() {
+    let rh0 = read(&board(&[
+        ("Viscera Seer", Zone::Battlefield),
+        ("Archaeomancer", Zone::Battlefield),
+    ]));
+    assert!(!rh0.admitted("Archaeomancer@Battlefield", trigger(0)));
+}
+
+#[test]
+fn rh_a_granted_self_return_does_not_bring_archaeomancer() {
+    let rh = read(&board(&[
+        ("Viscera Seer", Zone::Battlefield),
+        ("Archaeomancer", Zone::Battlefield),
+        ("Reborn Hero", Zone::Battlefield),
+    ]));
+    assert!(!rh.admitted("Archaeomancer@Battlefield", trigger(0)));
+    assert!(rh.cycle_with(&[
+        ("Viscera Seer@Battlefield", ability(0)),
+        ("Reborn Hero@Battlefield", Slot::AnyGranted),
+    ]));
+}
+
+#[test]
+fn as_an_embalm_token_brings_only_the_angel() {
+    let as_ = read(&board(&[
+        ("Angel of Sanctions", Zone::Graveyard),
+        ("Archaeomancer", Zone::Battlefield),
+    ]));
+    assert!(!as_.admitted("Archaeomancer@Battlefield", trigger(0)));
+    assert!(as_.admitted("Angel of Sanctions@Graveyard", trigger(0)));
+}
+
+fn extra_turn_cycle_holds(r: &Read, members: &[(&str, Slot)]) -> bool {
+    r.cycles.iter().any(|cycle| {
+        cycle.unbounded.contains(&ResourceAxis::ExtraTurns) && r.holds_all(cycle, members)
+    })
+}
+
+#[test]
+fn c0_flickered_returners_are_in_the_extra_turn_cycle() {
+    let mut cards = vec![
+        ("Archaeomancer", Zone::Battlefield),
+        ("Mnemonic Wall", Zone::Battlefield),
+        ("Time Warp", Zone::Hand),
+        ("Ghostly Flicker", Zone::Hand),
+    ];
+    cards.extend([("Island", Zone::Battlefield); 8]);
+    let c0 = read(&board(&cards));
+    assert!(extra_turn_cycle_holds(
+        &c0,
+        &[
+            ("Archaeomancer@Battlefield", trigger(0)),
+            ("Mnemonic Wall@Battlefield", trigger(0)),
+        ],
+    ));
+}
+
+fn deadeye_archaeomancer(warp: Zone) -> Read {
+    let mut cards = vec![
+        ("Deadeye Navigator", Zone::Battlefield),
+        ("Archaeomancer", Zone::Battlefield),
+        ("Time Warp", warp),
+    ];
+    cards.extend([("Island", Zone::Battlefield); 8]);
+    read(&board(&cards))
+}
+
+const DEADEYE_LOOP: [(&str, Slot); 2] = [
+    ("Archaeomancer@Battlefield", trigger(0)),
+    ("Deadeye Navigator@Battlefield", Slot::AnyGranted),
+];
+
+#[test]
+fn d1_deadeyes_granted_flicker_names_the_paired_creature() {
+    assert!(extra_turn_cycle_holds(
+        &deadeye_archaeomancer(Zone::Hand),
+        &DEADEYE_LOOP
+    ));
+}
+
+#[test]
+fn d1g_deadeyes_granted_flicker_with_time_warp_in_the_graveyard() {
+    assert!(extra_turn_cycle_holds(
+        &deadeye_archaeomancer(Zone::Graveyard),
+        &DEADEYE_LOOP
+    ));
+}
+
+#[test]
+fn w_flickerwisp_brings_archaeomancer() {
+    let w = read(&board(&[
+        ("Flickerwisp", Zone::Battlefield),
+        ("Archaeomancer", Zone::Battlefield),
+    ]));
+    assert!(w.admitted("Archaeomancer@Battlefield", trigger(0)));
+}
+
+#[test]
+fn k_reveillark_brings_karmic_guide_into_one_cycle() {
+    let k = read(&board(&[
+        ("Karmic Guide", Zone::Battlefield),
+        ("Reveillark", Zone::Battlefield),
+        ("Viscera Seer", Zone::Battlefield),
+    ]));
+    assert!(k.admitted("Karmic Guide@Battlefield", trigger(0)));
+    assert!(k.cycle_with(&[
+        ("Viscera Seer@Battlefield", ability(0)),
+        ("Reveillark@Battlefield", trigger(0)),
+        ("Karmic Guide@Battlefield", trigger(0)),
+    ]));
+}
+
+#[test]
+fn bl_a_self_enters_replacement_in_hand_is_admitted_when_returned() {
+    let bl = read(&board(&[
+        ("Walking Ballista", Zone::Hand),
+        ("Karmic Guide", Zone::Battlefield),
+        ("Viscera Seer", Zone::Battlefield),
+    ]));
+    assert!(bl.admitted("Walking Ballista@Hand", replacement(0)));
+}
+
+#[test]
+fn bl0_a_self_enters_replacement_in_hand_needs_a_bringer() {
+    let bl0 = read(&board(&[("Walking Ballista", Zone::Hand)]));
+    assert!(!bl0.admitted("Walking Ballista@Hand", replacement(0)));
+}
+
+#[test]
+fn blb_a_self_enters_replacement_on_the_battlefield_needs_a_bringer() {
+    let blb = read(&board(&[("Walking Ballista", Zone::Battlefield)]));
+    assert!(!blb.admitted("Walking Ballista@Battlefield", replacement(0)));
+}
+
+#[test]
+fn je_a_returned_creature_is_the_one_that_died() {
+    let je = read(&board(&[
+        ("Journey to Eternity", Zone::Battlefield),
+        ("Samwise Gamgee", Zone::Graveyard),
+        ("Young Wolf", Zone::Hand),
+    ]));
+    assert!(!je.admitted("Young Wolf@Hand", trigger(0)));
+    assert!(je.admitted("Samwise Gamgee@Graveyard", trigger(0)));
+}
+
+#[test]
+fn bg_a_searched_aura_is_chosen_in_the_library_and_hand() {
+    let bg = read(&board(&[
+        ("Boonweaver Giant", Zone::Battlefield),
+        ("Young Wolf", Zone::Hand),
+        ("Rancor", Zone::Hand),
+    ]));
+    assert!(!bg.admitted("Young Wolf@Hand", trigger(0)));
+    assert!(bg.admitted("Rancor@Hand", trigger(0)));
+}
+
+fn prairie_acts(zone: Zone) -> bool {
+    let ag = read(&board(&[
+        ("Agyrem", Zone::Battlefield),
+        ("Restless Prairie", zone),
+    ]));
+    let prairie = format!("Restless Prairie@{zone:?}");
+    ag.graph.node_weights().any(|node| {
+        ag.labels[node.origin.source] == prairie
+            && !matches!(node.origin.slot, AbilitySlot::Replacement(_))
+    })
+}
+
+#[test]
+fn ag_agyrem_returns_a_graveyard_land_that_died() {
+    assert!(prairie_acts(Zone::Graveyard));
+}
+
+#[test]
+fn agh_agyrem_does_not_bring_a_land_in_hand() {
+    assert!(!prairie_acts(Zone::Hand));
+}
+
+fn crowbar_karmic_guide() -> Read {
+    read(&board(&[
+        ("Citizen's Crowbar", Zone::Battlefield),
+        ("Karmic Guide", Zone::Battlefield),
+    ]))
+}
+
+/// CR 201.5a: "Sacrifice Citizen's Crowbar" moves the Crowbar, so only the Crowbar's return
+/// brings the granted ability back; the Familiar returning itself does not.
+#[test]
+fn cb_a_granted_sacrifice_of_the_granter_needs_the_granter_back() {
+    let cb = read(&board(&[
+        ("Citizen's Crowbar", Zone::Battlefield),
+        ("Cauldron Familiar", Zone::Graveyard),
+    ]));
+    assert!(cb.admitted("Citizen's Crowbar@Battlefield", Slot::AnyGranted));
+    assert!(!cb.edge(
+        ("Cauldron Familiar@Graveyard", ability(0)),
+        ("Citizen's Crowbar@Battlefield", Slot::AnyGranted),
+        Some(AxisKey::Etb),
+    ));
+}
+
+#[test]
+fn cb_reach_the_granted_sacrifice_needs_its_granter_to_enter() {
+    let cb = crowbar_karmic_guide();
+    assert!(cb.graph.node_weights().any(|node| {
+        cb.is(
+            node.origin,
+            "Citizen's Crowbar@Battlefield",
+            Slot::AnyGranted,
+        ) && node.requires.contains(&AxisKey::Etb)
+    }));
+}
+
+#[test]
+fn dr_a_graveyard_trigger_in_hand_is_admitted() {
+    let dr = read(&board(&[("Dread", Zone::Hand)]));
+    assert!(dr.admitted("Dread@Hand", trigger(1)));
+}
+
+#[test]
+fn f5_a_graveyard_ability_in_hand_is_admitted() {
+    let f5 = read(&board(&f1_with(Zone::Hand)));
+    assert!(f5.admitted("Cauldron Familiar@Hand", ability(0)));
+}
+
+#[test]
+fn ff_a_transformed_saga_returning_feeds_samwise() {
+    let ff = read(&board_planted(&[
+        ("Elesh Norn", Zone::Battlefield, Plant::Transformed),
+        ("Samwise Gamgee", Zone::Battlefield, Plant::Card),
+    ]));
+    let saga = ff
+        .labels
+        .iter()
+        .find(|label| !label.starts_with("Samwise"))
+        .expect("the saga")
+        .clone();
+    assert!(ff.edge(
+        (&saga, Slot::AnyTrigger),
+        ("Samwise Gamgee@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    ));
+}
+
+#[test]
+fn yg_a_returning_creature_is_food_fodder_under_ygra() {
+    let yg = read(&board(&[
+        ("Ygra, Eater of All", Zone::Battlefield),
+        ("Samwise Gamgee", Zone::Battlefield),
+        ("Cauldron Familiar", Zone::Graveyard),
+    ]));
+    assert!(yg.edge(
+        ("Cauldron Familiar@Graveyard", ability(0)),
+        ("Samwise Gamgee@Battlefield", Slot::AnyAbility),
+        Some(AxisKey::Etb),
+    ));
+}
+
+#[test]
+fn cj_a_conjured_card_is_a_nontoken_creature() {
+    let cj = read(&board(&[
+        ("A Golden Opportunity", Zone::Battlefield),
+        ("Samwise Gamgee", Zone::Battlefield),
+    ]));
+    assert!(cj.edge(
+        ("A Golden Opportunity@Battlefield", Slot::AnyTrigger),
+        ("Samwise Gamgee@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    ));
+}
+
+fn young_wolf_twins(token_first: bool) -> Read {
+    let card = ("Young Wolf", Zone::Battlefield, Plant::Card);
+    let token = ("Young Wolf", Zone::Battlefield, Plant::Token);
+    let (first, second) = if token_first {
+        (token, card)
+    } else {
+        (card, token)
+    };
+    read(&board_planted(&[
+        first,
+        second,
+        ("Samwise Gamgee", Zone::Battlefield, Plant::Card),
+    ]))
+}
+
+fn card_undying_feeds_samwise(yt: &Read) -> bool {
+    yt.edge(
+        ("Young Wolf@Battlefield", trigger(0)),
+        ("Samwise Gamgee@Battlefield", trigger(0)),
+        Some(AxisKey::Etb),
+    )
+}
+
+#[test]
+fn yt_card_first_the_card_twin_feeds_samwise() {
+    assert!(card_undying_feeds_samwise(&young_wolf_twins(false)));
+}
+
+#[test]
+fn yt_token_first_the_card_twin_feeds_samwise() {
+    assert!(card_undying_feeds_samwise(&young_wolf_twins(true)));
+}
+
+fn station_spellbomb(zone: Zone) -> (Read, String) {
+    let sm = read(&board(&[
+        ("Salvaging Station", Zone::Battlefield),
+        ("March of the Machines", Zone::Battlefield),
+        ("Pyrite Spellbomb", zone),
+    ]));
+    (sm, format!("Pyrite Spellbomb@{zone:?}"))
+}
+
+fn station_loop(sm: &Read, bomb: &str) {
+    assert!(sm.edge(
+        ("Salvaging Station@Battlefield", ability(0)),
+        (bomb, ability(1)),
+        Some(AxisKey::Etb),
+    ));
+    assert!(sm.cycle_with(&[
+        (bomb, ability(1)),
+        ("Salvaging Station@Battlefield", ability(0)),
+        ("Salvaging Station@Battlefield", trigger(0)),
+    ]));
+}
+
+/// A face is read only where the choice is made in the zone its object is in now: March of the
+/// Machines makes the Spellbomb a creature on the battlefield, not in the graveyard Salvaging
+/// Station returns it from.
+#[test]
+fn smb_a_choice_after_a_move_reads_the_face_as_unknown() {
+    let (sm, bomb) = station_spellbomb(Zone::Battlefield);
+    station_loop(&sm, &bomb);
+}
+
+#[test]
+fn smg_a_choice_in_the_objects_zone_reads_its_face() {
+    let (sm, bomb) = station_spellbomb(Zone::Graveyard);
+    station_loop(&sm, &bomb);
+}
+
+/// The grantee side of the same rule: Mycosynth Lattice makes the returned Familiar an artifact
+/// on the battlefield, where Food Fight's granted self-sacrifice reads it, though in the
+/// graveyard it is a creature card and no artifact.
+#[test]
+fn gs_a_grantee_filter_after_the_grantees_own_move_reads_the_face_as_unknown() {
+    let gs = read(&board(&[
+        ("Mycosynth Lattice", Zone::Battlefield),
+        ("Food Fight", Zone::Battlefield),
+        ("Cauldron Familiar", Zone::Graveyard),
+    ]));
+    assert!(gs.edge(
+        ("Cauldron Familiar@Graveyard", ability(0)),
+        ("Food Fight@Battlefield", Slot::AnyGranted),
+        Some(AxisKey::Etb),
+    ));
+}

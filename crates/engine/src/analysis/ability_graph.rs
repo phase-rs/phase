@@ -1,8 +1,8 @@
 //! Engine B — the **static ability-graph extractor** (offline candidate generator).
 //!
 //! This module never calls `apply()`, never drives a `GameRunner`, and never
-//! touches a `GameState`. Given a list of card faces it builds a directed
-//! ability/resource graph, finds strongly-connected components (Tarjan SCC),
+//! touches a `GameState`. Given a list of card faces, or of game objects read for their printed
+//! definitions, zone and current face, it builds a directed ability/resource graph, finds strongly-connected components (Tarjan SCC),
 //! and emits each component that holds a cycle as a **candidate cycle**. Whether a
 //! cycle pays for itself, gains, or makes progress is the confirmer's answer.
 //!
@@ -30,9 +30,18 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use crate::analysis::resource::{
     CounterClass, ObjectClass, ResourceAxis, ResourceVector, TriggerKind,
 };
+use crate::game::casting::activated_ability_functions_from_zone;
 use crate::game::effects::token::materialize_token_ability_payload;
+use crate::game::filter::{
+    filter_denotes_battlefield_permanent, object_face_state, FaceControllerScope, ObjectStatus,
+};
+use crate::game::functioning_abilities::{
+    replacement_functions_from_zone, static_functions_from_zone,
+};
+use crate::game::game_object::GameObject;
 use crate::game::mana_abilities::is_mana_ability;
 use crate::game::mana_payment::{shard_to_mana_type, ShardRequirement};
+use crate::game::triggers::trigger_definition_functions_in_zone;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, DamageKindFilter, Effect,
     ManaProduction, PlayerFilter, QuantityExpr, ReplacementDefinition, StaticDefinition,
@@ -41,6 +50,7 @@ use crate::types::ability::{
 use crate::types::card::CardFace;
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterMatch;
+use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaType};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerId;
@@ -201,6 +211,7 @@ enum Projection {
         magnitudes: BTreeMap<AxisKey, AxisMagnitude>,
         produces: BTreeSet<AxisKey>,
         requires: BTreeSet<AxisKey>,
+        subjects: Subjects,
     },
     Unmodeled,
 }
@@ -212,6 +223,7 @@ struct Proj {
     magnitudes: BTreeMap<AxisKey, AxisMagnitude>,
     produces: BTreeSet<AxisKey>,
     requires: BTreeSet<AxisKey>,
+    subjects: Subjects,
 }
 
 impl Proj {
@@ -298,31 +310,35 @@ impl Proj {
     /// CR 603.6a: enters-the-battlefield trigger events produced. Writes the real
     /// `etb_triggers` scalar so `produces` derives uniformly via
     /// `net_axis_components` (L3), like the 4a `AbilityCost::Sacrifice` arm.
-    fn add_etb(&mut self, amount: i64, mag: AxisMagnitude) {
+    fn add_etb(&mut self, amount: i64, mag: AxisMagnitude, subject: &EventSubject) {
         self.vector.etb_triggers += amount;
         if amount > 0 {
             self.mark(AxisKey::Etb, mag);
+            record_subject(&mut self.subjects, AxisKey::Etb, subject);
         }
     }
     /// CR 603.6c: leaves-the-battlefield trigger events produced.
-    fn add_ltb(&mut self, amount: i64, mag: AxisMagnitude) {
+    fn add_ltb(&mut self, amount: i64, mag: AxisMagnitude, subject: &EventSubject) {
         self.vector.ltb_triggers += amount;
         if amount > 0 {
             self.mark(AxisKey::Ltb, mag);
+            record_subject(&mut self.subjects, AxisKey::Ltb, subject);
         }
     }
     /// CR 700.4: dies (battlefield→graveyard) trigger events produced.
-    fn add_death(&mut self, amount: i64, mag: AxisMagnitude) {
+    fn add_death(&mut self, amount: i64, mag: AxisMagnitude, subject: &EventSubject) {
         self.vector.death_triggers += amount;
         if amount > 0 {
             self.mark(AxisKey::Death, mag);
+            record_subject(&mut self.subjects, AxisKey::Death, subject);
         }
     }
     /// CR 701.21: sacrifice trigger events produced.
-    fn add_sac(&mut self, amount: i64, mag: AxisMagnitude) {
+    fn add_sac(&mut self, amount: i64, mag: AxisMagnitude, subject: &EventSubject) {
         self.vector.sac_triggers += amount;
         if amount > 0 {
             self.mark(AxisKey::Sac, mag);
+            record_subject(&mut self.subjects, AxisKey::Sac, subject);
         }
     }
     fn finish(self) -> Projection {
@@ -331,8 +347,276 @@ impl Proj {
             magnitudes: self.magnitudes,
             produces: self.produces,
             requires: self.requires,
+            subjects: self.subjects,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Event subjects — which object a produced zone-change event is about
+// ---------------------------------------------------------------------------
+
+/// The zone-change event axes, whose events are each about one object.
+const EVENT_AXES: [AxisKey; 5] = [
+    AxisKey::Etb,
+    AxisKey::Ltb,
+    AxisKey::Death,
+    AxisKey::Sac,
+    AxisKey::ReturnToHand,
+];
+
+/// The subjects of a node's produced event axes.
+type Subjects = BTreeMap<AxisKey, Vec<EventSubject>>;
+
+fn record_subject(subjects: &mut Subjects, axis: AxisKey, subject: &EventSubject) {
+    let recorded = subjects.entry(axis).or_default();
+    if !recorded.contains(subject) {
+        recorded.push(subject.clone());
+    }
+}
+
+/// The object a produced zone-change event is about, resolved from the reference that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EventSubject {
+    /// CR 113.7 + CR 700.7: the node's source object.
+    This,
+    /// An object `filter` admits in one of `zones`, where it is chosen; empty means any zone.
+    Chosen {
+        filter: TargetFilter,
+        zones: Vec<Zone>,
+    },
+    /// An `Or` whose branches choose in different zones, read per branch.
+    AnyOf(Vec<EventSubject>),
+    /// CR 707.2: a token copy of what `of` names.
+    Copy {
+        of: Box<EventSubject>,
+    },
+    /// CR 111.1: a minted token.
+    Token,
+    /// A conjured card: a new object represented by a card, so not a token (CR 111.1).
+    Conjured,
+    Unknown,
+}
+
+/// What a node's references resolve against while its instructions are read in order.
+#[derive(Default)]
+struct NodeScope<'a> {
+    /// The trigger the node resolves for.
+    trigger: Option<&'a TriggerDefinition>,
+    /// A granted slot's grantee: the object that has the ability.
+    grantee: Option<EventSubject>,
+    /// The subject of the nearest earlier instruction's choice.
+    parent: Option<EventSubject>,
+    /// The subject of the last mint.
+    minted: Option<EventSubject>,
+}
+
+impl NodeScope<'_> {
+    /// CR 113.7 + CR 700.7: the object "this" names: the source, or a granted slot's grantee.
+    fn own(&self) -> EventSubject {
+        self.grantee.clone().unwrap_or(EventSubject::This)
+    }
+}
+
+/// CR 109.2: the zones a description chooses in: the move's origin, else the zones the filter
+/// names, else the battlefield for a card type with no "card", else any zone.
+fn choice_zones(filter: &TargetFilter, origin: Option<Zone>) -> Vec<Zone> {
+    if let Some(zone) = origin {
+        return vec![zone];
+    }
+    let zones = filter.population_zones();
+    if !zones.is_empty() {
+        zones
+    } else if filter_denotes_battlefield_permanent(filter) {
+        vec![Zone::Battlefield]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The object `target`, moved from `origin`, names; `None` for a player form.
+fn subject_of(
+    target: &TargetFilter,
+    origin: Option<Zone>,
+    scope: &NodeScope,
+) -> Option<EventSubject> {
+    let at_origin = || {
+        origin.map_or(EventSubject::Unknown, |zone| EventSubject::Chosen {
+            filter: TargetFilter::Any,
+            zones: vec![zone],
+        })
+    };
+    Some(match target {
+        TargetFilter::SelfRef => scope.own(),
+        // CR 201.5a: a granted ability naming its granter names the granting object.
+        TargetFilter::GrantingObject { .. } => EventSubject::This,
+        TargetFilter::Typed(_) if target.denotes_player_target() => return None,
+        TargetFilter::Or { filters }
+            if origin.is_none()
+                && filters
+                    .iter()
+                    .any(|f| choice_zones(f, None) != choice_zones(&filters[0], None)) =>
+        {
+            EventSubject::AnyOf(
+                filters
+                    .iter()
+                    .filter_map(|f| subject_of(f, None, scope))
+                    .collect(),
+            )
+        }
+        TargetFilter::Typed(_)
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ExiledBySource
+        | TargetFilter::StackSpell
+        | TargetFilter::StackAbility { .. } => EventSubject::Chosen {
+            filter: target.clone(),
+            zones: choice_zones(target, origin),
+        },
+        // CR 608.2c + CR 603.7c: a later instruction names what an earlier one chose.
+        TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. } => {
+            scope.parent.clone().unwrap_or(EventSubject::Unknown)
+        }
+        TargetFilter::Any if origin.is_none() => {
+            scope.parent.clone().unwrap_or(EventSubject::Unknown)
+        }
+        TargetFilter::LastCreated => scope.minted.clone().unwrap_or(EventSubject::Unknown),
+        TargetFilter::TriggeringSource => triggering_subject(origin, scope),
+        TargetFilter::Any
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::AttachedTo
+        | TargetFilter::EventTarget
+        | TargetFilter::CostPaidObject
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::AmassedArmy
+        | TargetFilter::CastingSpell
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::ChoiceAssignment { .. } => at_origin(),
+        TargetFilter::None
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => return None,
+    })
+}
+
+/// The subject of a move of `target` from `origin`: a move of a player's cards names its
+/// origin's cards.
+fn event_subject(target: &TargetFilter, origin: Option<Zone>, scope: &NodeScope) -> EventSubject {
+    subject_of(target, origin, scope).unwrap_or_else(|| {
+        origin.map_or(EventSubject::Unknown, |zone| EventSubject::Chosen {
+            filter: TargetFilter::Any,
+            zones: vec![zone],
+        })
+    })
+}
+
+/// CR 400.7e: a zone-change trigger's "it" is its event's object in the zone the event moved it
+/// to: the trigger's destination, else the graveyard a sacrifice puts it in (CR 701.21a), else
+/// the move's origin, else any zone.
+fn triggering_subject(origin: Option<Zone>, scope: &NodeScope) -> EventSubject {
+    let trigger = scope.trigger;
+    if trigger.is_some_and(|t| t.valid_card == Some(TargetFilter::SelfRef)) {
+        return scope.own();
+    }
+    let sacrificed = trigger.is_some_and(|t| {
+        matches!(
+            t.mode,
+            TriggerMode::Sacrificed | TriggerMode::SacrificedOnce
+        )
+    });
+    let zone = trigger
+        .and_then(|t| t.destination)
+        .or(sacrificed.then_some(Zone::Graveyard))
+        .or(origin);
+    EventSubject::Chosen {
+        filter: TargetFilter::Any,
+        zones: zone.into_iter().collect(),
+    }
+}
+
+/// CR 111.1 + CR 707.2: the object a mint member's entering token is: a copy of what its copy
+/// source names, else a token.
+fn mint_subject(member: &Effect, scope: &NodeScope) -> EventSubject {
+    match member {
+        Effect::CopyTokenOf {
+            target,
+            source_filter,
+            ..
+        } => EventSubject::Copy {
+            of: Box::new(event_subject(
+                source_filter.as_ref().unwrap_or(target),
+                None,
+                scope,
+            )),
+        },
+        Effect::CreateTokenCopyFromPool { .. } => EventSubject::Copy {
+            of: Box::new(EventSubject::Unknown),
+        },
+        _ => EventSubject::Token,
+    }
+}
+
+/// CR 608.2c: the subject an effect's own choice names, which a later instruction's "it" names.
+fn chosen_by(effect: &Effect, scope: &NodeScope) -> Option<EventSubject> {
+    // CR 701.23a: a search chooses a card its filter admits in the zones it searches.
+    if let Effect::SearchLibrary {
+        filter,
+        source_zones,
+        ..
+    } = effect
+    {
+        return Some(EventSubject::Chosen {
+            filter: filter.clone(),
+            zones: if source_zones.is_empty() {
+                vec![Zone::Library]
+            } else {
+                source_zones.clone()
+            },
+        });
+    }
+    let origin = match effect {
+        Effect::ChangeZone { origin, .. } | Effect::ChangeZoneAll { origin, .. } => *origin,
+        _ => None,
+    };
+    subject_of(effect.target_filter()?, origin, scope)
 }
 
 /// Magnitude + amount of a production-position [`QuantityExpr`]: a static
@@ -420,8 +704,12 @@ fn scoped_players(scope: &PlayerFilter) -> Option<&'static [PlayerId]> {
 /// CR 119.3 + CR 701.17a: [`effect_projection`] under the player scope of the definition `effect`
 /// heads. Each scoped player is the one the effect acts on, so what it moves on the controller's
 /// life or library moves on theirs.
-fn scoped_projection(effect: &Effect, scope: Option<&PlayerFilter>) -> Projection {
-    let mut projection = effect_projection(effect);
+fn scoped_projection(
+    effect: &Effect,
+    scope: Option<&PlayerFilter>,
+    node_scope: &NodeScope,
+) -> Projection {
+    let mut projection = effect_projection(effect, node_scope);
     if let (Projection::Modeled { vector, .. }, Some(players)) =
         (&mut projection, scope.and_then(scoped_players))
     {
@@ -528,20 +816,21 @@ fn project_zone_change(
     origin: Option<Zone>,
     destination: Zone,
     mag: AxisMagnitude,
+    subject: &EventSubject,
 ) -> bool {
     let mut modeled = false;
     // CR 603.6a: a permanent entering the battlefield fires an ETB trigger.
     if destination == Zone::Battlefield {
-        b.add_etb(1, mag);
+        b.add_etb(1, mag, subject);
         modeled = true;
     }
     // CR 603.6c: a permanent leaving the battlefield fires an LTB trigger.
     if origin == Some(Zone::Battlefield) {
-        b.add_ltb(1, mag);
+        b.add_ltb(1, mag, subject);
         modeled = true;
         // CR 700.4: battlefield→graveyard is a dies event (the Death axis).
         if destination == Zone::Graveyard {
-            b.add_death(1, mag);
+            b.add_death(1, mag, subject);
         }
     }
     modeled
@@ -689,8 +978,9 @@ fn minted_mana_abilities(effect: &Effect) -> Vec<AbilityDefinition> {
 /// contribution. Exhaustive **no-wildcard** match over all 207 `Effect` variants
 /// — five priority families modeled (CR 106.1 / 122.1 / 120.1 / 701.26 / 601.2),
 /// every other variant `Projection::Unmodeled` (contributes nothing). PR-4b
-/// reclassifies unmodeled arms without touching this match's exhaustiveness.
-fn effect_projection(effect: &Effect) -> Projection {
+/// reclassifies unmodeled arms without touching this match's exhaustiveness. Each produced
+/// zone-change event records the object it is about, resolved against `scope`.
+fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
     let mut b = Proj::default();
     // CR 111.1 + CR 603.6a: a token's entry is an enters-the-battlefield event.
     if let Some(count) = resolution_token_mint(effect) {
@@ -702,7 +992,7 @@ fn effect_projection(effect: &Effect) -> Projection {
         for (member, count) in std::iter::once((effect, count)).chain(additional_mints) {
             let (a, mag) = count_seed(count);
             b.add_tokens(a, mag);
-            b.add_etb(a, mag);
+            b.add_etb(a, mag, &mint_subject(member, scope));
             for ability in minted_mana_abilities(member) {
                 let mut resolved = Vec::new();
                 collect_effects(&ability, &mut resolved);
@@ -890,46 +1180,72 @@ fn effect_projection(effect: &Effect) -> Projection {
         Effect::ChangeZone {
             origin,
             destination,
+            target,
             ..
         } => {
+            let subject = event_subject(target, *origin, scope);
             // CR 608.2n + CR 304.1 + CR 307.1: a card returned from a graveyard to a hand can be
             // cast again.
             if *origin == Some(Zone::Graveyard) && *destination == Zone::Hand {
                 b.produces.insert(AxisKey::ReturnToHand);
-            } else if !project_zone_change(&mut b, *origin, *destination, AxisMagnitude::Fixed(1))
-            {
+                record_subject(&mut b.subjects, AxisKey::ReturnToHand, &subject);
+            } else if !project_zone_change(
+                &mut b,
+                *origin,
+                *destination,
+                AxisMagnitude::Fixed(1),
+                &subject,
+            ) {
                 return Projection::Unmodeled;
             }
         }
         Effect::ChangeZoneAll {
             origin,
             destination,
+            target,
             ..
         } => {
-            if !project_zone_change(&mut b, *origin, *destination, AxisMagnitude::Unbounded) {
+            let subject = event_subject(target, *origin, scope);
+            if !project_zone_change(
+                &mut b,
+                *origin,
+                *destination,
+                AxisMagnitude::Unbounded,
+                &subject,
+            ) {
                 return Projection::Unmodeled;
             }
         }
         // CR 603.6c: a bounce returns a permanent from the battlefield to hand
         // (or another zone) — always a leaves-the-battlefield event.
-        Effect::Bounce { destination, .. } => {
+        Effect::Bounce {
+            destination,
+            target,
+            ..
+        } => {
             let dest = destination.unwrap_or(Zone::Hand);
             if !project_zone_change(
                 &mut b,
                 Some(Zone::Battlefield),
                 dest,
                 AxisMagnitude::Fixed(1),
+                &event_subject(target, Some(Zone::Battlefield), scope),
             ) {
                 return Projection::Unmodeled;
             }
         }
-        Effect::BounceAll { destination, .. } => {
+        Effect::BounceAll {
+            destination,
+            target,
+            ..
+        } => {
             let dest = destination.unwrap_or(Zone::Hand);
             if !project_zone_change(
                 &mut b,
                 Some(Zone::Battlefield),
                 dest,
                 AxisMagnitude::Unbounded,
+                &event_subject(target, Some(Zone::Battlefield), scope),
             ) {
                 return Projection::Unmodeled;
             }
@@ -938,25 +1254,28 @@ fn effect_projection(effect: &Effect) -> Projection {
         // CR 701.21a: sacrificing produces sac + LTB (+ dies for creature filters,
         // §3.5) — same polarity as the 4a `AbilityCost::Sacrifice` cost arm.
         Effect::Sacrifice { target, count, .. } => {
+            let subject = event_subject(target, Some(Zone::Battlefield), scope);
             let (a, mag) = count.count_expr().map_or((1, AxisMagnitude::Unbounded), count_seed);
-            b.add_sac(a, mag);
-            b.add_ltb(a, mag);
+            b.add_sac(a, mag, &subject);
+            b.add_ltb(a, mag, &subject);
             if sac_produces_death(target) {
-                b.add_death(a, mag);
+                b.add_death(a, mag, &subject);
             }
         }
         // CR 701.8a: destroy moves a permanent to its owner's graveyard (LTB + dies
         // for creatures), but it is not a sacrifice (no Sac axis).
         Effect::Destroy { target, .. } => {
-            b.add_ltb(1, AxisMagnitude::Fixed(1));
+            let subject = event_subject(target, Some(Zone::Battlefield), scope);
+            b.add_ltb(1, AxisMagnitude::Fixed(1), &subject);
             if sac_produces_death(target) {
-                b.add_death(1, AxisMagnitude::Fixed(1));
+                b.add_death(1, AxisMagnitude::Fixed(1), &subject);
             }
         }
         Effect::DestroyAll { target, .. } => {
-            b.add_ltb(1, AxisMagnitude::Unbounded);
+            let subject = event_subject(target, Some(Zone::Battlefield), scope);
+            b.add_ltb(1, AxisMagnitude::Unbounded, &subject);
             if sac_produces_death(target) {
-                b.add_death(1, AxisMagnitude::Unbounded);
+                b.add_death(1, AxisMagnitude::Unbounded, &subject);
             }
         }
         // ----- EXTRA TURNS / PHASES (CR 500.7 / CR 500.8) -----
@@ -1003,7 +1322,11 @@ fn effect_projection(effect: &Effect) -> Projection {
             if *destination == Zone::Battlefield {
                 for card in cards {
                     let (a, mag) = count_seed(&card.count);
-                    b.add_etb(a, mag);
+                    b.add_etb(
+                        a,
+                        mag,
+                        &EventSubject::Conjured,
+                    );
                 }
             } else {
                 return Projection::Unmodeled;
@@ -1661,6 +1984,75 @@ pub struct AbilitySource<'a> {
     pub triggers: &'a [TriggerDefinition],
     pub replacements: &'a [ReplacementDefinition],
     pub statics: &'a [StaticDefinition],
+    /// The object the definitions are read from, whose zone and current face the zone gate and
+    /// the identity test read; `None` for a bare face.
+    pub object: Option<&'a GameObject>,
+}
+
+impl<'a> AbilitySource<'a> {
+    /// The source an object stands for: its printed definitions, with its zone, current face and
+    /// token status read through `object`.
+    pub fn of_object(object: &'a GameObject) -> Self {
+        Self {
+            mana_cost: &object.base_mana_cost,
+            card_type: &object.card_types,
+            abilities: &object.base_abilities,
+            triggers: &object.base_trigger_definitions,
+            replacements: &object.base_replacement_definitions,
+            statics: &object.base_static_definitions,
+            object: Some(object),
+        }
+    }
+}
+
+/// What the identity test and the event read take from an object: objects with the same key
+/// are read alike, so one source stands for them all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceKey {
+    name: String,
+    zone: Zone,
+    status: ObjectStatus,
+    card_types: CardType,
+    keywords: Vec<Keyword>,
+    colors: Vec<ManaColor>,
+}
+
+impl SourceKey {
+    fn of(object: &GameObject) -> Self {
+        Self {
+            name: object.base_name.clone(),
+            zone: object.zone,
+            status: object_status(object),
+            card_types: object.card_types.clone(),
+            keywords: object.keywords.clone(),
+            colors: object.color.clone(),
+        }
+    }
+}
+
+/// CR 111.1: an object is a token or is represented by a card.
+fn object_status(object: &GameObject) -> ObjectStatus {
+    if object.is_token {
+        ObjectStatus::Token
+    } else {
+        ObjectStatus::Card
+    }
+}
+
+/// One object per [`SourceKey`], the first met, ordered by name, zone and token status; keys
+/// that tie on those keep the order they were met in.
+pub fn object_sources<'a>(
+    objects: impl IntoIterator<Item = &'a GameObject>,
+) -> Vec<(SourceKey, &'a GameObject)> {
+    let mut sources: Vec<(SourceKey, &'a GameObject)> = Vec::new();
+    for object in objects {
+        let key = SourceKey::of(object);
+        if !sources.iter().any(|(met, _)| *met == key) {
+            sources.push((key, object));
+        }
+    }
+    sources.sort_by(|(a, _), (b, _)| (&a.name, a.zone, a.status).cmp(&(&b.name, b.zone, b.status)));
+    sources
 }
 
 impl<'a> From<&'a CardFace> for AbilitySource<'a> {
@@ -1672,6 +2064,7 @@ impl<'a> From<&'a CardFace> for AbilitySource<'a> {
             triggers: &face.triggers,
             replacements: &face.replacements,
             statics: &face.static_abilities,
+            object: None,
         }
     }
 }
@@ -1691,6 +2084,92 @@ pub struct AbilityNode {
     pub requires: BTreeSet<AxisKey>,
     /// Whether every collected effect/cost projected, or ≥1 was `Unmodeled`.
     pub completeness: ModelCompleteness,
+    /// The objects each produced event axis's events are about.
+    subjects: Subjects,
+    /// Per required event axis, the events that meet it: any one need met is enough.
+    needs: BTreeMap<AxisKey, Vec<Need>>,
+    /// The moves of the node's own object or its granter, which need that object brought back.
+    self_moves: Vec<SelfMove>,
+    /// The arrival the node cannot act without; `None` when it acts where it is.
+    gate: Option<Gate>,
+    /// The object "this" names: [`EventSubject::This`], or a granted slot's grantee.
+    own: EventSubject,
+    /// The token status of the source's object.
+    status: ObjectStatus,
+    /// Where the source's object is now and its face there; `None` for a bare face.
+    here: Option<Here>,
+}
+
+/// Why a node requires a zone-change event axis, and which events meet it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Need {
+    /// Any object's event.
+    Any,
+    /// CR 118.3: an object the filter admits: a trigger's `valid_card` or sacrifice fodder.
+    Matching(TargetFilter),
+    /// The object "this" names (CR 603.6a; a self-move's return, CR 113.6m).
+    Own,
+    /// The node's source object (its zone of function, CR 113.6).
+    Source,
+}
+
+/// A move of the object "this" names ([`Need::Own`]) or of the granter ([`Need::Source`]) to `to`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelfMove {
+    need: Need,
+    to: Zone,
+}
+
+/// The self-move of a move of `target` to `to`, read from its reference form.
+fn self_move(target: &TargetFilter, to: Zone) -> Option<SelfMove> {
+    let need = match target {
+        TargetFilter::SelfRef => Need::Own,
+        TargetFilter::GrantingObject { .. } => Need::Source,
+        _ => return None,
+    };
+    Some(SelfMove { need, to })
+}
+
+/// The self-move an effect makes, if it moves the node's own object or its granter.
+fn effect_self_move(effect: &Effect) -> Option<SelfMove> {
+    let (target, to) = match effect {
+        Effect::ChangeZone {
+            target,
+            destination,
+            ..
+        }
+        | Effect::ChangeZoneAll {
+            target,
+            destination,
+            ..
+        } => (target, *destination),
+        Effect::Bounce {
+            target,
+            destination,
+            ..
+        } => (target, destination.unwrap_or(Zone::Hand)),
+        // CR 701.21a + CR 701.8a: a sacrificed or destroyed permanent goes to its graveyard.
+        Effect::Sacrifice { target, .. } | Effect::Destroy { target, .. } => {
+            (target, Zone::Graveyard)
+        }
+        _ => return None,
+    };
+    self_move(target, to)
+}
+
+/// CR 113.6: the arrivals that bring a node's object to where it functions, and the zone the
+/// object is in now when the arrival is read there (`None`: wherever it is).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Gate {
+    axes: Vec<AxisKey>,
+    at: Option<Zone>,
+}
+
+/// Where a source object is now and its current face.
+#[derive(Debug, Clone)]
+struct Here {
+    zone: Zone,
+    face: Box<CardFace>,
 }
 
 /// Mutable accumulator while folding one node's effects and cost.
@@ -1703,6 +2182,11 @@ struct NodeAcc {
     /// Field-less required axes (`Tap`, `AnyCounter`) injected directly.
     requires: BTreeSet<AxisKey>,
     completeness: ModelCompleteness,
+    subjects: Subjects,
+    /// The moves of the node's own object or its granter.
+    self_moves: Vec<SelfMove>,
+    /// The filters of the costs that sacrifice another permanent.
+    fodder: Vec<TargetFilter>,
 }
 
 /// Fold one effect's [`Projection`] into the node accumulator.
@@ -1713,7 +2197,13 @@ fn fold_projection(acc: &mut NodeAcc, proj: Projection) {
             magnitudes,
             produces,
             requires,
+            subjects,
         } => {
+            for (axis, recorded) in subjects {
+                for subject in &recorded {
+                    record_subject(&mut acc.subjects, axis, subject);
+                }
+            }
             add_into(&mut acc.net, &vector);
             for (key, mag) in magnitudes {
                 if matches!(mag, AxisMagnitude::Unbounded) {
@@ -1765,7 +2255,7 @@ fn sink_mana_cost(acc: &mut NodeAcc, cost: &ManaCost) {
 /// aware: a cost consumes a resource (negative `net`, ⇒ `requires`) or, in cost
 /// position, *produces* one (positive `net`, ⇒ `produces`). Field-less axes
 /// (`Tap`, `AnyCounter`) are injected directly.
-fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost) {
+fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost, scope: &NodeScope) {
     match cost {
         // CR 106.1: mana costs ⇒ requires Mana (R3-MANA-COLLAPSE).
         AbilityCost::Mana { cost }
@@ -1803,10 +2293,20 @@ fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost) {
         // CR 700.4: the dies (Death) event is gated to creature-or-undeterminable
         // sacrifice filters (§3.5) so a land/Treasure sac doesn't forge a Death edge.
         AbilityCost::Sacrifice(sac) => {
+            let subject = event_subject(&sac.target, Some(Zone::Battlefield), scope);
             acc.net.sac_triggers += 1;
             acc.net.ltb_triggers += 1;
+            record_subject(&mut acc.subjects, AxisKey::Sac, &subject);
+            record_subject(&mut acc.subjects, AxisKey::Ltb, &subject);
             if sac_produces_death(&sac.target) {
                 acc.net.death_triggers += 1;
+                record_subject(&mut acc.subjects, AxisKey::Death, &subject);
+            }
+            // CR 118.3: the cost's reference form says whose object pays it: "this" moves the
+            // object that has the ability, a granter its source, and anything else is fodder.
+            match self_move(&sac.target, Zone::Graveyard) {
+                Some(moved) => acc.self_moves.push(moved),
+                None => acc.fodder.push(sac.target.clone()),
             }
         }
         // CR 122.1: energy cost ⇒ requires the energy counter axis.
@@ -1834,19 +2334,21 @@ fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost) {
             }
         },
         // CR 118.12: an effect performed as a cost is projected the same way.
-        AbilityCost::EffectCost { effect } => fold_projection(acc, effect_projection(effect)),
+        AbilityCost::EffectCost { effect } => {
+            fold_projection(acc, effect_projection(effect, scope))
+        }
         // CR 601.2h: a Composite cost is conjunctive — every sub-cost is part of
         // the total cost and all are paid (partial payments are not allowed), so
         // the branches AND-fold (sum) into the node.
         AbilityCost::Composite { costs } => {
             for c in costs {
-                fold_cost(acc, c);
+                fold_cost(acc, c, scope);
             }
         }
         // CR 118.12a: a OneOf cost is disjunctive — the paying player chooses ONE
         // branch ("[do something] unless [a player does something else]"). It must
         // NOT AND-fold; see [`fold_one_of`].
-        AbilityCost::OneOf { costs } => fold_one_of(acc, costs),
+        AbilityCost::OneOf { costs } => fold_one_of(acc, costs, scope),
         // CR 119.4: paying life is subtracted from the controller's life total — a
         // unit, recall-safe under-approximation of a dynamic life cost (HIGH-1).
         AbilityCost::PayLife { .. } => {
@@ -1934,7 +2436,7 @@ where
 /// single-branch `OneOf` is identical to folding that branch; a nested
 /// `OneOf`/`Composite` inside a branch is handled by the recursive temp
 /// `fold_cost`.
-fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost]) {
+fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost], scope: &NodeScope) {
     if costs.is_empty() {
         return;
     }
@@ -1942,7 +2444,7 @@ fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost]) {
         .iter()
         .map(|c| {
             let mut b = NodeAcc::default();
-            fold_cost(&mut b, c);
+            fold_cost(&mut b, c, scope);
             b
         })
         .collect();
@@ -2033,6 +2535,16 @@ fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost]) {
         .max()
         .unwrap_or(0);
 
+    // Any branch's events and needs are choosable, like its production.
+    for branch in &branches {
+        for (axis, subjects) in &branch.subjects {
+            for subject in subjects {
+                record_subject(&mut acc.subjects, *axis, subject);
+            }
+        }
+        acc.self_moves.extend(branch.self_moves.iter().cloned());
+        acc.fodder.extend(branch.fodder.iter().cloned());
+    }
     // Merge the envelope into the live accumulator.
     acc.produces.extend(produces_env);
     acc.unbounded_production.extend(unbounded_env);
@@ -2139,24 +2651,37 @@ fn build_node(
     def: &AbilityDefinition,
     trigger_req: impl IntoIterator<Item = AxisKey>,
 ) -> AbilityNode {
-    build_node_paying(origin, def, trigger_req, None)
+    build_node_paying(origin, def, trigger_req, None, NodeScope::default())
 }
 
-/// [`build_node`], also paying `spell_cost`, the mana cost of the card a spell ability casts.
+/// [`build_node`], also paying `spell_cost`, the mana cost of the card a spell ability casts, and
+/// resolving its references against `scope`.
 fn build_node_paying(
     origin: NodeOrigin,
     def: &AbilityDefinition,
     trigger_req: impl IntoIterator<Item = AxisKey>,
     spell_cost: Option<&ManaCost>,
+    mut scope: NodeScope,
 ) -> AbilityNode {
     let mut acc = NodeAcc::default();
     let mut effects = Vec::new();
     collect_effects(def, &mut effects);
-    for (effect, scope) in effects {
-        fold_projection(&mut acc, scoped_projection(effect, scope));
+    // CR 608.2c: instructions are read in order, so a later "it" names an earlier choice or mint.
+    for (effect, players) in effects {
+        fold_projection(&mut acc, scoped_projection(effect, players, &scope));
+        acc.self_moves.extend(effect_self_move(effect));
+        if resolution_token_mint(effect).is_some() {
+            scope.minted = effect
+                .token_creation_members()
+                .last()
+                .map(|member| mint_subject(member, &scope));
+        }
+        if let Some(chosen) = chosen_by(effect, &scope) {
+            scope.parent = Some(chosen);
+        }
     }
     if let Some(cost) = &def.cost {
-        fold_cost(&mut acc, cost);
+        fold_cost(&mut acc, cost, &scope);
     }
     if let Some(cost) = spell_cost {
         sink_mana_cost(&mut acc, cost);
@@ -2175,6 +2700,19 @@ fn build_node_paying(
     // Unbounded-up production axes are produced even if a same-node cost masks
     // the net component (HIGH-1).
     produces.extend(acc.unbounded_production.iter().copied());
+    let mut needs: BTreeMap<AxisKey, Vec<Need>> = EVENT_AXES
+        .into_iter()
+        .filter(|axis| requires.contains(axis))
+        .map(|axis| (axis, vec![Need::Any]))
+        .collect();
+    // CR 118.3 + CR 701.21a: a loop sacrificing another permanent each pass needs it to enter.
+    if !acc.fodder.is_empty() {
+        requires.insert(AxisKey::Etb);
+        needs
+            .entry(AxisKey::Etb)
+            .or_default()
+            .extend(acc.fodder.into_iter().map(Need::Matching));
+    }
     requires.extend(trigger_req);
 
     AbilityNode {
@@ -2184,6 +2722,13 @@ fn build_node_paying(
         produces,
         requires,
         completeness: acc.completeness,
+        subjects: acc.subjects,
+        needs,
+        self_moves: acc.self_moves,
+        gate: None,
+        own: scope.own(),
+        status: ObjectStatus::Card,
+        here: None,
     }
 }
 
@@ -2194,7 +2739,13 @@ fn build_spell_node(
     source: &AbilitySource,
     def: &AbilityDefinition,
 ) -> AbilityNode {
-    let mut node = build_node_paying(origin, def, None, Some(source.mana_cost));
+    let mut node = build_node_paying(
+        origin,
+        def,
+        None,
+        Some(source.mana_cost),
+        NodeScope::default(),
+    );
     node.requires.insert(AxisKey::ReturnToHand);
     node
 }
@@ -2202,7 +2753,8 @@ fn build_spell_node(
 /// Build every node across the input sources from the four ability sources:
 /// spell/activated abilities, trigger executes, replacement executes, and the
 /// `GrantAbility`/`GrantTrigger` children of static abilities. A trigger or
-/// replacement whose `execute == None` produces no node (LOW-4).
+/// replacement whose `execute == None` produces no node (LOW-4). Each node is placed by
+/// [`place_node`], which drops one that cannot function.
 fn build_nodes(sources: &[AbilitySource]) -> Vec<AbilityNode> {
     let mut nodes = Vec::new();
     for (index, source) in sources.iter().enumerate() {
@@ -2217,52 +2769,244 @@ fn build_nodes(sources: &[AbilitySource]) -> Vec<AbilityNode> {
             .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery));
         for (i, def) in source.abilities.iter().enumerate() {
             let origin = at(AbilitySlot::Ability(i));
-            nodes.push(if spell_card && def.kind == AbilityKind::Spell {
+            let node = if spell_card && def.kind == AbilityKind::Spell {
                 build_spell_node(origin, source, def)
             } else {
                 build_node(origin, def, None)
-            });
+            };
+            nodes.extend(place_node(source, node, None));
         }
         for (i, trig) in source.triggers.iter().enumerate() {
             if let Some(def) = &trig.execute {
-                nodes.push(build_node(
+                let scope = NodeScope {
+                    trigger: Some(trig),
+                    ..NodeScope::default()
+                };
+                let node = build_node_paying(
                     at(AbilitySlot::Trigger(i)),
                     def,
                     trigger_requirements(trig),
-                ));
+                    None,
+                    scope,
+                );
+                nodes.extend(place_node(source, node, Some(trig)));
             }
         }
         for (i, repl) in source.replacements.iter().enumerate() {
             if let Some(def) = &repl.execute {
-                nodes.push(build_node(at(AbilitySlot::Replacement(i)), def, None));
+                let node = build_node(at(AbilitySlot::Replacement(i)), def, None);
+                nodes.extend(place_node(source, node, None));
             }
         }
         for (statik, stat) in source.statics.iter().enumerate() {
+            // CR 113.7: a granted ability's "this" is the object that has it, the grantee.
+            let grantee = Some(
+                stat.affected
+                    .as_ref()
+                    .and_then(|affected| subject_of(affected, None, &NodeScope::default()))
+                    .unwrap_or(EventSubject::Unknown),
+            );
             for (modification, modi) in stat.modifications.iter().enumerate() {
                 let origin = at(AbilitySlot::Granted {
                     statik,
                     modification,
                 });
-                match modi {
-                    ContinuousModification::GrantAbility { definition } => {
-                        nodes.push(build_node(origin, definition, None));
-                    }
+                let (def, trigger) = match modi {
+                    ContinuousModification::GrantAbility { definition } => (&**definition, None),
                     ContinuousModification::GrantTrigger { trigger } => {
-                        if let Some(def) = &trigger.execute {
-                            nodes.push(build_node(origin, def, trigger_requirements(trigger)));
-                        }
+                        let Some(def) = &trigger.execute else {
+                            continue;
+                        };
+                        (&**def, Some(&**trigger))
                     }
                     ContinuousModification::GrantReplacement { replacement } => {
-                        if let Some(def) = &replacement.execute {
-                            nodes.push(build_node(origin, def, None));
-                        }
+                        let Some(def) = &replacement.execute else {
+                            continue;
+                        };
+                        (&**def, None)
                     }
-                    _ => {}
-                }
+                    _ => continue,
+                };
+                let scope = NodeScope {
+                    trigger,
+                    grantee: grantee.clone(),
+                    ..NodeScope::default()
+                };
+                let trigger_req = trigger.map(trigger_requirements).unwrap_or_default();
+                let node = build_node_paying(origin, def, trigger_req, None, scope);
+                nodes.extend(place_node(source, node, trigger));
             }
         }
     }
     nodes
+}
+
+/// Places a built node: the requirement its trigger's `valid_card` sets on its event, and, for an
+/// object source, where the node can act from. `None` when the object cannot reach a zone the
+/// node functions from.
+fn place_node(
+    source: &AbilitySource,
+    mut node: AbilityNode,
+    trigger: Option<&TriggerDefinition>,
+) -> Option<AbilityNode> {
+    // CR 603.2: a zone-change trigger fires on an event its `valid_card` admits; "this" names the
+    // object that has it.
+    if let Some(trigger) = trigger {
+        if let Some(axis) = trigger_axis(trigger).filter(|axis| EVENT_AXES.contains(axis)) {
+            let need = match &trigger.valid_card {
+                Some(TargetFilter::SelfRef) => Need::Own,
+                Some(filter) => Need::Matching(filter.clone()),
+                None => Need::Any,
+            };
+            node.needs.entry(axis).or_default().push(need);
+        }
+    }
+    let Some(object) = source.object else {
+        return Some(node);
+    };
+    node.status = object_status(object);
+    node.here = Some(Here {
+        zone: object.zone,
+        face: Box::new(CardFace {
+            mana_cost: object.mana_cost.clone(),
+            card_type: object.card_types.clone(),
+            keywords: object.keywords.clone(),
+            color_override: Some(object.color.clone()),
+            ..CardFace::default()
+        }),
+    });
+    let slot = node.origin.slot;
+    if enters_with_its_object(source, slot) {
+        node.gate = Some(Gate {
+            axes: vec![AxisKey::Etb],
+            at: None,
+        });
+        return Some(node);
+    }
+    // CR 702.81a: where a spell may be cast from is a permission, not a zone it functions from.
+    if let AbilitySlot::Ability(i) = slot {
+        let spell_card = source
+            .card_type
+            .core_types
+            .iter()
+            .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery));
+        if spell_card && source.abilities[i].kind == AbilityKind::Spell {
+            return Some(node);
+        }
+    }
+    let here = object.zone;
+    let functions = |zone: Zone| functions_from(source, object, slot, zone);
+    let (zones, gate_at) = if functions(here) {
+        (vec![here], None)
+    } else if matches!(here, Zone::Hand | Zone::Library | Zone::Stack) && functions(Zone::Graveyard)
+    {
+        // CR 701.9a + CR 701.17a + CR 608.2n: discard, mill and resolution put a card into its
+        // graveyard, and Engine B models none of them as an event.
+        (vec![Zone::Graveyard], None)
+    } else {
+        (
+            [Zone::Battlefield, Zone::Graveyard, Zone::Hand]
+                .into_iter()
+                .filter(|zone| functions(*zone))
+                .collect(),
+            Some(here),
+        )
+    };
+    let axes: Vec<AxisKey> = zones
+        .iter()
+        .filter_map(|zone| arrival_axis(source, *zone))
+        .collect();
+    // CR 113.6: an object away from where its ability functions acts only once an event brings it.
+    if gate_at.is_some() {
+        if axes.is_empty() {
+            return None;
+        }
+        for axis in &axes {
+            node.requires.insert(*axis);
+            node.needs.entry(*axis).or_default().push(Need::Source);
+        }
+        node.gate = Some(Gate {
+            axes: axes.clone(),
+            at: gate_at,
+        });
+    }
+    // CR 113.6m: a node that moves its own object out of where it functions acts again only once
+    // that object is brought back.
+    let leaving: Vec<Need> = node
+        .self_moves
+        .iter()
+        .filter(|moved| !zones.contains(&moved.to))
+        .map(|moved| moved.need.clone())
+        .collect();
+    if !leaving.is_empty() {
+        if axes.is_empty() {
+            return None;
+        }
+        for axis in &axes {
+            node.requires.insert(*axis);
+            node.needs
+                .entry(*axis)
+                .or_default()
+                .extend(leaving.iter().cloned());
+        }
+    }
+    Some(node)
+}
+
+/// CR 603.6a + CR 113.6h + CR 614.12: a trigger on its own object entering the battlefield, or a
+/// replacement modifying how its own object enters, functions as that object enters.
+fn enters_with_its_object(source: &AbilitySource, slot: AbilitySlot) -> bool {
+    match slot {
+        AbilitySlot::Trigger(i) => {
+            let trigger = &source.triggers[i];
+            trigger.valid_card == Some(TargetFilter::SelfRef)
+                && trigger.destination == Some(Zone::Battlefield)
+        }
+        AbilitySlot::Replacement(i) => {
+            let replacement = &source.replacements[i];
+            replacement.valid_card == Some(TargetFilter::SelfRef)
+                && replacement.destination_zone == Some(Zone::Battlefield)
+                && replacement_functions_from_zone(replacement, Zone::Battlefield)
+        }
+        AbilitySlot::Ability(_) | AbilitySlot::Granted { .. } => false,
+    }
+}
+
+/// CR 113.6 + CR 113.6b: whether `slot`'s definition functions from `zone`, asked of the engine's
+/// authority for its kind.
+fn functions_from(
+    source: &AbilitySource,
+    object: &GameObject,
+    slot: AbilitySlot,
+    zone: Zone,
+) -> bool {
+    match slot {
+        AbilitySlot::Ability(i) => {
+            activated_ability_functions_from_zone(&source.abilities[i], zone)
+        }
+        AbilitySlot::Trigger(i) => trigger_definition_functions_in_zone(&source.triggers[i], zone),
+        AbilitySlot::Replacement(i) => {
+            replacement_functions_from_zone(&source.replacements[i], zone)
+        }
+        AbilitySlot::Granted { statik, .. } => {
+            static_functions_from_zone(object, &source.statics[statik], zone)
+        }
+    }
+}
+
+/// The modeled event that brings `source`'s object into `zone`: entering the battlefield
+/// (CR 603.6a), dying for a creature (CR 700.4) else leaving the battlefield for the graveyard,
+/// or a return to hand.
+fn arrival_axis(source: &AbilitySource, zone: Zone) -> Option<AxisKey> {
+    match zone {
+        Zone::Battlefield => Some(AxisKey::Etb),
+        Zone::Graveyard if source.card_type.core_types.contains(&CoreType::Creature) => {
+            Some(AxisKey::Death)
+        }
+        Zone::Graveyard => Some(AxisKey::Ltb),
+        Zone::Hand => Some(AxisKey::ReturnToHand),
+        Zone::Library | Zone::Stack | Zone::Exile | Zone::Command => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2294,9 +3038,121 @@ fn axis_matches(produced: &AxisKey, required: &AxisKey) -> bool {
     }
 }
 
+/// Whether an object `s`, an event subject of `a`, can be the object `own` names on `b`'s side,
+/// that object being in `at` now when `at` is given.
+fn names(
+    a: &AbilityNode,
+    s: &EventSubject,
+    own: &EventSubject,
+    b: &AbilityNode,
+    at: Option<Zone>,
+) -> bool {
+    let chosen_at =
+        |zones: &[Zone]| zones.is_empty() || at.is_none_or(|zone| zones.contains(&zone));
+    match (s, own) {
+        (EventSubject::AnyOf(subjects), _) => subjects.iter().any(|s| names(a, s, own, b, at)),
+        (_, EventSubject::AnyOf(owns)) => owns.iter().any(|own| names(a, s, own, b, at)),
+        // CR 707.2: a token copy has the copied object's abilities, so it fires them as that
+        // object would.
+        (EventSubject::Copy { of }, _) => names(a, of, own, b, at),
+        (_, EventSubject::Copy { of }) => names(a, s, of, b, at),
+        // CR 111.1 + CR 400.7: a minted token or a conjured card is a new object.
+        (EventSubject::Token | EventSubject::Conjured, _)
+        | (_, EventSubject::Token | EventSubject::Conjured) => false,
+        (EventSubject::Unknown, _) | (_, EventSubject::Unknown) => true,
+        (EventSubject::This, EventSubject::This) => a.origin.source == b.origin.source,
+        (EventSubject::This, EventSubject::Chosen { filter, zones }) => {
+            chosen_at(zones) && face_admits(a, filter, at)
+        }
+        (EventSubject::Chosen { filter, zones }, EventSubject::This) => {
+            chosen_at(zones) && face_admits(b, filter, at)
+        }
+        (EventSubject::Chosen { zones, .. }, EventSubject::Chosen { .. }) => chosen_at(zones),
+    }
+}
+
+/// CR 400.7 + CR 109.2: `node`'s object is read on its current face only when it is chosen in the
+/// zone it is in now; a face where it is chosen after a move is unknown, and unknown admits.
+fn face_admits(node: &AbilityNode, filter: &TargetFilter, at: Option<Zone>) -> bool {
+    let face = node
+        .here
+        .as_ref()
+        .filter(|here| Some(here.zone) == at)
+        .map(|here| &*here.face);
+    object_face_state(face, node.status, filter, FaceControllerScope::AssumeOwn) != Some(false)
+}
+
+/// Whether an object `s`, an event subject of `a`, can match `filter`, read on its token status
+/// with its face unknown; an unknown answer admits.
+fn admits(a: &AbilityNode, s: &EventSubject, filter: &TargetFilter) -> bool {
+    let status = match s {
+        EventSubject::This => a.status,
+        EventSubject::Copy { .. } | EventSubject::Token => ObjectStatus::Token,
+        EventSubject::Conjured => ObjectStatus::Card,
+        EventSubject::AnyOf(subjects) => return subjects.iter().any(|s| admits(a, s, filter)),
+        EventSubject::Chosen { .. } | EventSubject::Unknown => return true,
+    };
+    object_face_state(None, status, filter, FaceControllerScope::AssumeOwn) != Some(false)
+}
+
+fn meets(a: &AbilityNode, s: &EventSubject, need: &Need, b: &AbilityNode) -> bool {
+    match need {
+        Need::Any => true,
+        Need::Matching(filter) => admits(a, s, filter),
+        Need::Own => names(a, s, &b.own, b, None),
+        Need::Source => names(a, s, &EventSubject::This, b, None),
+    }
+}
+
+/// Whether `a`'s events on `axis` meet one of `b`'s needs on it.
+fn edge_ok(a: &AbilityNode, b: &AbilityNode, axis: AxisKey) -> bool {
+    let Some(needs) = b.needs.get(&axis) else {
+        return true;
+    };
+    let unknown = [EventSubject::Unknown];
+    a.subjects
+        .get(&axis)
+        .map_or(&unknown[..], Vec::as_slice)
+        .iter()
+        .any(|s| needs.iter().any(|need| meets(a, s, need, b)))
+}
+
+/// Whether `a` can bring `b`'s object, from `at`, in on `axis`. One source stands for its twins,
+/// so a chosen subject can bring its own source's twin; only "this" never brings itself.
+fn brings(a: &AbilityNode, b: &AbilityNode, axis: AxisKey, at: Option<Zone>) -> bool {
+    a.produces.contains(&axis)
+        && a.subjects.get(&axis).is_some_and(|subjects| {
+            subjects.iter().any(|s| {
+                (a.origin != b.origin || *s != EventSubject::This)
+                    && names(a, s, &EventSubject::This, b, at)
+            })
+        })
+}
+
+/// Drops, to a fixpoint, every gated node that no remaining node can bring.
+fn admit(mut nodes: Vec<AbilityNode>) -> Vec<AbilityNode> {
+    loop {
+        let keep: Vec<bool> = nodes
+            .iter()
+            .map(|b| {
+                b.gate.as_ref().is_none_or(|gate| {
+                    gate.axes
+                        .iter()
+                        .any(|axis| nodes.iter().any(|a| brings(a, b, *axis, gate.at)))
+                })
+            })
+            .collect();
+        if keep.iter().all(|kept| *kept) {
+            return nodes;
+        }
+        let mut kept = keep.into_iter();
+        nodes.retain(|_| kept.next().unwrap_or(true));
+    }
+}
+
 /// Build the directed resource graph: edge A→B iff A.produces intersects
-/// B.requires under [`axis_matches`]. Self-edges are allowed (a node that
-/// both produces and requires the same axis).
+/// B.requires under [`axis_matches`] and A's events on the axis meet B's needs ([`edge_ok`]).
+/// Self-edges are allowed (a node that both produces and requires the same axis).
 pub fn build_ability_graph(nodes: Vec<AbilityNode>) -> AbilityGraph {
     let mut graph = AbilityGraph::new();
     let idxs: Vec<NodeIndex> = nodes.into_iter().map(|n| graph.add_node(n)).collect();
@@ -2307,6 +3163,7 @@ pub fn build_ability_graph(nodes: Vec<AbilityNode>) -> AbilityGraph {
                 .iter()
                 .copied()
                 .filter(|p| graph[b].requires.iter().any(|r| axis_matches(p, r)))
+                .filter(|p| edge_ok(&graph[a], &graph[b], *p))
                 .collect();
             if !via.is_empty() {
                 graph.add_edge(a, b, ResourceEdge { via });
@@ -2574,17 +3431,25 @@ pub fn pair_audit_report(
     report
 }
 
+/// The graph of the nodes of `sources` that can act, each node naming its source's index.
+pub fn ability_graph_from_sources(sources: &[AbilitySource]) -> AbilityGraph {
+    build_ability_graph(admit(build_nodes(sources)))
+}
+
 /// [`candidate_cycles`] over borrowed definition views, each member naming its source's index.
 pub fn candidate_cycles_from_sources(sources: &[AbilitySource]) -> Vec<CandidateCycle> {
-    candidate_cycles_from_nodes(build_nodes(sources))
+    graph_cycles(&ability_graph_from_sources(sources))
 }
 
 /// The graph and SCC core, separated from node construction so synthetic-node
 /// fixtures can drive it.
 pub(crate) fn candidate_cycles_from_nodes(nodes: Vec<AbilityNode>) -> Vec<CandidateCycle> {
-    let graph = build_ability_graph(nodes);
+    graph_cycles(&build_ability_graph(admit(nodes)))
+}
+
+fn graph_cycles(graph: &AbilityGraph) -> Vec<CandidateCycle> {
     let mut out = Vec::new();
-    for scc in petgraph::algo::tarjan_scc(&graph) {
+    for scc in petgraph::algo::tarjan_scc(graph) {
         // CR 732.2a: a genuine cycle is a multi-node SCC or a self-looping node;
         // petgraph returns every node as its own trivial SCC.
         let is_cycle = scc.len() > 1 || (scc.len() == 1 && graph.contains_edge(scc[0], scc[0]));
@@ -2693,6 +3558,13 @@ mod tests {
             produces: BTreeSet::new(),
             requires: BTreeSet::new(),
             completeness: ModelCompleteness::FullyModeled,
+            subjects: Subjects::new(),
+            needs: BTreeMap::new(),
+            self_moves: Vec::new(),
+            gate: None,
+            own: EventSubject::This,
+            status: ObjectStatus::Card,
+            here: None,
         }
     }
     const P1P1: (CounterClass, ObjectClass) = (CounterClass::Plus1Plus1, ObjectClass::Creature);
@@ -2703,7 +3575,7 @@ mod tests {
     fn mana_effect_projects_positive_mana() {
         let Projection::Modeled {
             vector, magnitudes, ..
-        } = effect_projection(&mana_effect(colorless(fixed(2))))
+        } = effect_projection(&mana_effect(colorless(fixed(2))), &NodeScope::default())
         else {
             panic!("Effect::Mana must be modeled");
         };
@@ -2718,7 +3590,7 @@ mod tests {
     fn dynamic_production_marks_axis_unbounded() {
         let Projection::Modeled {
             vector, magnitudes, ..
-        } = effect_projection(&mana_effect(colorless(dynamic())))
+        } = effect_projection(&mana_effect(colorless(dynamic())), &NodeScope::default())
         else {
             panic!("modeled");
         };
@@ -2740,6 +3612,7 @@ mod tests {
                 printed: None,
                 quantity: dynamic(),
             },
+            &NodeScope::default(),
         );
         assert_eq!(acc.net.mana[COLORLESS_INDEX], -1);
         assert!(
@@ -2756,7 +3629,11 @@ mod tests {
             generic: 2,
         };
         let mut expected = NodeAcc::default();
-        fold_cost(&mut expected, &AbilityCost::Mana { cost: cost.clone() });
+        fold_cost(
+            &mut expected,
+            &AbilityCost::Mana { cost: cost.clone() },
+            &NodeScope::default(),
+        );
         let mut actual = NodeAcc::default();
         fold_cost(
             &mut actual,
@@ -2764,15 +3641,17 @@ mod tests {
                 printed: Some(cost),
                 quantity: dynamic(),
             },
+            &NodeScope::default(),
         );
         assert_eq!(actual.net.mana, expected.net.mana);
     }
 
     #[test]
     fn put_and_remove_counter_sign_split() {
-        let Projection::Modeled { vector, .. } =
-            effect_projection(&put_counter(CounterType::Plus1Plus1, fixed(3)))
-        else {
+        let Projection::Modeled { vector, .. } = effect_projection(
+            &put_counter(CounterType::Plus1Plus1, fixed(3)),
+            &NodeScope::default(),
+        ) else {
             panic!("modeled");
         };
         assert_eq!(vector.counters.get(&P1P1), Some(&3));
@@ -2783,7 +3662,8 @@ mod tests {
             target: default_target_filter_any(),
             scope: crate::types::ability::CounterRemovalScope::Single,
         };
-        let Projection::Modeled { vector, .. } = effect_projection(&remove) else {
+        let Projection::Modeled { vector, .. } = effect_projection(&remove, &NodeScope::default())
+        else {
             panic!("modeled")
         };
         assert_eq!(vector.counters.get(&P1P1), Some(&-3));
@@ -2813,7 +3693,10 @@ mod tests {
         for scope in [CounterRemovalScope::All, CounterRemovalScope::Single] {
             let Projection::Modeled {
                 vector, produces, ..
-            } = effect_projection(&removal(fate.clone(), fixed(-1), scope))
+            } = effect_projection(
+                &removal(fate.clone(), fixed(-1), scope),
+                &NodeScope::default(),
+            )
             else {
                 panic!("modeled")
             };
@@ -2825,11 +3708,10 @@ mod tests {
         }
 
         // "Remove two loyalty counters from each planeswalker" (Pestilent Haze).
-        let Projection::Modeled { vector, .. } = effect_projection(&removal(
-            CounterType::Loyalty,
-            fixed(2),
-            CounterRemovalScope::All,
-        )) else {
+        let Projection::Modeled { vector, .. } = effect_projection(
+            &removal(CounterType::Loyalty, fixed(2), CounterRemovalScope::All),
+            &NodeScope::default(),
+        ) else {
             panic!("modeled")
         };
         let loyalty_key = (CounterClass::Loyalty, ObjectClass::Planeswalker);
@@ -2849,11 +3731,14 @@ mod tests {
                 inner: Box::new(dynamic()),
             },
         ] {
-            let Projection::Modeled { vector, .. } = effect_projection(&removal(
-                CounterType::Plus1Plus1,
-                count.clone(),
-                CounterRemovalScope::Single,
-            )) else {
+            let Projection::Modeled { vector, .. } = effect_projection(
+                &removal(
+                    CounterType::Plus1Plus1,
+                    count.clone(),
+                    CounterRemovalScope::Single,
+                ),
+                &NodeScope::default(),
+            ) else {
                 panic!("modeled")
             };
             assert_eq!(vector.counters.get(&P1P1), Some(&-1), "{count:?}");
@@ -2862,7 +3747,9 @@ mod tests {
 
     #[test]
     fn deal_damage_projects_opponent_damage() {
-        let Projection::Modeled { vector, .. } = effect_projection(&deal_damage(fixed(1))) else {
+        let Projection::Modeled { vector, .. } =
+            effect_projection(&deal_damage(fixed(1)), &NodeScope::default())
+        else {
             panic!("modeled");
         };
         assert_eq!(vector.damage_dealt.get(&OPPONENT), Some(&1));
@@ -2871,7 +3758,7 @@ mod tests {
     #[test]
     fn set_tap_state_both_polarities() {
         let Projection::Modeled { produces, .. } =
-            effect_projection(&set_tap(TapStateChange::Untap))
+            effect_projection(&set_tap(TapStateChange::Untap), &NodeScope::default())
         else {
             panic!("modeled");
         };
@@ -2880,7 +3767,8 @@ mod tests {
             "untap produces untapped state"
         );
 
-        let Projection::Modeled { requires, .. } = effect_projection(&set_tap(TapStateChange::Tap))
+        let Projection::Modeled { requires, .. } =
+            effect_projection(&set_tap(TapStateChange::Tap), &NodeScope::default())
         else {
             panic!("modeled");
         };
@@ -2893,7 +3781,7 @@ mod tests {
     #[test]
     fn unmodeled_effect_projects_nothing() {
         assert!(matches!(
-            effect_projection(&Effect::unimplemented("x", "y")),
+            effect_projection(&Effect::unimplemented("x", "y"), &NodeScope::default()),
             Projection::Unmodeled
         ));
         // A family with no ResourceVector axis (Scry — library look, no countable
@@ -2902,7 +3790,10 @@ mod tests {
             count: fixed(1),
             target: default_target_filter_any(),
         };
-        assert!(matches!(effect_projection(&scry), Projection::Unmodeled));
+        assert!(matches!(
+            effect_projection(&scry, &NodeScope::default()),
+            Projection::Unmodeled
+        ));
     }
 
     // === B. graph + SCC (the load-bearing path) =============================
@@ -3348,7 +4239,9 @@ mod tests {
 
     #[test]
     fn draw_projects_cards_drawn() {
-        let Projection::Modeled { vector, .. } = effect_projection(&draw(fixed(2))) else {
+        let Projection::Modeled { vector, .. } =
+            effect_projection(&draw(fixed(2)), &NodeScope::default())
+        else {
             panic!("Draw must be modeled");
         };
         assert_eq!(vector.cards_drawn, 2);
@@ -3356,7 +4249,9 @@ mod tests {
 
     #[test]
     fn mill_projects_negative_opponent_library() {
-        let Projection::Modeled { vector, .. } = effect_projection(&mill_opp(fixed(5))) else {
+        let Projection::Modeled { vector, .. } =
+            effect_projection(&mill_opp(fixed(5)), &NodeScope::default())
+        else {
             panic!("Mill must be modeled");
         };
         assert_eq!(
@@ -3368,7 +4263,9 @@ mod tests {
 
     #[test]
     fn gain_life_projects_positive_controller_life() {
-        let Projection::Modeled { vector, .. } = effect_projection(&gain_life(fixed(3))) else {
+        let Projection::Modeled { vector, .. } =
+            effect_projection(&gain_life(fixed(3)), &NodeScope::default())
+        else {
             panic!("GainLife must be modeled");
         };
         assert_eq!(vector.life.get(&CONTROLLER), Some(&3));
@@ -3377,15 +4274,20 @@ mod tests {
     #[test]
     fn lose_life_projects_negative_player_split() {
         // Some(opponent) ⇒ a directed drain on the opponent.
-        let Projection::Modeled { vector, .. } = effect_projection(&lose_life_opp(fixed(2))) else {
+        let Projection::Modeled { vector, .. } =
+            effect_projection(&lose_life_opp(fixed(2)), &NodeScope::default())
+        else {
             panic!("LoseLife must be modeled");
         };
         assert_eq!(vector.life.get(&OPPONENT), Some(&-2));
         // None ⇒ "you lose N life" (controller self-loss).
-        let Projection::Modeled { vector, .. } = effect_projection(&Effect::LoseLife {
-            amount: fixed(1),
-            target: None,
-        }) else {
+        let Projection::Modeled { vector, .. } = effect_projection(
+            &Effect::LoseLife {
+                amount: fixed(1),
+                target: None,
+            },
+            &NodeScope::default(),
+        ) else {
             panic!("modeled");
         };
         assert_eq!(vector.life.get(&CONTROLLER), Some(&-1));
@@ -3396,7 +4298,11 @@ mod tests {
         // The cost half of the R3-LIFE-SYMMETRY triple. REVERT PROBE: returning
         // PayLife to the no-op bucket flips this to `None` (0).
         let mut acc = NodeAcc::default();
-        fold_cost(&mut acc, &AbilityCost::PayLife { amount: fixed(1) });
+        fold_cost(
+            &mut acc,
+            &AbilityCost::PayLife { amount: fixed(1) },
+            &NodeScope::default(),
+        );
         assert_eq!(acc.net.life.get(&CONTROLLER), Some(&-1));
     }
 
@@ -3414,7 +4320,7 @@ mod tests {
     /// `[authority, projection seeds tokens]` for `effect`.
     fn token_family_readers(effect: &Effect) -> [bool; 2] {
         let projection_seeds_tokens = matches!(
-            effect_projection(effect),
+            effect_projection(effect, &NodeScope::default()),
             Projection::Modeled { ref vector, .. } if vector.tokens_created_by_any_controller() > 0
         );
         [
@@ -3457,7 +4363,7 @@ mod tests {
             let (amount, magnitude) = count_seed(count);
             let Projection::Modeled {
                 vector, magnitudes, ..
-            } = effect_projection(effect)
+            } = effect_projection(effect, &NodeScope::default())
             else {
                 panic!("{name}: a member's projection is modeled");
             };
@@ -3567,7 +4473,10 @@ mod tests {
         // modeled event — it MUST stay Unmodeled (so `completeness` is honest),
         // never a Modeled-but-empty projection.
         assert!(matches!(
-            effect_projection(&change_zone(Some(Zone::Graveyard), Zone::Library)),
+            effect_projection(
+                &change_zone(Some(Zone::Graveyard), Zone::Library),
+                &NodeScope::default()
+            ),
             Projection::Unmodeled
         ));
         // And it propagates to the node's confidence flag.
@@ -3607,12 +4516,15 @@ mod tests {
         );
         assert_eq!(two.net.extra_turns, 2);
 
-        let dynamic = effect_projection(&Effect::ExtraTurn {
-            target: TargetFilter::Controller,
-            count: QuantityExpr::Ref {
-                qty: QuantityRef::Variable { name: "X".into() },
+        let dynamic = effect_projection(
+            &Effect::ExtraTurn {
+                target: TargetFilter::Controller,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::Variable { name: "X".into() },
+                },
             },
-        });
+            &NodeScope::default(),
+        );
         assert!(matches!(
             dynamic,
             Projection::Modeled { ref magnitudes, .. }
@@ -3637,14 +4549,17 @@ mod tests {
 
         // An added step that is neither a combat phase nor a main phase carries no modeled axis.
         assert!(matches!(
-            effect_projection(&Effect::AdditionalPhase {
-                recipient: crate::types::ability::ExtraPhaseRecipient::Controller,
-                segment: TurnSegment::Step(crate::types::phase::Phase::Upkeep),
-                after: crate::types::ability::ExtraPhaseAnchor::ThisStep,
-                followed_by: Vec::new(),
-                count: fixed(1),
-                attacker_restriction: None,
-            }),
+            effect_projection(
+                &Effect::AdditionalPhase {
+                    recipient: crate::types::ability::ExtraPhaseRecipient::Controller,
+                    segment: TurnSegment::Step(crate::types::phase::Phase::Upkeep),
+                    after: crate::types::ability::ExtraPhaseAnchor::ThisStep,
+                    followed_by: Vec::new(),
+                    count: fixed(1),
+                    attacker_restriction: None,
+                },
+                &NodeScope::default()
+            ),
             Projection::Unmodeled
         ));
     }
@@ -3653,17 +4568,23 @@ mod tests {
     fn pt_and_control_stay_unmodeled() {
         // §3.2: families with no ResourceVector axis stay Unmodeled (no invented axis).
         assert!(matches!(
-            effect_projection(&Effect::Pump {
-                power: PtValue::Fixed(1),
-                toughness: PtValue::Fixed(1),
-                target: default_target_filter_any(),
-            }),
+            effect_projection(
+                &Effect::Pump {
+                    power: PtValue::Fixed(1),
+                    toughness: PtValue::Fixed(1),
+                    target: default_target_filter_any(),
+                },
+                &NodeScope::default()
+            ),
             Projection::Unmodeled
         ));
         assert!(matches!(
-            effect_projection(&Effect::GainControl {
-                target: default_target_filter_any(),
-            }),
+            effect_projection(
+                &Effect::GainControl {
+                    target: default_target_filter_any(),
+                },
+                &NodeScope::default()
+            ),
             Projection::Unmodeled
         ));
     }
@@ -4093,11 +5014,14 @@ mod tests {
             let mut acc = NodeAcc::default();
             fold_projection(
                 &mut acc,
-                effect_projection(&Effect::SetTapState {
-                    target: default_target_filter_any(),
-                    scope,
-                    state: TapStateChange::Untap,
-                }),
+                effect_projection(
+                    &Effect::SetTapState {
+                        target: default_target_filter_any(),
+                        scope,
+                        state: TapStateChange::Untap,
+                    },
+                    &NodeScope::default(),
+                ),
             );
             assert!(acc.produces.contains(&AxisKey::Tap), "{scope:?}");
             assert!(acc.unbounded_production.is_empty(), "{scope:?}");
@@ -4511,6 +5435,37 @@ mod tests {
                 CounterClass::Energy,
                 ObjectClass::Player
             ))
+        );
+    }
+
+    /// CR 109.2: a description with "card" chooses in any zone; one with only a type and no zone
+    /// chooses on the battlefield.
+    #[test]
+    fn a_description_chooses_where_its_wording_says() {
+        let chosen = |name: &str, axis: AxisKey| -> Vec<(TargetFilter, Vec<Zone>)> {
+            build_nodes(&[AbilitySource::from(face(name))])
+                .into_iter()
+                .flat_map(|node| node.subjects.get(&axis).cloned().unwrap_or_default())
+                .filter_map(|subject| match subject {
+                    EventSubject::Chosen { filter, zones } => Some((filter, zones)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let names_card = |filter: &TargetFilter| matches!(filter, TargetFilter::Typed(typed) if typed.type_filters.contains(&TypeFilter::Card));
+        let hew = chosen("Hew the Entwood", AxisKey::Etb);
+        let cards: Vec<&Vec<Zone>> = hew
+            .iter()
+            .filter(|(filter, _)| names_card(filter))
+            .map(|(_, zones)| zones)
+            .collect();
+        assert_eq!(cards, vec![&Vec::<Zone>::new()], "{hew:?}");
+        let flickerwisp = chosen("Flickerwisp", AxisKey::Etb);
+        assert!(
+            flickerwisp
+                .iter()
+                .any(|(filter, zones)| !names_card(filter) && *zones == vec![Zone::Battlefield]),
+            "{flickerwisp:?}"
         );
     }
 }

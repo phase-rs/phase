@@ -34417,22 +34417,30 @@ fn activation_structural_eligibility(
     if super::keywords::is_ninjutsu_family_marker_ability(ability_def) {
         return ActivationStructuralEligibility::NinjutsuFamily;
     }
-    // CR 113.6 + CR 113.6b: activated abilities default to functioning only
-    // on the battlefield unless their definition names another activation zone
-    // or their printed restriction states the zone the source is in.
-    let restriction_states_source_zone = ability_def.activation_restrictions.iter().any(|r| {
-        matches!(
-            r,
-            crate::types::ability::ActivationRestriction::RequiresCondition {
-                condition: Some(condition),
-            } if restriction_condition_states_activation_zone(condition, obj.zone)
-        )
-    });
-    let required_zone = ability_def.activation_zone.unwrap_or(Zone::Battlefield);
-    if obj.zone != required_zone && !restriction_states_source_zone {
-        return ActivationStructuralEligibility::WrongZone(required_zone);
+    if !activated_ability_functions_from_zone(ability_def, obj.zone) {
+        return ActivationStructuralEligibility::WrongZone(
+            ability_def.activation_zone.unwrap_or(Zone::Battlefield),
+        );
     }
     ActivationStructuralEligibility::Eligible
+}
+
+/// CR 113.6 + CR 113.6b: activated abilities default to functioning only on the battlefield
+/// unless their definition names another activation zone or their printed restriction states
+/// `zone`.
+pub(crate) fn activated_ability_functions_from_zone(
+    ability_def: &AbilityDefinition,
+    zone: Zone,
+) -> bool {
+    ability_def.activation_zone.unwrap_or(Zone::Battlefield) == zone
+        || ability_def.activation_restrictions.iter().any(|r| {
+            matches!(
+                r,
+                crate::types::ability::ActivationRestriction::RequiresCondition {
+                    condition: Some(condition),
+                } if restriction_condition_states_activation_zone(condition, zone)
+            )
+        })
 }
 
 /// CR 113.6 + CR 113.6b + CR 602.2: Public structural activation predicate for consumers
