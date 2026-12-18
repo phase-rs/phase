@@ -1205,13 +1205,17 @@ async function startLaneRecorder(page: Page): Promise<number> {
 }
 
 // On a screen 499px tall or less the restore tab takes a lane on the board's left. The board frame
-// glides into the lane and back out instead of jumping; reduced motion moves it at once.
+// glides into the lane and back out instead of jumping; reduced motion or Animation Speed Instant
+// moves it at once.
 for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
   test.describe(`coarse ${size.width}x${size.height} board glides beside the restore tab`, () => {
     test.use({ viewport: size, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
     test("the board glides into its lane beside the restore tab", async ({ page }) => {
-      const panics = await load(page, { ...fullBoard(2), preferences: { logPanelLastChoice: "closed" } });
+      const panics = await load(page, {
+        ...fullBoard(2),
+        preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
+      });
       await page.emulateMedia({ reducedMotion: "no-preference" });
       const start = await startLaneRecorder(page);
       await page.getByLabel(PEEK).click();
@@ -1232,6 +1236,28 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
       expect(steps.filter((step) => step < -0.01).length, "and back left over several frames").toBeGreaterThanOrEqual(4);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
+
+    test("tapping Restore mid-glide reverses without a jump", async ({ page }) => {
+      const panics = await load(page, {
+        ...fullBoard(2),
+        preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
+      });
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const start = await startLaneRecorder(page);
+      await page.getByLabel(PEEK).click();
+      await page.getByLabel(RESTORE).click();
+      await page.waitForTimeout(800);
+      const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
+      const steps = frames.slice(1).map((x, index) => x - frames[index]!);
+      expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(30);
+      for (const frame of frames) {
+        expect(frame, "no frame overshoots either end").toBeGreaterThanOrEqual(start - 1);
+        expect(frame, "no frame overshoots either end").toBeLessThanOrEqual(start + 46);
+      }
+      expect(frames.at(-1)!, "the board returns to where it started").toBeCloseTo(start, 0);
+      expect(Math.max(...frames) - start, "Restore landed before the first glide ended").toBeLessThan(44);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
   });
 }
 
@@ -1241,6 +1267,28 @@ test.describe("coarse 812x375 board beside the restore tab with reduced motion",
   test("with reduced motion the board moves at once", async ({ page }) => {
     // `load` emulates reduced motion.
     const panics = await load(page, { ...fullBoard(2), preferences: { logPanelLastChoice: "closed" } });
+    await startLaneRecorder(page);
+    await page.getByLabel(PEEK).click();
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+    await page.waitForTimeout(800);
+    await page.getByLabel(RESTORE).click();
+    await page.waitForTimeout(800);
+    const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
+    const steps = frames.slice(1).map((x, index) => x - frames[index]!);
+    expect(Math.max(...steps.map(Math.abs)), "the lane change is a single jump").toBeGreaterThanOrEqual(40);
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
+test.describe("coarse 812x375 board beside the restore tab with Animation Speed Instant", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("with Animation Speed at Instant the board moves at once", async ({ page }) => {
+    const panics = await load(page, {
+      ...fullBoard(2),
+      preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 0 },
+    });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await startLaneRecorder(page);
     await page.getByLabel(PEEK).click();
     await expect(page.getByLabel(RESTORE)).toBeVisible();
