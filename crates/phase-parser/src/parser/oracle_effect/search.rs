@@ -2819,15 +2819,6 @@ struct RawSearchDestinationSplit {
 
 /// Parse the destination zone from search Oracle text.
 /// Looks for "put it into your hand", "put it onto the battlefield", etc.
-/// CR 701.23a + CR 608.2c: Parse the tail of a cultivate-class split-destination
-/// clause — the portion AFTER the leading "put " — into a
-/// [`RawSearchDestinationSplit`]. Expects e.g. "one onto the battlefield tapped and
-/// the other into your hand". The primary destination is the battlefield (the
-/// only primary in the A/B/C cluster); the count is the literal integer in
-/// "put N"; `primary_enter_tapped` reflects the optional "tapped" modifier; the
-/// rest zone is parsed from the "...and the rest/other into <zone>" tail.
-///
-/// All-nom; consumes via `scan_preceded`, which strips the leading "put ".
 /// Optional counted-card reference between a split count and its destination,
 /// e.g. "one **of those cards** onto the battlefield" (Rootweaver Druid).
 /// Cultivate's shorter "one onto ..." form is preserved because this is optional.
@@ -2842,6 +2833,15 @@ fn parse_of_those_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<Or
     .parse(input)
 }
 
+/// CR 701.23a + CR 608.2c: Parse the tail of a cultivate-class split-destination
+/// clause — the portion AFTER the leading "put " — into a
+/// [`RawSearchDestinationSplit`]. Expects e.g. "one onto the battlefield tapped and
+/// the other into your hand". The primary destination is the battlefield (the
+/// only primary in the A/B/C cluster); the count is the literal integer in
+/// "put N"; `primary_enter_tapped` reflects the optional "tapped" modifier; the
+/// rest zone is parsed from the "...and the rest/other into <zone>" tail.
+///
+/// All-nom; consumes via `scan_preceded`, which strips the leading "put ".
 fn parse_search_split_destination_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
     let (input, primary_count) = nom_primitives::parse_number(input)?;
     // Optional counted-card reference: "one **of those cards** onto ..." (Rootweaver Druid).
