@@ -24807,6 +24807,13 @@ const LATCHABLE_DURATION_EVENTS: [DurationEvent; 2] = [
     DurationEvent::OpponentBecameMonarch,
 ];
 
+/// CR 610.3: whether `ability` holds a duration that `check_exile_returns` latches.
+pub(super) fn holds_latchable_duration(ability: &ResolvedAbility) -> bool {
+    LATCHABLE_DURATION_EVENTS
+        .into_iter()
+        .any(|duration_event| ability.contains_duration_event(duration_event))
+}
+
 /// CR 610.3a / CR 610.3b: the specified "until" events in `events` that occurred
 /// after a held ability was put onto the stack or triggered, in event order. The holder's
 /// `trigger_event` is located once: when it is in `events`, only later events
