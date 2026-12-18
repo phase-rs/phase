@@ -653,6 +653,41 @@ fn metalworker_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Shoreline Looter: "draw a card. Then discard a card unless there are seven
+/// or more cards in your graveyard." The parse already draws unconditionally
+/// and gates only the discard, read as the ability resolves (CR 603.5); the
+/// Threshold ability word adds no trigger condition (CR 207.2c). Runtime
+/// evidence (six cards, seven cards, and reaching seven in response) lives in
+/// `later_instruction_unless_bindings.rs`.
+#[test]
+fn shoreline_looter_stale_census_row_is_retired() {
+    const KEY: &str = "shoreline looter";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Shoreline Looter fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 fn eligible_schemes(db: &CardDatabase) -> usize {
     db.face_iter()
         .filter(|(_, face)| {
