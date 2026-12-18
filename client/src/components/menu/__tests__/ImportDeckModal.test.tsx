@@ -277,7 +277,7 @@ describe("ImportDeckModal", () => {
 
   it.each([
     ["60 Plains", "engine initialization failed", [{ name: "Plains", count: 60 }]],
-    ["4294967296 Plains", "card database unavailable", [{ name: "Plains", count: 4294967296 }]],
+    ["2000 Plains", "card database unavailable", [{ name: "Plains", count: 2000 }]],
     [
       `1 ${isamaru.name}\n2 The One Ring\n97 Plains`,
       "card database unavailable",
@@ -305,6 +305,19 @@ describe("ImportDeckModal", () => {
     const saved = loadSavedDeck(name);
     expect(saved?.main).toEqual(rows);
     expect(saved?.commander).toBeUndefined();
+  });
+
+  it("saves nothing for a list with too many cards", async () => {
+    const user = userEvent.setup();
+    const onImported = vi.fn();
+    render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
+
+    await user.type(screen.getByPlaceholderText(/Paste deck list here/i), "2001 Plains");
+    await user.click(screen.getByRole("button", { name: "Import" }));
+
+    expect(await screen.findByText("Failed to import deck.")).toBeInTheDocument();
+    expect(onImported).not.toHaveBeenCalled();
+    expect(listSavedDeckNames()).toEqual([]);
   });
 
   it.each([true, false])("persists the Commander designation with explicit markup = %s", async (marked) => {

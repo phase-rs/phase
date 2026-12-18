@@ -8,7 +8,7 @@ import { launchAiGame } from "./aiGameLaunch";
 import { canonicalizeDeckNames } from "./canonicalCardNames";
 import { resolveCommander } from "./commanderResolution";
 import { evaluateDeckFormatGate } from "./deckCompatibility";
-import { detectAndParseDeck, parsedDeckHasCards, totalCards, type ParsedDeck } from "./deckParser";
+import { detectAndParseDeck, parsedDeckHasCards, type ParsedDeck } from "./deckParser";
 import type { LaunchDeckSnapshot } from "./deckSubmission";
 
 /**
@@ -21,13 +21,6 @@ export async function parseImportedDeck(
 ): Promise<ParsedDeck> {
   return resolveCommander(await canonicalizeDeckNames(detectAndParseDeck(content)), ...format);
 }
-
-/**
- * Most cards a launch expands. The engine takes one name per copy, so a short line such as
- * `1000000000 Plains` would hang the tab before the engine could reject it. This bounds that
- * work; deck size rules stay with the engine.
- */
-const MAX_LAUNCH_CARDS = 2000;
 
 export type PreparedImportLaunch =
   | { type: "NoCards" }
@@ -56,19 +49,13 @@ async function chooseLaunchFormat(deck: ParsedDeck): Promise<BuiltInGameFormat> 
   return gate.compatible ? primary : fallback;
 }
 
-/**
- * Parse an imported list for a launch: `NoCards` when nothing parsed, else the deck and its
- * format. Rejects a list of more than `MAX_LAUNCH_CARDS` cards.
- */
+/** Parse an imported list for a launch: `NoCards` when nothing parsed, else the deck and its format. */
 export async function prepareImportedDeckLaunch(
   text: string,
   requestedFormat: BuiltInGameFormat | null,
 ): Promise<PreparedImportLaunch> {
   const deck = await parseImportedDeck(text, ...(requestedFormat ? [requestedFormat] as const : []));
   if (!parsedDeckHasCards(deck)) return { type: "NoCards" };
-  if (totalCards(deck.main) + totalCards(deck.sideboard) > MAX_LAUNCH_CARDS) {
-    throw new RangeError(`An imported deck may launch with at most ${MAX_LAUNCH_CARDS} cards.`);
-  }
   return { type: "Ready", deck, format: requestedFormat ?? await chooseLaunchFormat(deck) };
 }
 
