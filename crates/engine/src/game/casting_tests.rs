@@ -55257,6 +55257,13 @@ fn stale_pin_pruned_on_untap() {
         .entry(PlayerId(0))
         .or_default()
         .push(mountain);
+    // CR 701.26a: a real mana tap is in the mountain's tap history, which the
+    // undo withdraws.
+    let incarnation = state.objects[&mountain].incarnation;
+    state.object_tap_count_this_turn.insert(
+        crate::types::identifiers::ObjectIncarnationRef::of(mountain, incarnation),
+        1,
+    );
 
     begin_manual_cast(&mut state, PlayerId(0), obj);
     apply_as_current(&mut state, GameAction::SpendPoolMana { pip_id: red_pip })
