@@ -48,6 +48,7 @@ impl BracketSignals {
         BracketAxis::iter()
             .filter(|axis| match axis {
                 BracketAxis::GameChangers => self.game_changer,
+                BracketAxis::PermanentFastMana => self.permanent_fast_mana,
                 BracketAxis::MassLandDenial => self.mass_land_denial,
                 BracketAxis::ExtraTurns => self.extra_turn,
                 BracketAxis::EfficientTutors => self.efficient_tutor,
@@ -64,8 +65,7 @@ impl BracketSignals {
             mass_land_denial: axes.contains(&BracketAxis::MassLandDenial),
             extra_turn: axes.contains(&BracketAxis::ExtraTurns),
             efficient_tutor: axes.contains(&BracketAxis::EfficientTutors),
-            // No policy axis reads Permanent Fast Mana yet; the export stamp carries it.
-            permanent_fast_mana: false,
+            permanent_fast_mana: axes.contains(&BracketAxis::PermanentFastMana),
         }
     }
 

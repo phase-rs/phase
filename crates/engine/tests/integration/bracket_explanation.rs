@@ -10,16 +10,34 @@ use engine::database::{
 };
 use engine::game::{
     estimate_bracket, Barometer, BarometerAuthority, BracketAxis, BracketCard, BracketCardRole,
-    BracketCut, BracketEstimate, BracketExplanation, BracketLadderStep, BracketReasonSource,
-    ComboDeclaration, ComboFloorTrigger, ComboWindow, CommanderBracketTier, ExplainedCombo,
-    PlayerDeckList,
+    BracketCheckOutcome, BracketCut, BracketEstimate, BracketExplanation, BracketLadderStep,
+    BracketReason, BracketReasonSource, ComboDeclaration, ComboFloorTrigger, ComboWindow,
+    CommanderBracketTier, ExplainedCombo, PlayerDeckList,
 };
 
 fn db(game_changers: &[&str], mass_land_denial: &[&str], extra_turns: &[&str]) -> CardDatabase {
+    db_with_pfm(game_changers, &[], mass_land_denial, extra_turns)
+}
+
+/// `permanent_fast_mana` is WotC's Permanent Fast Mana category of the Game Changers
+/// list, so every name in it must also be in `game_changers`, as in the real data.
+fn db_with_pfm(
+    game_changers: &[&str],
+    permanent_fast_mana: &[&str],
+    mass_land_denial: &[&str],
+    extra_turns: &[&str],
+) -> CardDatabase {
+    debug_assert!(
+        permanent_fast_mana
+            .iter()
+            .all(|name| game_changers.contains(name)),
+        "every Permanent Fast Mana card is also a Game Changer"
+    );
     CardDatabase::default().with_bracket_lists(BracketLists::from_pairs(
         "explain-test",
         &[
             (BracketCardClass::GameChangers, game_changers),
+            (BracketCardClass::PermanentFastMana, permanent_fast_mana),
             (BracketCardClass::MassLandSweepers, mass_land_denial),
             (BracketCardClass::ExtraTurns, extra_turns),
         ],
@@ -164,34 +182,32 @@ fn a_clean_deck_has_no_reasons_and_no_steps() {
     assert_eq!(estimate.explanation, BracketExplanation::default());
 }
 
+/// Brackets 1-3 allow "0 - 1 intentional extra turns" (MTG Commander Format page,
+/// 2026-12-14), so one extra-turn card fires no row.
 #[test]
-fn an_extra_turn_card_is_a_why_reason_at_the_base_floor_but_never_a_step() {
+fn one_extra_turn_card_is_neither_a_reason_nor_a_step() {
     let estimate = estimate(
         &deck(&["Cmdr"], &["Time Warp"]),
         &db(&[], &[], &["Time Warp"]),
     );
     let e = &estimate.explanation;
 
+    assert_eq!(estimate.axes[&BracketAxis::ExtraTurns].count, 1);
+    let extra_turn_check = estimate
+        .checks
+        .iter()
+        .find(|check| check.axis == BracketAxis::ExtraTurns)
+        .expect("the extra-turns row is evaluated");
+    assert_eq!(extra_turn_check.threshold, 2);
+    assert_eq!(
+        extra_turn_check.outcome,
+        BracketCheckOutcome::Clear {
+            cards_until_fired: Some(1)
+        }
+    );
     assert_eq!(estimate.tier, CommanderBracketTier::Core);
-    assert_eq!(e.why.len(), 1);
-    assert_eq!(e.why[0].floor, CommanderBracketTier::Core);
-    let BracketReasonSource::CardRule {
-        axis,
-        tier_below,
-        allowed_below,
-        cards,
-        combos,
-        ..
-    } = &e.why[0].source
-    else {
-        panic!("expected a card rule, got {:?}", e.why[0].source);
-    };
-    assert_eq!(*axis, BracketAxis::ExtraTurns);
-    assert_eq!(*tier_below, CommanderBracketTier::Exhibition);
-    assert_eq!(*allowed_below, 0);
-    assert_eq!(*cards, [card("Time Warp")]);
-    assert!(combos.is_empty());
-    assert!(e.steps.is_empty(), "the ladder ends at the base floor");
+    assert!(e.why.is_empty(), "{:?}", e.why);
+    assert!(e.steps.is_empty(), "{:?}", e.steps);
 }
 
 #[test]
@@ -533,11 +549,32 @@ fn mass_land_denial_from_a_pair_is_cleared_by_breaking_the_pair() {
     let e = &estimate.explanation;
     let land_combo = pair(card(EATER), card(FEEDER), 10);
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    // Reach guard: the standalone combo floor fired on the same pair, at B4.
+    assert_eq!(estimate.combo_checks.len(), 1);
+    assert_eq!(estimate.combo_checks[0].outcome, BracketCheckOutcome::Fired);
+    assert_eq!(
+        estimate.combo_checks[0].floor,
+        CommanderBracketTier::Optimized
+    );
+    assert_eq!(estimate.combo_checks[0].evidence.len(), 1);
+    assert_eq!(
+        estimate.combo_checks[0].evidence[0].pieces[0].display,
+        EATER
+    );
+    assert_eq!(
+        estimate.combo_checks[0].evidence[0].pieces[1].display,
+        FEEDER
+    );
+
+    assert_eq!(
+        estimate.tier,
+        CommanderBracketTier::Cedh,
+        "mass land denial floors to B5, above the B4 combo floor"
+    );
     assert_eq!(
         e.why.len(),
-        2,
-        "the card rule and the combo floor both hold the deck at B4: {:?}",
+        1,
+        "only the B5 card rule is a why: {:?}",
         e.why
     );
     let BracketReasonSource::CardRule {
@@ -557,16 +594,9 @@ fn mass_land_denial_from_a_pair_is_cleared_by_breaking_the_pair() {
     assert_eq!(
         e.why[0].cuts,
         [BracketCut::BreakCombo {
-            combo: land_combo.clone(),
+            combo: land_combo,
             remove_one_of: vec![card(EATER), card(FEEDER)],
         }]
-    );
-    assert_eq!(
-        e.why[1].source,
-        BracketReasonSource::ComboFloor {
-            trigger: STANDALONE,
-            combos: vec![land_combo],
-        }
     );
     assert_eq!(
         e.steps,
@@ -574,51 +604,52 @@ fn mass_land_denial_from_a_pair_is_cleared_by_breaking_the_pair() {
             lands_on: CommanderBracketTier::Core,
             reasons: vec![e.why[0].clone()],
         }],
-        "the combo floor's copy of the pair is shown under the card rule"
+        "breaking the pair clears the card rule and the combo floor together"
     );
 }
 
 #[test]
-fn a_pair_a_card_rule_and_a_combo_floor_both_count_is_in_both_whys_but_one_step() {
+fn a_combo_floor_below_a_card_rule_lists_only_the_pairs_that_rule_does_not_show() {
+    let tokens = BTreeSet::from([ComboOutcome::Unbounded(ComboResource::Tokens)]);
     let estimate = estimate_with(
-        &deck(&["Cmdr"], &[EATER, FEEDER]),
+        &deck(&["Cmdr"], &[EATER, FEEDER, KIKI, CONSCRIPTS]),
         &db(&[], &[], &[]),
-        &table(vec![combo(
-            EATER,
-            FEEDER,
-            2,
-            &[BracketAxis::MassLandDenial],
-        )]),
+        &table(vec![
+            combo(EATER, FEEDER, 2, &[BracketAxis::MassLandDenial]),
+            ComboEntry {
+                outcomes: tokens.clone(),
+                ..combo(KIKI, CONSCRIPTS, 10, &[])
+            },
+        ]),
     );
     let e = &estimate.explanation;
     let land_combo = pair(card(EATER), card(FEEDER), 2);
+    let kiki_combo = ExplainedCombo {
+        outcomes: tokens,
+        ..pair(card(KIKI), card(CONSCRIPTS), 10)
+    };
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
-    assert_eq!(
-        e.why.len(),
-        2,
-        "why lists every reason at B4 as it fired: {:?}",
-        e.why
-    );
+    assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
+    assert_eq!(e.why.len(), 1, "{:?}", e.why);
     let BracketReasonSource::CardRule { axis, combos, .. } = &e.why[0].source else {
         panic!("expected a card rule, got {:?}", e.why[0].source);
     };
     assert_eq!(*axis, BracketAxis::MassLandDenial);
     assert_eq!(*combos, std::slice::from_ref(&land_combo));
+
     assert_eq!(
-        e.why[1].source,
+        e.steps.iter().map(|step| step.lands_on).collect::<Vec<_>>(),
+        [CommanderBracketTier::Optimized, CommanderBracketTier::Core]
+    );
+    assert_eq!(e.steps[0].reasons, e.why);
+    assert_eq!(e.steps[1].reasons.len(), 1);
+    assert_eq!(
+        e.steps[1].reasons[0].source,
         BracketReasonSource::ComboFloor {
             trigger: STANDALONE,
-            combos: vec![land_combo],
-        }
-    );
-    assert_eq!(
-        e.steps,
-        [BracketLadderStep {
-            lands_on: CommanderBracketTier::Core,
-            reasons: vec![e.why[0].clone()],
-        }],
-        "the step shows the pair once, under the card rule"
+            combos: vec![kiki_combo],
+        },
+        "the land-denial pair is shown at B5 and not repeated under the combo floor"
     );
 }
 
@@ -673,7 +704,7 @@ fn a_combo_with_the_commander_cuts_only_the_other_piece() {
     );
     let e = &estimate.explanation;
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
     assert_eq!(
         e.why[0].cuts,
         [BracketCut::BreakCombo {
@@ -787,11 +818,11 @@ fn a_land_denial_pair_of_partner_commanders_needs_a_different_commander() {
     );
     let e = &estimate.explanation;
 
-    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
     assert_eq!(
         e.why.len(),
-        2,
-        "the card rule and the combo floor both hold the deck at B4: {:?}",
+        1,
+        "the B5 card rule alone holds the deck: {:?}",
         e.why
     );
     let BracketReasonSource::CardRule {
@@ -817,10 +848,256 @@ fn a_land_denial_pair_of_partner_commanders_needs_a_different_commander() {
         }]
     );
     assert_eq!(
-        e.why[1].source,
-        BracketReasonSource::ComboFloor {
-            trigger: STANDALONE,
-            combos: vec![pair(commander("Partner A"), commander("Partner B"), 10)],
-        }
+        e.steps,
+        [BracketLadderStep {
+            lands_on: CommanderBracketTier::Core,
+            reasons: vec![e.why[0].clone()],
+        }]
     );
+}
+
+// --- 2026-12-14 floors: Permanent Fast Mana, B5, and two extra-turn cards -------------
+
+/// Mox Diamond, Chrome Mox, Mana Vault and Ancient Tomb: Game Changers in the Permanent
+/// Fast Mana category (2026-12-14).
+const PFM: [&str; 4] = ["Mox Diamond", "Chrome Mox", "Mana Vault", "Ancient Tomb"];
+/// Game Changers outside the Permanent Fast Mana category (2026-12-14).
+const RHYSTIC: &str = "Rhystic Study";
+const RIFT: &str = "Cyclonic Rift";
+const TITHE: &str = "Smothering Tithe";
+const NECROPOTENCE: &str = "Necropotence";
+
+/// A card rule's `(axis, threshold, observed, allowed_below, tier_below)`.
+fn card_rule(reason: &BracketReason) -> (BracketAxis, u8, u8, u8, CommanderBracketTier) {
+    let BracketReasonSource::CardRule {
+        axis,
+        threshold,
+        observed,
+        allowed_below,
+        tier_below,
+        ..
+    } = &reason.source
+    else {
+        panic!("expected a card rule, got {:?}", reason.source);
+    };
+    (*axis, *threshold, *observed, *allowed_below, *tier_below)
+}
+
+fn remove(count: u8, names: &[&str]) -> Vec<BracketCut> {
+    vec![BracketCut::RemoveCards {
+        count,
+        from: names.iter().map(|name| card(name)).collect(),
+    }]
+}
+
+#[test]
+fn four_permanent_fast_mana_and_three_more_game_changers_reach_b5() {
+    use BracketAxis::{GameChangers as Gc, PermanentFastMana as Pfm};
+    use CommanderBracketTier::{Core, Optimized, Upgraded};
+
+    let others = [RHYSTIC, RIFT, TITHE];
+    let all_seven: Vec<&str> = PFM.iter().chain(others.iter()).copied().collect();
+    let estimate = estimate(
+        &deck(&["Cmdr"], &all_seven),
+        &db_with_pfm(&all_seven, &PFM, &[], &[]),
+    );
+    let e = &estimate.explanation;
+
+    assert_eq!(estimate.axes[&Gc].count, 7);
+    assert_eq!(estimate.axes[&Pfm].count, 4);
+    assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
+    assert_eq!(
+        e.why.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Gc, 7, 7, 6, Optimized), (Pfm, 4, 4, 3, Optimized)]
+    );
+    assert_eq!(e.why[0].cuts, remove(1, &all_seven));
+    assert_eq!(
+        e.why[1].cuts,
+        remove(1, &PFM),
+        "a Permanent Fast Mana card is cut under both rules, not deduplicated"
+    );
+
+    assert_eq!(
+        e.steps.iter().map(|step| step.lands_on).collect::<Vec<_>>(),
+        [Optimized, Upgraded, Core]
+    );
+    assert_eq!(e.steps[0].reasons, e.why);
+    assert_eq!(
+        e.steps[1].reasons.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Gc, 4, 7, 3, Upgraded), (Pfm, 1, 4, 0, Upgraded)]
+    );
+    assert_eq!(e.steps[1].reasons[0].cuts, remove(4, &all_seven));
+    assert_eq!(e.steps[1].reasons[1].cuts, remove(4, &PFM));
+    assert_eq!(
+        e.steps[2].reasons.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Gc, 1, 7, 0, Core)]
+    );
+    assert_eq!(e.steps[2].reasons[0].cuts, remove(7, &all_seven));
+}
+
+#[test]
+fn one_permanent_fast_mana_with_three_game_changers_is_b4_on_two_rules() {
+    use BracketAxis::{GameChangers as Gc, PermanentFastMana as Pfm};
+    use CommanderBracketTier::{Core, Upgraded};
+
+    let all_four = ["Mana Vault", RHYSTIC, RIFT, TITHE];
+    let estimate = estimate(
+        &deck(&["Cmdr"], &all_four),
+        &db_with_pfm(&all_four, &["Mana Vault"], &[], &[]),
+    );
+    let e = &estimate.explanation;
+
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(
+        e.why.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Gc, 4, 4, 3, Upgraded), (Pfm, 1, 1, 0, Upgraded)]
+    );
+    assert_eq!(e.why[0].cuts, remove(1, &all_four));
+    assert_eq!(e.why[1].cuts, remove(1, &["Mana Vault"]));
+    assert_eq!(
+        e.steps.iter().map(|step| step.lands_on).collect::<Vec<_>>(),
+        [Upgraded, Core]
+    );
+    assert_eq!(e.steps[0].reasons, e.why);
+    assert_eq!(
+        e.steps[1].reasons.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Gc, 1, 4, 0, Core)]
+    );
+    assert_eq!(e.steps[1].reasons[0].cuts, remove(4, &all_four));
+}
+
+#[test]
+fn a_single_permanent_fast_mana_card_is_b4_and_sol_ring_is_not() {
+    use BracketAxis::{GameChangers as Gc, PermanentFastMana as Pfm};
+    use CommanderBracketTier::{Core, Upgraded};
+
+    // "Sol Ring is not a Game Changer and is not counted as Permanent Fast Mana."
+    // (MTG Commander Format page, 2026-12-14).
+    let estimate = estimate(
+        &deck(&["Cmdr"], &["Mox Diamond", "Sol Ring"]),
+        &db_with_pfm(&["Mox Diamond"], &["Mox Diamond"], &[], &[]),
+    );
+    let e = &estimate.explanation;
+
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(
+        e.why.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Pfm, 1, 1, 0, Upgraded)],
+        "the Game Changer rule's floor (B3) is below the tier, so it is not a why"
+    );
+    assert_eq!(e.why[0].cuts, remove(1, &["Mox Diamond"]));
+    assert_eq!(
+        e.steps.iter().map(|step| step.lands_on).collect::<Vec<_>>(),
+        [Upgraded, Core]
+    );
+    assert_eq!(e.steps[0].reasons, e.why);
+    assert_eq!(
+        e.steps[1].reasons.iter().map(card_rule).collect::<Vec<_>>(),
+        [(Gc, 1, 1, 0, Core)]
+    );
+    assert_eq!(e.steps[1].reasons[0].cuts, remove(1, &["Mox Diamond"]));
+    let sol_ring = card("Sol Ring");
+    for reason in e
+        .why
+        .iter()
+        .chain(e.steps.iter().flat_map(|step| &step.reasons))
+    {
+        for cut in &reason.cuts {
+            let BracketCut::RemoveCards { from, .. } = cut else {
+                panic!("expected only card removals, got {cut:?}");
+            };
+            assert!(!from.contains(&sol_ring), "Sol Ring is never cut: {cut:?}");
+        }
+    }
+}
+
+#[test]
+fn two_extra_turn_cards_are_b4_and_one_cut_clears_them() {
+    let both = ["Time Warp", "Temporal Manipulation"];
+    let estimate = estimate(&deck(&["Cmdr"], &both), &db(&[], &[], &both));
+    let e = &estimate.explanation;
+
+    assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+    assert_eq!(
+        e.why.iter().map(card_rule).collect::<Vec<_>>(),
+        [(
+            BracketAxis::ExtraTurns,
+            2,
+            2,
+            1,
+            CommanderBracketTier::Upgraded
+        )]
+    );
+    assert_eq!(e.why[0].cuts, remove(1, &both));
+    assert_eq!(
+        e.steps,
+        [BracketLadderStep {
+            lands_on: CommanderBracketTier::Core,
+            reasons: e.why.clone(),
+        }]
+    );
+}
+
+#[test]
+fn mass_land_denial_alone_is_b5() {
+    let estimate = estimate(
+        &deck(&["Cmdr"], &["Armageddon"]),
+        &db(&[], &["Armageddon"], &[]),
+    );
+    let e = &estimate.explanation;
+
+    assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
+    assert_eq!(
+        e.why.iter().map(card_rule).collect::<Vec<_>>(),
+        [(
+            BracketAxis::MassLandDenial,
+            1,
+            1,
+            0,
+            CommanderBracketTier::Optimized
+        )]
+    );
+    assert_eq!(
+        e.steps,
+        [BracketLadderStep {
+            lands_on: CommanderBracketTier::Core,
+            reasons: e.why.clone(),
+        }]
+    );
+}
+
+#[test]
+fn mass_land_denial_over_four_game_changers_descends_three_steps() {
+    use BracketAxis::{GameChangers as Gc, MassLandDenial as Mld};
+    use CommanderBracketTier::{Core, Optimized, Upgraded};
+
+    let game_changers = [RHYSTIC, RIFT, TITHE, NECROPOTENCE];
+    let main: Vec<&str> = std::iter::once("Armageddon")
+        .chain(game_changers.iter().copied())
+        .collect();
+    let estimate = estimate(
+        &deck(&["Cmdr"], &main),
+        &db(&game_changers, &["Armageddon"], &[]),
+    );
+    let e = &estimate.explanation;
+
+    assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
+    assert_eq!(
+        e.steps.iter().map(|step| step.lands_on).collect::<Vec<_>>(),
+        [Optimized, Upgraded, Core]
+    );
+    let step_rules: Vec<Vec<_>> = e
+        .steps
+        .iter()
+        .map(|step| step.reasons.iter().map(card_rule).collect())
+        .collect();
+    assert_eq!(
+        step_rules,
+        [
+            vec![(Mld, 1, 1, 0, Optimized)],
+            vec![(Gc, 4, 4, 3, Upgraded)],
+            vec![(Gc, 1, 4, 0, Core)],
+        ]
+    );
+    assert_eq!(e.steps[0].reasons, e.why);
 }

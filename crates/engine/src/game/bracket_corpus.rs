@@ -428,13 +428,16 @@ pub fn reading_from_estimate(estimate: &BracketEstimate) -> CorpusReading {
 
 /// Which policy axes may gate corpus results rather than merely report them.
 ///
-/// Game Changers is armed because it comes from WotC's authoritative dated
-/// list. Mass Land Denial is reported because its names are assembled from the
-/// separately dated `mass_land_sweepers` and `mass_mana_denial` lists in
-/// `data/bracket_lists.json` version `2026-02-09-wotc`; completeness is what the
-/// corpus measures. Extra Turns is likewise curated and reported. Efficient
-/// Tutors remains evidence-only because WotC retired that restriction.
-pub const ARMED_RULES: &[BracketAxis] = &[BracketAxis::GameChangers];
+/// Game Changers and Permanent Fast Mana are armed because both are read from
+/// WotC's authoritative dated list (`data/bracket_lists.json` version
+/// `2026-12-14-wotc`; Permanent Fast Mana is a published category of the Game
+/// Changers list). Mass Land Denial is reported because its names are assembled
+/// from the separately curated `mass_land_sweepers` and `mass_mana_denial` lists;
+/// completeness is what the corpus measures. Extra Turns is likewise curated and
+/// reported. Efficient Tutors remains evidence-only because WotC retired that
+/// restriction.
+pub const ARMED_RULES: &[BracketAxis] =
+    &[BracketAxis::GameChangers, BracketAxis::PermanentFastMana];
 
 /// An exact rate. Floating point is exposed only by [`Self::as_f64`] for display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1253,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_maps_both_game_changer_rule_rows() {
+    fn reading_maps_every_game_changer_rule_row() {
         let db = CardDatabase::default().with_bracket_lists(BracketLists::from_pairs(
             "test",
             &[(BracketCardClass::GameChangers, &[""])],
@@ -1274,6 +1277,10 @@ mod tests {
         assert_eq!(
             reading.fired[&(BracketAxis::GameChangers, 4)],
             FiredState::Fired
+        );
+        assert_eq!(
+            reading.fired[&(BracketAxis::GameChangers, 7)],
+            FiredState::NotFired
         );
     }
 

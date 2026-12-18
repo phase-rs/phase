@@ -1,15 +1,17 @@
-//! Commander bracket estimator. Profiles a Commander deck along four
-//! card-derived axes (Game Changers, Mass Land Denial, Extra Turns, Efficient
-//! Tutors), folds in table-backed combo evidence and the deck owner's
-//! two-card-combo declaration, and returns a `BracketEstimate` placing the deck
-//! in bracket B2–B4.
+//! Commander bracket estimator. Profiles a Commander deck along five
+//! card-derived axes (Game Changers, Permanent Fast Mana, Mass Land Denial,
+//! Extra Turns, Efficient Tutors), folds in table-backed combo evidence and the
+//! deck owner's two-card-combo declaration, and returns a `BracketEstimate`
+//! placing the deck in bracket B2–B5.
 //!
 //! The estimate is a **floor**, not an exact tier: a deck with no Game
 //! Changers still estimates B2 even if its pilot would call it B3 — only
-//! the pilot can declare upward. B1 (Exhibition) and B5 (cEDH) are
-//! manual self-declarations the estimator never returns: Exhibition depends
-//! on the pilot's theme and intended play experience, which card counts
-//! cannot establish; cEDH reflects participation in the competitive metagame.
+//! the pilot can declare upward. B1 (Exhibition) stays a manual
+//! self-declaration: no official Bracket 1 line is a countable list, and
+//! Exhibition depends on the pilot's theme and intended play experience, which
+//! card counts cannot establish. B5 is reached by any breach of a Bracket 4
+//! ceiling (Game Changers >= 7, Permanent Fast Mana >= 4, or any mass land
+//! denial).
 //!
 //! Pure: no game state, no I/O, no randomness. Same `(deck, db, combo_table)`
 //! → identical `BracketEstimate`.
@@ -30,9 +32,8 @@ use crate::game::bracket_explanation::{explain, BracketExplanation, CardRoles};
 use crate::game::deck_loading::PlayerDeckList;
 use crate::types::ability::Comparator;
 
-/// Commander bracket tier. The estimator returns only `Core`–`Optimized`
-/// (B2–B4). `Exhibition` and `Cedh` are manual self-declarations kept on
-/// the frontend's existing manual picker — the estimator never returns them.
+/// Commander bracket tier. The estimator returns `Core`–`Cedh` (B2–B5);
+/// `Exhibition` is a manual self-declaration it never returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum CommanderBracketTier {
@@ -40,7 +41,7 @@ pub enum CommanderBracketTier {
     Core,       // B2
     Upgraded,   // B3
     Optimized,  // B4
-    Cedh,       // B5 (manual-declaration only; estimator never returns this)
+    Cedh,       // B5
 }
 
 impl Default for CommanderBracketTier {
@@ -65,19 +66,22 @@ impl std::fmt::Display for CommanderBracketTier {
     }
 }
 
-/// Every label [`CommanderBracketTier::from_label`] accepts.
+/// The canonical Display names; [`CommanderBracketTier::from_label`] also accepts aliases.
 pub const ACCEPTED_BRACKET_LABELS: &[&str] =
     &["Exhibition", "Core", "Upgraded", "Optimized", "Cedh"];
 
 impl CommanderBracketTier {
-    /// Parses a case-insensitive, whitespace-trimmed bracket label.
+    /// Parses a case-insensitive, whitespace-trimmed bracket label: a canonical
+    /// [`ACCEPTED_BRACKET_LABELS`] name, or the name the MTG Commander Format page
+    /// (2026-12-14) gives the bracket ("Battlecruiser", "Clash", "High-Power",
+    /// "Unlimited").
     pub fn from_label(label: &str) -> Option<Self> {
         match label.trim().to_lowercase().as_str() {
             "exhibition" => Some(Self::Exhibition),
-            "core" => Some(Self::Core),
-            "upgraded" => Some(Self::Upgraded),
-            "optimized" => Some(Self::Optimized),
-            "cedh" => Some(Self::Cedh),
+            "core" | "battlecruiser" => Some(Self::Core),
+            "upgraded" | "clash" => Some(Self::Upgraded),
+            "optimized" | "high-power" | "high_power" => Some(Self::Optimized),
+            "cedh" | "unlimited" => Some(Self::Cedh),
             _ => None,
         }
     }
@@ -116,8 +120,9 @@ impl CommanderBracketTier {
 /// final in both directions: a deck declared below its estimate plays at the
 /// declaration, and [`reconcile`] is what reports the under-declaration. An undeclared
 /// deck plays at its estimate, and a deck with neither plays at `Core`, the
-/// [`CommanderBracketTier`] default. `Cedh` stays declaration-only: [`estimate_bracket`]
-/// never returns it, so no estimate can manufacture one.
+/// [`CommanderBracketTier`] default. The estimate may itself be `Cedh` when the deck's
+/// contents breach a Bracket 4 ceiling; a declaration composes with that floor exactly
+/// as it does with any other.
 pub fn effective_tier(
     declared: Option<CommanderBracketTier>,
     estimated: Option<CommanderBracketTier>,
@@ -146,7 +151,8 @@ impl Default for EffectiveBracketTier {
     }
 }
 
-/// The deck owner's answer to the two-card-infinite-combo barometer.
+/// The deck owner's answer to the two-card-combo barometer (combos that create a loop,
+/// lock, or win).
 ///
 /// Brackets are a self-declaration system and this barometer is a statement about
 /// deck-building INTENT ("In each bracket that bars two-card combos, the implication
@@ -224,10 +230,12 @@ pub(crate) fn combo_declaration_rule(
     }
 }
 
-/// A checkpoint the published Commander format page names. The live page names three
-/// barometers — "two-card infinite combos, extra turns, mass land denial" — and
-/// separately names the Game Changers list "that the brackets reference"; all four are
-/// carried here because the panel must state the authority behind each of them.
+/// A checkpoint the published Commander format page names. The 2026-12-14 page lists,
+/// for each bracket, Game Changers ("0 - 3 Game Changers, none from the Permanent Fast
+/// Mana category"), "intentional extra turns", "two-card combos that create a loop,
+/// lock, or win", and "mass land denial"; all four are carried here because the panel
+/// must state the authority behind each of them. Permanent Fast Mana is a counted axis
+/// answered under the `GameChangers` barometer, so it adds no variant here.
 ///
 /// Deliberately NOT the same type as `BracketAxis`, and not a variant added to it. An
 /// axis is a curated-list COUNT the engine derives from the deck's cards; a barometer is
@@ -258,7 +266,7 @@ pub enum BarometerAuthority {
     Unanswered,
 }
 
-/// The two-card-infinite-combo barometer's reading.
+/// The two-card-combo barometer's reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComboBarometer {
     pub declaration: ComboDeclaration,
@@ -277,6 +285,9 @@ pub struct ComboBarometer {
 #[serde(rename_all = "snake_case")]
 pub enum BracketAxis {
     GameChangers,
+    /// Cards on WotC's Permanent Fast Mana list (a subset of Game Changers): none in
+    /// B3, up to three in B4.
+    PermanentFastMana,
     MassLandDenial,
     ExtraTurns,
     EfficientTutors,
@@ -331,12 +342,6 @@ const SRC_FORMAT_PAGE: FloorRuleSource = FloorRuleSource {
     published: "2026-12-14",
     url: "https://magic.wizards.com/en/formats/commander",
 };
-const SRC_INTRO: FloorRuleSource = FloorRuleSource {
-    document: "Introducing Commander Brackets Beta",
-    published: "2025-02-11",
-    url: "https://magic.wizards.com/en/news/announcements/introducing-commander-brackets-beta",
-};
-
 /// The canonical article path follows the archive name recorded by plan 61-08.
 /// URL needs manual verification.
 pub const SRC_UPDATE_2025_10_21: FloorRuleSource = FloorRuleSource {
@@ -345,14 +350,21 @@ pub const SRC_UPDATE_2025_10_21: FloorRuleSource = FloorRuleSource {
     url: "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-october-21-2025",
 };
 
+pub const SRC_UPDATE_2026_12_14: FloorRuleSource = FloorRuleSource {
+    document: "Commander Brackets Beta Update",
+    published: "2026-12-14",
+    url: "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026",
+};
+
+/// The 2026-12-14 bracket ceilings, one row per countable breach. A deck that
+/// exceeds a bracket's ceiling floors to the next bracket up.
 const FLOOR_RULES: &[FloorRule] = &[
     FloorRule {
         axis: BracketAxis::GameChangers,
         comparator: Comparator::GE,
         threshold: 1,
         floor: CommanderBracketTier::Upgraded,
-        official_line: "Bracket 1 and 2 decks exclude Game Changers. \
-                        Bracket 3 allows for up to three Game Changers.",
+        official_line: "Brackets 1 and 2: no Game Changers",
         source: SRC_FORMAT_PAGE,
     },
     FloorRule {
@@ -360,32 +372,55 @@ const FLOOR_RULES: &[FloorRule] = &[
         comparator: Comparator::GE,
         threshold: 4,
         floor: CommanderBracketTier::Optimized,
-        official_line: "Bracket 3 allows for up to three Game Changers. \
-                        Brackets 4 and 5 allow for unlimited Game Changers.",
+        official_line: "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+        source: SRC_FORMAT_PAGE,
+    },
+    FloorRule {
+        axis: BracketAxis::GameChangers,
+        comparator: Comparator::GE,
+        threshold: 7,
+        floor: CommanderBracketTier::Cedh,
+        official_line:
+            "Bracket 4: 0 - 6 Game Changers, up to three from the Permanent Fast Mana category",
+        source: SRC_FORMAT_PAGE,
+    },
+    FloorRule {
+        axis: BracketAxis::PermanentFastMana,
+        comparator: Comparator::GE,
+        threshold: 1,
+        floor: CommanderBracketTier::Optimized,
+        official_line: "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+        source: SRC_FORMAT_PAGE,
+    },
+    FloorRule {
+        axis: BracketAxis::PermanentFastMana,
+        comparator: Comparator::GE,
+        threshold: 4,
+        floor: CommanderBracketTier::Cedh,
+        official_line:
+            "Bracket 4: 0 - 6 Game Changers, up to three from the Permanent Fast Mana category",
         source: SRC_FORMAT_PAGE,
     },
     FloorRule {
         axis: BracketAxis::MassLandDenial,
         comparator: Comparator::GE,
         threshold: 1,
-        floor: CommanderBracketTier::Optimized,
-        official_line: "you should not expect to see these cards anywhere in Brackets 1-3",
-        source: SRC_INTRO,
+        floor: CommanderBracketTier::Cedh,
+        official_line: "No mass land denial",
+        source: SRC_FORMAT_PAGE,
     },
-    // Bracket 1 alone excludes extra-turn cards outright. Brackets 2 and 3 both
-    // permit them "in low quantities"; WotC has published no integer for "low
-    // quantities" or for "chained in succession", so there is NO second
-    // extra-turns row. The count ships as uncalibrated evidence instead of a
-    // fabricated threshold. (Intro article, Bracket 2 and Bracket 3 Deck
-    // Building lines.)
+    // The format page lists "0 - 1 intentional extra turns" for Brackets 1-3 and no
+    // extra-turn line for Bracket 4. The update article's heuristic makes a second
+    // extra-turn card the countable breach, so one extra-turn card is allowed in
+    // every bracket and raises nothing.
     FloorRule {
         axis: BracketAxis::ExtraTurns,
         comparator: Comparator::GE,
-        threshold: 1,
-        floor: CommanderBracketTier::Core,
-        official_line: "No intentional two-card infinite combos, mass land denial, \
-                        or extra-turn cards.",
-        source: SRC_INTRO,
+        threshold: 2,
+        floor: CommanderBracketTier::Optimized,
+        official_line: "A good basic heuristic for this is whether you have more than one \
+                        extra-turn card in your deck.",
+        source: SRC_UPDATE_2026_12_14,
     },
     // RETIRED 2025-10-21: EfficientTutors. "the avenue we'd like to take is to
     // remove the tutor restrictions from Commander Brackets entirely and rely on
@@ -584,11 +619,9 @@ pub struct BracketEstimate {
 /// and everything above it is the player's to declare. `BASE_FLOOR` is where
 /// the estimator starts, not something the contents establish: a card list
 /// cannot tell Exhibition from Core, so an `Exhibition` declaration over a Core
-/// tier that no checkpoint raised is `AtOrAboveFloor`. In particular a `Cedh`
-/// declaration over an `Optimized` floor is `AtOrAboveFloor`: `decide_tier`
-/// never returns `Cedh`, pinned by `estimator_never_returns_cedh`, so B5 is
-/// unreachable by design and comparing for equality warns every correctly
-/// declared cEDH deck.
+/// tier that no checkpoint raised is `AtOrAboveFloor`. A `Cedh` declaration is
+/// `AtOrAboveFloor` over any floor, and a lower declaration over a `Cedh` floor
+/// (a breached Bracket 4 ceiling) is `BelowFloor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeclarationVerdict {
@@ -959,9 +992,10 @@ pub(crate) fn combo_contributions(combos: &[ComboMatch], axis: BracketAxis) -> V
             })
             .collect(),
         // The estimator counts pair sources only for mass land denial.
-        BracketAxis::GameChangers | BracketAxis::ExtraTurns | BracketAxis::EfficientTutors => {
-            Vec::new()
-        }
+        BracketAxis::GameChangers
+        | BracketAxis::PermanentFastMana
+        | BracketAxis::ExtraTurns
+        | BracketAxis::EfficientTutors => Vec::new(),
     }
 }
 
@@ -1252,9 +1286,8 @@ mod tests {
         }
     }
 
-    // The strictly-higher case needs a B5 card floor: DEFERRED(phase 3).
     #[test]
-    fn declared_combo_floor_composes_with_an_equal_card_floor() {
+    fn declared_combo_never_lowers_a_higher_card_derived_floor() {
         let db = db_with_signals(&[(
             "Armageddon",
             BracketSignals {
@@ -1268,10 +1301,22 @@ mod tests {
         };
         let estimate = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
 
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
         assert_eq!(
             estimate.combo_barometer.floor,
             Some(CommanderBracketTier::Optimized)
+        );
+        assert_eq!(
+            estimate.tier,
+            CommanderBracketTier::Cedh,
+            "the mass-land-denial floor (B5) is above the declared combo floor (B4)"
+        );
+        assert_eq!(
+            reconcile(CommanderBracketTier::Optimized, &estimate),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Cedh,
+                raised_by: vec![BracketAxis::MassLandDenial],
+                raised_by_combo_floor: None,
+            }
         );
     }
 
@@ -1529,7 +1574,7 @@ mod tests {
     }
 
     #[test]
-    fn any_mass_land_denial_forces_b4() {
+    fn any_mass_land_denial_forces_b5() {
         let db = db_with_signals(&[(
             "Armageddon",
             BracketSignals {
@@ -1539,11 +1584,11 @@ mod tests {
         )]);
         let d = deck(vec!["Cmdr"], vec!["Armageddon"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
-        assert_eq!(e.tier, CommanderBracketTier::Optimized);
+        assert_eq!(e.tier, CommanderBracketTier::Cedh);
     }
 
     #[test]
-    fn one_extra_turn_forces_core_not_upgraded() {
+    fn one_extra_turn_card_raises_nothing() {
         let db = db_with_signals(&[(
             "Time Warp",
             BracketSignals {
@@ -1553,7 +1598,278 @@ mod tests {
         )]);
         let d = deck(vec!["Cmdr"], vec!["Time Warp"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
+        assert_eq!(e.axes[&BracketAxis::ExtraTurns].count, 1);
         assert_eq!(e.tier, CommanderBracketTier::Core);
+        assert!(e
+            .checks
+            .iter()
+            .all(|check| check.outcome != BracketCheckOutcome::Fired));
+        let extra_turn_check = e
+            .checks
+            .iter()
+            .find(|check| check.axis == BracketAxis::ExtraTurns)
+            .expect("the extra-turns row is evaluated");
+        assert_eq!(extra_turn_check.threshold, 2);
+        assert_eq!(
+            extra_turn_check.outcome,
+            BracketCheckOutcome::Clear {
+                cards_until_fired: Some(1)
+            }
+        );
+    }
+
+    #[test]
+    fn two_extra_turn_cards_force_b4() {
+        let sig = BracketSignals {
+            extra_turn: true,
+            ..Default::default()
+        };
+        let db = db_with_signals(&[("Time Warp", sig), ("Temporal Manipulation", sig)]);
+        let d = deck(vec!["Cmdr"], vec!["Time Warp", "Temporal Manipulation"]);
+        let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
+        assert_eq!(e.tier, CommanderBracketTier::Optimized);
+        assert_eq!(
+            reconcile(CommanderBracketTier::Upgraded, &e),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Optimized,
+                raised_by: vec![BracketAxis::ExtraTurns],
+                raised_by_combo_floor: None,
+            }
+        );
+    }
+
+    /// Mox Diamond, Chrome Mox, Mana Vault and Ancient Tomb are on both the 2026-12-14
+    /// Game Changers list and its Permanent Fast Mana category.
+    const PERMANENT_FAST_MANA: [&str; 4] =
+        ["Mox Diamond", "Chrome Mox", "Mana Vault", "Ancient Tomb"];
+
+    /// 2026-12-14 Game Changers on no other curated list (not Permanent Fast Mana, not
+    /// efficient tutors).
+    const OTHER_GAME_CHANGERS: [&str; 7] = [
+        "Rhystic Study",
+        "Cyclonic Rift",
+        "Smothering Tithe",
+        "Necropotence",
+        "Mana Drain",
+        "The One Ring",
+        "Fierce Guardianship",
+    ];
+
+    fn permanent_fast_mana_signals() -> BracketSignals {
+        BracketSignals {
+            game_changer: true,
+            permanent_fast_mana: true,
+            ..Default::default()
+        }
+    }
+
+    fn game_changer_signals() -> BracketSignals {
+        BracketSignals {
+            game_changer: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_permanent_fast_mana_card_forces_b4_and_sol_ring_does_not() {
+        let db = db_with_signals(&[("Mox Diamond", permanent_fast_mana_signals())]);
+        let e = estimate_bracket(
+            &deck(vec!["Cmdr"], vec!["Mox Diamond"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(e.tier, CommanderBracketTier::Optimized);
+        let fired: Vec<(BracketAxis, CommanderBracketTier)> = e
+            .checks
+            .iter()
+            .filter(|check| check.outcome == BracketCheckOutcome::Fired)
+            .map(|check| (check.axis, check.floor))
+            .collect();
+        assert_eq!(
+            fired,
+            vec![
+                (BracketAxis::GameChangers, CommanderBracketTier::Upgraded),
+                (
+                    BracketAxis::PermanentFastMana,
+                    CommanderBracketTier::Optimized
+                ),
+            ]
+        );
+        assert_eq!(
+            reconcile(CommanderBracketTier::Upgraded, &e),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Optimized,
+                raised_by: vec![BracketAxis::PermanentFastMana],
+                raised_by_combo_floor: None,
+            }
+        );
+
+        // Sol Ring is on no list: "Sol Ring is not a Game Changer and is not counted as
+        // Permanent Fast Mana." (MTG Commander Format page, 2026-12-14).
+        let sol_ring = estimate_bracket(
+            &deck(vec!["Cmdr"], vec!["Sol Ring"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(sol_ring.tier, CommanderBracketTier::Core);
+        assert_eq!(sol_ring.axes[&BracketAxis::GameChangers].count, 0);
+        assert_eq!(sol_ring.axes[&BracketAxis::PermanentFastMana].count, 0);
+    }
+
+    #[test]
+    fn three_permanent_fast_mana_stay_b4_four_force_b5() {
+        let entries: Vec<(&str, BracketSignals)> = PERMANENT_FAST_MANA
+            .iter()
+            .map(|name| (*name, permanent_fast_mana_signals()))
+            .collect();
+        let db = db_with_signals(&entries);
+
+        let three = estimate_bracket(
+            &deck(vec!["Cmdr"], PERMANENT_FAST_MANA[..3].to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(three.axes[&BracketAxis::PermanentFastMana].count, 3);
+        assert_eq!(three.tier, CommanderBracketTier::Optimized);
+
+        let four = estimate_bracket(
+            &deck(vec!["Cmdr"], PERMANENT_FAST_MANA.to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(four.tier, CommanderBracketTier::Cedh);
+        let check = |axis: BracketAxis, threshold: u8| {
+            four.checks
+                .iter()
+                .find(|check| check.axis == axis && check.threshold == threshold)
+                .expect("row is evaluated")
+                .outcome
+        };
+        assert_eq!(
+            check(BracketAxis::PermanentFastMana, 4),
+            BracketCheckOutcome::Fired
+        );
+        assert_eq!(
+            check(BracketAxis::GameChangers, 7),
+            BracketCheckOutcome::Clear {
+                cards_until_fired: Some(3)
+            }
+        );
+    }
+
+    #[test]
+    fn six_game_changers_stay_b4_seven_force_b5() {
+        let entries: Vec<(&str, BracketSignals)> = OTHER_GAME_CHANGERS
+            .iter()
+            .map(|name| (*name, game_changer_signals()))
+            .collect();
+        let db = db_with_signals(&entries);
+
+        let six = estimate_bracket(
+            &deck(vec!["Cmdr"], OTHER_GAME_CHANGERS[..6].to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(six.axes[&BracketAxis::GameChangers].count, 6);
+        assert_eq!(six.tier, CommanderBracketTier::Optimized);
+
+        let seven = estimate_bracket(
+            &deck(vec!["Cmdr"], OTHER_GAME_CHANGERS.to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(seven.tier, CommanderBracketTier::Cedh);
+        assert_eq!(
+            reconcile(CommanderBracketTier::Optimized, &seven),
+            DeclarationVerdict::BelowFloor {
+                floor: CommanderBracketTier::Cedh,
+                raised_by: vec![BracketAxis::GameChangers],
+                raised_by_combo_floor: None,
+            }
+        );
+    }
+
+    #[test]
+    fn floor_rules_encode_the_2026_12_14_table() {
+        let format_page = "https://magic.wizards.com/en/formats/commander";
+        let update = "https://magic.wizards.com/en/news/announcements/\
+                      commander-brackets-beta-update-december-14-2026";
+        let b3 = "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category";
+        let b4 =
+            "Bracket 4: 0 - 6 Game Changers, up to three from the Permanent Fast Mana category";
+        let expected = [
+            (
+                BracketAxis::GameChangers,
+                1,
+                CommanderBracketTier::Upgraded,
+                "Brackets 1 and 2: no Game Changers",
+                format_page,
+            ),
+            (
+                BracketAxis::GameChangers,
+                4,
+                CommanderBracketTier::Optimized,
+                b3,
+                format_page,
+            ),
+            (
+                BracketAxis::GameChangers,
+                7,
+                CommanderBracketTier::Cedh,
+                b4,
+                format_page,
+            ),
+            (
+                BracketAxis::PermanentFastMana,
+                1,
+                CommanderBracketTier::Optimized,
+                b3,
+                format_page,
+            ),
+            (
+                BracketAxis::PermanentFastMana,
+                4,
+                CommanderBracketTier::Cedh,
+                b4,
+                format_page,
+            ),
+            (
+                BracketAxis::MassLandDenial,
+                1,
+                CommanderBracketTier::Cedh,
+                "No mass land denial",
+                format_page,
+            ),
+            (
+                BracketAxis::ExtraTurns,
+                2,
+                CommanderBracketTier::Optimized,
+                "A good basic heuristic for this is whether you have more than one \
+                 extra-turn card in your deck.",
+                update,
+            ),
+        ];
+        assert_eq!(FLOOR_RULES.len(), expected.len());
+        for (rule, (axis, threshold, floor, line, url)) in FLOOR_RULES.iter().zip(expected) {
+            assert_eq!(rule.axis, axis);
+            assert_eq!(rule.comparator, Comparator::GE);
+            assert_eq!(rule.threshold, threshold);
+            assert_eq!(rule.floor, floor);
+            assert_eq!(rule.official_line, line);
+            assert_eq!(rule.source.url, url);
+            assert_eq!(rule.source.published, "2026-12-14");
+        }
+        assert_eq!(
+            FLOOR_RULES[6].source.document,
+            "Commander Brackets Beta Update"
+        );
+        assert_eq!(FLOOR_RULES[0].source.document, "MTG Commander Format");
     }
 
     #[test]
@@ -1581,53 +1897,134 @@ mod tests {
         );
     }
 
-    #[test]
-    fn estimator_never_returns_cedh() {
-        let sig = BracketSignals {
-            game_changer: true,
-            mass_land_denial: true,
+    /// Every card the B5-reachability cases name, stamped with its real 2026-12-14 list
+    /// membership.
+    fn db_with_real_bracket_cards() -> CardDatabase {
+        let extra_turn = BracketSignals {
             extra_turn: true,
-            efficient_tutor: true,
-            permanent_fast_mana: true,
+            ..Default::default()
         };
-        let entries: Vec<(String, BracketSignals)> =
-            (0..40).map(|i| (format!("Card{i}"), sig)).collect();
-        let entry_refs: Vec<(&str, BracketSignals)> = entries
-            .iter()
-            .map(|(name, signals)| (name.as_str(), *signals))
-            .collect();
-        let db = db_with_signals(&entry_refs);
-        let main: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-        let d = deck(vec!["Cmdr"], main);
-        let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
-        assert_eq!(
-            e.tier,
-            CommanderBracketTier::Optimized,
-            "estimator caps at B4"
+        let mut entries: Vec<(&str, BracketSignals)> = vec![
+            (
+                "Armageddon",
+                BracketSignals {
+                    mass_land_denial: true,
+                    ..Default::default()
+                },
+            ),
+            ("Time Warp", extra_turn),
+            ("Temporal Manipulation", extra_turn),
+            ("Capture of Jingzhou", extra_turn),
+            (
+                "Enlightened Tutor",
+                BracketSignals {
+                    game_changer: true,
+                    efficient_tutor: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        entries.extend(
+            PERMANENT_FAST_MANA
+                .iter()
+                .map(|name| (*name, permanent_fast_mana_signals())),
         );
+        entries.extend(
+            OTHER_GAME_CHANGERS
+                .iter()
+                .map(|name| (*name, game_changer_signals())),
+        );
+        db_with_signals(&entries)
+    }
+
+    #[test]
+    fn b5_is_reachable_only_by_breaching_a_b4_ceiling() {
+        let db = db_with_real_bracket_cards();
+        let all_axes = vec![
+            "Armageddon",
+            "Time Warp",
+            "Temporal Manipulation",
+            "Mox Diamond",
+            "Chrome Mox",
+            "Mana Vault",
+            "Ancient Tomb",
+            "Rhystic Study",
+            "Cyclonic Rift",
+            "Smothering Tithe",
+            "Enlightened Tutor",
+        ];
+        let undeclared = ComboDeclaration::Undeclared;
+        let cases: Vec<(&str, Vec<&str>, ComboDeclaration, CommanderBracketTier)> = vec![
+            (
+                "seven non-PFM Game Changers",
+                OTHER_GAME_CHANGERS.to_vec(),
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "six non-PFM Game Changers",
+                OTHER_GAME_CHANGERS[..6].to_vec(),
+                undeclared,
+                CommanderBracketTier::Optimized,
+            ),
+            (
+                "four Permanent Fast Mana",
+                PERMANENT_FAST_MANA.to_vec(),
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "three Permanent Fast Mana",
+                PERMANENT_FAST_MANA[..3].to_vec(),
+                undeclared,
+                CommanderBracketTier::Optimized,
+            ),
+            (
+                "one mass land denial card",
+                vec!["Armageddon"],
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "every axis at once",
+                all_axes,
+                undeclared,
+                CommanderBracketTier::Cedh,
+            ),
+            (
+                "three extra-turn cards",
+                vec!["Time Warp", "Temporal Manipulation", "Capture of Jingzhou"],
+                undeclared,
+                CommanderBracketTier::Optimized,
+            ),
+            (
+                "a declared combo and no listed cards",
+                vec!["Forest"],
+                ComboDeclaration::Intended { window: None },
+                CommanderBracketTier::Optimized,
+            ),
+        ];
+        for (label, main, combo_declaration, expected) in cases {
+            let d = PlayerDeckList {
+                combo_declaration,
+                ..deck(vec!["Cmdr"], main)
+            };
+            let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
+            assert_eq!(e.tier, expected, "{label}");
+        }
     }
 
     #[test]
     fn cedh_declaration_over_optimized_floor_is_at_or_above() {
-        let signals = BracketSignals {
-            game_changer: true,
-            mass_land_denial: true,
-            extra_turn: true,
-            efficient_tutor: true,
-            permanent_fast_mana: true,
-        };
-        let entries: Vec<(String, BracketSignals)> = (0..40)
-            .map(|index| (format!("Card{index}"), signals))
-            .collect();
-        let entry_refs: Vec<(&str, BracketSignals)> = entries
-            .iter()
-            .map(|(name, signals)| (name.as_str(), *signals))
-            .collect();
-        let db = db_with_signals(&entry_refs);
-        let main = entries.iter().map(|(name, _)| name.as_str()).collect();
-        let estimate =
-            estimate_bracket(&deck(vec!["Cmdr"], main), &db, &ComboTable::default()).unwrap();
+        let db = db_with_real_bracket_cards();
+        let estimate = estimate_bracket(
+            &deck(vec!["Cmdr"], OTHER_GAME_CHANGERS[..4].to_vec()),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
 
+        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
         assert_eq!(
             reconcile(CommanderBracketTier::Cedh, &estimate),
             DeclarationVerdict::AtOrAboveFloor
@@ -1676,7 +2073,7 @@ mod tests {
         assert_eq!(
             reconcile(CommanderBracketTier::Core, &estimate),
             DeclarationVerdict::BelowFloor {
-                floor: CommanderBracketTier::Optimized,
+                floor: CommanderBracketTier::Cedh,
                 raised_by: vec![BracketAxis::MassLandDenial],
                 raised_by_combo_floor: None,
             }
@@ -1725,25 +2122,31 @@ mod tests {
     }
 
     #[test]
-    fn exhibition_over_an_extra_turn_card_is_below_the_core_floor() {
-        let db = db_with_signals(&[(
-            "Time Warp",
-            BracketSignals {
-                extra_turn: true,
-                ..Default::default()
-            },
-        )]);
-        let estimate = estimate_bracket(
+    fn exhibition_over_one_extra_turn_card_is_at_or_above() {
+        let db = db_with_real_bracket_cards();
+        // Brackets 1 and 2 allow "0 - 1 intentional extra turns".
+        let one = estimate_bracket(
             &deck(vec!["Cmdr"], vec!["Time Warp"]),
             &db,
             &ComboTable::default(),
         )
         .unwrap();
-
+        assert_eq!(one.axes[&BracketAxis::ExtraTurns].count, 1);
         assert_eq!(
-            reconcile(CommanderBracketTier::Exhibition, &estimate),
+            reconcile(CommanderBracketTier::Exhibition, &one),
+            DeclarationVerdict::AtOrAboveFloor
+        );
+
+        let two = estimate_bracket(
+            &deck(vec!["Cmdr"], vec!["Time Warp", "Temporal Manipulation"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            reconcile(CommanderBracketTier::Upgraded, &two),
             DeclarationVerdict::BelowFloor {
-                floor: CommanderBracketTier::Core,
+                floor: CommanderBracketTier::Optimized,
                 raised_by: vec![BracketAxis::ExtraTurns],
                 raised_by_combo_floor: None,
             }
@@ -1878,13 +2281,13 @@ mod tests {
     #[test]
     fn signal_on_commander_card_is_counted() {
         let db = db_with_signals(&[(
-            "Sol Ring",
+            "Braids, Cabal Minion",
             BracketSignals {
                 game_changer: true,
                 ..Default::default()
             },
         )]);
-        let d = deck(vec!["Sol Ring"], vec!["Forest", "Forest"]);
+        let d = deck(vec!["Braids, Cabal Minion"], vec!["Forest", "Forest"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
         assert_eq!(e.axes[&BracketAxis::GameChangers].count, 1);
         assert_eq!(e.tier, CommanderBracketTier::Upgraded);
@@ -1910,12 +2313,14 @@ mod tests {
         ]);
         let d = deck(vec!["Cmdr"], vec!["Smothering Tithe", "Armageddon"]);
         let e = estimate_bracket(&d, &db, &ComboTable::default()).unwrap();
-        assert_eq!(e.tier, CommanderBracketTier::Optimized, "MLD pushes to B4");
+        assert_eq!(e.tier, CommanderBracketTier::Cedh, "MLD pushes to B5");
+        assert_eq!(e.checks.len(), FLOOR_RULES.len());
+        assert_eq!(e.checks.len(), 7);
         assert!(e
             .checks
             .iter()
             .any(|check| check.axis == BracketAxis::MassLandDenial
-                && check.floor == CommanderBracketTier::Optimized
+                && check.floor == CommanderBracketTier::Cedh
                 && check.outcome == BracketCheckOutcome::Fired));
         assert!(e
             .checks
@@ -2012,7 +2417,7 @@ mod tests {
     }
 
     #[test]
-    fn two_game_changer_rules_both_present() {
+    fn three_game_changer_rules_present() {
         let estimate = estimate_bracket(
             &deck(vec!["Cmdr"], vec![]),
             &db_with_signals(&[]),
@@ -2025,7 +2430,7 @@ mod tests {
             .filter(|check| check.axis == BracketAxis::GameChangers)
             .map(|check| check.threshold)
             .collect();
-        assert_eq!(thresholds, [1, 4]);
+        assert_eq!(thresholds, [1, 4, 7]);
     }
 
     #[test]
@@ -2120,7 +2525,7 @@ mod tests {
             &ComboTable::default(),
         )
         .unwrap();
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+        assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
         assert!(estimate.checks.iter().any(|check| {
             check.axis == BracketAxis::GameChangers
                 && check.threshold == 1
@@ -2139,7 +2544,7 @@ mod tests {
             threshold: 0,
             floor: CommanderBracketTier::Core,
             official_line: "test",
-            source: SRC_INTRO,
+            source: SRC_FORMAT_PAGE,
         };
         assert_eq!(cards_until_fired(&rule, 3), None);
     }
@@ -2151,6 +2556,43 @@ mod tests {
         assert_eq!(cards_until_cleared(Comparator::GT, 2, 5), Some(3));
         assert_eq!(cards_until_cleared(Comparator::GE, 0, 3), None);
         assert_eq!(cards_until_cleared(Comparator::GE, 1, 0), None);
+    }
+
+    #[test]
+    fn from_label_accepts_tier_name_aliases() {
+        let aliases = [
+            ("Battlecruiser", CommanderBracketTier::Core),
+            (" clash ", CommanderBracketTier::Upgraded),
+            ("High-Power", CommanderBracketTier::Optimized),
+            ("high_power", CommanderBracketTier::Optimized),
+            ("UNLIMITED", CommanderBracketTier::Cedh),
+        ];
+        for (label, tier) in aliases {
+            assert_eq!(
+                CommanderBracketTier::from_label(label),
+                Some(tier),
+                "{label}"
+            );
+            assert!(
+                !ACCEPTED_BRACKET_LABELS
+                    .iter()
+                    .any(|accepted| accepted.eq_ignore_ascii_case(label.trim())),
+                "{label} is an alias, not a canonical label"
+            );
+        }
+        for rejected in ["high power", "B3", "Medium", ""] {
+            assert_eq!(
+                CommanderBracketTier::from_label(rejected),
+                None,
+                "{rejected}"
+            );
+        }
+        for tier in CommanderBracketTier::iter() {
+            assert_eq!(
+                CommanderBracketTier::from_label(&tier.to_string()),
+                Some(tier)
+            );
+        }
     }
 
     #[test]
@@ -2251,7 +2693,7 @@ mod tests {
             .unresolved
             .iter()
             .any(|i| i == "Armageddon"));
-        assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+        assert_eq!(estimate.tier, CommanderBracketTier::Cedh);
     }
 
     #[test]

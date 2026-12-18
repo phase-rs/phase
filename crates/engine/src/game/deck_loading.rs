@@ -266,7 +266,7 @@ pub struct PlayerDeckList {
     /// and is what payloads that predate this field deserialize to.
     #[serde(default)]
     pub bracket_tier: Option<CommanderBracketTier>,
-    /// The deck owner's answer to the two-card-infinite-combo barometer. Defaults to
+    /// The deck owner's answer to the two-card-combo barometer. Defaults to
     /// `Undeclared` when omitted — every payload that predates this field is unanswered,
     /// which is deliberately NOT the same as a declared absence.
     #[serde(default)]

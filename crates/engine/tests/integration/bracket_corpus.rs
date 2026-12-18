@@ -7,7 +7,7 @@ use engine::game::{
     assert_floor_matches_population, assert_ratchet_history, estimate_bracket,
     expectation_row_from_reading, held_out_split, load_corpus_dir, load_expectations,
     parse_corpus_fixture, reading_from_estimate, rows_digest, score_corpus, unresolved_names,
-    BracketAxis, CommanderBracketTier, CorpusFixture, CorpusFraction, CorpusRuleStatus,
+    AxisMiss, BracketAxis, CommanderBracketTier, CorpusFixture, CorpusFraction, CorpusRuleStatus,
     CorpusSplit, ExpectationRow, GateRegime, LabelBasis, ARMED_RULES, HELD_OUT_MODULUS,
     HELD_OUT_RESIDUE, HELD_OUT_RULE_SENTENCE, MIN_AXIS_POPULATION_N, MIN_BAND_POPULATION_N,
 };
@@ -212,27 +212,27 @@ fn readme_states_the_held_out_rule_verbatim() {
 }
 
 #[test]
-fn armed_rules_are_exactly_game_changers() {
-    assert_eq!(ARMED_RULES, &[BracketAxis::GameChangers]);
+fn armed_rules_are_exactly_the_dated_list_axes() {
+    assert_eq!(
+        ARMED_RULES,
+        &[BracketAxis::GameChangers, BracketAxis::PermanentFastMana]
+    );
     let Some(db) = crate::support::shared_card_db() else {
         eprintln!("skipping: full card-data export not generated");
         return;
     };
     let score = score_corpus(&fixtures(), db);
-    // Only the authoritative, dated Game Changers list may gate; the three
-    // curated/evidence axes remain report-only while this corpus measures them.
-    for axis in [
-        BracketAxis::GameChangers,
-        BracketAxis::MassLandDenial,
-        BracketAxis::ExtraTurns,
-        BracketAxis::EfficientTutors,
+    // Only the authoritative, dated Game Changers list (and its Permanent Fast Mana
+    // category) may gate; the three curated/evidence axes remain report-only while
+    // this corpus measures them.
+    for (axis, expected) in [
+        (BracketAxis::GameChangers, CorpusRuleStatus::Armed),
+        (BracketAxis::PermanentFastMana, CorpusRuleStatus::Armed),
+        (BracketAxis::MassLandDenial, CorpusRuleStatus::Reported),
+        (BracketAxis::ExtraTurns, CorpusRuleStatus::Reported),
+        (BracketAxis::EfficientTutors, CorpusRuleStatus::Reported),
     ] {
-        let expected = if axis == BracketAxis::GameChangers {
-            CorpusRuleStatus::Armed
-        } else {
-            CorpusRuleStatus::Reported
-        };
-        assert_eq!(score.per_axis[&axis].status, expected);
+        assert_eq!(score.per_axis[&axis].status, expected, "{axis:?}");
     }
 }
 
@@ -331,8 +331,50 @@ fn known_misses_are_reported_with_their_citations() {
     };
     let fixtures = fixtures();
     let score = score_corpus(&fixtures, db);
-    assert!(
-        score.misses.is_empty(),
+    // The labels are historically dated: they predate the Permanent Fast Mana
+    // category and the 2026-12-14 Game Changers list, so these Count misses are
+    // expected and the labels stay as captured.
+    let axis_misses: Vec<_> = score
+        .misses
+        .iter()
+        .map(|miss| (miss.id.as_str(), miss.axis, miss.miss.clone()))
+        .collect();
+    assert_eq!(
+        axis_misses,
+        [
+            (
+                "population-001-bundled-heliod",
+                BracketAxis::PermanentFastMana,
+                AxisMiss::Count {
+                    labelled: 0,
+                    observed: 1,
+                },
+            ),
+            (
+                "population-002-bundled-inalla",
+                BracketAxis::GameChangers,
+                AxisMiss::Count {
+                    labelled: 9,
+                    observed: 11,
+                },
+            ),
+            (
+                "population-002-bundled-inalla",
+                BracketAxis::PermanentFastMana,
+                AxisMiss::Count {
+                    labelled: 0,
+                    observed: 3,
+                },
+            ),
+            (
+                "population-003-bundled-winota",
+                BracketAxis::PermanentFastMana,
+                AxisMiss::Count {
+                    labelled: 0,
+                    observed: 3,
+                },
+            ),
+        ],
         "unexpected axis misses: {:#?}",
         score.misses
     );
@@ -344,17 +386,12 @@ fn known_misses_are_reported_with_their_citations() {
         .collect();
     let expected = vec![
         (
-            "designed-003-chained-extra-turns",
+            "designed-001-winter-orb-prison",
             CommanderBracketTier::Optimized,
-            CommanderBracketTier::Core,
+            CommanderBracketTier::Cedh,
         ),
         (
             "population-001-bundled-heliod",
-            CommanderBracketTier::Cedh,
-            CommanderBracketTier::Upgraded,
-        ),
-        (
-            "population-002-bundled-inalla",
             CommanderBracketTier::Cedh,
             CommanderBracketTier::Optimized,
         ),
@@ -368,6 +405,19 @@ fn known_misses_are_reported_with_their_citations() {
 
     let readme = fs::read_to_string(corpus_dir().join("README.md"))
         .expect("bracket corpus README should exist");
+    for id in score
+        .misses
+        .iter()
+        .map(|miss| &miss.id)
+        .chain(score.band_misses.iter().map(|miss| &miss.id))
+    {
+        let fixture = fixtures
+            .iter()
+            .find(|fixture| &fixture.id == id)
+            .expect("miss should name a fixture");
+        assert!(!fixture.source.capture_note.trim().is_empty());
+        assert!(readme.contains(id.as_str()), "README omits {id}");
+    }
     for miss in &score.band_misses {
         let fixture = fixtures
             .iter()
@@ -398,6 +448,7 @@ fn precon_distribution_report_is_presence_gated() {
     .expect("generated decks should be valid JSON");
     let mut histograms: BTreeMap<&str, BTreeMap<u64, u64>> = [
         "game_changer",
+        "permanent_fast_mana",
         "mass_land_denial",
         "extra_turn",
         "efficient_tutor",

@@ -143,7 +143,7 @@ fn no_combo_table_changes_nothing() {
 
     assert_eq!(estimate.tier, CommanderBracketTier::Core);
     assert!(estimate.axes.values().all(|reading| reading.count == 0));
-    assert_eq!(estimate.checks.len(), 4);
+    assert_eq!(estimate.checks.len(), 7);
     assert_eq!(estimate.coverage.counted, 3);
     assert_eq!(estimate.combo_coverage, ComboCoverage::Unmeasured);
     assert!(estimate.combos.is_empty());
@@ -286,6 +286,11 @@ fn only_standalone_combo_sourced_mass_land_denial_contributes() {
         assert_eq!(reading.count, 0);
         assert!(reading.contributing.is_empty());
         assert!(reading.combo_pairs.is_empty());
+        assert_eq!(
+            estimate.tier,
+            CommanderBracketTier::Core,
+            "a {relevance:?} land-denial pair raises no floor"
+        );
     }
 
     let table = table_with(entry(
@@ -303,6 +308,11 @@ fn only_standalone_combo_sourced_mass_land_denial_contributes() {
     assert!(estimate.checks.iter().any(|check| {
         check.axis == BracketAxis::MassLandDenial && check.outcome == BracketCheckOutcome::Fired
     }));
+    assert_eq!(
+        estimate.tier,
+        CommanderBracketTier::Cedh,
+        "a standalone land-denial pair is mass land denial, which no bracket below B5 allows"
+    );
 }
 
 #[test]
