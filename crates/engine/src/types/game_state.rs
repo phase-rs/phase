@@ -26807,7 +26807,7 @@ pub enum PersistedRestoreError {
     /// history (`triggers::settle_unattributed_legacy_tap_counts`). The same
     /// holds when the save cannot prove how many of the counted taps survived
     /// a manual mana undo.
-    #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it changed zones, or a mana tap of it was undone). An ability needs that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
+    #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it may have changed zones, or a mana tap of it may have been undone). An ability needs that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
     LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
