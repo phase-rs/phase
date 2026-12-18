@@ -6847,6 +6847,8 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::SourceIsFaceUp => Axes::NONE,
         StaticCondition::AdditionalCostPaid => Axes::NONE,
         StaticCondition::CastingAsVariant { variant: _ } => Axes::NONE,
+        // CR 500.1 + CR 611.3a: the current step is read directly from state.phase.
+        StaticCondition::CurrentPhaseIs { phases: _ } => Axes::NONE,
         StaticCondition::FirstCombatPhaseOfTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -11979,6 +11981,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::DuringOpponentsTurn
         | StaticCondition::SourceEnteredThisTurn
@@ -12453,6 +12456,20 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn current_phase_does_not_read_projected_turn_history() {
+        use crate::types::phase::Phase;
+
+        assert!(!static_condition_reads_projected_resource(
+            &StaticCondition::CurrentPhaseIs {
+                phases: vec![Phase::End],
+            }
+        ));
+        assert!(static_condition_reads_projected_resource(
+            &StaticCondition::FirstCombatPhaseOfTurn
+        ));
+    }
 
     /// CR 120.3a: Syr Konrad, the Grim's trigger ("... Syr Konrad deals 1 damage to each
     /// opponent.") is a fixed loss per firing; an optional trigger (Narcomoeba: "you may put it

@@ -2897,6 +2897,7 @@ pub(crate) fn static_condition_uses_unspent_mana(condition: &StaticCondition) ->
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
         | StaticCondition::PlayerAttackedPlayer { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -7049,26 +7050,18 @@ fn resolve_ref_exact(
             caused_by,
             destination,
         } => {
-            if let Some(results) = state.settled_discards_this_way.as_ref().filter(|_| {
+            if let Some(results) = state.settled_discards_this_way.as_deref().filter(|_| {
                 *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
                     && destination.is_none()
             }) {
-                if **filter == TargetFilter::Typed(TypedFilter::card()) {
-                    return i64::from(usize_to_i32_saturating(results.len()));
-                }
                 return i64::from(usize_to_i32_saturating(
-                    results
-                        .iter()
-                        .filter_map(|result| result.public_departure.as_deref())
-                        .filter(|record| {
-                            crate::game::filter::matches_target_filter_on_zone_change_record(
-                                state,
-                                record,
-                                filter,
-                                &filter_ctx,
-                            )
-                        })
-                        .count(),
+                    crate::game::filter::count_settled_discards_for_player(
+                        state,
+                        results,
+                        ability.and_then(crate::game::effects::discard_receipt_reader_scope),
+                        filter,
+                        &filter_ctx,
+                    ),
                 ));
             }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
