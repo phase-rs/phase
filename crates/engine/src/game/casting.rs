@@ -35116,7 +35116,7 @@ pub(super) fn has_untap_direction_tap_creatures_cost(cost: &AbilityCost) -> bool
     }
 }
 
-fn untap_leg_eligible_count(
+fn untap_leg_actual_eligible_count(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -35125,7 +35125,7 @@ fn untap_leg_eligible_count(
     filter: &TargetFilter,
 ) -> usize {
     let granting_object = activated_ability_granting_object(state, source_id, ability_index);
-    let eligible = find_eligible_tap_creatures_for_cost(
+    find_eligible_tap_creatures_for_cost(
         state,
         player,
         source_id,
@@ -35133,14 +35133,27 @@ fn untap_leg_eligible_count(
         cost,
         filter,
         TapStateChange::Untap,
-    );
-    // CR 601.2h + CR 701.26b: a cost with the source's own written `{T}` can
-    // tap the source before a later Untap selection, making the freshly tapped
-    // source a legal target. Mirror `cost_payability`'s source projection so
-    // the witness judges the board the same way the payment order does.
+    )
+    .len()
+}
+
+/// CR 601.2h + CR 701.26b: count currently eligible Untap targets plus the
+/// source when its own written `{T}` can tap it before the Untap selection.
+/// Mirrors `cost_payability`'s source projection so the witness judges the
+/// post-mana-window board the same way the payment order does.
+fn untap_leg_eligible_count(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+    filter: &TargetFilter,
+) -> usize {
+    let actual =
+        untap_leg_actual_eligible_count(state, player, source_id, ability_index, cost, filter);
+    let granting_object = activated_ability_granting_object(state, source_id, ability_index);
     let project_source = cost_has_direct_source_tap_leg(cost)
         && !tap_creatures_cost_excludes_source(state, source_id, cost, TapStateChange::Untap)
-        && !eligible.contains(&source_id)
         && super::cost_payability::source_projects_tapped_into_untap_leg(
             state,
             player,
@@ -35148,7 +35161,7 @@ fn untap_leg_eligible_count(
             granting_object,
             filter,
         );
-    eligible.len() + usize::from(project_source)
+    actual + usize::from(project_source)
 }
 
 /// CR 601.2g + CR 701.26b: per-snapshot work budget and memo shared by every
@@ -35349,8 +35362,14 @@ fn manual_activation_untap_window_witness_inner(
         activation_cost_source_rotation_payable(state, player, source_id, cost);
     match untap_leg {
         Some((count, filter)) => {
-            if untap_leg_eligible_count(state, player, source_id, ability_index, cost, filter)
-                >= count
+            if untap_leg_actual_eligible_count(
+                state,
+                player,
+                source_id,
+                ability_index,
+                cost,
+                filter,
+            ) >= count
                 && rotation_payable_now
             {
                 // The shortfall is not tap-state or rotation-symbol payability;
