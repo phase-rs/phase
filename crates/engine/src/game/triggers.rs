@@ -20084,6 +20084,18 @@ fn latched_relative_matches(
     }
 }
 
+/// CR 603.2c: the grouped graveyard-card event whose explicit firing
+/// ceiling uses the count ledger. A first-event qualifier uses a different limit.
+pub(crate) fn grouped_graveyard_card_trigger(def: &TriggerDefinition) -> bool {
+    def.mode == TriggerMode::ChangesZoneAll
+        && groups_simultaneous_occurrences(def)
+        && def.destination == Some(Zone::Graveyard)
+        && def
+            .valid_card
+            .as_ref()
+            .is_some_and(super::filter::filter_requires_card)
+}
+
 /// CR 603.2d: whether `doubler` makes `trigger` trigger an additional time.
 /// `latched_source` is the trigger's event-time source authority
 /// (`control_change_doubling_authority`), when it has one.
@@ -20099,6 +20111,14 @@ fn doubler_applies(
     // the event that creates a delayed trigger, not again when that
     // delayed ability later fires.
     if trigger_context.firing().is_delayed() {
+        return false;
+    }
+    // CR 101.2 + CR 603.2d: the admitted firing already fills the
+    // printed ceiling. Only the selected ability can impose that ceiling.
+    if trigger.ability.triggered_definition().is_some_and(|def| {
+        def.constraint == Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+            && grouped_graveyard_card_trigger(def)
+    }) {
         return false;
     }
     // Controller match: trigger source must be controlled by the doubler's controller
@@ -57037,6 +57057,61 @@ pub mod tests {
             Some(2),
             "Prankster B should be 2/1 after receiving +1/+0 from A's trigger"
         );
+    }
+
+    /// Synthetic siblings isolate which latched occurrence supplies the limit.
+    #[test]
+    fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
+        let mut state = setup();
+        let mut pending = make_draw_pending_trigger(&mut state, "Watcher", PlayerId(0));
+        let source = pending.pending.source_id;
+        let watcher = state.objects.get_mut(&source).unwrap();
+        let ceiling = Some(TriggerConstraint::MaxTimesPerTurn { max: 1 });
+        for limit in [
+            None,
+            ceiling.clone(),
+            Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            }),
+            Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::IndicatedAction,
+            }),
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 2 }),
+        ] {
+            let mut def = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+            def.batched = true;
+            def.destination = Some(Zone::Graveyard);
+            def.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
+            def.constraint = limit;
+            watcher.push_printed_trigger(def);
+        }
+        let mut upkeep = TriggerDefinition::new(TriggerMode::Phase);
+        upkeep.constraint = ceiling;
+        watcher.push_printed_trigger(upkeep);
+        let context = trigger_source_context_for_latch(&state, &state.objects[&source]);
+        let doubler = crate::types::events::LatchedTriggerDoubler {
+            source: context.clone(),
+            cause: TriggerCause::Any,
+            affected: None,
+        };
+        assert_eq!(context.trigger_entries.len(), 6);
+        for (index, entry) in context.trigger_entries.iter().enumerate() {
+            let key = context.definition_ref(entry);
+            *pending.pending.ability = build_triggered_ability_from_context(
+                &state,
+                &entry.definition,
+                &context,
+                Some(&key),
+            );
+            assert_eq!(
+                pending.pending.ability.triggered_definition(),
+                Some(&entry.definition)
+            );
+            assert_eq!(
+                doubler_applies(&state, &pending, &doubler, None),
+                index != 1
+            );
+        }
     }
 
     fn make_draw_pending_trigger(

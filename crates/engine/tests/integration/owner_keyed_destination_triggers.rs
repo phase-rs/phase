@@ -1,8 +1,10 @@
 //! Real-card runtime tests for owner-keyed destination-zone triggers (CR 400.3, CR 108.2b, CR 110.1).
 
+use crate::support::shared_card_db;
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     ControllerRef, Effect, FilterProp, OriginConstraint, QuantityExpr, TargetFilter, TargetRef,
@@ -11,7 +13,10 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization, StackEntryKind,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -3353,6 +3358,15 @@ fn v12_disa_mill_returns_only_owned_lhurgoyf_and_excludes_battlefield() {
     }
 }
 
+fn assert_infestation_count(runner: &GameRunner, infestation: ObjectId) {
+    let source = &runner.state().objects[&infestation];
+    let key = source.trigger_definition_ref(&source.trigger_definitions[1]);
+    assert_eq!(
+        runner.state().trigger_fire_counts_this_turn.get(&key),
+        Some(&1)
+    );
+}
+
 fn resolve_infestation_trigger(runner: &mut GameRunner, infestation: ObjectId) {
     // CR 603.3 + CR 603.3a: one trigger on the stack under the source controller.
     assert_eq!(trigger_instances(runner.state()), 1);
@@ -3401,9 +3415,6 @@ fn assert_insects(runner: &GameRunner, expected: usize) {
 
 #[test]
 fn crawling_infestation_only_once_on_each_own_turn() {
-    use crate::support::shared_card_db;
-    use engine::game::scenario_db::GameScenarioDbExt;
-
     let db = shared_card_db().expect("integration card database");
     for accept in [true, false] {
         let mut scenario = GameScenario::new();
@@ -3432,12 +3443,14 @@ fn crawling_infestation_only_once_on_each_own_turn() {
         // CR 603.2c: both creature cards arrive in one “one or more” event.
         activate_millstone_until_resolved(&mut runner, first, P0);
         assert_eq!(runner.state().graveyard_of(P0).len(), 2);
+        assert_infestation_count(&runner, infestation);
         resolve_infestation_trigger(&mut runner, infestation);
         assert_insects(&runner, 1);
 
         // A separate batch on the same turn hits the printed trigger limit.
         activate_millstone_until_resolved(&mut runner, second, P0);
         assert_eq!(runner.state().graveyard_of(P0).len(), 4);
+        assert_infestation_count(&runner, infestation);
         assert_insects(&runner, 1);
 
         // CR 603.2: even with a fresh limit, P1's turn fails the event condition.
@@ -3445,9 +3458,10 @@ fn crawling_infestation_only_once_on_each_own_turn() {
         assert_eq!(runner.state().active_player, P1);
         assert_eq!(runner.state().phase, Phase::Upkeep);
         assert_settled(&runner);
-        assert!(runner.state().triggers_fired_this_turn.is_empty());
+        assert!(runner.state().trigger_fire_counts_this_turn.is_empty());
         add_mana(&mut runner, P1, ManaType::Colorless, 2);
         activate_millstone_until_resolved(&mut runner, opposing, P0);
+        assert!(runner.state().trigger_fire_counts_this_turn.is_empty());
         assert_eq!(runner.state().graveyard_of(P0).len(), 6);
         assert_insects(&runner, 1);
 
@@ -3489,9 +3503,6 @@ fn crawling_infestation_only_once_on_each_own_turn() {
 
 #[test]
 fn crawling_infestation_must_survive_to_see_its_controllers_creature_die() {
-    use crate::support::shared_card_db;
-    use engine::game::scenario_db::GameScenarioDbExt;
-
     let db = shared_card_db().expect("integration card database");
     for (spell, survives) in [("Fumigate", true), ("Planar Cleansing", false)] {
         let mut scenario = GameScenario::new();
@@ -3520,5 +3531,514 @@ fn crawling_infestation_must_survive_to_see_its_controllers_creature_die() {
             assert!(runner.state().graveyard_of(P1).contains(&infestation));
             assert_insects(&runner, 0);
         }
+    }
+}
+
+#[test]
+fn crawling_infestation_rechecks_animated_land_in_the_graveyard() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let infestation = scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, db);
+    let land = scenario.add_real_card(P0, "Mutavault", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Fumigate", Zone::Hand, db);
+    let stone = scenario.add_real_card(P0, "Millstone", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Colorless, 1);
+    runner.activate(land, 1).resolve();
+    assert_settled(&runner);
+    assert!(runner.state().objects[&land]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+    add_mana(&mut runner, P0, ManaType::White, 5);
+    cast_until_resolved(&mut runner, spell, &[]);
+    assert!(runner.state().graveyard_of(P0).contains(&land));
+    assert_eq!(
+        runner.state().objects[&land].card_types.core_types,
+        [CoreType::Land]
+    );
+    assert!(runner.state().battlefield.contains(&infestation));
+    assert_eq!(
+        trigger_instances(runner.state()),
+        0,
+        "Mutavault is a land card in the graveyard, stack {:?}",
+        runner.stack_names()
+    );
+    assert_insects(&runner, 0);
+    add_mana(&mut runner, P0, ManaType::Colorless, 2);
+    activate_millstone_until_resolved(&mut runner, stone, P0);
+    resolve_infestation_trigger(&mut runner, infestation);
+    assert_insects(&runner, 1);
+}
+
+#[test]
+fn crawling_infestation_sees_the_front_face_of_a_destroyed_mdfc_land() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let infestation = scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, db);
+    let mammoth = scenario.add_real_card(P0, "Kazandu Mammoth", Zone::Hand, db);
+    let rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
+    let mut runner = scenario.build();
+    // CR 712.12 + CR 712.8f: play the land face.
+    let card_id = runner.state().objects[&mammoth].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: mammoth,
+            card_id,
+        })
+        .expect("play Kazandu Valley");
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&mammoth].card_types.core_types,
+        [CoreType::Land]
+    );
+    add_mana(&mut runner, P0, ManaType::Red, 3);
+    cast_until_resolved(&mut runner, rain, &[mammoth]);
+    // CR 712.8a: the graveyard sees only the front face.
+    assert!(runner.state().graveyard_of(P0).contains(&mammoth));
+    assert_eq!(
+        runner.state().objects[&mammoth].card_types.core_types,
+        [CoreType::Creature]
+    );
+    resolve_infestation_trigger(&mut runner, infestation);
+    assert_insects(&runner, 1);
+}
+
+// CR 603.3a + CR 603.3b: verify the source multiset at ordering and publication.
+fn assert_teysa_triggers(runner: &mut GameRunner, expected: &[ObjectId]) {
+    let check = |mut sources: Vec<ObjectId>| {
+        let mut wanted = expected.to_vec();
+        sources.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(sources, wanted);
+    };
+    if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
+        assert_eq!(*player, P0);
+        check(triggers.iter().map(|t| t.source_id).collect());
+        let order = (0..triggers.len()).collect();
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("order Teysa triggers");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(trigger_instances(runner.state()), expected.len());
+    check(
+        runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| {
+                assert_eq!(entry.controller, P0);
+                assert!(matches!(
+                    entry.kind,
+                    StackEntryKind::TriggeredAbility { .. }
+                ));
+                entry.source_id
+            })
+            .collect(),
+    );
+}
+
+fn teysa_murder(observer: &str) -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, observer, Zone::Battlefield, db);
+    let teysa = scenario.add_real_card(P0, "Teysa Karlov", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let stone = scenario.add_real_card(P0, "Millstone", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Black, 3);
+    cast_until_resolved(&mut runner, spell, &[bears]);
+    assert!(runner.state().graveyard_of(P0).contains(&bears));
+    assert!(runner.state().battlefield.contains(&teysa));
+    (runner, source, stone)
+}
+
+#[test]
+fn crawling_infestation_teysa_turn_limit() {
+    let (mut runner, infestation, stone) = teysa_murder("Crawling Infestation");
+    assert_eq!(trigger_instances(runner.state()), 1);
+    assert_infestation_count(&runner, infestation);
+    resolve_infestation_trigger(&mut runner, infestation);
+    assert_insects(&runner, 1);
+    let save = capture_graveyard_game(&mut runner);
+    runner = restore_graveyard_game(save);
+    assert_infestation_count(&runner, infestation);
+    add_mana(&mut runner, P0, ManaType::Colorless, 2);
+    activate_millstone_until_resolved(&mut runner, stone, P0);
+    assert_eq!(runner.state().graveyard_of(P0).len(), 4);
+    assert_infestation_count(&runner, infestation);
+    assert_insects(&runner, 1);
+}
+
+#[test]
+fn teysa_respects_sefris_limit_without_a_turn_window() {
+    use engine::game::dungeon::DungeonId;
+    let (mut runner, sefris, _) = teysa_murder("Sefris of the Hidden Ways");
+    assert_teysa_triggers(&mut runner, &[sefris]);
+    runner.resolve_top();
+    let dungeon = DungeonId::TombOfAnnihilation;
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ChooseDungeon { player: P0, options } if options.iter().any(|o| o.dungeon == dungeon))
+    );
+    runner
+        .act(GameAction::ChooseDungeon { dungeon })
+        .expect("enter Tomb of Annihilation");
+    let progress = &runner.state().dungeon_progress[&P0];
+    assert_eq!(progress.current_dungeon, Some(dungeon));
+    assert_eq!(progress.current_room, 0);
+    drain_to_optional_or_priority(&mut runner);
+    assert_settled(&runner);
+    assert_eq!((life(&runner, P0), life(&runner, P1)), (19, 19));
+}
+
+#[test]
+fn teysa_still_doubles_bastions_unrestricted_death_trigger() {
+    let (mut runner, bastion, _) = teysa_murder("Bastion of Remembrance");
+    assert_teysa_triggers(&mut runner, &[bastion, bastion]);
+    drain_to_optional_or_priority(&mut runner);
+    assert_settled(&runner);
+    assert_eq!((life(&runner, P0), life(&runner, P1)), (22, 18));
+}
+
+#[test]
+fn teysa_doubles_the_first_land_event_but_respects_sand_scouts_trigger_limit() {
+    let db = shared_card_db().expect("integration card database");
+    for manifest in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sensation = scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
+        let scout = scenario.add_real_card(P0, "Sand Scout", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Teysa Karlov", Zone::Battlefield, db);
+        let second = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        let rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+        let (first, summons) = if manifest {
+            (
+                scenario.add_real_card(P0, "Forest", Zone::Library, db),
+                Some(scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db)),
+            )
+        } else {
+            (
+                scenario.add_real_card(P0, "Mutavault", Zone::Battlefield, db),
+                None,
+            )
+        };
+        let mut runner = scenario.build();
+        if let Some(spell) = summons {
+            // CR 701.40a: the face-down Forest is only a creature.
+            add_mana(&mut runner, P0, ManaType::White, 2);
+            cast_until_resolved(&mut runner, spell, &[]);
+            assert_eq!(
+                runner.state().objects[&first].card_types.core_types,
+                [CoreType::Creature]
+            );
+        } else {
+            add_mana(&mut runner, P0, ManaType::Colorless, 1);
+            runner.activate(first, 1).resolve();
+            assert!(runner.state().objects[&first]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature));
+        }
+        assert_settled(&runner);
+        add_mana(&mut runner, P0, ManaType::Black, 3);
+        cast_until_resolved(&mut runner, murder, &[first]);
+        // CR 700.4 + CR 603.10: a creature died and a land card arrived.
+        assert!(runner.state().graveyard_of(P0).contains(&first));
+        assert_eq!(
+            runner.state().objects[&first].card_types.core_types,
+            [CoreType::Land]
+        );
+        assert_teysa_triggers(&mut runner, &[sensation, sensation, scout]);
+        drain_to_optional_or_priority(&mut runner);
+        let check_tokens = |runner: &GameRunner| {
+            assert_settled(runner);
+            let mut types = runner
+                .state()
+                .battlefield
+                .iter()
+                .map(|id| &runner.state().objects[id])
+                .filter(|o| o.is_token)
+                .map(|o| {
+                    assert_eq!(o.controller, P0);
+                    o.card_types.subtypes.join(" ")
+                })
+                .collect::<Vec<_>>();
+            types.sort();
+            assert_eq!(types, ["Insect", "Insect", "Sand Warrior"]);
+        };
+        check_tokens(&runner);
+        add_mana(&mut runner, P0, ManaType::Red, 3);
+        cast_until_resolved(&mut runner, rain, &[second]);
+        assert!(runner.state().graveyard_of(P0).contains(&second));
+        check_tokens(&runner);
+    }
+}
+
+#[test]
+fn crawling_infestation_ignores_a_countered_copy_then_counts_the_real_dragon() {
+    use engine::types::actions::CastChoice;
+    use engine::types::game_state::CastOfferKind;
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let infestation = scenario.add_real_card(P0, "Crawling Infestation", Zone::Battlefield, db);
+    let garth = scenario.add_real_card(P0, "Garth One-Eye", Zone::Battlefield, db);
+    let real = scenario.add_real_card(P0, "Shivan Dragon", Zone::Hand, db);
+    let counters = [(); 2].map(|_| scenario.add_real_card(P1, "Counterspell", Zone::Hand, db));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    add_mana(&mut runner, P0, ManaType::Red, 12);
+    add_mana(&mut runner, P1, ManaType::Blue, 4);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: garth,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Garth");
+    runner.resolve_top();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, options, .. }
+            if options.iter().any(|n| n == "Shivan Dragon")
+    ));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Shivan Dragon".into(),
+        })
+        .expect("choose Dragon");
+    let copy = runner.state().last_created_token_ids[0];
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == garth
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("cast the copy");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::GraveyardPaidCast { hit_card, .. },
+        } if hit_card == copy
+    ));
+    runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("take Garth offer");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pay for the copy");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let spell = &runner.state().objects[&copy];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert_eq!(spell.name, "Shivan Dragon");
+    assert!(spell.is_copy && !spell.is_token);
+    cast_until_resolved(&mut runner, counters[0], &[copy]);
+    // CR 701.6a + CR 108.2: the copy reaches the graveyard without being a card.
+    assert!(runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .any(|r| r.object_id == copy
+            && r.from_zone == Some(Zone::Stack)
+            && r.to_zone == Zone::Graveyard));
+    assert_insects(&runner, 0);
+    give_priority(&mut runner, P0);
+    runner.cast(real).commit();
+    cast_until_resolved(&mut runner, counters[1], &[real]);
+    assert!(runner.state().graveyard_of(P0).contains(&real));
+    resolve_infestation_trigger(&mut runner, infestation);
+    assert_insects(&runner, 1);
+}
+
+fn capture_graveyard_game(runner: &mut GameRunner) -> serde_json::Value {
+    assert_settled(runner);
+    runner.state_mut().capture_rng_word_pos();
+    serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap()
+}
+
+fn restore_graveyard_game(save: serde_json::Value) -> GameRunner {
+    let save: PersistedGameState =
+        serde_json::from_value(save).expect("current graveyard limits decode");
+    let restored = save
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|state| {
+            engine::game::rehydrate_game_from_card_db_with_finalization(
+                state,
+                shared_card_db().unwrap(),
+                engine::game::CardDbRehydrationFinalization::Defer,
+            );
+            state.rehydrate_rng();
+            Ok(())
+        })
+        .expect("current graveyard limits restore");
+    GameRunner::from_state(restored)
+}
+
+#[test]
+fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
+    use engine::types::ability::{ContinuousModification, TriggerConstraint, TriggerPrintedOrigin};
+    let db = shared_card_db().expect("integration card database");
+    for (spell, depart) in [
+        ("Cackling Counterpart", false),
+        ("Mirrorweave", false),
+        ("Cackling Counterpart", true),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let scout = scenario.add_real_card(P0, "Sand Scout", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let copy = scenario.add_real_card(P0, spell, Zone::Hand, db);
+        let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        add_mana(&mut runner, P0, ManaType::Blue, 4);
+        cast_until_resolved(&mut runner, copy, &[scout]);
+        assert_settled(&runner);
+        // CR 707.2: both kinds of copy carry the printed trigger.
+        let recipient = if spell == "Mirrorweave" {
+            bears
+        } else {
+            let id = runner.state().last_created_token_ids[0];
+            assert!(runner.state().objects[&id].is_token);
+            id
+        };
+        let printed = db.get_face_by_name("Sand Scout").unwrap().triggers[1].clone();
+        assert_eq!(
+            printed.constraint,
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+        );
+        assert_eq!(
+            runner.state().objects[&recipient].trigger_definitions[1].definition,
+            printed
+        );
+        let (carrier, origins_key, definitions_key) = if depart {
+            add_mana(&mut runner, P0, ManaType::White, 2);
+            cast_until_resolved(&mut runner, pacifism, &[recipient]);
+            assert_settled(&runner);
+            assert_eq!(
+                runner.state().objects[&pacifism].attached_to,
+                Some(recipient.into())
+            );
+            add_mana(&mut runner, P0, ManaType::Black, 3);
+            cast_until_resolved(&mut runner, murder, &[recipient]);
+            let index = runner
+                .state()
+                .zone_changes_this_turn
+                .iter()
+                .position(|r| {
+                    r.object_id == recipient
+                        && r.from_zone == Some(Zone::Battlefield)
+                        && r.to_zone == Zone::Graveyard
+                })
+                .expect("the attached Scout token died");
+            (
+                format!("/state/zone_changes_this_turn/{index}/departure_copy/source/values"),
+                "trigger_printed_origins",
+                "trigger_definitions",
+            )
+        } else if recipient == bears {
+            let (index, slot) = runner
+                .state()
+                .transient_continuous_effects
+                .iter()
+                .enumerate()
+                .find_map(|(index, effect)| {
+                    let slot = effect.modifications.iter().position(|m| {
+                        matches!(
+                            m, ContinuousModification::CopyValues { values, .. }
+                                if values.trigger_definitions.get(1) == Some(&printed)
+                        )
+                    })?;
+                    Some((index, slot))
+                })
+                .expect("Mirrorweave granted the trigger to the Bears");
+            (
+                format!("/state/transient_continuous_effects/{index}/modifications/{slot}/values"),
+                "trigger_printed_origins",
+                "trigger_definitions",
+            )
+        } else {
+            (
+                format!("/state/objects/{}", recipient.0),
+                "base_trigger_printed_origins",
+                "base_trigger_definitions",
+            )
+        };
+        let current = capture_graveyard_game(&mut runner);
+        let donor = format!("/state/objects/{}/base_trigger_definitions/1", scout.0);
+        let slot = format!("{carrier}/{definitions_key}/1");
+        let origin: TriggerPrintedOrigin = serde_json::from_value(
+            current
+                .pointer(&format!("{carrier}/{origins_key}/1"))
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_face_by_printed_ref(&origin.printed_ref)
+                .unwrap()
+                .triggers[origin.printed_occurrence],
+            printed
+        );
+        let restored = restore_graveyard_game(current.clone());
+        assert_settled(&restored);
+        if !depart {
+            assert_eq!(
+                restored.state().objects[&recipient].trigger_definitions[1].definition,
+                printed
+            );
+        }
+        let mut legacy = current;
+        let definition = legacy.pointer_mut(&slot).unwrap();
+        assert_eq!(*definition, serde_json::to_value(&printed).unwrap());
+        definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+        if !depart {
+            let live = legacy
+                .pointer_mut(&format!(
+                    "/state/objects/{}/trigger_definitions/1/definition",
+                    recipient.0
+                ))
+                .unwrap();
+            assert_eq!(*live, serde_json::to_value(&printed).unwrap());
+            live["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+        }
+        assert_eq!(
+            legacy.pointer(&donor).unwrap(),
+            &serde_json::to_value(&printed).unwrap()
+        );
+        let error = serde_json::from_value::<PersistedGameState>(legacy)
+            .expect_err("incompatible copy must not decode");
+        assert_eq!(
+            error.to_string(),
+            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+        );
     }
 }
