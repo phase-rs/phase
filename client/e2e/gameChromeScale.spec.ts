@@ -1327,7 +1327,7 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   save.state.command_zone.push(900);
   save.state.next_object_id = Math.max(save.state.next_object_id, 901);
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"], restoredState: save });
-  const name = page.getByTestId("player-area-0").locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
+  const name = page.locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
   await expect(name).toBeVisible({ timeout: 30_000 });
   const lineHeight = async () => (await name.boundingBox())!.height;
   const base = await lineHeight();
@@ -1493,7 +1493,7 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
-  const dock = page.getByTestId("player-area-0").locator('[data-command-dock="player"]');
+  const dock = page.locator('[data-command-dock="player"]');
   const emblem = dock.getByText("✦1", { exact: true });
   const damage = dock.getByText("10", { exact: true });
   await expect(emblem).toBeVisible();

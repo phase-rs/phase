@@ -382,6 +382,8 @@ interface PlayerAreaProps {
   /** The page draws this opponent's command dock under their piles: the command cell stays empty,
    *  and the rows under the dock keep its measured width clear (0 until it is measured). */
   commandReserve?: (MeasuredBox & { reachesCreatures?: boolean }) | null;
+  /** The page draws this viewer's command dock in the action rail: the own command cell stays empty. */
+  commandInRail?: boolean;
 }
 
 export function PlayerArea({
@@ -395,6 +397,7 @@ export function PlayerArea({
   splitOverview = false,
   fitSeat = false,
   commandReserve = null,
+  commandInRail = false,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -655,7 +658,7 @@ export function PlayerArea({
       badgeClass: "bg-amber-400",
       // The page draws the opponent's dock under their piles: this cell stays empty and the middle
       // row below keeps the dock's width clear instead, so a reordered cell cannot slide under it.
-      content: commandReserve ? null : (
+      content: commandReserve || (commandInRail && !isMirrored) ? null : (
         <CommandDock
           playerId={playerId}
           isMirrored={isMirrored}

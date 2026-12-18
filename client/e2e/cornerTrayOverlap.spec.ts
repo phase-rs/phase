@@ -139,6 +139,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     }];
   });
   const cards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]", [0.2, 0.5, 0.8]);
+  // The commander in the rail's home is one of the rail's own parts, so the rail is not measured against it.
+  const boardCards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]:not([data-commander-home] *)", [0.2, 0.5, 0.8]);
   const hand = visible("[data-flex-zone='playerHandRow'] [data-hand-card]");
   const trays = visible(tray);
   const phaseButtons = visible(`${tray} button`);
@@ -166,9 +168,10 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     actionHandOverlaps: overlaps(controls, hand),
     // The viewer's plate and phase chips float over the rows.
     plateOverlaps: overlaps(visible("[data-player-hud-anchor] :is(button, [data-hud-plate])"), cards),
-    // Everything the rail draws, not just its buttons: status line, hand badge and panel.
+    // Everything the rail draws, not just its buttons: status line, hand badge, panel and the commander's home.
     railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
-      "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
+      "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator], " +
+      "[data-commander-home] [data-command-dock]"), boardCards),
   };
 }, traySelector));
 
@@ -214,7 +217,7 @@ for (const [width, height, display = "full_card"] of [
       test(`${seats} seats: corner controls clear battlefield and commander cards`, async ({ page }, testInfo) => {
         await loadBoard(page, seats, display);
         const ownArea = page.getByTestId("player-area-0");
-        await expect(ownArea.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
+        await expect(page.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
         await expect(ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(2);
         const tray = page.locator(traySelector);
         const phaseChip = page.getByRole("button", { name: /open phase stop settings/i });
@@ -424,7 +427,7 @@ test("the commander and a collapsed support tile are cleared like any card", asy
   await expect.poll(() => page.evaluate(() => {
     const parts = Array.from(document.querySelectorAll("[data-mobile-action-right] button, .corner-action-panel, [data-testid='turn-status-line']"),
       (part) => part.getBoundingClientRect()).filter((part) => part.width);
-    return Array.from(document.querySelectorAll("[data-rail-yield] :is([data-zone-summary], [data-command-dock] [data-object-id])"), (tile) => tile.getBoundingClientRect())
+    return Array.from(document.querySelectorAll("[data-rail-yield] :is([data-zone-summary], [data-command-dock] [data-object-id]:not([data-commander-home] *))"), (tile) => tile.getBoundingClientRect())
       .filter((tile) => parts.some((part) => tile.left < part.right && tile.right > part.left && tile.top < part.bottom && tile.bottom > part.top)).length;
   })).toBe(0);
 });
@@ -439,7 +442,7 @@ const plateClearance = (page: Page) => page.evaluate(() => {
     };
     return {
       offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
-      onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]"),
+      onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]:not([data-commander-home] *)"),
       onHand: on("[data-hand-card]"),
     };
 });
@@ -753,4 +756,228 @@ test("a melded creature's extra width is counted in the one-line size beside the
   expect(await row.evaluate((r) => [getComputedStyle(r).overflowY, r.getBoundingClientRect().height <= r.parentElement!.getBoundingClientRect().height + 0.5])).toEqual(["auto", true]);
   await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
   await context.close();
+});
+
+// Howard, 2026-12-18: the commander's home is above the action buttons, part of the button column, never in the board's row. Approved frames: audit/series/commander-home/r2/c-narrow (prototype dcf628b304).
+/** Main's own board cards before Undo (sorted width x height, e19c9d1f6e): the commander's home never shrinks one. */
+const MAIN_OWN_CARDS: Record<string, number[][]> = {
+  "mouse 1024x768 2p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
+  "mouse 1024x768 2p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
+  "mouse 1024x768 4p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
+  "mouse 1024x768 4p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
+  "mouse 1121x768 2p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
+  "mouse 1121x768 2p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
+  "mouse 1121x768 4p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
+  "mouse 1121x768 4p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
+  "mouse 1366x768 2p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
+  "mouse 1366x768 2p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
+  "mouse 1366x768 4p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
+  "mouse 1366x768 4p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
+  "mouse 1920x1080 2p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "mouse 1920x1080 2p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "mouse 1920x1080 4p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "mouse 1920x1080 4p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "mouse 2560x1440 2p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "mouse 2560x1440 2p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "mouse 2560x1440 4p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "mouse 2560x1440 4p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "mouse 3840x2160 2p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "mouse 3840x2160 2p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "mouse 3840x2160 4p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "mouse 3840x2160 4p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "touch 1024x768 2p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
+  "touch 1024x768 2p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
+  "touch 1024x768 4p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
+  "touch 1024x768 4p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
+  "touch 1121x768 2p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
+  "touch 1121x768 2p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
+  "touch 1121x768 4p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
+  "touch 1121x768 4p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
+  "touch 1366x768 2p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
+  "touch 1366x768 2p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
+  "touch 1366x768 4p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
+  "touch 1366x768 4p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
+  "touch 1920x1080 2p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "touch 1920x1080 2p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "touch 1920x1080 4p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "touch 1920x1080 4p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
+  "touch 2560x1440 2p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "touch 2560x1440 2p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "touch 2560x1440 4p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "touch 2560x1440 4p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
+  "touch 3840x2160 2p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "touch 3840x2160 2p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "touch 3840x2160 4p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+  "touch 3840x2160 4p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+};
+
+interface HomeState {
+  card: { x: number; y: number; width: number; height: number; left: number; top: number; right: number; bottom: number };
+  inHome: boolean;
+  rail: { left: number; right: number };
+  statusTop: number | null;
+  tab: { left: number; top: number; right: number; bottom: number } | null;
+  overlaps: string[];
+  gaps: number[];
+  own: number[][];
+}
+
+/** The commander's place in the rail's home and what of the board lies over it, in plain numbers. */
+async function readHome(page: Page): Promise<HomeState> {
+  return page.evaluate(() => {
+    const rectOf = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const cardEl = document.querySelector("[data-command-dock='player'] [data-object-id]");
+    const railEl = document.querySelector("[data-flex-zone='actionRail']");
+    const cardBox = cardEl ? rectOf(cardEl) : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const railBox = railEl ? rectOf(railEl) : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const card = {
+      x: cardBox.left, y: cardBox.top, width: cardBox.width, height: cardBox.height,
+      left: cardBox.left, top: cardBox.top, right: cardBox.right, bottom: cardBox.bottom,
+    };
+    const inHome = cardEl?.closest("[data-commander-home]") != null;
+
+    const statusEl = Array.from(document.querySelectorAll("[data-flex-zone='actionRail'] [data-testid='turn-status-line']"))
+      .find((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    const statusTop = statusEl ? statusEl.getBoundingClientRect().top : null;
+
+    const tabEl = document.querySelector(".commander-rail-tab");
+    const tabBox = tabEl ? rectOf(tabEl) : null;
+    const tab = tabBox && tabBox.width > 0 && tabBox.height > 0
+      ? { left: tabBox.left, top: tabBox.top, right: tabBox.right, bottom: tabBox.bottom }
+      : null;
+
+    const labelOf = (el: Element) => {
+      const testid = el.getAttribute("data-testid");
+      const aria = el.getAttribute("aria-label");
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+      return [
+        el.tagName.toLowerCase(),
+        testid ? `[data-testid=${testid}]` : "",
+        aria ? `[aria-label=${aria}]` : "",
+        text ? `"${text}"` : "",
+      ].join("");
+    };
+
+    const overlapSelector = [
+      "[data-testid='turn-status-line']",
+      "[data-undo-button]",
+      "[data-undo-reserve]",
+      "[data-hand-card]",
+      "[data-permanent-card]",
+      "[data-zone-summary]",
+      "[data-player-hud-anchor] *",
+      "[data-stack-dock] *",
+      "[data-flex-zone='actionRail'] button",
+      "[data-testid='action-rail-status-row'] > *",
+      "[role='region'][aria-label='Game log panel']",
+    ].join(", ");
+    const overlaps = Array.from(document.querySelectorAll(overlapSelector))
+      .filter((el) => !el.closest("[data-command-dock='player']"))
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 0)) return false;
+        const ix = Math.min(r.right, card.right) - Math.max(r.left, card.left);
+        const iy = Math.min(r.bottom, card.bottom) - Math.max(r.top, card.top);
+        return ix > 0.5 && iy > 0.5;
+      })
+      .map(labelOf);
+
+    const gaps: number[] = [];
+    if (tab) {
+      const { left: tabLeft, top: tabTop, bottom: tabBottom } = tab;
+      for (const el of Array.from(document.querySelectorAll("[data-rail-yield] :is([data-permanent-card], [data-zone-summary])"))) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.top < tabBottom && r.bottom > tabTop && r.left < tabLeft) {
+          gaps.push(tabLeft - r.right);
+        }
+      }
+    }
+
+    const own = Array.from(document.querySelectorAll("[data-rail-yield] [data-permanent-card]"))
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => [Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+    return { card, inHome, rail: { left: railBox.left, right: railBox.right }, statusTop, tab, overlaps, gaps, own };
+  });
+}
+
+function checkHome(state: HomeState, label: string, key: string) {
+  const where = `${key} ${label}`;
+  expect(state.inHome, `${where}: commander card is inside [data-commander-home]`).toBe(true);
+  expect(state.tab, `${where}: commander outline (.commander-rail-tab) is drawn`).not.toBeNull();
+  expect(state.statusTop, `${where}: rail status line is drawn`).not.toBeNull();
+  const { card, rail, tab } = state;
+  expect(card.bottom, `${where}: commander above the status line and buttons (card bottom <= status top + 0.5)`).toBeLessThanOrEqual((state.statusTop ?? 0) + 0.5);
+  expect(card.left, `${where}: commander inside the button column (left)`).toBeGreaterThanOrEqual(rail.left - 0.5);
+  expect(card.right, `${where}: commander inside the button column (right)`).toBeLessThanOrEqual(rail.right + 0.5);
+  expect(tab!.left, `${where}: outline encloses the commander (left)`).toBeLessThanOrEqual(card.left + 0.5);
+  expect(tab!.top, `${where}: outline encloses the commander (top)`).toBeLessThanOrEqual(card.top + 0.5);
+  expect(tab!.right, `${where}: outline encloses the commander (right)`).toBeGreaterThanOrEqual(card.right - 0.5);
+  expect(state.overlaps, `${where}: commander overlaps nothing`).toEqual([]);
+  for (const gap of state.gaps) {
+    expect(gap, `${where}: own board card left of the outline keeps 16px clearance`).toBeGreaterThanOrEqual(16);
+  }
+  const expected = MAIN_OWN_CARDS[key];
+  if (expected) {
+    expect(state.own.length, `${where}: own board card count`).toBe(expected.length);
+    for (let i = 0; i < Math.min(state.own.length, expected.length); i++) {
+      const [width, height] = state.own[i];
+      const [wantWidth, wantHeight] = expected[i];
+      // Never smaller than main's (a card may grow into the cell the commander left).
+      expect(width, `${where}: own board card ${i} width`).toBeGreaterThanOrEqual(wantWidth - 0.5);
+      expect(height, `${where}: own board card ${i} height`).toBeGreaterThanOrEqual(wantHeight - 0.5);
+    }
+  }
+}
+
+for (const touch of [false, true]) test.describe(`commander home (${touch ? "touch" : "mouse"})`, () => {
+  test.use({ hasTouch: touch });
+  for (const [width, height] of [[1024, 768], [1121, 768], [1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const)
+  for (const seats of [2, 4] as const) for (const logOpen of [false, true] as const)
+  test(`${width}x${height} ${seats} seats log ${logOpen ? "open" : "closed"}: the commander sits above the buttons in its outline, clear of everything, and stays put when Undo appears`, async ({ page }) => {
+    const key = `${touch ? "touch" : "mouse"} ${width}x${height} ${seats}p log ${logOpen ? "open" : "closed"}`;
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, seats, "art_crop");
+    if (logOpen) await openLog(page);
+    const commander = page.locator("[data-command-dock='player'] [data-object-id]").first();
+    await expect(commander).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => {
+      const layout = await geometry(page);
+      const home = await readHome(page);
+      return { railOverlaps: layout.railOverlaps, inHome: home.inHome, outlined: home.tab !== null, overlaps: home.overlaps };
+    }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
+    const before = await readHome(page);
+    checkHome(before, "before Undo", key);
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await expect(page.locator("[data-undo-button]")).toBeVisible();
+    await expect.poll(async () => {
+      const layout = await geometry(page);
+      const home = await readHome(page);
+      return { railOverlaps: layout.railOverlaps, inHome: home.inHome, outlined: home.tab !== null, overlaps: home.overlaps };
+    }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
+    const after = await readHome(page);
+    checkHome(after, "with Undo", key);
+    for (const field of ["x", "y", "width", "height"] as const) {
+      expect(Math.abs(after.card[field] - before.card[field]), `${key} with Undo: commander ${field} moved`).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
+test("while the layout is edited, nothing in the commander's home takes the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  const commander = page.locator("[data-commander-home] [data-object-id]").first();
+  await expect(commander).toBeVisible({ timeout: 30_000 });
+  const taking = () => page.locator("[data-commander-home] *").evaluateAll((parts) =>
+    parts.filter((part) => getComputedStyle(part).pointerEvents !== "none").length);
+  expect(await taking()).toBeGreaterThan(0);
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
+  // Not even its buttons, which the rail otherwise turns back on.
+  await expect.poll(taking).toBe(0);
 });

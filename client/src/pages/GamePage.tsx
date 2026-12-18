@@ -94,6 +94,7 @@ import { CardReportDialog } from "../components/card/CardReportDialog.tsx";
 import { isFocusTargetAvailable } from "../components/ui/focusTarget.ts";
 import { ActionButton } from "../components/board/ActionButton.tsx";
 import { ActionRailStatusRow } from "../components/board/ActionRailStatusRow.tsx";
+import { CommanderRailTab } from "../components/board/CommanderRailTab.tsx";
 import { PriorityModeChip } from "../components/controls/PriorityModeChip.tsx";
 import { CombatPhaseIndicator, PhaseTick } from "../components/controls/PhaseStopBar.tsx";
 import { MobilePhaseChip } from "../components/controls/MobilePhaseChip.tsx";
@@ -1071,10 +1072,12 @@ interface GamePageContentProps {
 /** The slim bar's narrowest arrangement that still shows every control, in HUD px. */
 const MIN_BAR_BESIDE_RAIL_PX = 265;
 
-/** What the narrow rail must not grow over: the player's cards, piles and commander. */
+/** What the narrow rail must not grow over: the player's cards and piles. The commander in the rail's home is part of the rail, not the board. */
 function railSurfaceSelector(playerId: number): string {
   const area = `[data-testid="player-area-${playerId}"]`;
-  return `${area} [data-permanent-card], ${area} [data-zone-summary], [data-command-dock="player"] [data-object-id], [data-command-dock="player"] button`;
+  return `${area} [data-permanent-card], ${area} [data-zone-summary], ` +
+    `[data-command-dock="player"] [data-object-id]:not([data-commander-home] *), ` +
+    `[data-command-dock="player"] button:not([data-commander-home] *)`;
 }
 
 /**
@@ -1273,6 +1276,9 @@ function GamePageContent({
     return () => setBoardChoiceLayerActive(false);
   }, [boardChoiceLayerActive, setBoardChoiceLayerActive]);
   const helpSheetOpen = useUiStore((s) => s.helpSheetOpen);
+  // While the layout is being edited the commander in the rail's home is part of what the
+  // player grabs to move the rail, so its own card gesture stands down.
+  const flexEditMode = useUiStore((s) => s.flexEditMode);
   const setHelpSheetOpen = useUiStore((s) => s.setHelpSheetOpen);
   const dismissedFlowHelpNudge = usePreferencesStore((s) => s.dismissedFlowHelpNudge);
   const dismissedSandboxToolsNudge = usePreferencesStore((s) => s.dismissedSandboxToolsNudge);
@@ -2230,6 +2236,7 @@ function GamePageContent({
             playerHud={slimBar ? undefined : playerHud}
             commandUnderPilesFor={opponentDockPlayerId}
             commandReserve={commandReserve}
+            commandInRail={slimBar && !isSpectatorMode}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}
@@ -2387,7 +2394,7 @@ function GamePageContent({
         }}
       >
         {slimBar && !isSpectatorMode && (
-          // First, and outside data-mobile-action-right: growing upward from
+          // Outside data-mobile-action-right: growing upward from
           // the fixed bottom moves no existing chip, action or first-run hint,
           // nor does it change the hint's independently measured footprint.
           // Empty means display:none, so there is no unused row or flex gap.
@@ -2398,6 +2405,18 @@ function GamePageContent({
             data-player-hud-side-host=""
             className="pointer-events-none flex w-0 flex-col items-end empty:hidden"
           />
+        )}
+        {/* The commander's home sits under the side controls' host: Undo arriving there grows
+            the rail upward from its fixed bottom and never moves the commander. */}
+        {slimBar && !isSpectatorMode && <CommanderRailTab />}
+        {slimBar && !isSpectatorMode && (
+          <div
+            data-commander-home=""
+            data-tap-through
+            className={`pointer-events-none flex w-full justify-end empty:hidden ${flexEditMode ? "[&_*]:!pointer-events-none" : "[&>*]:[pointer-events:var(--tap-through-events,auto)]"}`}
+          >
+            <CommandDock playerId={perspectivePlayerId} isMirrored={false} />
+          </div>
         )}
         {!isSpectatorMode && (
           <div
