@@ -1181,6 +1181,7 @@ test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
 });
 
 type LaneWindow = { __laneFrames?: number[] };
+type LaneGlideWindow = { __laneGlides?: Animation[] };
 
 /** Start recording the board grid's left edge every animation frame, and return its current left. */
 async function startLaneRecorder(page: Page): Promise<number> {
@@ -1229,11 +1230,11 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
       expect(peeked - start, "the board settles one lane further right").toBeCloseTo(45, 0);
       expect(restored, "and returns to where it started").toBeCloseTo(start, 0);
       const steps = frames.slice(1).map((x, index) => x - frames[index]!);
-      // The 200ms ease-in-out transform glide moves under 10px a frame at 60Hz; 30 leaves room for a
-      // dropped frame and still fails the old one-frame 45px jump.
-      expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(30);
-      expect(steps.filter((step) => step > 0.01).length, "the board glides right over several frames").toBeGreaterThanOrEqual(4);
-      expect(steps.filter((step) => step < -0.01).length, "and back left over several frames").toBeGreaterThanOrEqual(4);
+      // Slow test hosts draw a frame every 60-80ms; 40 leaves room for that and still fails the old
+      // one-frame 45px jump.
+      expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(40);
+      expect(steps.filter((step) => step > 0.01).length, "the board glides right over several frames").toBeGreaterThanOrEqual(2);
+      expect(steps.filter((step) => step < -0.01).length, "and back left over several frames").toBeGreaterThanOrEqual(2);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
 
@@ -1243,46 +1244,49 @@ for (const size of [{ width: 812, height: 375 }, { width: 640, height: 300 }]) {
         preferences: { logPanelLastChoice: "closed", animationSpeedMultiplier: 1 },
       });
       await page.emulateMedia({ reducedMotion: "no-preference" });
-      const start = await startLaneRecorder(page);
+      const start = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
+      // The glides are paused by the test, so the interruption lands at a known point however slow the frames are.
+      await page.evaluate(() => {
+        const w = window as unknown as LaneGlideWindow;
+        w.__laneGlides = [];
+        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
+        const original = HTMLElement.prototype.animate;
+        HTMLElement.prototype.animate = function (keyframes, options) {
+          const animation = original.call(this, keyframes, options);
+          const first = Array.isArray(keyframes) ? keyframes[0] : null;
+          const transform = (first as Keyframe | undefined)?.transform;
+          if (this.contains(grid) && typeof transform === "string" && transform.startsWith("translateX(")) {
+            w.__laneGlides!.push(animation);
+            animation.pause();
+          }
+          return animation;
+        };
+      });
       await page.getByLabel(PEEK).click();
-      // Playwright's click waits for the tab to be stable, which lands after the 200ms glide; dispatch in the page.
-      const clickedAt = await page.evaluate(
-        ({ label, atStart }) => {
-          const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
-          const channel = new MessageChannel();
-          let frames = 0;
-          const { promise, resolve } = Promise.withResolvers<number | null>();
-          const sample = () => {
-            requestAnimationFrame(() => channel.port2.postMessage(null));
-          };
-          channel.port1.onmessage = () => {
-            const now = grid.getBoundingClientRect().left;
-            if (now > atStart + 5 && now < atStart + 30) {
-              document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click();
-              resolve(now);
-              return;
-            }
-            if (++frames >= 120) {
-              resolve(null);
-              return;
-            }
-            sample();
-          };
-          sample();
-          return promise;
-        },
-        { label: RESTORE, atStart: start },
-      );
-      expect(clickedAt, "Restore lands while the board is mid-glide").not.toBeNull();
-      await page.waitForTimeout(800);
-      const frames = await page.evaluate(() => (window as unknown as LaneWindow).__laneFrames ?? []);
-      const steps = frames.slice(1).map((x, index) => x - frames[index]!);
-      expect(Math.max(...steps.map(Math.abs)), "no frame jumps the lane").toBeLessThan(30);
-      for (const frame of frames) {
-        expect(frame, "no frame overshoots either end").toBeGreaterThanOrEqual(start - 1);
-        expect(frame, "no frame overshoots either end").toBeLessThanOrEqual(start + 46);
-      }
-      expect(frames.at(-1)!, "the board returns to where it started").toBeCloseTo(start, 0);
+      await page.waitForFunction(() => (window as unknown as LaneGlideWindow).__laneGlides?.length === 1);
+      const beforeRestore = await page.evaluate(() => {
+        const w = window as unknown as LaneGlideWindow;
+        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
+        w.__laneGlides![0]!.currentTime = 100;
+        return grid.getBoundingClientRect().left;
+      });
+      expect(beforeRestore, "the first glide is half way").toBeGreaterThan(start + 5);
+      expect(beforeRestore, "the first glide is half way").toBeLessThan(start + 40);
+      await page.getByLabel(RESTORE).click();
+      await page.waitForFunction(() => (window as unknown as LaneGlideWindow).__laneGlides?.length === 2);
+      const { first, drawn } = await page.evaluate(() => {
+        const w = window as unknown as LaneGlideWindow;
+        const grid = document.querySelector<HTMLElement>("[data-board-grid]")!;
+        return { first: w.__laneGlides![0]!.playState, drawn: grid.getBoundingClientRect().left };
+      });
+      expect(first, "Restore cancels the first glide").toBe("idle");
+      expect(drawn, "the second glide starts where the board was drawn").toBeCloseTo(beforeRestore, 0);
+      await page.evaluate(() => {
+        (window as unknown as LaneGlideWindow).__laneGlides![1]!.play();
+      });
+      await page.waitForTimeout(500);
+      const end = await page.locator("[data-board-grid]").evaluate((grid) => grid.getBoundingClientRect().left);
+      expect(end, "and ends where the board started").toBeCloseTo(start, 0);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });
