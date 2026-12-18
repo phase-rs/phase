@@ -19545,6 +19545,11 @@ pub enum StaticCondition {
     /// `And([DuringYourTurn, FirstCombatPhaseOfTurn])` at the parse layer
     /// (CR 109.5: "your" = the ability's controller).
     FirstCombatPhaseOfTurn,
+    /// CR 500.1 + CR 611.3a: live phase or step membership. Compose with
+    /// DuringYourTurn for a window scoped to the ability's controller.
+    CurrentPhaseIs {
+        phases: Vec<Phase>,
+    },
     /// CR 102.3 + CR 805.4a: The active player is an opponent of this static
     /// ability's controller. This is deliberately distinct from
     /// `Not(DuringYourTurn)`: in team games, a teammate may be the active
@@ -19835,6 +19840,7 @@ impl StaticCondition {
             | StaticCondition::AdditionalCostPaid
             | StaticCondition::CastingAsVariant { .. }
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => None,
         }
@@ -19988,6 +19994,7 @@ impl StaticCondition {
             | StaticCondition::SourceInZone { .. }
             | StaticCondition::EnchantedIsFaceDown
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => None,
         }
@@ -20239,6 +20246,7 @@ impl StaticCondition {
             // Absolute player-scope endpoints: nothing to re-anchor to the
             // defending player, so the class stays unanchorable.
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => None,
         }
@@ -20364,6 +20372,7 @@ impl StaticCondition {
             | StaticCondition::AdditionalCostPaid
             | StaticCondition::CastingAsVariant { .. }
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => visit(self),
         }
@@ -23967,9 +23976,8 @@ pub enum ExcessRecipient {
     },
 }
 
-/// CR 120.3: Source characteristics captured before applying an already-replaced
-/// damage event. Used only by internal continuations that resume Phase C damage
-/// application after a nested replacement choice.
+/// CR 120.3 + CR 608.2h: source characteristics for pending damage forecasts
+/// and continuations that resume damage after a nested replacement choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageContextSnapshot {
     pub source_id: ObjectId,
@@ -34453,11 +34461,13 @@ impl fmt::Debug for Effect {
         // optimized for LLM consumption. Uses Serialize (not Debug) internally,
         // completely breaking the recursive Debug chain.
         // Respects the alternate flag: `{:#?}` → pretty JSON, `{:?}` → compact JSON.
-        let json = if f.alternate() {
-            serde_json::to_string_pretty(self)
-        } else {
-            serde_json::to_string(self)
-        };
+        let json = without_printed_clauses(|| {
+            if f.alternate() {
+                serde_json::to_string_pretty(self)
+            } else {
+                serde_json::to_string(self)
+            }
+        });
         match json {
             Ok(s) => f.write_str(&s),
             Err(_) => {
@@ -40602,6 +40612,47 @@ pub enum InstructionResultRead {
     },
 }
 
+/// A final root coordinate in one of the face's two independent tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrintedProducer {
+    Spell(usize),
+    Trigger(usize),
+}
+
+/// Only the parser can establish this correspondence. The depth is relative
+/// to the individual printed root, before separate spells are concatenated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedClause {
+    pub face_name: String,
+    pub producer: PrintedProducer,
+    pub depth: usize,
+    pub fragment: String,
+}
+
+pub type PrintedClauseBinding = super::display_only::DisplayOnly<Option<Box<PrintedClause>>>;
+
+thread_local! {
+    static OMIT_PRINTED_CLAUSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Preserve serde's exact field order and shape for existing JSON identities
+/// and viewer snapshots. Nested serializers inherit the policy, including
+/// definitions in grants, replacement payloads and parked continuations.
+pub fn without_printed_clauses<T>(serialize: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OMIT_PRINTED_CLAUSES.set(self.0);
+        }
+    }
+    let _restore = Restore(OMIT_PRINTED_CLAUSES.replace(true));
+    serialize()
+}
+
+pub fn omit_printed_clause(binding: &PrintedClauseBinding) -> bool {
+    binding.is_none() || OMIT_PRINTED_CLAUSES.get()
+}
+
 /// A trigger's ordinal among the characteristic triggers of its printed face.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintedTriggerLocator {
@@ -40697,6 +40748,7 @@ pub struct AbilityDefinition {
     pub optional_targeting: bool,
     /// CR 608.2d: When true, the controller chooses whether to perform this effect ("You may X").
     pub optional: bool,
+    pub printed_clause: PrintedClauseBinding,
     /// CR 608.2d: Event-relative player named by an optional subject (for example,
     /// "they may"). Unlike `optional_for` and `target_chooser`, this selects the
     /// resolution-time optional actor; `None` uses this ability's controller.
@@ -41229,6 +41281,8 @@ struct AbilityDefinitionRepr<'a> {
     condition: &'a Option<AbilityCondition>,
     optional_targeting: bool,
     optional: bool,
+    #[serde(skip_serializing_if = "omit_printed_clause")]
+    printed_clause: &'a PrintedClauseBinding,
     #[serde(skip_serializing_if = "Option::is_none")]
     optional_player: &'a Option<TargetFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41327,6 +41381,7 @@ impl Serialize for AbilityDefinition {
             condition,
             optional_targeting,
             optional,
+            printed_clause,
             optional_player,
             optional_for,
             multi_target,
@@ -41388,6 +41443,7 @@ impl Serialize for AbilityDefinition {
             condition,
             optional_targeting: *optional_targeting,
             optional: *optional,
+            printed_clause,
             optional_player,
             optional_for,
             multi_target,
@@ -41507,6 +41563,8 @@ struct AbilityDefinitionDe {
     optional_targeting: bool,
     #[serde(default)]
     optional: bool,
+    #[serde(default)]
+    printed_clause: PrintedClauseBinding,
     #[serde(default)]
     optional_player: Option<TargetFilter>,
     #[serde(default)]
@@ -41849,6 +41907,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             condition: de.condition,
             optional_targeting: de.optional_targeting,
             optional: de.optional,
+            printed_clause: de.printed_clause,
             optional_player: de.optional_player,
             optional_for: de.optional_for,
             multi_target: de.multi_target,
@@ -42249,11 +42308,13 @@ impl fmt::Debug for AbilityDefinition {
         // JSON serialization instead of field-by-field Debug — avoids stack overflow
         // from Effect ↔ AbilityDefinition mutual recursion. Uses Serialize (not Debug)
         // internally, producing structured output optimized for LLM consumption.
-        let json = if f.alternate() {
-            serde_json::to_string_pretty(self)
-        } else {
-            serde_json::to_string(self)
-        };
+        let json = without_printed_clauses(|| {
+            if f.alternate() {
+                serde_json::to_string_pretty(self)
+            } else {
+                serde_json::to_string(self)
+            }
+        });
         match json {
             Ok(s) => f.write_str(&s),
             Err(_) => {
@@ -42294,6 +42355,7 @@ impl AbilityDefinition {
             condition: None,
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             optional_player: None,
             optional_for: None,
             multi_target: None,

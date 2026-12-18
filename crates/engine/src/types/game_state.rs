@@ -2542,18 +2542,90 @@ pub struct SettledDiscard {
     pub public_departure: Option<Box<ZoneChangeRecord>>,
 }
 
+/// CR 608.2c: Whether `GameState::settled_discards_this_way` still describes
+/// the same moving instruction as `GameState::last_zone_changed_ids`.
+/// Resolution-scoped discard readers (`PerformedActionThisWay { Discard }`,
+/// `FilteredTrackedSetSize { caused_by: Some(Discarded) }`) read the receipt
+/// regardless of binding; `ZoneChangedThisWay` reads it only while `Current`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscardLedgerBinding {
+    #[default]
+    Current,
+    Superseded,
+}
+
 /// CR 608.2c: the settled result of one discard instruction, read by its later
 /// clauses. Held boxed because it is populated only within one resolution and
 /// `GameState`'s stack budget (`game_state_size.rs`) has no room for it inline.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SettledDiscardReceipt(pub Vec<SettledDiscard>);
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SettledDiscardReceipt {
+    pub discards: Vec<SettledDiscard>,
+    pub ledger_binding: DiscardLedgerBinding,
+    /// CR 608.2c + CR 101.4: while a player-scope discard clause is paused
+    /// between seat legs, the source whose other seats still owe their
+    /// settled discards to this same receipt. `None` once every seat has
+    /// settled (or when the receipt is for a completed instruction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_player_scope_source: Option<ObjectId>,
+    /// CR 608.2c + CR 101.4: seats whose discard result still belongs in
+    /// this receipt because the player-scope clause has not finished them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_player_scope_discarders: Vec<PlayerId>,
+}
+
+impl<'de> serde::Deserialize<'de> for SettledDiscardReceipt {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SettledDiscardReceiptWire {
+            Structured {
+                discards: Vec<SettledDiscard>,
+                #[serde(default)]
+                ledger_binding: DiscardLedgerBinding,
+                #[serde(default)]
+                pending_player_scope_source: Option<ObjectId>,
+                #[serde(default)]
+                pending_player_scope_discarders: Vec<PlayerId>,
+            },
+            Legacy(Vec<SettledDiscard>),
+        }
+
+        match SettledDiscardReceiptWire::deserialize(deserializer)? {
+            SettledDiscardReceiptWire::Structured {
+                discards,
+                ledger_binding,
+                pending_player_scope_source,
+                pending_player_scope_discarders,
+            } => Ok(Self {
+                discards,
+                ledger_binding,
+                pending_player_scope_source,
+                pending_player_scope_discarders,
+            }),
+            SettledDiscardReceiptWire::Legacy(discards) => Ok(Self::new(discards)),
+        }
+    }
+}
+
+impl SettledDiscardReceipt {
+    pub fn new(discards: Vec<SettledDiscard>) -> Self {
+        Self {
+            discards,
+            ledger_binding: DiscardLedgerBinding::Current,
+            pending_player_scope_source: None,
+            pending_player_scope_discarders: Vec::new(),
+        }
+    }
+}
 
 impl std::ops::Deref for SettledDiscardReceipt {
     type Target = [SettledDiscard];
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.discards
     }
 }
 
@@ -34135,12 +34207,26 @@ pub struct ReplacementIndexEntry {
     pub ordinal: usize,
 }
 
+/// A speculative index is valid only for this exact, shared object-map root.
+#[derive(Debug)]
+pub(crate) struct PreviewObjectRoot(pub(crate) ObjectMap);
+
+impl PartialEq for PreviewObjectRoot {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for PreviewObjectRoot {}
+
 /// CR 614.1: Derived candidate pre-filter for replacement effects. The index is
 /// an optional acceleration over the legacy active-replacement scan: it stores
 /// only `ReplacementId`s plus their legacy scan ordinal, never replacement
 /// definitions, so consults re-read live object state and preserve CR 616 order.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReplacementIndex {
+    /// Consumed at the first pipeline entry on a speculative division board.
+    pub(crate) preview_root: Option<Box<PreviewObjectRoot>>,
     pub initialized: bool,
     pub dirty: bool,
     pub pipeline_active: bool,
@@ -34150,6 +34236,7 @@ pub struct ReplacementIndex {
 impl Default for ReplacementIndex {
     fn default() -> Self {
         Self {
+            preview_root: None,
             initialized: false,
             dirty: true,
             pipeline_active: false,
@@ -35392,6 +35479,7 @@ macro_rules! declare_game_state {
         )*
     ) => {
         #[derive(Debug, Serialize)]
+        #[serde(remote = "Self")]
         #[cfg_attr(not(feature = "test-support"), derive(Clone))]
         pub struct GameState {
             $(
@@ -35466,7 +35554,24 @@ macro_rules! declare_game_state {
     };
 }
 
+/// Also marks unseated projections, whose viewer_projection is None.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewerSerialization;
+
+impl Serialize for GameState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let serialize = || GameState::serialize(self, serializer);
+        if self.viewer_serialization.is_some() {
+            crate::types::ability::without_printed_clauses(serialize)
+        } else {
+            serialize()
+        }
+    }
+}
+
 declare_game_state! {
+    #[serde(skip)]
+    pub(crate) viewer_serialization: Option<ViewerSerialization>,
     pub turn_number: u32,
     pub active_player: PlayerId,
     pub phase: Phase,
@@ -45980,6 +46085,16 @@ impl GameState {
         true
     }
 
+    /// CR 608.2c: Mark any active resolution-scoped discard receipt as superseded
+    /// as the `last_zone_changed_ids` ledger owner, without clearing it for
+    /// resolution-scoped discard readers (`PerformedActionThisWay`,
+    /// `FilteredTrackedSetSize { caused_by: Some(Discarded) }`).
+    pub(crate) fn supersede_discard_zone_change_ledger(&mut self) {
+        if let Some(receipt) = self.settled_discards_this_way.as_deref_mut() {
+            receipt.ledger_binding = DiscardLedgerBinding::Superseded;
+        }
+    }
+
     /// The parked entry occurrences, in either state.
     pub(crate) fn parked_entry_events(&self) -> impl Iterator<Item = &GameEvent> {
         self.deferred_entry_events
@@ -48881,6 +48996,7 @@ impl GameState {
             },
             game_end: None,
             next_resolve_all_consent_epoch: initial_resolve_all_consent_epoch(),
+            viewer_serialization: None,
             viewer_projection: None,
             resolve_all_consent_run: None,
             stack_resolution_session: None,
@@ -49491,11 +49607,7 @@ impl GameState {
             return None;
         }
         let source = self.objects.get(&key.source_id)?;
-        let carries = source.incarnation == definition_ref.source.incarnation
-            && source
-                .trigger_definitions
-                .iter_all()
-                .any(|entry| source.trigger_definition_ref(entry) == *definition_ref);
+        let carries = source.carries_trigger_definition(definition_ref);
         if !carries && !self.is_own_move_successor(source, definition_ref) {
             return None;
         }
@@ -53604,6 +53716,7 @@ impl GameState {
             waiting_for: _,
             game_end: _,
             next_resolve_all_consent_epoch: _,
+            viewer_serialization: _,
             viewer_projection: _,
             resolve_all_consent_run: _,
             interaction_session_id: _,
@@ -55004,6 +55117,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // state, so every loop-detection sample compares `None == None` and COMPARING it
         // can never suppress a legitimate CR 104.4b repeat. It is not an accumulator.
         viewer_projection: _,
+        viewer_serialization: _,
         resolve_all_consent_run: _,
         stack_resolution_session: _,
         interaction_session_id: _,
@@ -83382,6 +83496,117 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             GameStateDecode::decode(legacy.clone(), GameStateDecodeMode::DirectCurrentRaw).is_err()
         );
         assert!(GameStateDecode::decode_cast_inverse(legacy, Some(clone)).is_err());
+    }
+
+    #[test]
+    fn settled_discard_receipt_decodes_legacy_arrays_and_round_trips_superseded_binding() {
+        let discards = vec![SettledDiscard {
+            player: PlayerId(0),
+            public_departure: Some(Box::new(ZoneChangeRecord::test_minimal(
+                ObjectId(7),
+                Some(Zone::Hand),
+                Zone::Graveyard,
+            ))),
+        }];
+        let legacy_array = serde_json::to_value(&discards).expect("discards serialize as array");
+        assert!(legacy_array.is_array());
+
+        // (a) Top-level `settled_discards_this_way` rewritten to a legacy JSON array.
+        let mut state = GameState::new_two_player(42);
+        state.settled_discards_this_way =
+            Some(Box::new(SettledDiscardReceipt::new(discards.clone())));
+        let mut raw = serde_json::to_value(&state).expect("game state serializes");
+        assert!(raw["settled_discards_this_way"].is_object());
+        raw["settled_discards_this_way"] = legacy_array.clone();
+        let restored: GameState =
+            serde_json::from_value(raw).expect("legacy settled_discards_this_way array decodes");
+        assert_eq!(
+            restored.settled_discards_this_way.as_deref(),
+            Some(&SettledDiscardReceipt {
+                discards: discards.clone(),
+                ledger_binding: DiscardLedgerBinding::Current,
+                pending_player_scope_source: None,
+                pending_player_scope_discarders: Vec::new(),
+            })
+        );
+
+        // (b) `PostReplacementDrain::enclosing_discard_receipt` rewritten to a legacy JSON array.
+        let mut drain_state = GameState::new_two_player(42);
+        let mut drain = PostReplacementDrain::paused_owner_of(ObjectIncarnationRef {
+            object_id: ObjectId(9),
+            incarnation: LEGACY_INCARNATION,
+        });
+        drain.enclosing_discard_receipt =
+            Some(Box::new(SettledDiscardReceipt::new(discards.clone())));
+        let mut drain_stack = PostReplacementDrainStack::default();
+        assert!(drain_stack.install(drain, ResidentDrainPolicy::KeepResident));
+        drain_state
+            .resolution_stack
+            .push_post_replacement(drain_stack);
+        let mut drain_raw = serde_json::to_value(&drain_state).expect("drain state serializes");
+        let enclosing_slot = &mut drain_raw["resolution_stack"]["frames"][0]["data"]["drains"][0]
+            ["enclosing_discard_receipt"];
+        assert!(enclosing_slot.is_object());
+        *enclosing_slot = legacy_array;
+        let drain_restored: GameState = serde_json::from_value(drain_raw)
+            .expect("legacy enclosing_discard_receipt array decodes");
+        let restored_drain = drain_restored
+            .resolution_stack
+            .active_post_replacement_or_paired_parent()
+            .expect("post-replacement frame restored")
+            .resident()
+            .expect("resident drain restored");
+        assert_eq!(
+            restored_drain.enclosing_discard_receipt.as_deref(),
+            Some(&SettledDiscardReceipt {
+                discards: discards.clone(),
+                ledger_binding: DiscardLedgerBinding::Current,
+                pending_player_scope_source: None,
+                pending_player_scope_discarders: Vec::new(),
+            })
+        );
+
+        // (c) `DiscardLedgerBinding::Superseded` survives serde_json round-trip.
+        let mut superseded_state = GameState::new_two_player(42);
+        superseded_state.settled_discards_this_way = Some(Box::new(SettledDiscardReceipt {
+            discards: discards.clone(),
+            ledger_binding: DiscardLedgerBinding::Superseded,
+            pending_player_scope_source: None,
+            pending_player_scope_discarders: Vec::new(),
+        }));
+        let json = serde_json::to_string(&superseded_state).expect("superseded state serializes");
+        let round_tripped: GameState =
+            serde_json::from_str(&json).expect("superseded state deserializes");
+        assert_eq!(
+            round_tripped.settled_discards_this_way.as_deref(),
+            Some(&SettledDiscardReceipt {
+                discards: discards.clone(),
+                ledger_binding: DiscardLedgerBinding::Superseded,
+                pending_player_scope_source: None,
+                pending_player_scope_discarders: Vec::new(),
+            })
+        );
+
+        // (d) A live partial player-scope receipt round-trips its pending seats,
+        // while an older object without those fields decodes as complete.
+        let partial = SettledDiscardReceipt {
+            discards: discards.clone(),
+            ledger_binding: DiscardLedgerBinding::Current,
+            pending_player_scope_source: Some(ObjectId(12)),
+            pending_player_scope_discarders: vec![PlayerId(1)],
+        };
+        let partial_json = serde_json::to_string(&partial).expect("partial receipt serializes");
+        let round_tripped_partial: SettledDiscardReceipt =
+            serde_json::from_str(&partial_json).expect("partial receipt deserializes");
+        assert_eq!(round_tripped_partial, partial);
+        let mut old_object = serde_json::to_value(&partial).expect("partial receipt serializes");
+        if let Some(map) = old_object.as_object_mut() {
+            map.remove("pending_player_scope_source");
+            map.remove("pending_player_scope_discarders");
+        }
+        let old_decoded: SettledDiscardReceipt = serde_json::from_value(old_object)
+            .expect("object without pending player-scope fields decodes");
+        assert_eq!(old_decoded, SettledDiscardReceipt::new(discards));
     }
 }
 

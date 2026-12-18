@@ -37,6 +37,109 @@ use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
 
 #[test]
+fn declared_slot_anaphor_declines_coordinated_damage_recipient() {
+    let slot = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::Opponent),
+            ),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::Opponent),
+            ),
+        ],
+    };
+    let ctx = ParseContext {
+        chain_declared_slots: DeclaredSlotRegistry::Known(vec![DeclaredSlotEntry {
+            index: Some(0),
+            filter: slot,
+        }]),
+        ..ParseContext::default()
+    };
+    assert_eq!(
+        resolve_declared_slot_anaphor("that permanent", &ctx),
+        Some((0, ""))
+    );
+    assert_eq!(
+        resolve_declared_slot_anaphor("that permanent or player", &ctx),
+        None,
+        "a coordinated object-or-player recipient must not narrow to the object slot"
+    );
+    assert_eq!(
+        resolve_declared_slot_anaphor("that permanent or a player", &ctx),
+        None
+    );
+}
+
+/// CR 608.2c: the chain-local slot lookup must cover the recipient-first and
+/// plural-power damage shapes too, not only the singular expression-first form.
+/// No printed card exhibits either word order with a chain-local "that
+/// permanent"; the nearest printed card is Flourishing Grapple, whose singular
+/// expression-first shape is covered by the full-card parser test. The
+/// fixed-amount each-source form is covered on the production cast path by
+/// `case_of_the_gateway_express_etb_trigger_prompts_and_deals_batch_to_chosen_creature`
+/// in the engine integration tests.
+#[test]
+fn chain_declared_slot_binds_recipient_first_and_plural_power_damage_shapes() {
+    let prefix = "Target creature or planeswalker an opponent controls that's red or white loses all abilities until end of turn. ";
+
+    let recipient_first = parse_oracle_text(
+        &format!(
+            "{prefix}Target creature you control deals damage to that permanent equal to its power."
+        ),
+        "Synthetic Recipient-First Grapple",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let source = recipient_first.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("recipient-first source declaration");
+    let damage = source
+        .sub_ability
+        .as_deref()
+        .expect("recipient-first damage instruction");
+    assert!(
+        matches!(
+            damage.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTargetSlot { index: 0 },
+                damage_source: Some(crate::types::ability::DamageSource::Target),
+                ..
+            }
+        ),
+        "recipient-first damage must bind slot 0 to the first target: {:?}",
+        damage.effect
+    );
+
+    let plural_power = parse_oracle_text(
+        &format!(
+            "{prefix}Each creature you control deals damage equal to their power to that permanent."
+        ),
+        "Synthetic Plural-Power Grapple",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let plural_damage = plural_power.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("plural-power damage instruction");
+    assert!(
+        matches!(
+            plural_damage.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTargetSlot { index: 0 },
+                damage_source: Some(crate::types::ability::DamageSource::EachTarget),
+                ..
+            }
+        ),
+        "plural-power damage must bind slot 0 to the first target: {:?}",
+        plural_damage.effect
+    );
+}
+
+#[test]
 fn timed_cast_grants_bind_the_printed_graveyard_redirect() {
     for (name, text, keywords, types, subtypes) in [
         (
@@ -15190,6 +15293,121 @@ fn plural_recall_rebind_marks_the_delayed_payload_as_a_tracked_set_consumer() {
         "the plural recall must bind the tracked-set sentinel: {:?}",
         payload.effect
     );
+}
+
+/// CR 608.2c: the recall head's number decides its referent, "them" and "those
+/// cards" alike. A singular head, or another verb, is not a plural recall.
+#[test]
+fn plural_recall_anaphor_reads_the_clause_head() {
+    for plural in [
+        // Verbatim clause heads from printed cards (MTGJSON AtomicCards):
+        "return them to the battlefield", // Continue? / Golden Argosy
+        "return those cards to the battlefield", // Ghostway / Eerie Interlude
+        "put them into your hand",        // Aang's Journey / Alpine Houndmaster
+        "put those cards onto the battlefield under your control", // Afterlife from the Loam / Breach the Multiverse
+    ] {
+        assert!(starts_with_plural_recall_anaphor(plural), "{plural}");
+    }
+    for other in [
+        "return it to the battlefield",        // Abuelo, Ancestral Echo
+        "return that card to the battlefield", // Flickerwisp
+        "exile those cards",                   // Invasive Surgery
+        "exile those cards face down",         // Extract Power / Lobelia, Defender of Bag End
+    ] {
+        assert!(!starts_with_plural_recall_anaphor(other), "{other}");
+    }
+}
+
+/// The `ChangeZone` payload of the first delayed trigger in `def`'s chain: its
+/// origin, its target, and whether the wrapper reads the chain's published set.
+fn delayed_move_payload(def: &AbilityDefinition) -> (Option<Zone>, TargetFilter, bool) {
+    assert!(!tree_has_unimplemented(def), "{def:?}");
+    let legs = chain_effects(def);
+    let Some((payload, uses_tracked_set)) = legs.iter().find_map(|leg| match leg {
+        Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set,
+            ..
+        } => Some((effect, *uses_tracked_set)),
+        _ => None,
+    }) else {
+        panic!("expected a delayed trigger: {legs:?}");
+    };
+    assert!(!tree_has_unimplemented(payload), "{payload:?}");
+    let Effect::ChangeZone { origin, target, .. } = &*payload.effect else {
+        panic!("expected a zone-change payload: {:?}", payload.effect);
+    };
+    (*origin, target.clone(), uses_tracked_set)
+}
+
+/// CR 608.2c + CR 603.7c: a delayed "Return those cards …" names every card the
+/// prior instruction exiled, targeted (Eerie Interlude) or not (Ghostway, issue
+/// #10255), exactly as "Return them …" does (Golden Argosy).
+#[test]
+fn delayed_plural_recall_binds_the_published_set() {
+    let ghostway = parse_effect_chain(
+        "Exile each creature you control. Return those cards to the battlefield under their owner's control at the beginning of the next end step.",
+        AbilityKind::Spell,
+    );
+    let eerie_interlude = parse_effect_chain(
+        "Exile any number of target creatures you control. Return those cards to the battlefield under their owner's control at the beginning of the next end step.",
+        AbilityKind::Spell,
+    );
+    let argosy = parse_oracle_text(
+        "Whenever Golden Argosy attacks, exile each creature that crewed it this turn. Return them to the battlefield tapped under their owner's control at the beginning of the next end step.\nCrew 1 (Tap any number of creatures you control with total power 1 or more: This Vehicle becomes an artifact creature until end of turn.)",
+        "Golden Argosy",
+        &["Crew".to_string()],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    let argosy = argosy.triggers[0].execute.as_deref().expect("execute");
+
+    for (name, def) in [
+        ("Golden Argosy", argosy),
+        ("Ghostway", &ghostway),
+        ("Eerie Interlude", &eerie_interlude),
+    ] {
+        assert_eq!(
+            delayed_move_payload(def),
+            (
+                Some(Zone::Exile),
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(0)
+                },
+                true
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// CR 608.2c: a delayed payload headed by a singular referent keeps it.
+/// Flickerwisp's "that card" is its one target; Fortune's "it" is Fortune, even
+/// though "return those cards" follows later in the same payload.
+#[test]
+fn delayed_singular_recall_keeps_its_one_referent() {
+    let flickerwisp = parse_oracle_text(
+        "Flying\nWhen this creature enters, exile another target permanent. Return that card to the battlefield under its owner's control at the beginning of the next end step.",
+        "Flickerwisp",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string()],
+    );
+    let fortune = parse_oracle_text(
+        "When Fortune enters, scry 2.\nWhenever Fortune attacks while saddled, at end of combat, exile it and up to one creature that saddled it this turn, then return those cards to the battlefield under their owner's control.\nSaddle 1",
+        "Fortune, Loyal Steed",
+        &["Saddle".to_string(), "Scry".to_string()],
+        &["Creature".to_string()],
+        &["Beast".to_string(), "Mount".to_string()],
+    );
+    for (name, trigger) in [
+        ("Flickerwisp", &flickerwisp.triggers[0]),
+        ("Fortune, Loyal Steed", &fortune.triggers[1]),
+    ] {
+        let def = trigger.execute.as_deref().expect("execute");
+        let (_, target, _) = delayed_move_payload(def);
+        assert_eq!(target, TargetFilter::ParentTarget, "{name}");
+    }
 }
 
 #[test]
@@ -34000,6 +34218,164 @@ fn parsed_delayed_conditions(
         .collect()
 }
 
+fn assert_turn_damage_watcher(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> &AbilityDefinition {
+    let watchers = parsed_delayed_triggers(parsed);
+    let [(condition, payload)] = watchers.as_slice() else {
+        panic!("expected one turn-long damage watcher, got {watchers:?}");
+    };
+    assert_turn_damage_condition(condition);
+    payload
+}
+
+fn assert_turn_damage_condition(condition: &DelayedTriggerCondition) {
+    let DelayedTriggerCondition::WheneverEvent {
+        trigger,
+        expiry: WheneverEventExpiry::EndOfTurn,
+    } = condition
+    else {
+        panic!("expected a repeating watch through end of turn, got {condition:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(
+        trigger.damage_kind,
+        crate::types::ability::DamageKindFilter::CombatOnly
+    );
+    assert_eq!(trigger.valid_source, Some(TargetFilter::ParentTarget));
+    assert_eq!(trigger.valid_target, Some(TargetFilter::Player));
+}
+
+/// SHAPE: CR 701.39a + CR 603.7b: both riders read the choice, and the
+/// turn window permits repeated damage triggers.
+#[test]
+fn delayed_turn_damage_after_bolster() {
+    let parsed = parse_named_face(
+        "Living metal (During your turn, this Vehicle is also a creature.)\nTrample\nWhenever you attack, bolster 2. The chosen creature gains trample until end of turn. When that creature deals combat damage to a player this turn, convert Optimus Prime.",
+        "Optimus Prime, Autobot Leader", &["Artifact"],
+    );
+    let [attack] = parsed.triggers.as_slice() else {
+        panic!("expected one attack trigger")
+    };
+    assert_eq!(attack.mode, TriggerMode::YouAttack);
+    let chain = chain_defs(attack.execute.as_deref().unwrap());
+    let [bolster, grant, delayed] = chain.as_slice() else {
+        panic!("unexpected chain {chain:?}")
+    };
+    assert!(matches!(
+        bolster.effect.as_ref(),
+        Effect::Bolster {
+            count: QuantityExpr::Fixed { value: 2 }
+        }
+    ));
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = grant.effect.as_ref()
+    else {
+        panic!("expected temporary grant")
+    };
+    assert!(static_abilities
+        .iter()
+        .any(|s| s.affected == Some(TargetFilter::ParentTarget)
+            && s.modifications
+                .contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Trample
+                })));
+    assert!(
+        matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { .. }),
+        "{delayed:?}"
+    );
+    assert!(matches!(
+        assert_turn_damage_watcher(&parsed).effect.as_ref(),
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn delayed_turn_damage_preserves_existing_heads() {
+    let captain = parse_named_face(
+        "Ward—{2}, Pay 2 life.\nWhenever you discard one or more cards, target creature gets +2/+0 until end of turn for each card discarded this way. Whenever that creature deals combat damage to a player this turn, you draw a card.",
+        "Captain Howler, Sea Scourge", &["Creature"],
+    );
+    assert!(matches!(
+        assert_turn_damage_watcher(&captain).effect.as_ref(),
+        Effect::Draw { .. }
+    ));
+    let death = parse_named_face("Target creature gets +2/+0 until end of turn. When that creature dies this turn, you draw a card.", "A Good Day to Die", &["Instant"]);
+    assert!(
+        matches!(parsed_delayed_conditions(&death).as_slice(), [DelayedTriggerCondition::WheneverEvent { trigger, .. }] if trigger.mode == TriggerMode::ChangesZone && trigger.valid_card == Some(TargetFilter::ParentTargetSlot { index: 0 }))
+    );
+    for (name, ty, text, mode) in [
+        ("Doublecast", "Sorcery", "When you next cast an instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy.", TriggerMode::SpellCast),
+        ("Twinferno", "Instant", "Choose one —\n• When you cast your next instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy.\n• Target creature you control gains double strike until end of turn. (It deals both first-strike and regular combat damage.)", TriggerMode::SpellCast),
+        ("All-Out Assault", "Enchantment", "Creatures you control get +1/+1 and have deathtouch.\nWhen this enchantment enters, if it's your main phase, there is an additional combat phase after this phase followed by an additional main phase. When you next attack this turn, untap each creature you control.", TriggerMode::YouAttack),
+    ] {
+        let parsed = parse_named_face(text, name, &[ty]);
+        assert!(matches!(parsed_delayed_conditions(&parsed).as_slice(), [DelayedTriggerCondition::WhenNextEvent { trigger, .. }] if trigger.mode == mode), "{name}");
+    }
+    // CR 603.12: the reflexive body stays attached to the action.
+    let reflexive = parse_named_face("Draw two cards. Then you may discard a nonland card. When you do, Hypothesizzle deals 4 damage to target creature.", "Hypothesizzle", &["Instant"]);
+    assert!(chain_defs(&reflexive.abilities[0])
+        .iter()
+        .any(|node| node.condition == Some(AbilityCondition::WhenYouDo)
+            && matches!(node.effect.as_ref(), Effect::DealDamage { .. })));
+}
+
+#[test]
+fn delayed_turn_damage_requires_a_complete_event_and_window() {
+    // SHAPE: normalize the printed self-reference before clause parsing.
+    let printed =
+        "When that creature deals combat damage to a player this turn, convert Optimus Prime.";
+    let normalized = crate::parser::oracle_util::normalize_card_name_refs(
+        printed,
+        "Optimus Prime, Autobot Leader",
+    );
+    let text = normalized.trim_end_matches('.');
+    let clause = try_parse_whenever_this_turn(TextPair::new(text, &text.to_lowercase()))
+        .expect("the printed damage clause must enter the repeating path");
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = clause.effect
+    else {
+        panic!("expected a delayed trigger")
+    };
+    assert_turn_damage_condition(&condition);
+    assert!(matches!(
+        effect.effect.as_ref(),
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+
+    // Synthetic clauses isolate the admission checks. The nearest printed
+    // card is Optimus Prime, Autobot Leader.
+    for text in [
+        // The event has no duration.
+        "when that creature deals combat damage to a player, draw a card",
+        // The window ends at combat instead of cleanup.
+        "when that creature deals combat damage to a player this combat, draw a card",
+        // The recipient has an unconsumed qualifier.
+        "when that creature deals damage to a player of your choice this turn, draw a card",
+        // The turn belongs to the intervening condition.
+        "when that creature deals damage, if you attacked this turn, draw a card",
+        // The event is a zone change.
+        "when that creature dies this turn, draw a card",
+        // Only the reflexive trigger’s body mentions this turn.
+        "when you do, creatures you control gain haste this turn",
+    ] {
+        assert!(
+            try_parse_whenever_this_turn(TextPair::new(text, text)).is_none(),
+            "{text}"
+        );
+    }
+}
+
 /// CR 603.7b + CR 514.2: a fallback-built "When <subject> <event> this turn, …"
 /// head states a duration, so its filter-based condition carries `ThisTurn` —
 /// for each zone-change kind the fallback emits (dies, leaves the battlefield,
@@ -47081,6 +47457,194 @@ fn return_destination_tapped_under_your_control() {
     let d = dest.expect("should parse destination");
     assert!(d.enter_tapped);
     assert_eq!(d.control, Some(ControlClausePossessor::You));
+}
+
+#[test]
+fn back_face_entry_adverb_is_word_bounded() {
+    // Synthetic boundary: no printed adverb runs into a letter. Closest printed
+    // form: Optimus Prime, Hero's "converted".
+    for word in ["transformed", "converted"] {
+        for tail in ["", ", then exile it", ".", " and tapped"] {
+            let input = format!("{word}{tail}");
+            assert_eq!(lower::parse_back_face_entry_adverb(&input), Ok((tail, ())));
+        }
+        let input = format!("{word}x");
+        assert!(lower::parse_back_face_entry_adverb(&input).is_err());
+        let text = format!("it to the battlefield {input}");
+        let (_, dest, rest) = strip_return_destination_ext_with_remainder(&text);
+        assert!(!dest.unwrap().transformed);
+        assert_eq!(rest, format!(" {input}"));
+    }
+}
+
+#[test]
+fn back_face_entry_journey_transforms_only_the_second_return() {
+    let parsed = parse_oracle_text(
+        "When enchanted creature dies, return it to the battlefield under your control, then return this card to the battlefield transformed under your control.",
+        "Journey to Eternity",
+        &[],
+        &boon_strings(&["Legendary", "Enchantment"]),
+        &boon_strings(&["Aura"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let first = dies.execute.as_ref().expect("return enchanted creature");
+    assert!(matches!(
+        first.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::TriggeringSource,
+            destination: Zone::Battlefield,
+            enter_transformed: false,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    let second = first.sub_ability.as_ref().expect("return Journey");
+    assert!(matches!(
+        second.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    assert!(second.sub_ability.is_none());
+}
+
+#[test]
+fn back_face_entry_startled_awake_puts_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "{3}{U}{U}: Put this card from your graveyard onto the battlefield transformed. Activate only as a sorcery.",
+        "Startled Awake",
+        &[],
+        &boon_strings(&["Sorcery"]),
+        &[],
+    );
+    let [activation] = parsed.abilities.as_slice() else {
+        panic!("expected exactly one activated ability");
+    };
+    assert_eq!(activation.kind, AbilityKind::Activated);
+    assert!(matches!(
+        activation.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn back_face_entry_aclazotz_returns_tapped_under_owners_control() {
+    let clause = "it to the battlefield tapped and transformed under its owner's control";
+    let parsed = parse_oracle_text(
+        &format!("When Aclazotz dies, return {clause}."),
+        "Aclazotz, Deepest Betrayal",
+        &[],
+        &boon_strings(&["Legendary", "Creature"]),
+        &boon_strings(&["Bat", "God"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let entry = dies.execute.as_ref().expect("return Aclazotz");
+    assert!(matches!(
+        entry.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_tapped: crate::types::zones::EtbTapState::Tapped,
+            enter_transformed: true,
+            enters_under: None,
+            ..
+        }
+    ));
+    assert!(entry.sub_ability.is_none());
+
+    let (target, dest, rest) = strip_return_destination_ext_with_remainder(clause);
+    assert_eq!(target, "it");
+    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+    assert_eq!(rest, "");
+}
+
+#[test]
+fn back_face_entry_fronted_return_keeps_the_target() {
+    // Synthetic: no printed back-face return is fronted. Optimus Prime, Hero and
+    // Aclazotz put the target first.
+    for word in ["converted", "transformed"] {
+        for prefix in ["", "tapped and "] {
+            let text = format!("to the battlefield {prefix}{word} target creature card");
+            let (target, dest) = strip_leading_return_destination_ext(&text);
+            let dest = dest.expect("fronted battlefield return");
+            assert_eq!(target, "target creature card");
+            assert!(dest.transformed);
+            assert_eq!(dest.enter_tapped, !prefix.is_empty());
+        }
+    }
+}
+
+#[test]
+fn back_face_entry_put_distinguishes_converted_mana_cost() {
+    // Synthetic: no printed put says "converted". Closest printed form: Startled
+    // Awake's "onto the battlefield transformed".
+    for (tail, expected) in [
+        ("converted", true),
+        ("transformed under its owner's control", true),
+        ("with counters equal to its converted mana cost", false),
+        ("convertedx", false),
+    ] {
+        let text = format!("put target creature card onto the battlefield {tail}");
+        let effect = try_parse_put_zone_change(&text, &text).expect("put must parse");
+        let Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            enter_transformed,
+            ..
+        } = effect
+        else {
+            panic!("expected a battlefield move, got {effect:?}");
+        };
+        assert_eq!(enter_transformed, expected, "{text}");
+    }
+}
+
+#[test]
+fn back_face_entry_optimus_dies_returns_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "When Optimus Prime dies, return it to the battlefield converted under its owner's control.",
+        "Optimus Prime, Hero",
+        &[],
+        &boon_strings(&["Legendary", "Artifact", "Creature"]),
+        &boon_strings(&["Robot"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    assert_eq!(dies.mode, crate::types::triggers::TriggerMode::ChangesZone);
+    assert_eq!(dies.origin, Some(Zone::Battlefield));
+    assert_eq!(dies.destination, Some(Zone::Graveyard));
+    assert_eq!(dies.valid_card, Some(TargetFilter::SelfRef));
+    let effect = dies.execute.as_ref().expect("dies payload").effect.as_ref();
+    // CR 400.7e + CR 603.6c: the trigger tracks the card in the graveyard.
+    assert!(
+        matches!(
+            effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::SelfRef,
+                enter_transformed: true,
+                enters_under: None,
+                ..
+            }
+        ),
+        "{effect:?}"
+    );
 }
 
 #[test]
@@ -72016,6 +72580,103 @@ fn reflexive_sacrifice_this_way_taps_and_draws_that_many() {
             },
             ..
         }
+    ));
+}
+
+/// CR 603.12 + CR 115.1d + CR 608.2c: Seasoned Cryomancer's "When you discard
+/// one or more nonland cards this way" reflexively counts only the discarded
+/// cards matching its head (not every card the producer discarded), and the
+/// later "each of them" rider names the reflexive's chosen targets, including
+/// any that were already tapped.
+#[test]
+fn seasoned_cryomancer_reflexive_counts_nonland_discards_and_keeps_its_target_set() {
+    let parsed = parse_oracle_text(
+        "When this creature enters, draw two cards, then discard two cards. When you discard one or more nonland cards this way, tap up to that many target creatures and put a stun counter on each of them.\n{3}{U}{U}, Exile this card from your graveyard: Draw two cards.",
+        "Seasoned Cryomancer",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let gaps = outer_gap_names(&parsed);
+    assert!(
+        gaps.is_empty(),
+        "the whole printed card must have no unimplemented clause: {gaps:?}"
+    );
+
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, false, &mut defs);
+    let reflexive = defs
+        .into_iter()
+        .find(|def| {
+            def.condition
+                .as_ref()
+                .is_some_and(AbilityCondition::has_when_you_do_marker)
+        })
+        .expect("the discard-this-way reflexive body");
+
+    // CR 603.12: the reflexive creation gate reads the discard instruction.
+    assert!(matches!(
+        reflexive
+            .condition
+            .as_ref()
+            .and_then(AbilityCondition::zone_changed_this_way_head),
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(TypedFilter { ref type_filters, .. }),
+            destination: None,
+            arrival_controller: None,
+        }) if type_filters
+            .iter()
+            .any(|filter| matches!(filter, TypeFilter::Non(inner) if **inner == TypeFilter::Land))
+    ));
+
+    // CR 115.1d + CR 608.2c: "up to that many" is the number of NONLAND cards
+    // discarded this way — a land discarded alongside them is not counted.
+    let Effect::SetTapState {
+        scope: EffectScope::Single,
+        target,
+        state: TapStateChange::Tap,
+        ..
+    } = reflexive.effect.as_ref()
+    else {
+        panic!(
+            "expected SetTapState Single/Tap, got {:?}",
+            reflexive.effect
+        );
+    };
+    let TargetFilter::Typed(tap_target) = target else {
+        panic!("expected the tap to announce a typed target, got {target:?}");
+    };
+    assert!(
+        tap_target
+            .type_filters
+            .iter()
+            .any(|filter| matches!(filter, TypeFilter::Creature)),
+        "tap must announce target creatures: {tap_target:?}"
+    );
+    assert_eq!(
+        reflexive.multi_target.as_ref(),
+        Some(&MultiTargetSpec {
+            min: QuantityExpr::Fixed { value: 0 },
+            max: Some(QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount,
+            }),
+        }),
+        "expected an up-to EventContextAmount target count bound by the reflexive event count"
+    );
+
+    // CR 608.2c: "each of them" is this reflexive's chosen targets, tapped
+    // or already tapped.
+    let counter = reflexive
+        .sub_ability
+        .as_ref()
+        .expect("the stun-counter rider");
+    assert!(matches!(
+        counter.effect.as_ref(),
+        Effect::PutCounter {
+            counter_type: CounterType::Stun,
+            count,
+            target: TargetFilter::ParentTarget,
+        } if *count == QuantityExpr::Fixed { value: 1 }
     ));
 }
 

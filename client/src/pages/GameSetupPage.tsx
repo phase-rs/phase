@@ -53,7 +53,7 @@ import { canAttemptNativeEngine } from "../services/nativeEngine";
 import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useCardDataStore } from "../stores/cardDataStore";
-import { saveActiveGame, useGameStore } from "../stores/gameStore";
+import { launchAiGame } from "../services/aiGameLaunch";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
 
@@ -266,7 +266,6 @@ export function GameSetupPage() {
     if (!activeDeckName && !suppliesDeck) return;
     if (!pile.legal) return;
     if (activeDeckName && !isRandomDeckSelection(activeDeckName)) void withSavedDeckLibraryOrSkip((txn) => touchDeckPlayed(txn, activeDeckName), "run-unguarded");
-    const gameId = crypto.randomUUID();
     // Snapshot the per-seat AI config from preferences into the active-game
     // record. `AiOpponentConfig`'s `ensureAiSeatCount` effect normally syncs
     // the seat list before the user can click Start, but we re-invoke it
@@ -298,18 +297,6 @@ export function GameSetupPage() {
     // resume contract. Preserve the existing pointer only for the WASM route.
     const first = firstPlayer === "random" ? undefined : firstPlayer;
     const pileName = pileSourceParam(pile.source);
-    if (!canAttemptNativeEngine(prefs.nativeEngineEnabled) || first) {
-      saveActiveGame({
-        id: gameId,
-        mode: "ai",
-        difficulty: headDifficulty,
-        aiSeats,
-        formatConfig: submitConfig,
-        pile: pileName ?? undefined,
-        first,
-      });
-    }
-    useGameStore.setState({ gameId });
     const firstParam = first ? `&first=${first}` : "";
     // CR 732.2a: carry the creation-time combo-detector opt-in into the game URL;
     // GamePage projects it onto the local MatchConfig. Omitted = Off (engine default).
@@ -327,10 +314,13 @@ export function GameSetupPage() {
     // `FORMAT_DEFAULTS` and silently discards the edit. Router state — the
     // same channel `useBroker` uses — rather than a URL param, because the
     // native-engine route above deliberately writes no resume pointer.
-    navigate(
-      `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${firstParam}${pileParam}${hordeDeckParam}`,
-      { state: { formatConfig: submitConfig, freshAiGameId: gameId } },
-    );
+    launchAiGame(navigate, {
+      formatConfig: submitConfig,
+      resume: !canAttemptNativeEngine(prefs.nativeEngineEnabled) || first
+        ? { difficulty: headDifficulty, aiSeats, pile: pileName ?? undefined, first }
+        : null,
+      query: `difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${firstParam}${pileParam}${hordeDeckParam}`,
+    });
   };
 
   // Sidebar deck preview. `selectedCompat` is now state pushed up from MyDecks

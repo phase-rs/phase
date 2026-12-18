@@ -87,6 +87,9 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
         // marked damage from permanents matching an active such static's
         // `affected` filter. Not registry-keyed (mirrors the marker cluster).
         StaticMode::DamageNotRemovedDuringCleanup
+            // CR 609.4 + CR 120.3d: damage resolution and forecasts read the
+            // keyword and recipient scope through damage_results_in_counters.
+            | StaticMode::DamageAsThoughSourceHad { .. }
             // CR 701.60a + CR 701.60d: nullary marker static — runtime
             // enforcement is the suspect resolver's `can_become_suspected` gate
             // (effects/suspect.rs), which refuses to designate a permanent
@@ -2958,6 +2961,14 @@ fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
     }
 }
 
+fn fmt_phase_set(phases: &[Phase]) -> String {
+    phases
+        .iter()
+        .map(fmt_phase)
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 fn fmt_phase(p: &Phase) -> &'static str {
     match p {
         Phase::Untap => "untap",
@@ -5712,14 +5723,8 @@ fn fmt_trigger_condition(
             format!("defending player controls no {}", fmt_target(filter))
         }
         TC::TributeNotPaid => "tribute was not paid".into(),
-        TC::CastDuringPhase { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("cast during {}", parts.join(" or "))
-        }
-        TC::CurrentPhaseIs { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("during {}", parts.join(" or "))
-        }
+        TC::CastDuringPhase { phases } => format!("cast during {}", fmt_phase_set(phases)),
+        TC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         TC::CastTimingPermission { .. } => "cast with timing permission".into(),
         TC::ManaColorSpent { color, minimum } => {
             format!("{}+ {} spent", minimum, fmt_mana_color_full(&color.color()))
@@ -6037,6 +6042,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::UnlessPay { .. } => "unless a cost is paid".into(),
         SC::Unrecognized { .. } => "unrecognized".into(),
         SC::DuringYourTurn => "during your turn".into(),
+        SC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         SC::DuringOpponentsTurn => "during an opponent's turn".into(),
         SC::SharesColorWithMostCommonColorAmongPermanents => {
             "shares a color with the most common color among all permanents".into()
@@ -13531,6 +13537,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         }
         StaticCondition::ClassLevelGE { .. } => ("ClassLevelGE", Handled),
         StaticCondition::DuringYourTurn => ("DuringYourTurn", Handled),
+        StaticCondition::CurrentPhaseIs { .. } => ("CurrentPhaseIs", Handled),
         StaticCondition::FirstCombatPhaseOfTurn => ("FirstCombatPhaseOfTurn", Handled),
         StaticCondition::DuringOpponentsTurn => ("DuringOpponentsTurn", Handled),
         StaticCondition::DayNightIs { .. } => ("DayNightIs", Handled),
@@ -17939,6 +17946,40 @@ mod tests {
         face.parse_warnings = parsed.parse_warnings;
         face.keywords = parsed.extracted_keywords;
         face
+    }
+
+    #[test]
+    fn everlasting_torment_is_fully_supported_after_census_stamping() {
+        use crate::types::statics::DamageResultKeyword;
+
+        let key = "everlasting torment";
+        let mut face = counter_rider_face(
+            "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            &[],
+            &["Enchantment"],
+        );
+        ConfirmedMisparses::committed().stamp_all([(key, &mut face)]);
+        assert!(face.abilities.is_empty(), "{:?}", face.abilities);
+        for mode in [
+            StaticMode::CantGainLife,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+        ] {
+            assert!(
+                face.static_abilities.iter().any(|def| def.mode == mode),
+                "missing {mode:?}"
+            );
+        }
+
+        let coverage = card_face_coverage(&face);
+        assert!(
+            coverage.is_supported(),
+            "{:?}",
+            coverage.explained_gap_details(key, &face)
+        );
     }
 
     /// Whether `face` has a counter whose direct sub is the graveyard-exile

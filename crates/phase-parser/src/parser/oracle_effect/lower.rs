@@ -35,14 +35,16 @@ use super::super::oracle_target::{
     parse_block_history_clause, parse_controller_predicate_leaves,
     parse_except_for_qualified_subset, parse_target, parse_target_with_ctx,
     parse_target_with_syntax, parse_that_clause_suffix, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, TargetSyntax,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, TargetSyntax,
 };
 use super::super::oracle_util::{
     parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
 };
 use super::gap_diagnosis::clause_gap_unimplemented;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{HeadWindowProbe, ParseContext, PlayerAntecedents};
+use crate::parser::oracle_ir::context::{
+    DamageRecipientBinding, HeadWindowProbe, ParseContext, PlayerAntecedents,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::{
     AcceptingPlayerBinding, ClauseIr, EffectChainIr, RepeatCount,
@@ -11354,6 +11356,19 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
+/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// back face up. The older mana-value term is not an entry instruction.
+pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        |i| parse_word_bounded(i, "transformed"),
+        terminated(
+            |i| parse_word_bounded(i, "converted"),
+            not(tag(" mana cost")),
+        ),
+    ))
+    .parse(input)
+}
+
 /// Match a single battlefield-entry rider, preceded by an optional connector
 /// (" and" / ","). The connector + rider are matched atomically: if no rider
 /// follows the connector the `preceded` fails and consumes nothing (including
@@ -11373,7 +11388,10 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
                 BattlefieldRider::Tapped,
                 terminated(tag(" tapped"), not(satisfy(|c: char| c.is_alphanumeric()))),
             ),
-            value(BattlefieldRider::Transformed, tag(" transformed")),
+            value(
+                BattlefieldRider::Transformed,
+                preceded(tag(" "), parse_back_face_entry_adverb),
+            ),
             value(BattlefieldRider::Attacking, tag(" attacking")),
         )),
     )
@@ -11417,7 +11435,6 @@ pub(super) fn strip_return_destination_ext(text: &str) -> (&str, Option<ReturnDe
 type ReturnDestinationPattern = (
     &'static str,
     Zone,
-    bool,
     Option<ControlClausePossessor>,
     bool,
     bool,
@@ -11427,9 +11444,9 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // Ordered longest-first to avoid partial matches. "transformed" variants must
-    // come before their non-transformed counterparts. Tuples: (phrase, zone,
-    // transformed, control, enter_tapped, enters_attacking) CR 110.2a: the `control`
+    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // shared rider grammar below, never by table rows. Tuples: (phrase, zone,
+    // control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
     // already spells out — `Some(You)` for "under your control", `Some(Owner)` for
     // every "under <its|their|his|her> owner('s|s') control" spelling (CR 110.2,
@@ -11440,70 +11457,10 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     // forms the table never enumerated. Ordered longest-first; compound patterns must
     // precede their shorter substrings.
     let patterns: &[ReturnDestinationPattern] = &[
-        // Tapped + transformed + owner's control (compound, longest)
-        (
-            " to the battlefield tapped and transformed under its owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            true,
-            false,
-        ),
-        // Transformed + your control
-        (
-            " to the battlefield transformed under your control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::You),
-            false,
-            false,
-        ),
-        // Transformed + owner's control variants
-        (
-            " to the battlefield transformed under their owners' control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under its owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under his owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed under her owner's control",
-            Zone::Battlefield,
-            true,
-            Some(ControlClausePossessor::Owner),
-            false,
-            false,
-        ),
-        (
-            " to the battlefield transformed",
-            Zone::Battlefield,
-            true,
-            None,
-            false,
-            false,
-        ),
         // CR 508.4: Tapped and attacking (must precede shorter "tapped" variants)
         (
             " to the battlefield tapped and attacking",
             Zone::Battlefield,
-            false,
             None,
             true,
             true,
@@ -11511,7 +11468,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield tapped and attacking",
             Zone::Battlefield,
-            false,
             None,
             true,
             true,
@@ -11520,7 +11476,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield attacking",
             Zone::Battlefield,
-            false,
             None,
             false,
             true,
@@ -11528,7 +11483,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield attacking",
             Zone::Battlefield,
-            false,
             None,
             false,
             true,
@@ -11537,7 +11491,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under their owners' control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             true,
             false,
@@ -11545,7 +11498,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under its owner's control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             true,
             false,
@@ -11553,7 +11505,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             true,
             false,
@@ -11562,7 +11513,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under their owners' control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             false,
             false,
@@ -11570,7 +11520,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under its owner's control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::Owner),
             false,
             false,
@@ -11579,7 +11528,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             false,
             false,
@@ -11588,24 +11536,15 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to the battlefield tapped",
             Zone::Battlefield,
-            false,
             None,
             true,
             false,
         ),
-        (
-            " to the battlefield",
-            Zone::Battlefield,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to the battlefield", Zone::Battlefield, None, false, false),
         // "onto" variants
         (
             " onto the battlefield under your control",
             Zone::Battlefield,
-            false,
             Some(ControlClausePossessor::You),
             false,
             false,
@@ -11613,7 +11552,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield tapped",
             Zone::Battlefield,
-            false,
             None,
             true,
             false,
@@ -11621,43 +11559,20 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " onto the battlefield",
             Zone::Battlefield,
-            false,
             None,
             false,
             false,
         ),
         // Hand destinations
-        (
-            " to its owner's hand",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (
-            " to their owner's hand",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (
-            " to their owners' hands",
-            Zone::Hand,
-            false,
-            None,
-            false,
-            false,
-        ),
-        (" to their hand", Zone::Hand, false, None, false, false),
-        (" to your hand", Zone::Hand, false, None, false, false),
+        (" to its owner's hand", Zone::Hand, None, false, false),
+        (" to their owner's hand", Zone::Hand, None, false, false),
+        (" to their owners' hands", Zone::Hand, None, false, false),
+        (" to their hand", Zone::Hand, None, false, false),
+        (" to your hand", Zone::Hand, None, false, false),
         // Graveyard destinations
         (
             " to its owner's graveyard",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
@@ -11665,7 +11580,6 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to their owner's graveyard",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
@@ -11673,28 +11587,13 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         (
             " to their owners' graveyards",
             Zone::Graveyard,
-            false,
             None,
             false,
             false,
         ),
-        (
-            " to your graveyard",
-            Zone::Graveyard,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to your graveyard", Zone::Graveyard, None, false, false),
         // Command-zone destinations
-        (
-            " to the command zone",
-            Zone::Command,
-            false,
-            None,
-            false,
-            false,
-        ),
+        (" to the command zone", Zone::Command, None, false, false),
         // NOTE: Library destinations ("to the top/bottom of owner's library") are
         // intentionally NOT handled here. They require PutAtLibraryPosition (positional
         // placement without shuffling), not ChangeZone (which auto-shuffles).
@@ -11707,7 +11606,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     // " face down" present and recording the rider. Rather than cross-product
     // every control/tapped row with a face-down twin, we try each row a second
     // time with " face down" spliced in right after "the battlefield".
-    for (phrase, zone, transformed, row_control, enter_tapped, enters_attacking) in patterns {
+    for (phrase, zone, row_control, enter_tapped, enters_attacking) in patterns {
         // Prefer the face-down variant (" to the battlefield face down ...") when
         // the text carries it; otherwise fall back to the plain destination row.
         let face_down_phrase = phrase
@@ -11729,7 +11628,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
             // order-independent riders the table left behind (Missy's "... under
             // your control face down and tapped").
             let mut face_down = face_down;
-            let mut transformed = *transformed;
+            let mut transformed = false;
             let mut enter_tapped = *enter_tapped;
             let mut enters_attacking = *enters_attacking;
             // Byte offset (into both `lower` and `text`) just past the consumed
@@ -11896,8 +11795,13 @@ fn parse_leading_battlefield_return_destination(
     .parse(input)?;
     // (transformed, enter_tapped, enters_attacking)
     let (input, modifier) = alt((
-        value((true, true, false), tag(" tapped and transformed")),
-        value((true, false, false), tag(" transformed")),
+        map(
+            preceded(
+                tag(" "),
+                terminated(opt(tag("tapped and ")), parse_back_face_entry_adverb),
+            ),
+            |tapped| (true, tapped.is_some(), false),
+        ),
         value((false, true, true), tag(" tapped and attacking")),
         value((false, true, false), tag(" tapped")),
         value((false, false, false), tag("")),
@@ -12609,6 +12513,29 @@ fn rebind_dead_event_player_damage_recipient(
     }
 }
 
+/// CR 608.2c: In a resolving spell or ability's instruction chain, a singular
+/// object demonstrative ("that permanent", "that creature") names the unique
+/// earlier instruction's declared target slot when one matches. This outranks
+/// the trigger-event binding, which cannot see the chain's earlier targets
+/// ("... loses all abilities until end of turn. Target creature you control
+/// deals damage equal to its power to that permanent."). Returns `None` when
+/// the phrase is not such an anaphor or the chain registry has no unique match;
+/// coordinated recipients ("that permanent or player") are declined by
+/// `parse_damage_recipient_slot_anaphor`.
+fn resolve_chain_declared_slot_damage_recipient<'a>(
+    recipient_text: &'a str,
+    ctx: &ParseContext,
+) -> Option<(TargetFilter, &'a str)> {
+    if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
+        return None;
+    }
+    let lower = recipient_text.to_lowercase();
+    let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_damage_recipient_slot_anaphor(input, ctx)
+    })?;
+    Some((TargetFilter::ParentTargetSlot { index: slot }, remainder))
+}
+
 pub(super) fn try_parse_damage_with_remainder<'a>(
     text: &'a str,
     lower: &'a str,
@@ -12866,6 +12793,19 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                             excess: None,
                         },
                         "",
+                    ));
+                } else if let Some((target, slot_rem)) =
+                    resolve_chain_declared_slot_damage_recipient(target_phrase, ctx)
+                {
+                    let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+                    return Some((
+                        Effect::DealDamage {
+                            amount: qty,
+                            target,
+                            damage_source: None,
+                            excess: None,
+                        },
+                        slot_rem,
                     ));
                 } else if let Some((target, ecr_rem)) =
                     parse_damage_event_target_recipient(target_phrase, ctx)
@@ -13184,6 +13124,21 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
+    // CR 608.2c: A chain-local singular demonstrative names its unique earlier
+    // declared target slot, outranking the trigger-event reference below.
+    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
+        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+        return Some((
+            Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                excess: None,
+            },
+            slot_rem,
+        ));
+    }
+
     // CR 608.2k: Check for event-context references before standard target parsing.
     if let Some((target, ecr_rem)) = parse_event_context_ref_with_ctx(after_to, ctx) {
         let (target, ecr_rem) = refine_damage_target_remainder(target, ecr_rem);
@@ -13320,15 +13275,18 @@ fn try_parse_each_source_power_damage<'a>(
 
     // CR 115.1: The shared recipient is a single targeted object ("target
     // creature an opponent controls" / "target creature you don't control").
-    // Event-context refs first (mirrors the single-source path), then the
-    // general target parser.
-    let (target, rem) =
-        if let Some((target, ecr_rem)) = parse_event_context_ref_with_ctx(recipient_text, ctx) {
-            refine_damage_target_remainder(target, ecr_rem)
-        } else {
-            let (target, rem) = parse_target_with_ctx(recipient_text, ctx);
-            refine_damage_target_remainder(target, rem)
-        };
+    // A chain-local declared slot first, then event-context refs (mirrors the
+    // single-source path), then the general target parser.
+    let (target, rem) = if let Some((target, slot_rem)) =
+        resolve_chain_declared_slot_damage_recipient(recipient_text, ctx)
+    {
+        refine_damage_target_remainder(target, slot_rem)
+    } else if let Some((target, ecr_rem)) = parse_event_context_ref_with_ctx(recipient_text, ctx) {
+        refine_damage_target_remainder(target, ecr_rem)
+    } else {
+        let (target, rem) = parse_target_with_ctx(recipient_text, ctx);
+        refine_damage_target_remainder(target, rem)
+    };
     let rem = trim_dangling_target_word(rem);
 
     Some((

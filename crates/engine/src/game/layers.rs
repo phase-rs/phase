@@ -2456,6 +2456,7 @@ fn static_condition_uses_object_population(condition: &StaticCondition) -> bool 
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
             | StaticCondition::PlayerAttackedPlayer { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -2621,6 +2622,7 @@ fn static_condition_characteristic_reads_at(
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => CharacteristicKinds::EMPTY,
     }
@@ -2774,6 +2776,7 @@ fn entered_object_perturbs_static_condition(
             | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -3028,6 +3031,12 @@ fn evaluate_condition_inner(
                     .unwrap_or(controller)
             });
             super::players::is_opponent(state, source_controller, state.active_player)
+        }
+        // CR 500.1 + CR 611.3a: track even a failed step check so the
+        // layer pass reconsiders the grant on entry to the named window.
+        StaticCondition::CurrentPhaseIs { phases } => {
+            STEP_READ.set(true);
+            phases.contains(&state.phase)
         }
         // CR 500.8 + CR 506.1 + CR 608.2c: the first combat phase of the turn
         // must be the phase in progress (shared predicate; the composed
@@ -6028,6 +6037,7 @@ fn static_condition_reads_player_state(
         | StaticCondition::EnchantedIsFaceDown
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -6170,6 +6180,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
         | StaticCondition::EnchantedIsFaceDown
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -7515,7 +7526,7 @@ fn refresh_static_gate_truth(state: &mut GameState) {
 fn refresh_static_mode_presence(state: &mut GameState) {
     let mut presence = crate::types::statics::StaticModePresence::empty();
     for (_, def) in super::functioning_abilities::game_functioning_statics(state) {
-        presence.insert(def.mode.kind());
+        presence.insert_mode(&def.mode);
         // CR 701.15b: index goad by the matcher the combat goad gate guards.
         if super::combat::static_designates_goad(def) {
             presence.insert(crate::types::statics::StaticModeKind::Goaded);
@@ -12596,6 +12607,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -36607,7 +36619,7 @@ mod tests {
         // Whole-array equivalence: recompute from the same iterator the consumers scan.
         let mut expected = StaticModePresence::empty();
         for (_, def) in crate::game::functioning_abilities::game_functioning_statics(&state) {
-            expected.insert(def.mode.kind());
+            expected.insert_mode(&def.mode);
             if crate::game::combat::static_designates_goad(def) {
                 expected.insert(StaticModeKind::Goaded);
             }
