@@ -5,6 +5,7 @@
 import { GAME_Z } from "../src/constants/ui.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard, visibleHandCardPoint } from "./handCardClick.ts";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
 
 // The saved-preference shapes this spec writes. Importing them from the store
@@ -2498,7 +2499,7 @@ test("Undo beside a moved HUD keeps the floating stack clear of both controls", 
   await expect(undo).toBeVisible();
   const hand = page.locator("[data-hand-card]");
   await expect(async () => {
-    if (!await panel.isVisible() && await hand.isVisible()) await hand.dblclick({ timeout: 2000 });
+    if (!await panel.isVisible() && await hand.first().isVisible()) await dblclickVisibleHandCard(page, hand.first());
     await expect(panel).toBeVisible({ timeout: 3000 });
   }).toPass({ timeout: 15000 });
   await openCustomizeLayout(page);
@@ -3405,9 +3406,12 @@ test("a docked first-run hint yields to opponent rows and returns across orienta
   for (const [width, height] of [[700, 740], [900, 740], [900, 900], [900, 885], [900, 700]]) {
     await page.setViewportSize({ width, height });
     await expectRailInDock(page);
+    // An upright screen under 1024px with the game log docked gives the board all its height: the hint waits
+    // for the log to close (see handFieldClearance's hint legs), so the expectation follows the log.
+    const logDocked = (await page.getByRole("region", { name: "Game log panel" }).count()) > 0;
     await expect.poll(async () => [...new Set(await railHintCountsOverFrames(page, 20))])
-      .toEqual([height >= width ? 1 : 0]);
-    if (height >= width) {
+      .toEqual([height >= width && !(logDocked && width < 1024) ? 1 : 0]);
+    if (height >= width && !(logDocked && width < 1024)) {
       const dismiss = page.locator("[data-action-dock] [data-rail-nudge] button").first();
       await dismiss.click({ trial: true });
       await expect(dismiss).toBeInViewport();
@@ -4303,9 +4307,10 @@ test("a carried commander paints over the opponent command dock under the piles"
   const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
   // Carrying some other card leaves the dock taking the pointer.
   const hand = page.locator('[data-hand-card][data-object-id="902"]');
-  await hand.hover();
+  const grab = await visibleHandCardPoint(hand);
+  await page.mouse.move(grab.x, grab.y);
   const card902 = (await hand.boundingBox())!;
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3);
+  await page.mouse.move(card902.x + card902.width / 2, grab.y);
   await page.mouse.down();
   await page.mouse.move(card902.x + card902.width / 2, card902.y - 120, { steps: 10 });
   await expect(page.locator("[data-card-carried]"), "the hand card is carried").toHaveCount(1);
