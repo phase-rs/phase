@@ -2569,8 +2569,9 @@ select.select-dark option {
 /* A finger: the tiles spread so each keeps its own 44px, as main's touch bar does. */
 @media (pointer: coarse) {
   .two-mains-track, .two-mains-group { gap: 18px; }
+  .two-mains-left, .two-mains-right { gap: 20px; }
   .two-mains-step { min-width: 28px; }
-  .two-mains-step::before { inset: -9px; }
+  .two-mains-step::before { inset: -11px -9px; }
 }
 /* The pass-mode and mana controls are bare icons on this row. */
 .two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] { border-color: transparent; background-color: transparent; }

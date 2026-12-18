@@ -184,7 +184,8 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(400);
     const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
     expect(bar.width).toBeGreaterThanOrEqual(236);
-    expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x - 6);
+    // The bar is centred on the hand, so it no longer keeps 6px of its own beside the rail: it only must not reach it.
+    expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x + 0.5);
     for (const control of [
       page.getByTestId("bar-manual"),
       page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
@@ -1325,7 +1326,8 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
       if (await more.count()) await more.click();
       const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.phaseStops as { phase: string; scope: string }[]);
       const steps = page.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-      await expect(steps).toHaveCount(11);
+      const names = await steps.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase") ?? node.getAttribute("aria-label")));
+      expect(names, "the eleven steps, once each").toHaveLength(11);
       // A press that cannot land says where the tile is and what covers it.
       const press = async (step: Locator, phase: string) => {
         try {

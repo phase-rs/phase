@@ -57,6 +57,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsPhoneScreen } from "../hooks/useIsPhoneScreen.ts";
+import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { useStripRoom } from "../hooks/useStripRoom.ts";
@@ -1169,6 +1170,8 @@ function GamePageContent({
   // The docked slim bar draws on anything wider than a phone (tablets held
   // upright included). Phones, either way up, keep the stacked HUD in the board.
   const slimBar = !useIsPhoneScreen();
+  // Under 1024 wide the row folds to its menu and no longer names the step, so main's phase chip stays.
+  const narrowBar = useMediaQuery("(max-width: 1023px)");
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows();
@@ -2407,7 +2410,7 @@ function GamePageContent({
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
-                {!slimBar && <MobilePhaseChip compact />}
+                {(!slimBar || narrowBar) && <MobilePhaseChip compact />}
                 {isMobile && !slimBar && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
