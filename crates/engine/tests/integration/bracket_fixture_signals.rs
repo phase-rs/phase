@@ -196,10 +196,10 @@ fn tergrid_modal_dfc_currently_flags_both_faces() {
         return;
     };
 
-    // KNOWN ARTIFACT: 29 flagged faces represent 28 official cards because
-    // both Tergrid faces carry the flag. The Game Changers axis forces Bracket
-    // 3 at >=1 and Bracket 4 at >=4, so face-level counting would double-count
-    // this modal DFC.
+    // KNOWN ARTIFACT: both Tergrid faces carry the Game Changer flag, so the
+    // fixture has one more flagged face than official cards. The Game Changers
+    // axis forces Bracket 3 at >=1, Bracket 4 at >=4 and Bracket 5 at >=7, so
+    // face-level counting would double-count this modal DFC.
     assert!(
         front.game_changer,
         "Tergrid's front face must retain its Game Changer signal"
