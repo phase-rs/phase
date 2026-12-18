@@ -1234,6 +1234,16 @@ fn drain_stack(state: &mut GameState) {
     panic!("drain_stack: the stack did not empty within 8192 passes");
 }
 
+/// The dump with Mortality Spear's static stripped and `graft` applied, then recast to its offer,
+/// so the offer's period includes whatever the graft adds.
+fn grafted_offer(graft: impl FnOnce(&mut GameState)) -> GameState {
+    let mut state: GameState =
+        serde_json::from_str(&OFFER_STATE).expect("the real 4p offer dump deserializes");
+    strip_life_conditional_cost_static(&mut state);
+    graft(&mut state);
+    recast_to_offer(state)
+}
+
 /// Take the offer at `n`, drain the stack, and return the number of Saprolings minted — the whole production tail in one place.
 fn take_at(state: &mut GameState, n: u32) -> usize {
     let saps_before = p0_saproling_ids(state).len();
@@ -1247,13 +1257,13 @@ fn take_at(state: &mut GameState, n: u32) -> usize {
 #[test]
 fn mixed_cause_life_axis_is_paid_in_full_once() {
     const N: u32 = 5;
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-    let etb_life = innkeeper_etb_life_trigger(&state);
-    let first = create_life_gainer(&mut state, P0, "Grafted Innkeeper A");
-    graft_trigger(&mut state, first, etb_life.clone());
-    let second = create_life_gainer(&mut state, P0, "Grafted Innkeeper B");
-    graft_trigger(&mut state, second, etb_life);
+    let mut state = grafted_offer(|state| {
+        let etb_life = innkeeper_etb_life_trigger(state);
+        let first = create_life_gainer(state, P0, "Grafted Innkeeper A");
+        graft_trigger(state, first, etb_life.clone());
+        let second = create_life_gainer(state, P0, "Grafted Innkeeper B");
+        graft_trigger(state, second, etb_life);
+    });
 
     let life_before = life_of(&state, P0);
     let minted = take_at(&mut state, N);
@@ -1277,20 +1287,20 @@ fn mixed_cause_life_axis_is_paid_in_full_once() {
 #[test]
 fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
     const N: u32 = 5;
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-    let etb_life = innkeeper_etb_life_trigger(&state);
+    let mut state = grafted_offer(|state| {
+        let etb_life = innkeeper_etb_life_trigger(state);
 
-    // P0's own gainer ("another creature YOU control enters").
-    let p0_host = create_life_gainer(&mut state, P0, "Grafted Innkeeper");
-    graft_trigger(&mut state, p0_host, etb_life.clone());
+        // P0's own gainer ("another creature YOU control enters").
+        let p0_host = create_life_gainer(state, P0, "Grafted Innkeeper");
+        graft_trigger(state, p0_host, etb_life.clone());
 
-    // P1 gets a Soul-Warden-shaped copy: the same parsed GainLife trigger with the `You`
-    // controller narrowing dropped, so P0's tokens feed P1's life too.
-    let mut soul_warden = etb_life;
-    soul_warden.valid_card = None;
-    let p1_host = create_life_gainer(&mut state, P1, "Grafted Soul Warden");
-    graft_trigger(&mut state, p1_host, soul_warden);
+        // P1 gets a Soul-Warden-shaped copy: the same parsed GainLife trigger with the `You`
+        // controller narrowing dropped, so P0's tokens feed P1's life too.
+        let mut soul_warden = etb_life;
+        soul_warden.valid_card = None;
+        let p1_host = create_life_gainer(state, P1, "Grafted Soul Warden");
+        graft_trigger(state, p1_host, soul_warden);
+    });
 
     let p0_before = life_of(&state, P0);
     let p1_before = life_of(&state, P1);
@@ -1325,12 +1335,12 @@ fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
 #[test]
 fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
     const N: u32 = 5;
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-    let mut batched_gainer = innkeeper_etb_life_trigger(&state);
-    batched_gainer.batched = true;
-    let host = create_life_gainer(&mut state, P0, "Grafted Batched Innkeeper");
-    graft_trigger(&mut state, host, batched_gainer);
+    let mut state = grafted_offer(|state| {
+        let mut batched_gainer = innkeeper_etb_life_trigger(state);
+        batched_gainer.batched = true;
+        let host = create_life_gainer(state, P0, "Grafted Batched Innkeeper");
+        graft_trigger(state, host, batched_gainer);
+    });
 
     let life_before = life_of(&state, P0);
     let minted = take_at(&mut state, N);
@@ -1356,32 +1366,29 @@ fn lifelink_etb_damage_life_is_paid_once() {
     // 3 opponents in this 4p pod × 1 damage each, all dealt by one lifelink source per entry.
     const LIFELINK_PER_CYCLE: i32 = 3;
 
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-
-    // The real parsed battlefield-entry trigger CONDITION from this dump's pool, with only its
-    // EFFECT swapped for the Impact-Tremors damage body. What is under test is the life SOURCE,
-    // so the matcher half stays a real card's parse.
-    let mut ping = innkeeper_etb_life_trigger(&state);
-    ping.execute = Some(Box::new(engine::types::ability::AbilityDefinition::new(
-        engine::types::ability::AbilityKind::Spell,
-        Effect::DamageEachPlayer {
-            amount: engine::types::ability::QuantityExpr::Fixed { value: 1 },
-            player_filter: engine::types::ability::PlayerFilter::Opponent,
-            damage_source: None,
-        },
-    )));
-    let host = create_life_gainer(&mut state, P0, "Grafted Terror of the Peaks");
-    // CR 702.15b: damage dealt by a source with lifelink also causes its controller to gain that
-    // much life. `DamageContext::from_source` reads the EFFECTIVE keyword set, so the printed +
-    // base grant here is what makes the damage leg gain life.
-    {
+    let mut state = grafted_offer(|state| {
+        // The real parsed battlefield-entry trigger CONDITION from this dump's pool, with only its
+        // EFFECT swapped for the Impact-Tremors damage body. What is under test is the life
+        // SOURCE, so the matcher half stays a real card's parse.
+        let mut ping = innkeeper_etb_life_trigger(state);
+        ping.execute = Some(Box::new(engine::types::ability::AbilityDefinition::new(
+            engine::types::ability::AbilityKind::Spell,
+            Effect::DamageEachPlayer {
+                amount: engine::types::ability::QuantityExpr::Fixed { value: 1 },
+                player_filter: engine::types::ability::PlayerFilter::Opponent,
+                damage_source: None,
+            },
+        )));
+        let host = create_life_gainer(state, P0, "Grafted Terror of the Peaks");
+        // CR 702.15b: damage dealt by a source with lifelink also causes its controller to gain
+        // that much life. `DamageContext::from_source` reads the EFFECTIVE keyword set, so the
+        // printed + base grant here is what makes the damage leg gain life.
         let o = state.objects.get_mut(&host).expect("grafted host");
         o.keywords.push(engine::types::keywords::Keyword::Lifelink);
         o.base_keywords
             .push(engine::types::keywords::Keyword::Lifelink);
-    }
-    graft_trigger(&mut state, host, ping);
+        graft_trigger(state, host, ping);
+    });
 
     let p0_before = life_of(&state, P0);
     let p1_before = life_of(&state, P1);
@@ -1730,4 +1737,56 @@ fn cauldron_flood_after_the_take_drains_through_real_passes() {
         drained <= 10.0 * FLOOD_DRAIN_RELEASE_SECS * scale,
         "the drain took {drained:.3} s"
     );
+}
+
+/// CR 732.2a + CR 603.2c: Kambal, Profiteering Mayor ("Whenever one or more tokens you control
+/// enter, each opponent loses 1 life and you gain 1 life.") beside the Sprout Swarm loop. Its batched
+/// record of each entry names a move already made, so it grows stale without holding the loop
+/// back: the offer states P0 +1 and each opponent -1 a repetition, and a take of 5 mints 5
+/// Saprolings and moves each life 5.
+#[test]
+fn a_one_or_more_token_trigger_beside_sprout_swarm_is_offered_and_taken() {
+    let db = shared_card_db().expect("card db");
+    let mut state = grafted_offer(|state| {
+        place_card(
+            state,
+            P0,
+            "Kambal, Profiteering Mayor",
+            Zone::Battlefield,
+            db,
+        );
+        mark_layers_full(state);
+        flush_layers(state);
+    });
+    let lives = |state: &GameState| state.players.iter().map(|p| p.life).collect::<Vec<_>>();
+    let WaitingFor::LoopShortcut {
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("no offer: {:?}", state.waiting_for);
+    };
+    let period = certificate.per_cycle.as_ref().expect("the offer's period");
+    assert_eq!(
+        (
+            &schema.iteration_count,
+            period.scope,
+            &period.period.delta.life,
+            lives(&state)
+        ),
+        (
+            &IterationCount::Fixed(39),
+            engine::analysis::resource::SignatureScope::EveryRepetition,
+            &std::collections::BTreeMap::from([
+                (P0, 1),
+                (P1, -1),
+                (PlayerId(2), -1),
+                (PlayerId(3), -1)
+            ]),
+            vec![41, 39, 39, 39]
+        )
+    );
+    assert_eq!(take_at(&mut state, 5), 5);
+    assert_eq!(lives(&state), [46, 34, 34, 34]);
 }

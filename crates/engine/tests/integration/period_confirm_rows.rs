@@ -2276,6 +2276,15 @@ fn lives(state: &GameState) -> Vec<i32> {
     state.players.iter().map(|p| p.life).collect()
 }
 
+/// The first repetition the standing offer's statement no longer describes, read through the
+/// period's serialized shape.
+fn stated_until(state: &GameState) -> Option<u64> {
+    let WaitingFor::LoopShortcut { period, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for);
+    };
+    serde_json::to_value(period).expect("the period serializes")["stated_until"].as_u64()
+}
+
 /// The seats `events` eliminate, in order.
 fn eliminations(events: &[GameEvent]) -> Vec<PlayerId> {
     events
@@ -2825,6 +2834,9 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
         else {
             panic!("{label}: no offer: {:?}", latest_verdict(runner.state()));
         };
+        if placements.iter().any(|(_, name)| *name == "Palisade Giant") && walked {
+            assert_eq!(stated_until(runner.state()), Some(1), "{label}");
+        }
         assert_eq!(
             replacement_places(
                 runner.state(),
@@ -2862,6 +2874,7 @@ fn a_defender_run_resumed_at_its_stop_reaches_what_its_run_from_the_frame_reache
     );
     assert!(checks.checked() > 0, "a candidate run resumes at a stop");
     assert_eq!(offer_of(runner.state()).1, IterationCount::Fixed(32));
+    assert_eq!(stated_until(runner.state()), Some(1));
 }
 
 /// CR 732.2a: on the Blood Artist, Spiteful Prankster and Palisade Giant board, the defender walk
@@ -2883,6 +2896,7 @@ fn a_take_keeps_no_repetition_start() {
     );
     let offered = repetition_starts_kept();
     assert!(offered > before, "reach: the defender walk keeps starts");
+    assert_eq!(stated_until(runner.state()), Some(1));
     let batched = perf_counters::period_batch_counters();
     take(&mut runner, 32);
     assert!(
@@ -3076,6 +3090,7 @@ fn giants_and_duo_offer(db: &CardDatabase) -> (GameRunner, Vec<(String, String)>
         ),
         (&IterationCount::Fixed(37), Some(P0), true)
     );
+    assert_eq!(stated_until(offered), Some(9));
     let declaration = declaration.as_ref().expect("the offer's own declaration");
     assert_eq!(
         declaration.replay,
@@ -5563,6 +5578,7 @@ fn sliver_ping_offers(
                 charger_defender_offer(seating, 0, false, Some("Thorncaster Sliver"), &[], db);
             let frame = lives(runner.state());
             let (count, winner, ..) = defender_offer_parts(runner.state());
+            assert_eq!(stated_until(runner.state()), Some(2), "{seating:?}");
             take(&mut runner, count);
             (frame, count, winner, runner.state().waiting_for.clone())
         })
@@ -6363,6 +6379,7 @@ fn an_archaeomancer_time_warp_period_is_offered_its_library_term_and_taken() {
         "reach: the hand term is the lesser"
     );
     assert_eq!(n, library_term(&state), "{mode:?}");
+    assert_eq!(stated_until(&state), Some(3));
 
     take(&mut runner, n);
     let after = runner.state();
@@ -10722,6 +10739,7 @@ fn redcap_take_records_each_returned_damage_source() {
     );
     assert_eq!(offer.players[1].life, 18);
     assert_eq!(offer.player_damage_history.len(), 2);
+    assert_eq!(stated_until(offer), Some(9));
     let (taken, batch) = take_both_ways(offer, 6);
     assert!(batch.applied > 0, "{batch:?}");
     assert_eq!(taken.players[1].life, offer.players[1].life - 12);
@@ -11642,6 +11660,7 @@ fn a_take_of_bone_misers_first_offer_discards_the_island_held_at_the_offer() {
     let offer = runner.state().clone();
     assert!(is_offer(&offer), "reach: an offer");
     assert_eq!((offer.turn_number, fixed(&offer_of(&offer).1)), (3, 6));
+    assert_eq!(stated_until(&offer), Some(3));
     let held: Vec<ObjectId> = (offer.players[0].hand.iter().copied())
         .filter(|id| offer.objects[id].name == "Island")
         .collect();
@@ -18171,14 +18190,15 @@ fn a_take_marks_no_counter_growth_the_hidden_cards_caused() {
 
 /// CR 732.2a + CR 732.2c + CR 701.17b: the Simic Ascendancy board above with P0's library cut so
 /// eight Bolts remain at the offer and nothing beneath them. Repetitions 1 to 4 each mill two Bolts
-/// and grow Simic 2, as offered; repetition 5 mills nothing from the empty library ("If instructed
-/// to do so, they mill as many as possible.") and grows 0, which is not the offered repetition, so
-/// a take of 6 commits 4. With 24 Bolts it commits 6, growing 12.
+/// and grow Simic 2; repetitions 5 and 6 mill nothing from the empty library ("If instructed to do
+/// so, they mill as many as possible.") and grow 0. Nothing certified the offer, so the statement
+/// holds the two measured repetitions and the holder's-view replay of each the rest, which mills
+/// the same empty library: a take of 6 commits 6, growing 8. With 24 Bolts it commits 6, growing 12.
 #[test]
-fn a_repetition_an_emptied_library_mills_nothing_in_is_not_the_offered_one() {
+fn a_repetition_an_emptied_library_mills_nothing_in_is_held_to_its_replay() {
     let Some(db) = shared_card_db() else { return };
     let growth = CounterType::Generic("growth".to_string());
-    for (library, keep, committed) in [(bolts(8), Some(10), 4), (bolts(24), None, 6)] {
+    for (library, keep, grown, p0) in [(bolts(8), Some(10), 8, 28), (bolts(24), None, 12, 32)] {
         let (mut runner, pair, _) = board_l(
             db,
             &["Glowing One", "Ajani's Pridemate", "Simic Ascendancy"],
@@ -18207,11 +18227,11 @@ fn a_repetition_an_emptied_library_mills_nothing_in_is_not_the_offered_one() {
             );
         }
         let (state, taken) = committed_take(&runner, 6);
-        assert_eq!(taken, committed, "{keep:?}");
+        assert_eq!((taken, state.players[0].life), (6, p0), "{keep:?}");
         assert_eq!(
             card_counters(&state, "Simic Ascendancy", growth.clone())
                 - card_counters(runner.state(), "Simic Ascendancy", growth.clone()),
-            2 * committed,
+            grown,
             "{keep:?}"
         );
     }
@@ -18219,39 +18239,31 @@ fn a_repetition_an_emptied_library_mills_nothing_in_is_not_the_offered_one() {
 
 /// CR 732.2a + CR 732.2c + CR 800.4a + CR 701.17b: each repetition Syr Konrad, the Grim deals each
 /// opponent 2, and Glowing One and Ajani's Pridemate grow Simic Ascendancy by one for each Bolt
-/// Liliana mills, +2 as offered while Bolts remain. P0's library cut to its first six cards holds
-/// four Bolts at the offer, so repetition 3 mills nothing, grows 0 and is not the offered one: the
-/// take of 9 commits 2, on two seats or three. With P1 at 6, P1 leaves in repetition 2 as offered
-/// (CR 704.5a); it owns nothing the period uses, so the seats that remain still move what was
-/// offered: cut to six cards the take commits 2, to ten (eight Bolts) 4, and over the whole library
-/// all 9, P2 dying in the ninth (CR 104.2a).
+/// Liliana mills. P0's library cut to its first six cards holds four Bolts at the offer, so
+/// repetitions 1 and 2 grow 2 and the rest, milling nothing, 0; the statement holds the repetitions
+/// the offer measured and the holder's-view replay the rest, so the take of 9 commits 9 on two seats
+/// or three, P1 (and P2) reaching 0 in the ninth (CR 704.5a + CR 104.2a). With P1 at 6, P1 leaves in
+/// repetition 2 (CR 800.4a) owning nothing the period uses, and P2 reaches 0 in the ninth: cut to
+/// six cards Simic grows 4, to ten (eight Bolts) 8, over the whole library 18.
 #[test]
 fn a_take_holds_the_seats_that_remain_to_the_offered_repetition() {
     let Some(db) = shared_card_db() else { return };
     let growth = CounterType::Generic("growth".to_string());
     let p2 = PlayerId(2);
-    for (leg, seats, p1_life, keep, offered_at, committed, end) in [
-        ("A", 2, None, Some(6), vec![20, 18], 2, vec![24, 14]),
-        ("D", 3, None, Some(6), vec![20, 18, 18], 2, vec![24, 14, 14]),
-        (
-            "B",
-            3,
-            Some(6),
-            Some(6),
-            vec![20, 4, 18],
-            2,
-            vec![24, 0, 14],
-        ),
+    for (leg, seats, p1_life, keep, offered_at, end, grown) in [
+        ("A", 2, None, Some(6), vec![20, 18], vec![24, 0], 4),
+        ("D", 3, None, Some(6), vec![20, 18, 18], vec![24, 0, 0], 4),
+        ("B", 3, Some(6), Some(6), vec![20, 4, 18], vec![24, 0, 0], 4),
         (
             "C",
             3,
             Some(6),
             Some(10),
             vec![20, 4, 18],
-            4,
-            vec![28, 0, 10],
+            vec![28, 0, 0],
+            8,
         ),
-        ("E", 3, Some(6), None, vec![20, 4, 18], 9, vec![38, 0, 0]),
+        ("E", 3, Some(6), None, vec![20, 4, 18], vec![38, 0, 0], 18),
     ] {
         let scenario = match seats {
             2 => GameScenario::new(),
@@ -18304,26 +18316,26 @@ fn a_take_holds_the_seats_that_remain_to_the_offered_repetition() {
             "{leg}"
         );
         let (state, taken) = committed_take(&runner, 9);
-        assert_eq!((taken, lives(&state)), (committed, end), "{leg}");
+        assert_eq!((taken, lives(&state)), (9, end), "{leg}");
         assert_eq!(
             card_counters(&state, "Simic Ascendancy", growth.clone())
                 - card_counters(runner.state(), "Simic Ascendancy", growth.clone()),
-            2 * committed,
+            grown,
             "{leg}"
         );
-        let expected = match committed {
-            9 => WaitingFor::GameOver { winner: Some(P0) },
-            _ => WaitingFor::Priority { player: P0 },
-        };
-        assert_eq!(state.waiting_for, expected, "{leg}");
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) },
+            "{leg}"
+        );
     }
 }
 
 /// CR 732.2a + CR 104.3a + CR 800.4a + CR 701.17b: the emptied-library board above on three seats.
 /// P2 owns nothing the period uses, so its concession after the offer takes nothing that feeds
-/// P0's growth out of the game, and the offered +2 still describes P0's repetitions: repetition 5
-/// mills nothing and grows 0, so a take of 6 commits 4 and P0 goes 20 to 28, whether or not P2
-/// conceded.
+/// P0's growth out of the game: repetitions 1 to 4 mill the eight Bolts and 5 and 6 mill nothing,
+/// as the holder's-view replay of each does, so a take of 6 commits 6, P0 goes 20 to 28 and Simic
+/// grows 8, whether or not P2 conceded.
 #[test]
 fn a_concession_by_a_seat_the_period_does_not_use_leaves_the_offer_binding() {
     let Some(db) = shared_card_db() else { return };
@@ -18365,7 +18377,7 @@ fn a_concession_by_a_seat_the_period_does_not_use_leaves_the_offer_binding() {
             assert!(is_offer(runner.state()), "the offer stays open");
         }
         let (state, taken) = committed_take(&runner, 6);
-        assert_eq!((taken, state.players[0].life), (4, 28), "{concede}");
+        assert_eq!((taken, state.players[0].life), (6, 28), "{concede}");
         assert_eq!(
             card_counters(&state, "Simic Ascendancy", growth.clone())
                 - card_counters(runner.state(), "Simic Ascendancy", growth.clone()),
@@ -18491,34 +18503,799 @@ fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_i
     }
 }
 
-/// CR 732.2a + CR 401.2: Syr Konrad, the Grim under P1 deals P0 1 when Gravecrawler dies and 1 for
-/// each creature card milled. P0 at 19 is offered a counted 6; the Grizzly Bears at offer depth 4
-/// is milled in repetition 3, so the take stops there, and a counted take that stops commits none.
+/// CR 732.2a + CR 401.2: Syr Konrad, the Grim ("Whenever another creature dies, or a creature card
+/// is put into a graveyard from anywhere other than the battlefield, or a creature card leaves your
+/// graveyard, Syr Konrad deals 1 damage to each opponent.") under P1 deals P0 1 when Gravecrawler
+/// dies and 1 for each creature card Liliana mills, which the counted offer charges at up to 2 a
+/// repetition. The Grizzly Bears milled in repetition 3 costs P0 1 within that charge, so a take of
+/// 6 commits 6 and P0 goes 19 to 12; over all Swamps to 13. With Konrad under P0 too, the Bears'
+/// damage to P1 is outside the charge, which bounds the proposer's life only, so the counted take
+/// commits none.
 #[test]
-fn an_opposing_konrads_hidden_damage_stops_a_counted_take() {
+fn an_opposing_konrads_hidden_damage_is_within_a_counted_takes_charge() {
     let Some(db) = shared_card_db() else { return };
-    let (mut runner, pair, placed) = board_l(db, &[], &["Syr Konrad, the Grim"], &bears(&[4]));
+    let konrad = &["Syr Konrad, the Grim"][..];
+    for (p0, offered_at, library, committed, end) in [
+        (&[][..], [19, 20], bears(&[4]), 6, [12, 20]),
+        (&[][..], [19, 20], vec![], 6, [13, 20]),
+        (konrad, [19, 18], bears(&[4]), 0, [19, 18]),
+        (konrad, [19, 18], vec![], 6, [13, 6]),
+    ] {
+        let leg = format!("{p0:?} {library:?}");
+        let (mut runner, pair, placed) = board_l(db, p0, konrad, &library);
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{leg}: {:?}",
+            latest_verdict(runner.state())
+        );
+        let (count, _, certificate) = offered_parts(&runner);
+        let scope = certificate.per_cycle.as_ref().map(|period| period.scope);
+        assert_eq!(
+            (count, scope, lives(runner.state())),
+            (
+                IterationCount::Fixed(6),
+                Some(SignatureScope::OneRepetition),
+                offered_at.to_vec()
+            ),
+            "{leg}"
+        );
+        if let Some(bear) = placed.first() {
+            assert_eq!(
+                runner.state().players[0].library.index_of(bear),
+                Some(4),
+                "{leg}: reach"
+            );
+        }
+        let (state, taken) = committed_take(&runner, 6);
+        assert_eq!((taken, lives(&state)), (committed, end.to_vec()), "{leg}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{leg}"
+        );
+        if committed == 6 {
+            assert!(
+                placed
+                    .iter()
+                    .all(|bear| state.objects[bear].zone == Zone::Graveyard),
+                "{leg}: the Bears milled"
+            );
+        }
+    }
+}
+
+/// `seat` concedes while the offer stands (CR 104.3a), which leaves it open.
+fn concede_at_offer(runner: &mut GameRunner, seat: PlayerId) {
+    engine::game::engine::apply(
+        runner.state_mut(),
+        seat,
+        GameAction::Concede { player_id: seat },
+    )
+    .expect("the seat concedes");
+    assert!(is_offer(runner.state()), "the offer stays open");
+}
+
+/// Cycles board L's period like `drive_board_l`, resolving `first`'s trigger first whenever its
+/// controller orders triggers; whether an offer stands.
+fn drive_board_l_ordering(
+    runner: &mut GameRunner,
+    (altar, gravecrawler): (ObjectId, ObjectId),
+    first: &str,
+) -> bool {
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    for _ in 0..8 {
+        for activates in [false, true] {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ) {
+                return false;
+            }
+            if activates {
+                let index = ability(runner.state(), altar, true);
+                activate(runner, altar, index);
+            } else {
+                cast(runner, gravecrawler, vec![], CastPaymentMode::Auto);
+            }
+            for _ in 0..400 {
+                match &runner.state().waiting_for {
+                    WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => break,
+                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => {
+                        runner.pass_holding_team().expect("pass");
+                    }
+                    WaitingFor::OrderTriggers { triggers, .. } => {
+                        let (mut order, mut rest): (Vec<usize>, Vec<usize>) =
+                            (0..triggers.len()).partition(|&i| triggers[i].source_name == first);
+                        order.append(&mut rest);
+                        act(runner, GameAction::OrderTriggers { order });
+                    }
+                    _ => answer(runner, &score),
+                }
+            }
+            if is_offer(runner.state()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn energies(state: &GameState) -> Vec<u32> {
+    state.players.iter().map(|player| player.energy).collect()
+}
+
+/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a: three seats, P0's Gravecrawler dying beside
+/// Zulaport Cutthroat ("Whenever this creature or another creature you control dies, each opponent
+/// loses 1 life and you gain 1 life.") and Aetherworks Marvel ("Whenever a permanent you control is
+/// put into a graveyard, you get {E} (an energy counter)."), while P2's Solemnity ("Players can't
+/// get counters.") keeps the energy out of the statement. P2's concession while the offer stands
+/// takes Solemnity out of the game, so repetition 1 gives P0 an {E} the statement never stated and
+/// the take ends before it, on the mill board and without a mill; unconceded, it is delivered.
+#[test]
+fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unstated_counter() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let mill = |db: &CardDatabase| {
+        let (runner, pair, _, ()) = board_l_in(
+            GameScenario::new_n_player(3, 42),
+            db,
+            &["Zulaport Cutthroat", "Aetherworks Marvel"],
+            &[],
+            &[],
+            |scenario| {
+                scenario.with_life(P1, 3);
+                scenario.with_life(p2, 3);
+                scenario.add_real_card(p2, "Solemnity", Zone::Battlefield, db);
+            },
+        );
+        (runner, pair)
+    };
+    let no_mill = |life: i32| {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+        let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Graveyard, db);
+        for card in ["Swamp", "Zulaport Cutthroat", "Aetherworks Marvel"] {
+            scenario.add_real_card(P0, card, Zone::Battlefield, db);
+        }
+        scenario.add_real_card(p2, "Solemnity", Zone::Battlefield, db);
+        for seat in [P0, P1, p2] {
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+            }
+        }
+        scenario.with_life(P1, life);
+        scenario.with_life(p2, life);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        (runner, (altar, gravecrawler))
+    };
+    for (leg, (mut runner, pair), count, scope, offered_at, delivered_to) in [
+        (
+            "mill",
+            mill(db),
+            2,
+            SignatureScope::OneRepetition,
+            [21, 2, 2],
+            [23, 0, 0],
+        ),
+        (
+            "no mill, 3",
+            no_mill(3),
+            2,
+            SignatureScope::OneRepetition,
+            [21, 2, 2],
+            [23, 0, 0],
+        ),
+        (
+            "no mill, 10",
+            no_mill(10),
+            9,
+            SignatureScope::EveryRepetition,
+            [21, 9, 9],
+            [30, 0, 0],
+        ),
+    ] {
+        assert!(
+            drive_board_l_ordering(&mut runner, pair, "Aetherworks Marvel"),
+            "{leg}: {:?}",
+            latest_verdict(runner.state())
+        );
+        let (offered, _, certificate) = offered_parts(&runner);
+        let period = certificate.per_cycle.as_ref().expect("the offer's period");
+        assert_eq!(
+            (offered, period.scope, lives(runner.state())),
+            (IterationCount::Fixed(count), scope, offered_at.to_vec()),
+            "{leg}"
+        );
+        assert!(
+            period.period.delta.energy.is_empty(),
+            "{leg}: no energy stated"
+        );
+        let (state, committed) = committed_take(&runner, count);
+        assert_eq!(
+            (committed, lives(&state), energies(&state)),
+            (count, delivered_to.to_vec(), vec![0, 0, 0]),
+            "{leg}: unconceded"
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) },
+            "{leg}"
+        );
+        concede_at_offer(&mut runner, p2);
+        let (state, committed) = committed_take(&runner, count);
+        assert_eq!(
+            (committed, lives(&state), energies(&state)),
+            (0, offered_at.to_vec(), vec![0, 0, 0]),
+            "{leg}: conceded"
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 },
+            "{leg}"
+        );
+    }
+}
+
+/// Board L on three seats with P0's Syr Konrad, the Grim ("Whenever another creature dies, or a
+/// creature card is put into a graveyard from anywhere other than the battlefield, or a creature
+/// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent."), `p0` beside it, P1
+/// at `p1_life`, ten Swamps in P2's library and `library` in P0's; `lay` places the leg's
+/// permanent, whose control passes to `controller` with no effect giving it, then the board is
+/// driven to its offer.
+fn konrad_three_seat_offer(
+    db: &CardDatabase,
+    p0: &[&str],
+    (p1_life, library): (i32, &[(&str, usize)]),
+    lay: impl FnOnce(&mut GameScenario) -> Option<ObjectId>,
+    controller: Option<PlayerId>,
+) -> (GameRunner, Option<ObjectId>) {
+    let mut cards = vec!["Syr Konrad, the Grim"];
+    cards.extend_from_slice(p0);
+    let (mut runner, pair, _, laid) = board_l_in(
+        GameScenario::new_n_player(3, 42),
+        db,
+        &cards,
+        &[],
+        library,
+        |scenario| {
+            scenario.with_life(P1, p1_life);
+            for _ in 0..10 {
+                scenario.add_real_card(PlayerId(2), "Swamp", Zone::Library, db);
+            }
+            lay(scenario)
+        },
+    );
+    if let Some(seat) = controller {
+        let object = (runner.state_mut().objects)
+            .get_mut(&laid.expect("a laid permanent"))
+            .expect("on the battlefield");
+        object.base_controller = Some(seat);
+        object.controller = seat;
+    }
+    if !library.is_empty() {
+        keep_library_top(&mut runner, 10);
+    }
     assert!(
         drive_board_l(&mut runner, pair),
         "{:?}",
         latest_verdict(runner.state())
     );
+    (runner, laid)
+}
+
+/// Verbatim Oracle text (Stonecoil Serpent).
+const STONECOIL_SERPENT: &str =
+    "Reach, trample, protection from multicolored\nThis creature enters with X +1/+1 counters on it.";
+
+/// CR 732.2a + CR 800.4a + CR 104.2a: board L on three seats, Syr Konrad dealing P1 and P2 2 a
+/// repetition, offered 9. The statement's +1/+1 counter on a Lumberknot ("Whenever a creature dies,
+/// put a +1/+1 counter on this creature.") leaves with the seat whose leaving removes it: P2's own,
+/// and one another seat owns that P2 controls with no effect giving it control, which CR 800.4a
+/// exiles when P2 concedes. Konrad then takes P1 from 6 to 0 in 3 and P0 wins. When P2's concession
+/// instead takes away Solemnity ("Players can't get counters. Counters can't be put on artifacts,
+/// creatures, enchantments, or lands."), P0's own Lumberknot gets a counter in repetition 1 the
+/// statement does not state, and the take stops before it. Unconceded, each is delivered, as are
+/// counters on permanents under P1's base control, which leave with P1.
+#[test]
+fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let real = |owner: PlayerId, name: &'static str| {
+        move |scenario: &mut GameScenario| {
+            Some(scenario.add_real_card(owner, name, Zone::Battlefield, db))
+        }
+    };
+    let solemnity = |scenario: &mut GameScenario| {
+        scenario.add_real_card(p2, "Solemnity", Zone::Battlefield, db);
+        None
+    };
+    let serpent = |scenario: &mut GameScenario| {
+        let id = scenario
+            .add_creature_from_oracle(P1, "Stonecoil Serpent", 0, 0, STONECOIL_SERPENT)
+            .as_artifact_creature()
+            .id();
+        scenario.with_counter(id, CounterType::Plus1Plus1, 1);
+        Some(id)
+    };
+    let feeder = |owner: PlayerId| {
+        move |scenario: &mut GameScenario| {
+            let id = scenario.add_real_card(owner, "Spike Feeder", Zone::Battlefield, db);
+            scenario.with_counter(id, CounterType::Plus1Plus1, 2);
+            Some(id)
+        }
+    };
+    type Lay<'a> = Box<dyn FnOnce(&mut GameScenario) -> Option<ObjectId> + 'a>;
+    let swamps = (8, &[][..]);
+    let simic = bolts(24);
+    let simic = (6, &simic[..]);
+    // (leg, P0's extra cards, board, lay, controller, conceded take, unconceded take, exiled)
+    let legs: Vec<(&str, &[&str], _, Lay, _, _, _, bool)> = vec![
+        (
+            "(i) P2's",
+            &[],
+            swamps,
+            Box::new(real(p2, "Lumberknot")),
+            None,
+            Some((3, [20, 0, 18])),
+            (9, [20, 0, 0]),
+            false,
+        ),
+        (
+            "(ii) P0's beside P2's Solemnity",
+            &["Lumberknot"],
+            swamps,
+            Box::new(solemnity),
+            None,
+            Some((0, [20, 6, 18])),
+            (9, [20, 0, 0]),
+            false,
+        ),
+        (
+            "(iii) P0's under P2",
+            &[],
+            swamps,
+            Box::new(real(P0, "Lumberknot")),
+            Some(p2),
+            Some((3, [20, 0, 18])),
+            (9, [20, 0, 0]),
+            true,
+        ),
+        (
+            "(iii) P1's under P2",
+            &[],
+            swamps,
+            Box::new(real(P1, "Lumberknot")),
+            Some(p2),
+            Some((3, [20, 0, 18])),
+            (9, [20, 0, 0]),
+            true,
+        ),
+        (
+            "S: P1's Serpent",
+            &[],
+            swamps,
+            Box::new(serpent),
+            None,
+            None,
+            (9, [20, 0, 0]),
+            false,
+        ),
+        (
+            "S: P1's Lumberknot",
+            &[],
+            swamps,
+            Box::new(real(P1, "Lumberknot")),
+            None,
+            None,
+            (9, [20, 0, 0]),
+            false,
+        ),
+        (
+            "S: P1's Feeder",
+            &[],
+            swamps,
+            Box::new(feeder(P1)),
+            None,
+            None,
+            (9, [20, 0, 0]),
+            true,
+        ),
+        (
+            "S: P2's Feeder under P1",
+            &[],
+            swamps,
+            Box::new(feeder(p2)),
+            Some(P1),
+            None,
+            (9, [20, 0, 0]),
+            true,
+        ),
+        (
+            "C: P1's Lumberknot",
+            &["Glowing One", "Ajani's Pridemate", "Simic Ascendancy"],
+            simic,
+            Box::new(real(P1, "Lumberknot")),
+            None,
+            None,
+            (9, [28, 0, 0]),
+            false,
+        ),
+    ];
+    for (leg, p0, board, lay, controller, conceded, unconceded, exiled) in legs {
+        let (mut runner, laid) = konrad_three_seat_offer(db, p0, board, lay, controller);
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(
+            (
+                count,
+                certificate.per_cycle.as_ref().map(|period| period.scope)
+            ),
+            (
+                IterationCount::Fixed(9),
+                Some(SignatureScope::EveryRepetition)
+            ),
+            "{leg}: reach"
+        );
+        let (state, committed) = committed_take(&runner, 9);
+        assert_eq!(
+            (committed, lives(&state), winner(&state)),
+            (unconceded.0, unconceded.1.to_vec(), Some(P0)),
+            "{leg}: unconceded"
+        );
+        if exiled {
+            assert_eq!(
+                state.objects[&laid.expect("laid")].zone,
+                Zone::Exile,
+                "{leg}"
+            );
+        }
+        let Some((committed_to, end)) = conceded else {
+            continue;
+        };
+        concede_at_offer(&mut runner, p2);
+        let (state, committed) = committed_take(&runner, 9);
+        assert_eq!(
+            (committed, lives(&state)),
+            (committed_to, end.to_vec()),
+            "{leg}: conceded"
+        );
+        if committed_to == 0 {
+            assert_eq!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 },
+                "{leg}"
+            );
+        } else {
+            assert_eq!(winner(&state), Some(P0), "{leg}");
+        }
+        if exiled {
+            assert_eq!(
+                state.objects[&laid.expect("laid")].zone,
+                Zone::Exile,
+                "{leg}"
+            );
+        }
+    }
+}
+
+/// CR 732.2a + CR 701.24a: Slogurk, the Overslime ("Whenever a land card is put into your graveyard
+/// from anywhere, put a +1/+1 counter on Slogurk.") on board L, Liliana milling two a repetition.
+/// A take of 3 mills Swamps in repetitions 1 and 2 and Gaea's Blessing ("When this card is put into
+/// your graveyard from your library, shuffle your graveyard into your library.") with a Lightning
+/// Bolt in 3; each counter is one a milled land put there, which the certificate relieves, so the
+/// ∞ display marks none of Slogurk's. Over all Swamps the same holds; with Cathars' Crusade
+/// ("Whenever a creature you control enters, put a +1/+1 counter on each creature you control.")
+/// Slogurk outgrows its relief and Walking Corpse grows, and both are marked.
+#[test]
+fn the_unbounded_display_marks_only_growth_its_stretches_do_not_relieve() {
+    let Some(db) = shared_card_db() else { return };
+    let blessing = [("Gaea's Blessing", 4), ("Lightning Bolt", 5)];
+    let slogurk = &["Slogurk, the Overslime"][..];
+    let crusade = &["Slogurk, the Overslime", "Cathars' Crusade"][..];
+    for (leg, cards, library, grown, marked) in [
+        ("Blessing", slogurk, &blessing[..], 4, [false, false]),
+        ("Swamps", slogurk, &[][..], 6, [false, false]),
+        (
+            "Blessing and Crusade",
+            crusade,
+            &blessing[..],
+            7,
+            [true, true],
+        ),
+    ] {
+        let (mut runner, pair, _) = board_l(db, cards, &[], library);
+        assert!(drive_board_l(&mut runner, pair), "{leg}");
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(
+            (
+                count,
+                certificate.per_cycle.as_ref().map(|period| period.scope)
+            ),
+            (IterationCount::Fixed(1000), Some(SignatureScope::Unbounded)),
+            "{leg}: reach"
+        );
+        let ids = [
+            on_battlefield(runner.state(), "Slogurk, the Overslime"),
+            on_battlefield(runner.state(), "Walking Corpse"),
+        ];
+        let counters = |state: &GameState| {
+            card_counters(state, "Slogurk, the Overslime", CounterType::Plus1Plus1)
+        };
+        let (state, committed) = committed_take(&runner, 3);
+        assert_eq!(
+            (committed, counters(&state) - counters(runner.state())),
+            (3, grown),
+            "{leg}"
+        );
+        let display = state.unbounded_counter_targets.get(&P0);
+        assert_eq!(
+            ids.map(
+                |id| display.is_some_and(|marked| marked.contains(&(id, CounterType::Plus1Plus1)))
+            ),
+            marked,
+            "{leg}"
+        );
+    }
+}
+
+/// CR 732.2a: Gravecrawler loops on `AltarLoop` mill boards, Liliana the Repentant ("Whenever
+/// another creature or planeswalker you control enters, mill two cards.") milling P0 each
+/// repetition, each take of the offered count from the offer named. (a) Zulaport Cutthroat
+/// ("Whenever this creature or another creature you control dies, each opponent loses 1 life and
+/// you gain 1 life.") beside Phial of Galadriel ("If you would gain life while you have 5 or less
+/// life, you gain twice that much life instead."): the doubling ends before the recorded index,
+/// from which the twin holds the take. (b) Zulaport beside Vengeance Mission, whose seventh quest
+/// counter comes in repetition 2. (c) Blood Artist ("Whenever this creature or another creature
+/// dies, target player loses 1 life and you gain 1 life.") on four seats, aimed at P1 and re-aimed
+/// at each seat left.
+#[test]
+fn a_mill_board_take_crossing_its_recorded_index_is_held_to_its_twin() {
+    let Some(db) = shared_card_db() else { return };
+    let mission = [("Vengeance Mission", VENGEANCE_MISSION)];
+    let phial = [
+        "Zulaport Cutthroat",
+        "Phial of Galadriel",
+        "Liliana the Repentant",
+    ];
+    let zulaport = ["Zulaport Cutthroat", "Liliana the Repentant"];
+    let artist = ["Blood Artist", "Liliana the Repentant"];
+    // (leg, board, offers skipped, offered count at lives, taken lives)
+    let legs = [
+        (
+            "(a) from 1",
+            AltarLoop::new(db, &phial, &[], &[], &[1, 20], &[90, 20], None),
+            0,
+            (19, vec![3, 19]),
+            vec![24, 0],
+        ),
+        (
+            "(a) from 3",
+            AltarLoop::new(db, &phial, &[], &[], &[3, 20], &[90, 20], None),
+            0,
+            (19, vec![5, 19]),
+            vec![25, 0],
+        ),
+        (
+            "(a) from 3, second offer",
+            AltarLoop::new(db, &phial, &[], &[], &[3, 20], &[90, 20], None),
+            1,
+            (18, vec![7, 18]),
+            vec![25, 0],
+        ),
+        (
+            "(b)",
+            AltarLoop::new(db, &zulaport, &mission, &[], &[20, 14], &[90, 20], Some(P1))
+                .with_quest_counters(4),
+            0,
+            (5, vec![21, 12]),
+            vec![25, -1],
+        ),
+        (
+            "(c)",
+            AltarLoop::new(
+                db,
+                &artist,
+                &[],
+                &[],
+                &[20, 4, 20, 20],
+                &[150, 20, 20, 20],
+                Some(P1),
+            ),
+            0,
+            (43, vec![21, 3, 20, 20]),
+            vec![64, 0, 0, 0],
+        ),
+    ];
+    for (leg, mut board, skipped, offered, end) in legs {
+        for _ in 0..skipped {
+            board.offer_at(None).expect("an offer to skip");
+            board.decline();
+        }
+        let count = board.offer_at(None).expect("an offer");
+        assert_eq!((count, lives(board.state())), offered, "{leg}: offered");
+        let after = taken(board.state(), count);
+        assert_eq!((lives(&after), winner(&after)), (end, Some(P0)), "{leg}");
+    }
+}
+
+/// CR 732.2a + CR 401.2: board L with P1's Syr Konrad and P0's Vengeance Mission on two quest
+/// counters, offered a counted 6. The Mission's seventh counter comes in repetition 4, inside the
+/// count, and the Bears milled in repetition 3 cost P0 1 within the first repetition's charge, so
+/// all 6 are delivered: P0 19 to 12 and P1 19 to 10; over all Swamps P0 ends at 13.
+#[test]
+fn a_counted_take_crossing_a_quest_threshold_inside_its_count_is_delivered() {
+    let Some(db) = shared_card_db() else { return };
+    for (library, end) in [(bears(&[4]), [12, 10]), (vec![], [13, 10])] {
+        let leg = format!("{library:?}");
+        let (mut runner, pair, _, mission) =
+            board_l_with(db, &[], &["Syr Konrad, the Grim"], &library, |scenario| {
+                scenario
+                    .add_enchantment_from_oracle(P0, "Vengeance Mission", VENGEANCE_MISSION)
+                    .id()
+            });
+        (runner.state_mut().objects)
+            .get_mut(&mission)
+            .expect("the Mission")
+            .counters_mut(Reader::Outside)
+            .insert(quest(), 2);
+        assert!(drive_board_l(&mut runner, pair), "{leg}");
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(
+            (
+                count,
+                certificate.per_cycle.as_ref().map(|period| period.scope),
+                lives(runner.state())
+            ),
+            (
+                IterationCount::Fixed(6),
+                Some(SignatureScope::OneRepetition),
+                vec![19, 19]
+            ),
+            "{leg}: reach"
+        );
+        let (state, committed) = committed_take(&runner, 6);
+        assert_eq!((committed, lives(&state)), (6, end.to_vec()), "{leg}");
+        assert_eq!(quest_counters(&state, mission), 9, "{leg}");
+    }
+}
+
+/// CR 732.2a + CR 508.1b + CR 510.1a + CR 613.4c: on four seats, Hellkite Charger ("Whenever this
+/// creature attacks, you may pay {5}{R}{R}. If you do, untap all attacking creatures and after this
+/// phase, there is an additional combat phase.") wearing Bear Umbra ("Enchanted creature gets +2/+2
+/// and has "Whenever this creature attacks, untap all lands you control."") beside Moraug, Fury of
+/// Akoum ("Each creature you control gets +1/+0 for each time it has attacked this turn."), offered
+/// at its second combat's attack triggers (CR 508.1m) with the record attacking P1 every
+/// repetition. Repetition k deals 8 + k with the attack already declared, then declares the next
+/// (CR 500.8). A take of 10 declaring P2 from repetition 1 re-answers there, so the twin holds every
+/// repetition: P1 takes 9 and P2 10 through 18, 200 to 74, and the take ends at its proposed point
+/// (CR 732.2c) with P0 to act. Declaring P1 instead, P1 takes all 10, 192 to 57. A declared seat
+/// that stops being a legal target is refused where it is announced (CR 603.3d + CR 601.2c, CR
+/// 702.11c), whether or not the statement holds that repetition.
+#[test]
+fn a_first_repetition_defender_the_record_did_not_attack_is_held_to_its_twin() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offered = runner.state().clone();
     assert_eq!(
-        (offered_parts(&runner).0, lives(runner.state())),
-        (IterationCount::Fixed(6), vec![19, 20])
+        (offer_of(&offered).1, lives(&offered)),
+        (IterationCount::Fixed(28), vec![20, 192, 200, 200]),
+        "reach: the offer"
     );
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
     assert_eq!(
-        runner.state().players[0].library.index_of(&placed[0]),
-        Some(4),
-        "reach"
+        ids.iter()
+            .map(|(_, target)| target.clone())
+            .collect::<Vec<_>>(),
+        seats(&[P1, P2, P3])
     );
-    let (state, committed) = committed_take(&runner, 6);
-    assert_eq!(committed, 0);
-    assert_eq!(lives(&state), [19, 20]);
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::Priority { player: P0 }
-    ));
+    for (defender, end) in [(1, [20, 183, 74, 200]), (0, [20, 57, 200, 200])] {
+        let taken = submit_defenders(
+            &bound,
+            opportunity,
+            group,
+            10,
+            &[(ids[defender].clone(), 10)],
+        )
+        .expect("the allocation is taken");
+        assert_eq!(
+            (lives(&taken), taken.waiting_for),
+            (end.to_vec(), WaitingFor::Priority { player: P0 }),
+            "{:?}",
+            ids[defender].1
+        );
+    }
+}
+
+/// CR 732.2a + CR 732.2b + CR 508.1b + CR 510.1a + CR 613.4c: the Hellkite Charger, Moraug and Bear
+/// Umbra offer above, declared at 10 attacking P2 once and then P1 nine times. Repetition 1 deals 9
+/// to P1 and declares P2; repetition 2 deals 10 to P2; repetitions 3 to 10 deal 11 through 18 to
+/// P1. Accepted, the take commits all 10. A responder refused at place 1 asks again at a later
+/// place and is answered exactly as a fresh ask there, since the refused ask kept where the take
+/// first re-answered.
+#[test]
+fn a_shorten_resumed_after_a_refused_place_is_answered_as_a_fresh_ask() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offered = runner.state().clone();
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
+    let mut declared = bound.clone();
+    submit_interaction(
+        &mut declared,
+        P0,
+        defender_submission(
+            opportunity,
+            group,
+            10,
+            &[(ids[1].clone(), 1), (ids[0].clone(), 9)],
+        ),
+    )
+    .expect("the allocation is declared");
+    let WaitingFor::RespondToShortcut {
+        player: responder, ..
+    } = declared.waiting_for
+    else {
+        panic!("no response window: {:?}", declared.waiting_for);
+    };
+
+    let mut accepted = GameRunner::from_state(declared.clone());
+    let committed = (accept(&mut accepted).iter())
+        .filter_map(|event| match event {
+            GameEvent::ShortcutRepetition { repetition, .. } => Some(*repetition),
+            _ => None,
+        })
+        .max();
+    assert_eq!(
+        (
+            committed,
+            lives(accepted.state()),
+            &accepted.state().waiting_for
+        ),
+        (
+            Some(10),
+            vec![20, 67, 190, 200],
+            &WaitingFor::Priority { player: P0 }
+        )
+    );
+
+    let shorten = |state: &mut GameState, at_iteration: u32| {
+        engine::game::engine::apply(
+            state,
+            responder,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Shorten { at_iteration },
+            },
+        )
+        .map(|_| lives(state))
+        .map_err(|error| format!("{error:?}"))
+    };
+    let refused = |place: u32| {
+        Err(format!(
+            "{:?}",
+            EngineError::InvalidAction(format!(
+                "Shortcut place {place}: {}",
+                engine::game::engine::ShortenRefusal::NoDifferentChoice.reason()
+            ))
+        ))
+    };
+    let mut stepped = declared.clone();
+    assert_eq!(shorten(&mut stepped, 1), refused(1));
+    for place in [2, 3, 5] {
+        let direct = shorten(&mut declared.clone(), place);
+        assert_eq!(direct, refused(place), "place {place}: direct");
+        assert_eq!(
+            shorten(&mut stepped.clone(), place),
+            direct,
+            "place {place}: resumed"
+        );
+    }
 }
 
 /// CR 603.2 + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from your library,

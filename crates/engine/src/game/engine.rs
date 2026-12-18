@@ -4396,11 +4396,12 @@ fn decide_mandatory_span(
         };
     }
     let settle = |profile: &crate::types::game_state::LoopDecisionProfile,
-                  period: super::period_confirm::ConfirmedPeriod| {
+                  mut period: super::period_confirm::ConfirmedPeriod| {
         if profile.is_forced() {
             Witnessed::Declared
         } else if profile.is_offered() {
-            let (signature, objects) = reading.statement(state, span);
+            let (signature, objects, stated_until) = reading.statement(state, span);
+            period.stated_until = stated_until;
             Witnessed::Offered {
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
@@ -7125,6 +7126,8 @@ fn materialize_fixed_shortcut(
         && proposal.shortened_by.is_none()
         && !proposal.unbounded.is_empty())
     .then(|| state.clone());
+    // CR 401.2: per writer, the +1/+1 growth the certificate relieves over the take's stretches.
+    let mut relieved = std::collections::BTreeMap::new();
     let derivation = shortcut_consumption_bound(state, proposal, n);
     let shortened_run = proposal.shortened_by.and_then(|seat| {
         proposal
@@ -7152,6 +7155,7 @@ fn materialize_fixed_shortcut(
                 n,
                 derivation.predicted(),
                 &mut result.events,
+                before.is_some().then_some(&mut relieved),
             )
         },
     )?;
@@ -7163,7 +7167,7 @@ fn materialize_fixed_shortcut(
     // CR 732.2a: ∞ is the display of a take that delivered its whole count; one that stopped
     // short at an interposing choice did not perform the proposed sequence.
     if let Some(before) = before.filter(|_| delivered == n && n > 0) {
-        write_unbounded_display(state, &before, proposal);
+        write_unbounded_display(state, &before, proposal, &relieved);
     }
     end_shortcut_at_priority(state, result, proposal, delivered == n);
     Ok(())
@@ -7171,12 +7175,13 @@ fn materialize_fixed_shortcut(
 
 /// CR 732.2a: the `∞` display of a delivered take, read from the take's own before/after pair —
 /// the proposal's marked axes, the tapped members of every class the take minted, and the objects
-/// whose beneficial counters it grew past what the certificate relieves. Cleared as the step ends
-/// (`turns`).
+/// whose beneficial counters it grew past `relieved`, what the certificate relieves over the
+/// stretches the take performed. Cleared as the step ends (`turns`).
 fn write_unbounded_display(
     state: &mut GameState,
     before: &GameState,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
+    relieved: &std::collections::BTreeMap<ObjectId, i64>,
 ) {
     use crate::analysis::resource::{grown_beneficial_counter_deltas, tapped_fodder_members};
     let proposer = proposal.proposer;
@@ -7187,14 +7192,6 @@ fn write_unbounded_display(
         .flat_map(|(class, _)| tapped_fodder_members(state, proposer, &class))
         .collect();
     state.register_unbounded_loop_pile(proposer, pile);
-    let relieved = crate::analysis::resource::certify_instructed_library_departure(
-        before,
-        state,
-        [before, state],
-        proposer,
-    )
-    .map(|certified| certified.relieved_writes)
-    .unwrap_or_default();
     // CR 401.2: +1/+1 growth no greater than what the hidden cards caused is not the loop's.
     let targets = grown_beneficial_counter_deltas(before, state)
         .into_iter()
@@ -7960,10 +7957,10 @@ pub(crate) fn replay_bounded_offer(
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
-    let (delta, hidden_charge) =
+    let published =
         crate::analysis::resource::ResourceVector::published_period(prior, current, caster);
     let periodic = crate::analysis::resource::PeriodicDelta {
-        delta,
+        delta: published.delta,
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
@@ -7974,8 +7971,10 @@ pub(crate) fn replay_bounded_offer(
         seat_life_charge_growth: growth.seat_life_charge,
         seat_takes,
         zero_lifetimes,
-        hidden_charge,
+        hidden_charge: published.hidden_charge,
         hidden_charge_growth: growth.hidden_charge,
+        removable_counters: published.removable_counters,
+        removable_counters_growth: growth.removable_counters,
     };
     // CR 732.2a: the points are the game choices the replay answered.
     let points = pinned_decisions_to_points(choices, state, caster)
@@ -8107,20 +8106,20 @@ pub(crate) fn period_sign_check(
 }
 
 /// CR 732.2a: the offer of a period the counting replay counted. `count`, the repetitions the
-/// reducer performed, is its ceiling; `suggested` of them is its suggestion. `frames` are one
-/// cycle's priority frames in order: their signature describes the period and bounds nothing.
-/// `ending` is how a take of `count` ends the game and who wins it, which no smaller take reaches.
-/// `holder` proposes the offer.
+/// reducer performed, is its ceiling; `suggested` of them is its suggestion. `first` is the offer's
+/// first repetition's start and end frames: their signature describes that repetition and bounds
+/// nothing. `ending` is how a take of `count` ends the game and who wins it, which no smaller take
+/// reaches. `holder` proposes the offer.
 pub(crate) fn counted_offer(
-    frames: &[GameState],
+    first: [&GameState; 2],
     points: Vec<crate::analysis::decision_template::DecisionPoint>,
     suggested: u32,
     count: u32,
     ending: Option<(crate::analysis::loop_check::WinKind, PlayerId)>,
     holder: PlayerId,
 ) -> super::period_confirm::BoundedOfferParts {
-    let (prior, current) = (&frames[0], &frames[frames.len() - 1]);
-    let (delta, hidden_charge) =
+    let [prior, current] = first;
+    let published =
         crate::analysis::resource::ResourceVector::published_period(prior, current, holder);
     // CR 732.2a: every field states what the counting replay performed; one period's delta is
     // published as one repetition's and classifies nothing.
@@ -8134,7 +8133,7 @@ pub(crate) fn counted_offer(
         per_cycle: Some(crate::analysis::resource::PeriodSignature {
             scope: crate::analysis::resource::SignatureScope::OneRepetition,
             period: crate::analysis::resource::PeriodicDelta {
-                delta,
+                delta: published.delta,
                 victim_slot: Vec::new(),
                 declarable_victims: Vec::new(),
                 forced_aims: Vec::new(),
@@ -8145,8 +8144,10 @@ pub(crate) fn counted_offer(
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
-                hidden_charge,
+                hidden_charge: published.hidden_charge,
                 hidden_charge_growth: 0,
+                removable_counters: published.removable_counters,
+                removable_counters_growth: Default::default(),
             },
         }),
         period_objects: Default::default(),
@@ -8215,7 +8216,9 @@ fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
 /// (CR 104.2a, CR 800.4).
 ///
 /// The events of every committed performed repetition are appended to `events`; an applied
-/// repetition emits none, and a dropped one's are not.
+/// repetition emits none, and a dropped one's are not. With `relieved`, the first drive adds to it,
+/// per writer, the +1/+1 growth the certificate relieves over each stretch it materializes
+/// (CR 401.2).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_persistent_axis_collapse(
     state: &mut GameState,
@@ -8226,6 +8229,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     n: u32,
     predicted: Option<&[crate::analysis::resource::PredictedDeparture]>,
     events: &mut Vec<GameEvent>,
+    relieved: Option<&mut std::collections::BTreeMap<ObjectId, i64>>,
 ) -> Result<u32, EngineError> {
     #[cfg(feature = "test-support")]
     let take_cost = crate::game::perf_counters::ActiveTake::begin(n);
@@ -8240,20 +8244,57 @@ pub(crate) fn drive_persistent_axis_collapse(
     let journal_start = snapshot.resolved_rules_journal.entries().len();
     reseed_take(state, controller);
     let alive = super::period_confirm::seats(state);
-    let run = super::period_confirm::TakeRun::of(state, period, controller, statement);
+    let run = super::period_confirm::TakeRun::of(state, period, controller, statement, declared);
     let repetition = super::period_confirm::Repetition::of_period(
         period,
         &run,
         declared,
         super::period_confirm::Frame::Live,
     );
-    let performed = super::period_batch::perform(
-        state,
-        &repetition,
-        0,
-        super::period_batch::Until::Count(n),
-        Some(&mut *events),
-    );
+    let performed = match relieved {
+        None => super::period_batch::perform(
+            state,
+            &repetition,
+            0,
+            super::period_batch::Until::Count(n),
+            Some(&mut *events),
+        ),
+        Some(relieved) => {
+            use super::period_batch::{Reached, Reads};
+            let mut previous = state.clone();
+            let mut observe = |reached: Reached<'_>| {
+                let (from, to) = match reached {
+                    Reached::Performed { state, .. } => {
+                        (std::mem::replace(&mut previous, state.clone()), state)
+                    }
+                    Reached::Applied { start, state, .. } => {
+                        previous = state.clone();
+                        (*start, state)
+                    }
+                    Reached::Counted { .. } => return Reads::Frames,
+                };
+                let certified = crate::analysis::resource::certify_instructed_library_departure(
+                    &from,
+                    to,
+                    [&from, to],
+                    controller,
+                );
+                for (writer, caused) in certified.into_iter().flat_map(|c| c.relieved_writes) {
+                    *relieved.entry(writer).or_insert(0) += caused;
+                }
+                Reads::Frames
+            };
+            super::period_batch::perform_observed(
+                state,
+                &repetition,
+                0,
+                super::period_batch::Until::Count(n),
+                Some(&mut *events),
+                super::period_batch::Schedule::Measured,
+                Some(&mut observe),
+            )
+        }
+    };
     let refused = |state: &mut GameState, events: &mut Vec<GameEvent>, player| {
         *state = snapshot.clone();
         events.truncate(committed_events);
@@ -8718,7 +8759,7 @@ fn representable_on_replay(
     priority::reset_priority(&mut work);
     work.set_waiting_for(WaitingFor::Priority { player: proposer });
     let mut cycles: [Vec<GameEvent>; 2] = Default::default();
-    let run = super::period_confirm::TakeRun::of(&work, period, proposer, None);
+    let run = super::period_confirm::TakeRun::of(&work, period, proposer, None, None);
     for (performed, events) in cycles.iter_mut().enumerate() {
         match super::period_confirm::perform_cycle(&mut work, period, &run, None, events) {
             super::period_confirm::CycleEnd::CameRound => {}
@@ -9244,9 +9285,9 @@ fn extend_shorten_run(
         }
         !crate::ai_support::has_different_priority_choice(&at, seat)
     };
-    // (the frame, its place and order memory, whether the place lies inside a stretch, and the
-    // frame of a performance from the run's start)
-    let (mut work, from, related, inner, run_start) = match run.resume(place) {
+    // (the frame, its place, order memory and first re-answer, whether the place lies inside a
+    // stretch, and the frame of a performance from the run's start)
+    let (mut work, from, (related, first_reanswer), inner, run_start) = match run.resume(place) {
         Resume::Stopped => return,
         Resume::Start => {
             let mut work = state.clone();
@@ -9255,19 +9296,19 @@ fn extend_shorten_run(
             reseed_take(&mut work, controller);
             run.refused.insert(0, refused_here(&work, 0));
             let run_start = work.clone();
-            (work, 0, Vec::new(), false, Some(run_start))
+            (work, 0, (Vec::new(), None), false, Some(run_start))
         }
         Resume::Frontier(frontier) => (
             frontier.state.clone(),
             frontier.place,
-            frontier.related.clone(),
+            (frontier.related.clone(), frontier.first_reanswer),
             false,
             None,
         ),
         Resume::Stretch(stretch) => (
             stretch.start.state.clone(),
             stretch.start.place,
-            stretch.start.related.clone(),
+            (stretch.start.related.clone(), stretch.start.first_reanswer),
             true,
             None,
         ),
@@ -9279,7 +9320,9 @@ fn extend_shorten_run(
         &proposal.period,
         controller,
         proposal.per_cycle.as_ref(),
+        proposal.template.as_ref(),
         related,
+        first_reanswer,
     );
     let repetition = super::period_confirm::Repetition::of_period(
         &proposal.period,
@@ -9311,6 +9354,7 @@ fn extend_shorten_run(
                         start: Arc::new(RunFrontier {
                             state: *start,
                             related: take.related_prefix(orders),
+                            first_reanswer: take.first_reanswer(),
                             place: from,
                             take: None,
                         }),
@@ -9364,6 +9408,7 @@ fn extend_shorten_run(
     let frontier = |place, adoptable| {
         Arc::new(RunFrontier {
             state: work,
+            first_reanswer: take.first_reanswer(),
             related: take.into_related(),
             place,
             take: adoptable,
