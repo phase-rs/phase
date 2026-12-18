@@ -165,7 +165,7 @@ fn paradoxical_outcome_counts_returned_cards_after_commander_pause() {
                 scenario.add_basic_land(P0, ManaColor::Blue);
             }
             let commander = scenario
-                .add_creature(P0, "Caelorna, Coral Tyrant", 2, 2)
+                .add_creature(P0, "Caelorna, Coral Tyrant", 0, 8)
                 .commander()
                 .id();
             let memnite = scenario.add_creature(P0, "Memnite", 1, 1).id();

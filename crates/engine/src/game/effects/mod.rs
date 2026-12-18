@@ -21439,11 +21439,12 @@ pub(crate) fn publish_tracked_set_with_causes(
 }
 
 /// CR 608.2c + CR 614.6: Publish the terminal "this way" outcome of a
-/// replacement-paused zone-change instruction once its whole batch has settled,
-/// mirroring the un-paused post-effect publication. Both the zone-change ledger
-/// and (when consumed) the chain tracked set name only members that actually
-/// arrived in the declared destination, so a redirected move — a commander sent
-/// to the command zone instead of the hand — is not "returned this way".
+/// replacement-paused zone-change instruction once its whole batch has settled.
+/// Both the zone-change ledger and (when consumed) the chain tracked set name
+/// only members that actually arrived in the declared destination, so a
+/// redirected move — a commander sent to the command zone instead of the hand —
+/// is not "returned this way". The un-paused publication applies that
+/// destination filter to the tracked set only; its ledger keeps every move.
 pub(crate) fn publish_paused_zone_change_outcome(
     state: &mut GameState,
     publication: crate::types::game_state::PausedZonePublication,

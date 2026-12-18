@@ -3110,9 +3110,10 @@ impl ZoneChangeRecord {
         self.publication_zone_change_successor()
     }
 
-    /// CR 400.7j + CR 730.3c: As [`Self::recorded_zone_change_successor`],
-    /// including hidden destination zones so publication can retain a merged
-    /// permanent's component cards that arrived in a hand or library.
+    /// CR 608.2c + CR 730.3: As [`Self::recorded_zone_change_successor`], without
+    /// its public-zone limit. CR 400.7j lets an effect find an object only in a
+    /// public zone; this identity finds nothing for the effect and only counts
+    /// the components an instruction delivered to a hand or library.
     pub(crate) fn publication_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
         let identity = self.trigger_source_context()?.identity;
         let departure = identity.reference;
@@ -12147,7 +12148,7 @@ pub(crate) fn settled_logical_zone_change_records(
         .collect()
 }
 
-/// CR 400.7j + CR 614.6 + CR 730.3c/e: The final records of a settled logical
+/// CR 608.2c + CR 614.6 + CR 730.3: The final records of a settled logical
 /// zone-change group plus any absorbed component cards that arrived as their
 /// own originless events. A merged permanent can produce component arrivals
 /// with a different destination, so publishing only the announced permanents
