@@ -5249,6 +5249,12 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::room_half_identities`.
    */
   room_half_identities?: Record<string, RoomHalvesView>;
+  /** Preview text by object and live ability index. The engine supplies full text for
+   *  activations missing from the image and a compact Equip label when the image
+   *  matches but the object has no stored ability at that index.
+   *  Only legal ActivateAbility actions create rows in the preview.
+   *  Mirrors `engine::game::derived_views::DerivedViews::activation_preview_text`. */
+  activation_preview_text?: Record<string, Record<string, string>>;
   /**
    * Player-affecting continuous conditions (can't gain life, can't cast, etc.)
    * the HUD renders as status icons. Engine-aggregated from static abilities +

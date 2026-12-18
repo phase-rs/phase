@@ -2567,6 +2567,25 @@ describe("WebSocketAdapter", () => {
     });
   });
 
+  it("retains activation preview text across GameStarted and StateUpdate on the shared web and native adapter", async () => {
+    const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };
+    const update = {
+      ...setup,
+      42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+    };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: { state: createMockState(), derived: { activation_preview_text: setup }, your_player: 0 },
+    }));
+    expect((await adapter.getState()).derived?.activation_preview_text).toEqual(setup);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: { state: createMockState(), derived: { activation_preview_text: update }, events: [], log_entries: [] },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+  });
+
   describe("teammates projection retention", () => {
     // Engine-authored 2HG membership map, verbatim from the
     // `teammates_survive_the_client_envelope` wire reading.

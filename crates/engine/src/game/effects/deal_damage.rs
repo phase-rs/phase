@@ -2302,22 +2302,279 @@ fn emit_damage_dealt_at_recipient(
 /// the game can bring into play has a static condition for which `reads` holds.
 /// Every object in any zone counts, and so does every card outside the game that
 /// an effect can fetch (a Wish from the sideboard, a companion): those live as
-/// `DeckEntry`s in `deck_pools`, not in `state.objects`.
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`. Reads the saved faces
+/// only (`outside: None`): the decode-time restore runs before any card
+/// database exists, and the loop-analysis caller keeps its earlier behaviour.
 pub(crate) fn game_has_damage_history_reader(
     state: &GameState,
     reads: fn(&crate::types::ability::StaticCondition) -> bool,
 ) -> bool {
-    let def_reads =
-        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
-    state.objects.values().any(|obj| {
-        obj.static_definitions.iter_all().any(def_reads)
-            || obj.base_static_definitions.iter().any(def_reads)
-    }) || state.deck_pools.iter().any(|pool| {
+    game_has_history_reader(
+        state,
+        HistoryReaderProbe {
+            static_condition: Some(reads),
+            trigger_condition: None,
+            outside: None,
+        },
+    )
+}
+
+/// The live game's authorities for cards it can bring in from outside it
+/// (CR 400.11b), read after card-database rehydration. A recovery checkpoint
+/// board is probed with the live game's authorities, since its own are not
+/// rebuilt until the restore finishes.
+#[derive(Clone, Copy)]
+pub(crate) struct OutsideCards<'a> {
+    /// Where an outside card's current faces are looked up; `None` reads only
+    /// the faces the cards were saved with.
+    pub(crate) db: Option<&'a crate::database::CardDatabase>,
+    /// The sealed-booster stock `Effect::OpenBoosterPack` takes cards from.
+    pub(crate) shelf: &'a crate::types::game_state::BoosterShelf,
+    /// The faces conjure-style effects create cards from.
+    pub(crate) registry: &'a HashMap<String, crate::types::card::CardFace>,
+}
+
+/// The conditions that read one recorded history, one optional predicate per
+/// condition kind. [`game_has_history_reader`] looks for a condition the set
+/// predicate holds for; an unset kind is not looked for.
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryReaderProbe<'a> {
+    /// Holds for a static condition that reads the history.
+    pub(crate) static_condition: Option<fn(&crate::types::ability::StaticCondition) -> bool>,
+    /// Holds for a trigger condition LEAF that reads the history; it is tested
+    /// against every leaf of a trigger's condition tree.
+    pub(crate) trigger_condition: Option<fn(&crate::types::ability::TriggerCondition) -> bool>,
+    /// The outside-card authorities to read besides the pool entries' saved
+    /// faces; `None` reads only `deck_pools` as saved.
+    pub(crate) outside: Option<OutsideCards<'a>>,
+}
+
+/// CR 611.3a + CR 707.2a + CR 400.11b: whether anything the game can bring
+/// into play has a condition that reads the history `probe` names. Every
+/// object in any zone counts, and so does every card outside the game that an
+/// effect can fetch (a Wish from the sideboard, a companion): those live as
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`. A pool entry is read
+/// as its saved face, plus its current faces when `probe.outside` carries a
+/// database; with `probe.outside` set, the unused revealed companions, the
+/// pending outside-game choices, the booster shelf and the conjure registry
+/// are read the same way.
+///
+/// Static conditions are read from each object's static definitions and the
+/// outside cards' static abilities. Trigger conditions are read from every
+/// definition an object, an outside card or an active continuous effect
+/// carries (both faces, granted definitions included), through the one
+/// definition walk (`ability_visit::granter_symbols::each_node`), so a trigger
+/// granted by a static ability ("Creatures you control have ...") is found.
+/// With a database in `probe.outside`, an ability that creates a random copy
+/// from the database's pool counts as a trigger reader.
+pub(crate) fn game_has_history_reader(state: &GameState, probe: HistoryReaderProbe<'_>) -> bool {
+    probe
+        .static_condition
+        .is_some_and(|reads| game_has_static_history_reader(state, reads, probe.outside))
+        || probe
+            .trigger_condition
+            .is_some_and(|reads| game_has_trigger_history_reader(state, reads, probe.outside))
+}
+
+/// CR 400.11b: calls `visit` with every face of every card the game can bring
+/// in from outside it, each read through
+/// [`crate::game::printed_cards::outside_card_faces`]. Without `outside`, only
+/// the `deck_pools` entries' saved faces.
+fn for_each_outside_card_face(
+    state: &GameState,
+    outside: Option<OutsideCards<'_>>,
+    visit: &mut impl FnMut(&crate::types::card::CardFace),
+) {
+    use crate::game::printed_cards::outside_card_faces;
+    use crate::types::game_state::{BoosterShelf, OutsideGameChoiceSource, WaitingFor};
+
+    let db = outside.and_then(|outside| outside.db);
+    let mut read = |saved: &crate::types::card::CardFace| {
+        for face in outside_card_faces(saved, db) {
+            visit(face);
+        }
+    };
+    // CR 400.11a: cards in a sideboard are outside the game, where a Wish
+    // searches. The companion list is read as well, so the scan is conservative.
+    for entry in state.deck_pools.iter().flat_map(|pool| {
         pool.current_sideboard
             .iter()
             .chain(pool.current_companion.iter())
-            .any(|entry| entry.card.static_abilities.iter().any(def_reads))
-    })
+    }) {
+        read(&entry.card);
+    }
+    let Some(outside) = outside else {
+        return;
+    };
+    // CR 702.139a + CR 702.139c: a revealed companion stays outside the game
+    // until it is put into its owner's hand.
+    for companion in state
+        .players
+        .iter()
+        .filter_map(|player| player.companion.as_ref())
+        .filter(|companion| !companion.used)
+    {
+        read(&companion.card.card);
+    }
+    if let WaitingFor::OutsideGameChoice { choices, .. } = &state.waiting_for {
+        for choice in choices {
+            match &choice.source {
+                // CR 400.11b: an opened pack's cards remain selectable.
+                OutsideGameChoiceSource::BoosterPack { card, .. }
+                | OutsideGameChoiceSource::Companion { card } => read(card),
+                // Selecting a sideboard choice takes the pool entry, read
+                // above; a face-up exiled card is an object.
+                OutsideGameChoiceSource::Sideboard { .. }
+                | OutsideGameChoiceSource::FaceUpExile { .. } => {}
+            }
+        }
+    }
+    // CR 400.11b: `Effect::OpenBoosterPack` takes a card from the shelf.
+    match outside.shelf {
+        BoosterShelf::Cube(cards) => cards.iter().for_each(&mut read),
+        BoosterShelf::Products(products) => {
+            for product in products {
+                product
+                    .commons
+                    .iter()
+                    .chain(&product.uncommons)
+                    .chain(&product.rares)
+                    .chain(&product.mythics)
+                    .for_each(&mut read);
+            }
+        }
+    }
+    outside.registry.values().for_each(read);
+}
+
+fn game_has_static_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+    outside: Option<OutsideCards<'_>>,
+) -> bool {
+    let def_reads =
+        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
+    if state.objects.values().any(|obj| {
+        obj.static_definitions.iter_all().any(def_reads)
+            || obj.base_static_definitions.iter().any(def_reads)
+    }) {
+        return true;
+    }
+    let mut found = false;
+    for_each_outside_card_face(state, outside, &mut |face| {
+        found |= face.static_abilities.iter().any(def_reads);
+    });
+    found
+}
+
+fn game_has_trigger_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::TriggerCondition) -> bool,
+    outside: Option<OutsideCards<'_>>,
+) -> bool {
+    use crate::types::ability::CardSelectionMode;
+    use crate::types::ability_visit::{granter_symbols, DefinitionNode};
+
+    // CR 707.2a: a random pool producer (the Momir emblem) creates a copy of a
+    // card the database admits, and the copy acquires that card's abilities.
+    // No index of the database's history readers exists, so with a database
+    // the producer counts as a reader.
+    let random_pool = outside.and_then(|outside| outside.db).is_some();
+    let mut found = false;
+    let mut visit = |node: DefinitionNode<'_>| match node {
+        DefinitionNode::Trigger(def) => {
+            found |= def
+                .condition
+                .as_ref()
+                .is_some_and(|condition| condition.any_leaf(reads));
+        }
+        DefinitionNode::Ability(def) => {
+            found |= random_pool
+                && matches!(
+                    *def.effect,
+                    Effect::CreateTokenCopyFromPool {
+                        selection: CardSelectionMode::Random,
+                        ..
+                    }
+                );
+        }
+        DefinitionNode::Static(_) | DefinitionNode::Replacement(_) => {}
+    };
+    for obj in state.objects.values() {
+        let roots = obj
+            .abilities
+            .iter()
+            .chain(obj.base_abilities.iter())
+            .map(DefinitionNode::Ability)
+            .chain(
+                obj.trigger_definitions
+                    .iter_all()
+                    .map(|entry| DefinitionNode::Trigger(&entry.definition)),
+            )
+            .chain(
+                obj.base_trigger_definitions
+                    .iter()
+                    .map(DefinitionNode::Trigger),
+            )
+            .chain(
+                obj.static_definitions
+                    .iter_all()
+                    .chain(obj.base_static_definitions.iter())
+                    .map(DefinitionNode::Static),
+            )
+            .chain(
+                obj.replacement_definitions
+                    .iter_all()
+                    .chain(obj.base_replacement_definitions.iter())
+                    .map(DefinitionNode::Replacement),
+            );
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+        // CR 712.1: a double-faced card's other face is part of the same card.
+        if let Some(face) = &obj.back_face {
+            let roots = face
+                .abilities
+                .iter()
+                .map(DefinitionNode::Ability)
+                .chain(
+                    face.trigger_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Trigger),
+                )
+                .chain(
+                    face.static_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Static),
+                )
+                .chain(
+                    face.replacement_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Replacement),
+                );
+            for root in roots {
+                granter_symbols::each_node(root, &mut visit);
+            }
+        }
+    }
+    for effect in state.transient_continuous_effects.iter() {
+        for modification in &effect.modifications {
+            granter_symbols::each_node_in(modification, &mut visit);
+        }
+    }
+    for_each_outside_card_face(state, outside, &mut |card| {
+        let roots = card
+            .abilities
+            .iter()
+            .map(DefinitionNode::Ability)
+            .chain(card.triggers.iter().map(DefinitionNode::Trigger))
+            .chain(card.static_abilities.iter().map(DefinitionNode::Static))
+            .chain(card.replacements.iter().map(DefinitionNode::Replacement));
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+    });
+    found
 }
 
 /// Restore-time reconstruction of `GameObject::dealt_damage_kinds` for a save

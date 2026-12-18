@@ -3326,7 +3326,9 @@ impl AdvanceOperands for ResolvedTurnTally {
                 source,
                 ability_index: _,
             } => source.operands(f),
-            Self::ObjectTapped { object } | Self::CounterPlacement { object } => object.operands(f),
+            // CR 400.7: the tapped incarnation, an exact object reference.
+            Self::ObjectTapped { object } => object.operands(f),
+            Self::CounterPlacement { object } => object.operands(f),
             Self::ManaSpentOnSpells { player: _ } | Self::CardsDiscarded { player: _ } => {}
         }
     }
@@ -3500,6 +3502,8 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 tally,
                 expected_old,
                 by: _,
+                // Either direction reads the tally's prior value, `expected_old`.
+                change: _,
             } => {
                 tally.operands(f);
                 reading(
@@ -16168,7 +16172,8 @@ mod tests {
             (|s, _| s.planar_deck.push_back(ObjectId(999)), "planar_deck"),
             (
                 |s, bear| {
-                    s.object_tap_count_this_turn.insert(bear, 1);
+                    s.object_tap_count_this_turn
+                        .insert(ObjectIncarnationRef::of(bear, 1), 1);
                 },
                 "object_tap_count_this_turn",
             ),
@@ -16239,7 +16244,10 @@ mod tests {
             .map(|n| crate::types::CounterType::Generic(format!("c{n}")))
             .collect();
         let mut a = base.clone();
-        a.object_tap_count_this_turn = keys.iter().map(|&id| (id, 1)).collect();
+        a.object_tap_count_this_turn = keys
+            .iter()
+            .map(|&id| (ObjectIncarnationRef::of(id, 1), 1))
+            .collect();
         *a.objects
             .get_mut(&bear)
             .unwrap()
@@ -16247,7 +16255,11 @@ mod tests {
             counter_types.iter().cloned().map(|c| (c, 1)).collect();
         let mut b = a.clone();
         let rebuilt = (0..64).find_map(|_| {
-            let taps: HashMap<ObjectId, u32> = keys.iter().rev().map(|&id| (id, 1)).collect();
+            let taps: HashMap<ObjectIncarnationRef, u32> = keys
+                .iter()
+                .rev()
+                .map(|&id| (ObjectIncarnationRef::of(id, 1), 1))
+                .collect();
             let counters: HashMap<_, u32> = counter_types
                 .iter()
                 .rev()
