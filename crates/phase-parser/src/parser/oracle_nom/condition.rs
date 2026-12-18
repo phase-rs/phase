@@ -37,9 +37,9 @@ use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
-    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -13904,11 +13904,13 @@ fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCon
 ///
 /// The condition is the disjunction of (a) the optional placement was declined
 /// (`Not(OptionalEffectPerformed)`, the engine's decline-branch selector) and
-/// (b) the card did not arrive in a library after the accepted move
-/// (`Not(ZoneChangedThisWay { Any, destination: Library })`). Reading the
-/// arrival destination keeps a replacement that redirects the commander to the
-/// command zone (CR 903.9b + CR 614.6) distinct from an actual top placement,
-/// while the damage rider above remains tied to the accept/decline choice.
+/// (b) the top move itself did not put the card in a library after its own
+/// delivery settled (`Not(EffectOutcome { PutAtLibraryPositionArrived })`).
+/// The placement's saved arrival keeps a replacement that redirects the
+/// commander to the command zone (CR 903.9b + CR 614.6) distinct from an
+/// actual top placement even when intervening instructions (the damage rider)
+/// move cards later, while the damage rider above remains tied to the
+/// accept/decline choice.
 fn parse_put_on_top_of_library_negated_connector(
     input: &str,
 ) -> OracleResult<'_, AbilityCondition> {
@@ -13919,10 +13921,8 @@ fn parse_put_on_top_of_library_negated_connector(
                     condition: Box::new(AbilityCondition::effect_performed()),
                 },
                 AbilityCondition::Not {
-                    condition: Box::new(AbilityCondition::ZoneChangedThisWay {
-                        filter: TargetFilter::Any,
-                        destination: Some(Zone::Library),
-                        arrival_controller: None,
+                    condition: Box::new(AbilityCondition::EffectOutcome {
+                        signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
                     }),
                 },
             ],
@@ -15326,10 +15326,8 @@ mod tests {
                         condition: Box::new(AbilityCondition::effect_performed()),
                     },
                     AbilityCondition::Not {
-                        condition: Box::new(AbilityCondition::ZoneChangedThisWay {
-                            filter: TargetFilter::Any,
-                            destination: Some(Zone::Library),
-                            arrival_controller: None,
+                        condition: Box::new(AbilityCondition::EffectOutcome {
+                            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
                         }),
                     },
                 ],

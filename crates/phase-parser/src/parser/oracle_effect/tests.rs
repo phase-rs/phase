@@ -38866,10 +38866,8 @@ fn clash_of_elements_owner_may_choose_top_and_decline_puts_bottom() {
                     condition: Box::new(AbilityCondition::effect_performed()),
                 },
                 AbilityCondition::Not {
-                    condition: Box::new(AbilityCondition::ZoneChangedThisWay {
-                        filter: TargetFilter::Any,
-                        destination: Some(Zone::Library),
-                        arrival_controller: None,
+                    condition: Box::new(AbilityCondition::EffectOutcome {
+                        signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
                     }),
                 },
             ],

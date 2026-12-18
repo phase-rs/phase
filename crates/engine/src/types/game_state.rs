@@ -38410,6 +38410,17 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub last_zone_changed_ids: Vec<ObjectId>,
 
+    /// CR 608.2c + CR 614.6: Whether the most recent `PutAtLibraryPosition`
+    /// instruction actually put its object(s) in a library once its own
+    /// delivery settled (including a paused replacement-choice delivery).
+    /// Read by `EffectOutcomeSignal::PutAtLibraryPositionArrived` so a later
+    /// clause naming that placement ("If they didn't put the card on top of
+    /// their library") keeps reading the move's saved result even when
+    /// intervening instructions move other cards. Cleared at depth 0 in
+    /// `resolve_ability_chain`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_put_at_library_position_arrived: bool,
+
     /// CR 701.6a + CR 614.1a (issue #8762): the spells the most recent
     /// `Effect::Counter` exiled through its "exile it instead of putting it
     /// into its owner's graveyard" rider — recorded by `counter::resolve` at
@@ -49692,6 +49703,7 @@ impl GameState {
             private_look_ids: Vec::new(),
             private_look_player: None,
             last_zone_changed_ids: Vec::new(),
+            last_put_at_library_position_arrived: false,
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             player_actions_this_way: HashSet::new(),
@@ -54372,6 +54384,7 @@ impl GameState {
             private_look_ids: _,
             private_look_player: _,
             last_zone_changed_ids: _,
+            last_put_at_library_position_arrived: _,
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             player_actions_this_way: _,
@@ -55820,6 +55833,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         private_look_ids: _,
         private_look_player: _,
         last_zone_changed_ids: _,
+        last_put_at_library_position_arrived: _,
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         player_actions_this_way: _,

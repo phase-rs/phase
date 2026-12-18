@@ -9999,6 +9999,13 @@ fn resolve_optional_effect_decision_step(
         );
     }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
+    // CR 608.2c + CR 614.6: answering an optional PutAtLibraryPosition offer
+    // begins that instruction's own result. An accept records its settled
+    // arrival when delivery completes; a decline leaves no library arrival for
+    // a following clause to read.
+    if matches!(ability.effect, Effect::PutAtLibraryPosition { .. }) {
+        state.last_put_at_library_position_arrived = false;
+    }
     if choice == AutoMayChoice::Accept {
         lower_accepted_optional_effect(&mut ability);
     } else {
@@ -16009,7 +16016,10 @@ fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> b
                     | EffectOutcomeSignal::RevealUntilMatched
                     // CR 608.2c: the repeat directive is a loop predicate,
                     // not an optional-decline alternative.
-                    | EffectOutcomeSignal::RepeatDirectiveReached,
+                    | EffectOutcomeSignal::RepeatDirectiveReached
+                    // CR 608.2c: a saved placement-arrival result is not an
+                    // optional-decline alternative for an unrelated decision.
+                    | EffectOutcomeSignal::PutAtLibraryPositionArrived,
             },
         ) => false,
     }
@@ -31568,6 +31578,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     state.private_look_ids.clear();
     state.private_look_player = None;
     state.last_zone_changed_ids.clear();
+    state.last_put_at_library_position_arrived = false;
     state.exile_rider_countered_ids.clear();
     // CR 603.7a + CR 608.2c: "that combat" names a phase this resolution's
     // own instructions added, never one an earlier resolution added.
@@ -40423,6 +40434,12 @@ fn evaluate_condition_for_reader(
         } => state
             .repeat_process_requested
             .is_some_and(|request| request.source_id == ability.source_id),
+        // CR 608.2c + CR 614.6: the immediately preceding PutAtLibraryPosition
+        // instruction saved whether its own settled delivery put the card in a
+        // library, independent of later instructions' zone changes.
+        AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+        } => state.last_put_at_library_position_arrived,
         AbilityCondition::EventOutcomeWon => state
             .current_trigger_event
             .as_ref()

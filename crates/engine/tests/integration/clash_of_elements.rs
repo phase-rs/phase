@@ -17,6 +17,8 @@ use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const CLASH_ORACLE: &str = "Choose target nonland permanent. Its owner may put it on top of their library. If they do, Clash of Elements deals 2 damage to them. If they didn't put the card on top of their library, they put it on the bottom.";
+const CRUMBLING_SANCTUARY: &str =
+    "If damage would be dealt to a player, that player exiles that many cards from the top of their library instead.";
 
 struct ClashBoard {
     runner: GameRunner,
@@ -37,6 +39,28 @@ fn clash_board() -> ClashBoard {
     // CR 108.3: keep the permanent's owner (P1) distinct from its controller
     // (P0, the spell's controller) so the test discriminates the owner choice
     // and damage recipient from a controller-based or caster-based binding.
+    let target = scenario
+        .add_creature_from_oracle(P1, "Target Bear", 2, 2, "")
+        .controlled_by(P0)
+        .id();
+    ClashBoard {
+        runner: scenario.build(),
+        clash,
+        target,
+        old_top,
+        old_bottom,
+    }
+}
+
+fn crumbling_sanctuary_clash_board() -> ClashBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_artifact_from_oracle(P0, "Crumbling Sanctuary", CRUMBLING_SANCTUARY);
+    let old_bottom = scenario.add_card_to_library_top(P1, "Old Bottom");
+    let old_top = scenario.add_card_to_library_top(P1, "Old Top");
+    let clash = scenario
+        .add_spell_to_hand_from_oracle(P0, "Clash of Elements", true, CLASH_ORACLE)
+        .id();
     let target = scenario
         .add_creature_from_oracle(P1, "Target Bear", 2, 2, "")
         .controlled_by(P0)
@@ -140,6 +164,44 @@ fn clash_owner_accepting_puts_target_on_top_and_takes_two_damage() {
         20,
         "the spell's controller must not take the owner's damage"
     );
+    assert!(runner.state().stack.is_empty());
+}
+
+/// CR 614.6 + CR 608.2c: the damage rider's replacement moves cards too, but
+/// it does not change where the accepted top move put the targeted card. With
+/// Crumbling Sanctuary, the 2 damage is replaced by exiling the top two cards
+/// (the targeted card and the former top card); because the target did go on
+/// top of the library, the final sentence does nothing and both cards stay in
+/// exile.
+#[test]
+fn clash_owner_accepting_top_move_damage_replaced_by_exiling_does_not_bottom_the_card() {
+    let board = crumbling_sanctuary_clash_board();
+    let target = board.target;
+    let old_top = board.old_top;
+    let old_bottom = board.old_bottom;
+    let runner = answer_owner_choice(board, true);
+
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        20,
+        "CR 615.13: Crumbling Sanctuary replaces the 2 damage, so its owner loses no life"
+    );
+    assert_eq!(
+        runner.state().objects[&target].zone,
+        Zone::Exile,
+        "the targeted card was put on top, then exiled by the replaced damage"
+    );
+    assert_eq!(
+        runner.state().objects[&old_top].zone,
+        Zone::Exile,
+        "the former top card was the second card exiled by the replaced damage"
+    );
+    assert_eq!(
+        library(runner.state(), P1),
+        vec![old_bottom],
+        "CR 608.2c + CR 614.6: the accepted top move happened, so the final sentence must not put the exiled card on the bottom"
+    );
+    assert_eq!(runner.state().players[P0.0 as usize].life, 20);
     assert!(runner.state().stack.is_empty());
 }
 

@@ -58,6 +58,10 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 608.2c + CR 614.6: this instruction owns its library-arrival result.
+    // Start false so an early no-op return cannot inherit an earlier
+    // placement's arrival; a delivery batch overwrites it on completion.
+    state.last_put_at_library_position_arrived = false;
     let (position, target_filter, count_expr, arranger_filter) = match &ability.effect {
         Effect::PutAtLibraryPosition {
             position,
