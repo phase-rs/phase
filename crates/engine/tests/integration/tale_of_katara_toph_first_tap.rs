@@ -15,6 +15,8 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::deck_loading::{momir_emblem_ability, DeckEntry};
+use engine::game::effects::create_emblem::grant_emblem;
 use engine::game::game_object::BackFaceData;
 use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
@@ -22,15 +24,18 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::transform::transform_permanent;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
+use engine::game::{
+    install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{AbilityKind, TargetRef};
+use engine::types::ability::{AbilityKind, Effect, TapStateChange, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::game_state::CastPaymentMode;
 use engine::types::game_state::{
-    GameState, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+    BoosterShelf, GameState, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, PlayerDeckPool, WaitingFor,
 };
 use engine::types::identifiers::LEGACY_INCARNATION;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -40,6 +45,7 @@ use engine::types::mana::ManaUnit;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use std::sync::Arc;
 
 const TALE: &str = "Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"";
 const TWIDDLE: &str = "You may tap or untap target artifact, creature, or land.";
@@ -1747,15 +1753,16 @@ fn released_save_of_a_flickered_forest_s_two_taps() {
     }
 }
 
-/// Tale of Katara and Toph's MTGJSON AtomicCards record (MTGJSON 5.3.0,
-/// identifiers trimmed to the oracle id), so the card enters the game with a
-/// printed identity that card-database rehydration refreshes.
-const TALE_ATOMIC_CARD: &str = r#"{"data":{"Tale of Katara and Toph":[{"name":"Tale of Katara and Toph","manaCost":"{2}{G}","colors":["G"],"colorIdentity":["G"],"text":"Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"","type":"Enchantment","types":["Enchantment"],"subtypes":[],"supertypes":[],"layout":"normal","manaValue":3.0,"identifiers":{"scryfallOracleId":"7c376ea9-d50a-4cc3-ae40-7bac3a926f20"}}]}}"#;
+/// The MTGJSON AtomicCards records (MTGJSON 5.3.0, identifiers trimmed to the
+/// oracle id) of Tale of Katara and Toph and Booster Tutor, so the cards enter
+/// the game with a printed identity that card-database rehydration refreshes.
+const TALE_ATOMIC_CARD: &str = r#"{"data":{"Tale of Katara and Toph":[{"name":"Tale of Katara and Toph","manaCost":"{2}{G}","colors":["G"],"colorIdentity":["G"],"text":"Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"","type":"Enchantment","types":["Enchantment"],"subtypes":[],"supertypes":[],"layout":"normal","manaValue":3.0,"identifiers":{"scryfallOracleId":"7c376ea9-d50a-4cc3-ae40-7bac3a926f20"}}],"Booster Tutor":[{"name":"Booster Tutor","manaCost":"{B}","colors":["B"],"colorIdentity":["B"],"text":"Open a sealed Magic booster pack, reveal the cards, and put one of them into your hand. (Remove that card from your deck before beginning a new game.)","type":"Instant","types":["Instant"],"subtypes":[],"supertypes":[],"layout":"normal","manaValue":1.0,"identifiers":{"scryfallOracleId":"a6eab631-77d8-4fc2-9305-a299ecf33e46"}}]}}"#;
 
-/// A card database holding Tale of Katara and Toph, parsed by the current
-/// Oracle parser (the integration fixture does not carry the card).
-fn tale_db() -> &'static CardDatabase {
-    static DB: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+/// A card database holding Tale of Katara and Toph and Booster Tutor, parsed
+/// by the current Oracle parser (the integration fixture does not carry
+/// Tale), shared so a restore can install it as the game's database.
+fn tale_db_arc() -> &'static Arc<CardDatabase> {
+    static DB: std::sync::OnceLock<Arc<CardDatabase>> = std::sync::OnceLock::new();
     DB.get_or_init(|| {
         let path = std::env::temp_dir().join(format!(
             "phase-tale-of-katara-toph-{}.json",
@@ -1764,8 +1771,12 @@ fn tale_db() -> &'static CardDatabase {
         std::fs::write(&path, TALE_ATOMIC_CARD).expect("the MTGJSON record is written");
         let db = CardDatabase::from_mtgjson(&path).expect("the MTGJSON record loads");
         std::fs::remove_file(&path).expect("the MTGJSON record is removed");
-        db
+        Arc::new(db)
     })
+}
+
+fn tale_db() -> &'static CardDatabase {
+    tale_db_arc()
 }
 
 /// Rewrites `save` as a writer whose parse had no first-tap reader (the
@@ -2472,4 +2483,296 @@ fn released_save_after_a_mana_undo_under_an_ended_land_grant_restores_without_a_
         runner.state().object_tap_count_this_turn.is_empty(),
         "the unreadable count is dropped"
     );
+}
+
+// ---------------------------------------------------------------------------
+// CR 400.11b + CR 603.4: a first-tap reader the game can bring in from outside
+// it. Cards outside the game keep the face they were saved with, and card
+// database rehydration refreshes only objects, so the restore reads their
+// current faces in the installed database.
+// ---------------------------------------------------------------------------
+
+const TALE_OF_KATARA_AND_TOPH: &str = "Tale of Katara and Toph";
+const BOOSTER_TUTOR: &str = "Booster Tutor";
+
+/// Restore `save` through the production persistence path of the WASM engine
+/// and the server: prepare, rehydrate the printed faces from `db` and install
+/// it as the game's database, then finalize. `inspect` sees the rehydrated
+/// state.
+fn restore_with_installed_db(
+    save: serde_json::Value,
+    db: &Arc<CardDatabase>,
+    inspect: impl FnOnce(&GameState),
+) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the released shape decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            install_card_db(state, Arc::clone(db));
+            inspect(state);
+            Ok(())
+        })
+}
+
+/// P0's precombat main with the real Devoted Druid ("{T}: Add {G}." / "Put a
+/// -1/-1 counter on this creature: Untap this creature."), controlled since
+/// the turn began, plus whatever `setup` adds. The Druid is tapped for {G}
+/// and then untapped by its own ability, so its one counted tap is a real tap
+/// a later effect untapped, with no undo left to tell it from an undone one.
+fn druid_tapped_for_mana_then_untapped(
+    setup: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let druid = scenario.add_real_card(P0, "Devoted Druid", Zone::Battlefield, card_db());
+    setup(&mut scenario);
+    let mut runner = scenario.build();
+    tap_creature_for_mana(&mut runner, druid);
+    assert_eq!(live_tap_count(&runner, druid), Some(1), "reach guard");
+    let untap = runner.state().objects[&druid]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(
+                &*ability.effect,
+                Effect::SetTapState {
+                    state: TapStateChange::Untap,
+                    ..
+                }
+            )
+        })
+        .expect("Devoted Druid has its untap ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: druid,
+            ability_index: untap,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Devoted Druid untaps itself");
+    runner.advance_until_stack_empty();
+    let object = &runner.state().objects[&druid];
+    assert!(!object.tapped, "reach guard: the Druid untapped itself");
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1)
+            .copied(),
+        Some(1),
+        "reach guard: the untap cost a -1/-1 counter"
+    );
+    assert_eq!(live_tap_count(&runner, druid), Some(1), "reach guard");
+    assert!(
+        !has_undoable_mana_tap(&runner, druid),
+        "reach guard: the activation ended the mana undo"
+    );
+    (runner, druid)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum OutsideList {
+    Sideboard,
+    Companion,
+}
+
+/// Puts `cards` (from the Tale database, in order) into P0's `list`.
+fn put_outside(runner: &mut GameRunner, list: OutsideList, cards: &[&str]) {
+    let entries = Arc::new(
+        cards
+            .iter()
+            .map(|name| {
+                DeckEntry::from_resolved_face(
+                    tale_db(),
+                    tale_db()
+                        .get_face_by_name(name)
+                        .expect("in the Tale database"),
+                    1,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let mut pool = PlayerDeckPool {
+        player: P0,
+        ..Default::default()
+    };
+    match list {
+        OutsideList::Sideboard => pool.current_sideboard = entries,
+        OutsideList::Companion => pool.current_companion = entries,
+    }
+    runner.state_mut().deck_pools.push(pool);
+}
+
+fn tale_is_in_the_game(state: &GameState) -> bool {
+    state
+        .objects
+        .values()
+        .any(|object| object.name == TALE_OF_KATARA_AND_TOPH)
+}
+
+/// CR 400.11b + CR 603.4: Devoted Druid is tapped for mana and untapped by
+/// its own ability, and Tale of Katara and Toph is only in P0's sideboard (or
+/// companion list), saved with the released parse (no first-tap condition). A
+/// Wish can bring Tale in this turn, and its current face reads the Druid's
+/// count, which the save cannot establish, so the restore is refused. Booster
+/// Tutor sits before Tale in the list, so a scan that reads only the first
+/// entry misses it. With the saved faces alone (no database at the restore)
+/// nothing reads the count and it is dropped. The same game with only Booster
+/// Tutor outside the game restores with the count dropped.
+#[test]
+fn released_save_with_a_reader_only_outside_the_game_is_refused() {
+    for list in [OutsideList::Sideboard, OutsideList::Companion] {
+        for reader in [true, false] {
+            let (mut runner, druid) = druid_tapped_for_mana_then_untapped(|_| {});
+            let cards: &[&str] = if reader {
+                &[BOOSTER_TUTOR, TALE_OF_KATARA_AND_TOPH]
+            } else {
+                &[BOOSTER_TUTOR]
+            };
+            put_outside(&mut runner, list, cards);
+            assert!(
+                !tale_is_in_the_game(runner.state()),
+                "reach guard: Tale is only outside the game"
+            );
+            let mut save = released_save(&runner);
+            assert_eq!(bare_tap_count(&save, druid), Some(1), "reach guard");
+            assert_eq!(
+                without_first_tap_readers(&mut save) >= 1,
+                reader,
+                "reach guard: the saved Tale held the reader"
+            );
+            assert!(
+                !save.to_string().contains("FirstTimeObjectTappedThisTurn"),
+                "reach guard: the save holds the released parse"
+            );
+
+            let result = restore_with_installed_db(save.clone(), tale_db_arc(), |state| {
+                assert!(
+                    !tale_is_in_the_game(state),
+                    "reach guard: not rehydrated in"
+                );
+            });
+            if reader {
+                assert_eq!(
+                    result.err(),
+                    Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable {
+                        object_id: druid
+                    }),
+                    "{list:?}: the current face of Tale reads the count"
+                );
+                let saved_faces_only =
+                    restore(save).expect("no database: the saved faces read nothing");
+                assert!(
+                    saved_faces_only.object_tap_count_this_turn.is_empty(),
+                    "{list:?}: with the saved faces alone the count is dropped"
+                );
+            } else {
+                let runner = GameRunner::from_state(result.expect("no reader: restores"));
+                assert_eq!(legacy_tap_keys(&runner), Vec::new());
+                assert!(!runner.state().objects[&druid].tapped);
+                assert!(
+                    runner.state().object_tap_count_this_turn.is_empty(),
+                    "{list:?}: the unread count is dropped"
+                );
+            }
+        }
+    }
+}
+
+/// CR 400.11b + CR 603.4: Booster Tutor ("Open a sealed Magic booster pack,
+/// reveal the cards, and put one of them into your hand.") is in P0's hand
+/// and the game's Cube holds Tale of Katara and Toph, so the shelf stocked at
+/// rehydration can bring Tale in this turn: the Druid's unestablished count
+/// is read and the restore is refused. With a Cube of Booster Tutor instead,
+/// nothing reads the count and it is dropped.
+#[test]
+fn released_save_with_a_reader_only_on_the_booster_shelf_is_refused() {
+    for cube in [TALE_OF_KATARA_AND_TOPH, BOOSTER_TUTOR] {
+        let (mut runner, druid) = druid_tapped_for_mana_then_untapped(|scenario| {
+            scenario.add_real_card(P0, BOOSTER_TUTOR, Zone::Hand, tale_db());
+        });
+        runner.state_mut().booster_pack_pool = Some(Arc::new(vec![cube.to_string()]));
+        let mut save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, druid), Some(1), "reach guard");
+        assert_eq!(
+            without_first_tap_readers(&mut save),
+            0,
+            "reach guard: no saved first-tap condition"
+        );
+
+        let result = restore_with_installed_db(save, tale_db_arc(), |state| {
+            let BoosterShelf::Cube(cards) = state.booster_shelf.as_ref() else {
+                panic!("reach guard: the shelf is the game's Cube");
+            };
+            assert_eq!(
+                cards
+                    .iter()
+                    .map(|face| face.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec![cube],
+                "reach guard: the restored shelf holds the Cube card"
+            );
+            assert!(!tale_is_in_the_game(state), "reach guard");
+        });
+        if cube == TALE_OF_KATARA_AND_TOPH {
+            assert_eq!(
+                result.err(),
+                Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: druid }),
+                "Tale on the shelf reads the count"
+            );
+        } else {
+            let runner = GameRunner::from_state(result.expect("no reader: restores"));
+            assert_eq!(legacy_tap_keys(&runner), Vec::new());
+            assert!(
+                runner.state().object_tap_count_this_turn.is_empty(),
+                "the unread count is dropped"
+            );
+        }
+    }
+}
+
+/// CR 707.2a + CR 603.4: the Momir emblem's random pool copy acquires the
+/// abilities of any creature card the database admits, so it can bring a
+/// first-tap reader such as Captain America, Living Legend into the game: the
+/// Druid's unestablished count is read and the restore is refused. Without
+/// the emblem the count is dropped.
+#[test]
+fn released_save_with_a_random_pool_producer_is_refused() {
+    for emblem in [true, false] {
+        let (mut runner, druid) = druid_tapped_for_mana_then_untapped(|_| {});
+        if emblem {
+            grant_emblem(
+                runner.state_mut(),
+                P0,
+                vec![],
+                vec![],
+                vec![momir_emblem_ability()],
+            );
+        }
+        let save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, druid), Some(1), "reach guard");
+
+        let result = restore_with_installed_db(save, tale_db_arc(), |state| {
+            assert_eq!(
+                state
+                    .objects
+                    .values()
+                    .any(|object| object.zone == Zone::Command),
+                emblem,
+                "reach guard: the emblem is restored"
+            );
+        });
+        if emblem {
+            assert_eq!(
+                result.err(),
+                Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: druid })
+            );
+        } else {
+            let runner = GameRunner::from_state(result.expect("no reader: restores"));
+            assert!(runner.state().object_tap_count_this_turn.is_empty());
+        }
+    }
 }
