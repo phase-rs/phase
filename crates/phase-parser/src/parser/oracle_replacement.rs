@@ -30370,7 +30370,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
     /// T-P2 — CR 702.43a + CR 614.1a + CR 614.16: the counter-scope anchor
     /// building block. The keyword-triggered arm composes article, keyword,
     /// verb phrase, count, optional counter type and noun; the existing bare
-    /// and effect-worded arms are unchanged.
+    /// and effect-worded arms are unchanged. The first input is Zabaz, the
+    /// Glimmerwasp's printed wording. The singular ("a counter") and untyped
+    /// ("one or more counters") inputs are synthetic: no printed card has them,
+    /// Zabaz is the nearest, and they pin the two wordings the effect-worded
+    /// anchors also accept.
     #[test]
     fn counter_scope_anchor_keyword_triggered_arm() {
         for input in [

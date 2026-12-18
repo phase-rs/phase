@@ -321,7 +321,6 @@ fn modular_trigger_placement_gets_one_more_under_zabaz() {
     pass_until_prompt(&mut runner);
     assert_complete(runner.state());
     let modular_delta = p1p1(runner.state(), thopter) - before;
-    println!("Battlegrowth delta {growth_delta}, Modular 2 delta {modular_delta}");
 
     // Positive reach-guard first: Zabaz's replacement is live for the modular
     // placement; then the non-modular negative.
@@ -384,10 +383,6 @@ fn modular_placement_keeps_origin_through_hardened_scales() {
             })
             .collect();
         let delta = p1p1(runner.state(), thopter) - before;
-        println!(
-            "scales_before_zabaz={scales_before_zabaz}: applied {applied:?} \
-             (zabaz={zabaz:?}, scales={scales:?}), Modular 2 delta {delta}"
-        );
         // CR 614.5: each replacement applies exactly once.
         assert_eq!(
             applied.len(),
@@ -503,7 +498,6 @@ fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
         pass_until_prompt(&mut runner);
         assert_complete(runner.state());
         let delta = p1p1(runner.state(), thopter) - before;
-        println!("choose_doubling_season={choose_doubling_season}: Modular 2 delta {delta}");
         assert_eq!(
             delta, expected_delta,
             "Doubling Season first: 2*2+1 = 5; Zabaz first: (2+1)*2 = 6"
@@ -513,7 +507,7 @@ fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
 
 /// R-3 — CR 702.43a + CR 122.6: the "enters with N counters" half of Modular is
 /// static, not a modular triggered ability. Hardened Scales still applies to
-/// the entering counters; Zabaz does not, so no ordering prompt appears.
+/// the entering counters and Zabaz does not, which the final count proves.
 #[test]
 fn modular_entry_counters_are_not_boosted_by_zabaz() {
     let mut scenario = scenario();
@@ -538,7 +532,7 @@ fn modular_entry_counters_are_not_boosted_by_zabaz() {
             runner.state().waiting_for,
             WaitingFor::ReplacementChoice { .. }
         ),
-        "Zabaz must not compete with Hardened Scales for entry counters: {:?}",
+        "the entry must finish without an ordering prompt: {:?}",
         runner.state().waiting_for
     );
     assert_complete(runner.state());
@@ -582,7 +576,6 @@ fn evolve_trigger_placement_is_not_boosted_by_zabaz() {
     assert_eq!(runner.state().objects[&hybrid].zone, Zone::Battlefield);
     assert_eq!(p1p1(runner.state(), hybrid), 2, "Modular 2 entry untouched");
     let delta = p1p1(runner.state(), experiment) - before;
-    println!("Experiment One evolve delta under Zabaz: {delta}");
     assert_eq!(
         delta, 1,
         "an evolve trigger is not a modular triggered ability"
@@ -623,7 +616,6 @@ fn stack_reach_sees_zabaz_on_a_pending_modular_trigger() {
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(spare));
         let trigger = modular_trigger(runner.state(), hybrid);
         let acted_on = reach_of(runner.state(), trigger);
-        println!("with_zabaz={with_zabaz}: Modular trigger reach {acted_on:?}");
         if with_zabaz {
             assert!(
                 acted_on.is_empty(),
