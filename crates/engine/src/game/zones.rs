@@ -598,6 +598,9 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             .departed_activated_abilities_this_game
             .insert((key, departed_incarnation), count);
     }
+    // CR 400.7 + CR 701.26a: the tap tally is keyed by incarnation, so the
+    // departed object's taps stay under its own key and the new object starts
+    // with none; nothing is cleared here.
     retire_damage_history_on_zone_change(state, object_id, from, to);
     // CR 400.7 + CR 702.187b: The "discarded this turn" mark (Mayhem's gate)
     // belongs to the old object. Clear it on any zone change so a card that
@@ -618,6 +621,10 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             // spell; the card that leaves the stack is a new object. CR 400.7d's permanent keeps
             // them through the cast link.
             obj.convoked_creatures.clear();
+            // CR 400.7 + CR 702.33d: kicker declarations belong to the spell
+            // that was cast; the card that leaves the stack is a new object and
+            // a later unkicked recast must not inherit the old kicked stamp.
+            obj.kickers_paid.clear();
         }
     }
     // CR 122.2 + CR 113.6b: Decide counter persistence using the still-current

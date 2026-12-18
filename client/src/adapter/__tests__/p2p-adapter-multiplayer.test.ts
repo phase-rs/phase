@@ -8721,6 +8721,47 @@ describe("P2P wire-protocol version gate", () => {
       (m) => typeof m === "object" && m !== null && (m as { type: string }).type === type,
     ) as { type: string; reason?: string; wireProtocolVersion?: number } | undefined;
 
+  it("delivers activation preview text from the host projection to the guest on setup and update", async () => {
+    const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };
+    const update = {
+      ...setup,
+      42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+    };
+    let text = setup;
+    mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
+      state: {
+        ...remoteState("preview"), filteredFor: pid, players: [],
+        derived: { activation_preview_text: structuredClone(text) },
+      },
+      actions: [], autoPassRecommended: false,
+    }));
+    const host = makeHost(2);
+    const guest = makeGuest();
+    try {
+      await host.adapter.initialize();
+      await guest.adapter.initialize();
+      const connection = await joinGuest(host.emitConnection, {
+        type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+      });
+      await host.adapter.initializeGame();
+      const first = await sentOfType(connection, "game_setup");
+      expect(first).toBeDefined();
+      await guest.conn.simulateData(first);
+      await guest.adapter.initializeGame();
+      expect((await guest.adapter.getState()).derived?.activation_preview_text).toEqual(setup);
+
+      text = update;
+      await host.adapter.submitAction({ type: "PassPriority" }, 0);
+      const next = await sentOfType(connection, "state_update");
+      expect(next).toBeDefined();
+      await guest.conn.simulateData(next);
+      expect((await guest.adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+    } finally {
+      guest.adapter.dispose();
+      host.adapter.dispose();
+    }
+  });
+
   // Relocated here from `protocol.test.ts`, where this pair guarded
   // `validateMessage`. The version rule now lives solely in
   // `P2PGuestAdapter.handleHostMessage`, so an instrument pointed at the

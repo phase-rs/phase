@@ -2031,14 +2031,17 @@ pub fn evaluate_deck_compatibility_js(request: JsValue) -> Result<JsValue, JsVal
 /// authoritative `validate_deck_for_format` the real game-creation boundary
 /// runs, so a host's admission decision cannot disagree with the engine's own.
 ///
-/// Its one intended caller is the P2P host's per-guest deck check
-/// (`validateGuestDeck` in `client/src/adapter/p2p-adapter.ts`), which kicks a
-/// guest whose deck is illegal for the room's format. UI-hint callers must keep
-/// using `evaluate_deck_compatibility_js`: that one deliberately answers "no
-/// opinion" (`selected_format_compatible: null`) for a Custom format — every
-/// request crossing this WASM boundary carries only a bare `GameFormat` tag
-/// (Wire-Inertness Invariant, `types::format::SelectedFormat`), which can never
-/// resolve real rules even though Phase 1d wired a real evaluator
+/// Its callers are the P2P host's per-guest deck check (`validateGuestDeck` in
+/// `client/src/adapter/p2p-adapter.ts`), which kicks a guest whose deck is
+/// illegal for the room's format, the draft match deck check (`evaluateLimitedDeck`
+/// in `client/src/stores/draftStore.ts`), and the imported-deck launch format
+/// choice (`chooseLaunchFormat` in `client/src/services/deckImport.ts`).
+/// UI-hint callers must keep using `evaluate_deck_compatibility_js`: that one
+/// deliberately answers "no opinion" (`selected_format_compatible: null`) for
+/// a Custom format — every request crossing this WASM boundary carries only a
+/// bare `GameFormat` tag (Wire-Inertness Invariant,
+/// `types::format::SelectedFormat`), which can never resolve real rules even
+/// though Phase 1d wired a real evaluator
 /// (`evaluate_custom_format`) for a trusted, already-`Resolved` config — which
 /// is the honest answer for a legality chip and an unacceptable one for a kick.
 #[wasm_bindgen(js_name = evaluateDeckFormatGate)]
@@ -4425,6 +4428,42 @@ mod codec_bridge_tests {
                     }
                 }
             }
+        }
+        clear_game_state();
+    }
+
+    #[test]
+    fn viewer_codec_never_emits_private_printed_clauses() {
+        use engine::types::ability::{
+            AbilityDefinition, AbilityKind, Effect, PrintedClause, PrintedProducer,
+        };
+        let (mut state, _) = install_hidden_state();
+        let id = engine::game::zones::create_object(
+            &mut state,
+            CardId(903),
+            PlayerId(0),
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+        child.printed_clause =
+            engine::types::display_only::DisplayOnly::new(Some(Box::new(PrintedClause {
+                face_name: "Public".into(),
+                producer: PrintedProducer::Spell(0),
+                depth: 1,
+                fragment: "private sentinel".into(),
+            })));
+        let root = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp).sub_ability(child);
+        std::sync::Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(root);
+        assert!(state_codec::WireState::from_game_state(&state)
+            .unwrap()
+            .as_json()
+            .contains("private sentinel"));
+        GAME_STATE.with(|cell| cell.set(Some(state)));
+        for viewer in [None, Some(0), Some(1), Some(255)] {
+            let json = live_handle(viewer).json_inner();
+            assert!(json.contains("Public"));
+            assert!(!json.contains("printed_clause") && !json.contains("private sentinel"));
         }
         clear_game_state();
     }

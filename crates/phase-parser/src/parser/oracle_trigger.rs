@@ -1180,17 +1180,21 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
 /// post-phrase remainder in a single pass — no `str::find` fallback.
 /// Returns stripped text and the detected "for the first time ..." trigger-event limit.
 fn strip_first_time_each_turn_qualifier(condition: &str) -> (String, Option<FirstTimeLimit>) {
-    const PHRASE: &str = "for the first time each turn";
-    const PHRASE_PER_OPPONENT: &str = "for the first time during each of their turns";
     let lower = condition.to_lowercase();
     let Some((before_lower, matched_phrase, rest_lower)) = scan_preceded(&lower, |i| {
-        alt((
-            value(
-                FirstTimeLimit::EachOpponentTurn,
-                tag::<_, _, OracleError<'_>>(PHRASE_PER_OPPONENT),
-            ),
-            value(FirstTimeLimit::EachTurn, tag(PHRASE)),
-        ))
+        preceded(
+            tag::<_, _, OracleError<'_>>("for the first time "),
+            alt((
+                value(FirstTimeLimit::Turn, tag("each turn")),
+                preceded(
+                    tag("during each of "),
+                    alt((
+                        value(FirstTimeLimit::OpponentTurn, tag("their turns")),
+                        value(FirstTimeLimit::OwnTurn, tag("your turns")),
+                    )),
+                ),
+            )),
+        )
         .parse(i)
     }) else {
         return (condition.to_string(), None);
@@ -3882,6 +3886,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
     def.constraint = lowered_trigger_constraint(modifiers, &def);
+    if lower_first_time_own_turn(modifiers, &mut def).is_err() {
+        return crate::parser::oracle_ir::history_provenance::Lowered {
+            value: unknown_trigger_definition(&ir.source_text).1,
+            history: Vec::new(),
+        };
+    }
     // CR 603.2h + CR 608.2d: the engine observes the indicated action as the controller
     // accepting the ability's single non-iterated "you may" instruction. Any other body
     // names an action the engine cannot observe — strict failure, not a limit that never
@@ -5592,8 +5602,54 @@ fn conjoin_valid_card(def: &mut TriggerDefinition, filter: TargetFilter) {
 /// incarnation this turn, independently of which abilities triggered.
 fn attack_declaration_ordinal(modifiers: &TriggerModifiers, mode: &TriggerMode) -> Option<u32> {
     (*mode == TriggerMode::Attacks
-        && matches!(modifiers.first_time_limit, Some(FirstTimeLimit::EachTurn)))
+        && matches!(modifiers.first_time_limit, Some(FirstTimeLimit::Turn)))
     .then_some(1)
+}
+
+/// CR 603.2 + CR 109.5: the single lowering authority for the "for the first time
+/// during each of your turns" trigger-event qualifier. "Your" is the trigger's
+/// controller (CR 603.3a), read when the event happens: an event in another
+/// player's turn does not match and spends nothing (`OnlyDuringYourTurn`).
+///
+/// "For the first time" is part of the trigger event, not an intervening "if"
+/// (CR 603.4), so the first-occurrence test is an `EventTime` condition: read
+/// when the event happens and never rechecked on resolution. It reads the
+/// event's own history, not how often this ability fired, so an event that
+/// happened before the ability existed still counts as the first.
+///
+/// Only an event mode with a per-object history building block is lowered.
+/// Every other mode is `Err`, and the caller turns the line into a strict
+/// failure: a qualifier the engine cannot honor must never be dropped.
+fn lower_first_time_own_turn(
+    modifiers: &TriggerModifiers,
+    def: &mut TriggerDefinition,
+) -> Result<(), ()> {
+    if modifiers.first_time_limit != Some(FirstTimeLimit::OwnTurn) {
+        return Ok(());
+    }
+    let first_occurrence = match def.mode {
+        // CR 701.26a + CR 603.2e: the tap history counts every time the event's
+        // object became tapped this turn, whatever tapped it.
+        TriggerMode::Taps => TriggerCondition::FirstTimeObjectTappedThisTurn,
+        // Only taps are wired for this own-turn first-time qualifier. Cat Collector's
+        // "gain life" needs player-scoped life-gain history, and a firing-count
+        // limit would read the wrong fact.
+        _ => return Err(()),
+    };
+    def.constraint = match def.constraint.take() {
+        None | Some(TriggerConstraint::OnlyDuringYourTurn) => {
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        }
+        // A second printed limit would displace the own-turn gate.
+        Some(_) => return Err(()),
+    };
+    def.condition = Some(and_trigger_conditions(
+        def.condition.take(),
+        TriggerCondition::EventTime {
+            condition: Box::new(first_occurrence),
+        },
+    ));
+    Ok(())
 }
 
 /// The explicit printed limit takes precedence over a limit from the event
@@ -5611,11 +5667,15 @@ fn lowered_trigger_constraint(
                 return None;
             }
             // CR 603.2: Apply trigger-event frequency limits as a fallback.
-            modifiers.first_time_limit.map(|limit| match limit {
-                FirstTimeLimit::EachTurn => TriggerConstraint::OncePerTurn {
+            modifiers.first_time_limit.and_then(|limit| match limit {
+                // A firing count. It is not claimed for event history: no printed
+                // card says "becomes tapped for the first time each turn".
+                FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
                     spent_by: TriggerLimitSpend::Triggering,
-                },
-                FirstTimeLimit::EachOpponentTurn => TriggerConstraint::OncePerOpponentPerTurn,
+                }),
+                FirstTimeLimit::OpponentTurn => Some(TriggerConstraint::OncePerOpponentPerTurn),
+                // Lowered by `lower_first_time_own_turn`, which owns this limit.
+                FirstTimeLimit::OwnTurn => None,
             })
         })
 }
@@ -8324,6 +8384,7 @@ fn rebind_attack_anaphor_in_quantity(expr: &mut QuantityExpr) {
 // Shared by trigger parsing and the delayed trigger path in game/triggers.rs.
 pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<TriggerCondition> {
     match sc {
+        StaticCondition::CurrentPhaseIs { phases } => Some(TriggerCondition::CurrentPhaseIs { phases: phases.clone() }),
         StaticCondition::DuringYourTurn => Some(TriggerCondition::DuringPlayersTurn {
             player: PlayerFilter::Controller,
         }),
@@ -20954,6 +21015,27 @@ fn parse_damage_source_subject(input: &str) -> OracleResult<'_, TargetFilter> {
         |(filter, _)| filter,
     )
     .parse(input)
+}
+
+/// CR 603.7b + CR 603.7c: require a complete event referring to the
+/// earlier object. The general trigger parser also accepts partial heads,
+/// so check both ends of this narrower grammar before delegating to it.
+pub(super) fn parse_delayed_damage_event(
+    head: &str,
+    ctx: &mut ParseContext,
+) -> Option<TriggerDefinition> {
+    let (rest, _) = (tag("that "), parse_object_head_noun, tag(" deals "))
+        .parse(head)
+        .ok()?;
+    let (recipient, _) = parse_damage_predicate_tail(rest).ok()?;
+    all_consuming(parse_damage_to_qualifier_with_rest)
+        .parse(recipient)
+        .ok()?;
+    let (mode, trigger) = parse_trigger_condition(head, ctx);
+    (mode == TriggerMode::DamageDone
+        && trigger.valid_source == Some(TargetFilter::ParentTarget)
+        && trigger.valid_target.is_some())
+    .then_some(trigger)
 }
 
 /// CR 120.2a + CR 120.2b: Parse the damage-kind adjective (`"combat "` / `"noncombat "`).

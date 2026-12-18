@@ -876,6 +876,7 @@
     "assignRemainingTo_other": "Atribuir os {{count}} de dano restantes a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Tradução oficial",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1331,7 +1332,9 @@
         "commander": "seu comandante",
         "notOwnedByCaster": "mágicas que você não possui",
         "noAbilities": "mágicas sem habilidades",
-        "withoutXInManaCost": "mágicas sem {X} no custo de mana"
+        "withoutXInManaCost": "mágicas sem {X} no custo de mana",
+        "noncreature": "mágicas que não sejam de criatura",
+        "kicked": "mágicas com kicker"
       },
       "impossible": "Este mana não pode ser gasto.",
       "convokePayment": "Apenas para este pagamento de convocar.",
@@ -2983,7 +2986,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Este ponto de restauração não pertence à partida atual.",

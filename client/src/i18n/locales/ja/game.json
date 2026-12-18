@@ -912,6 +912,7 @@
     "assignRemainingTo_other": "残り{{count}}点のダメージを{{target}}に割り振る"
   },
   "cardTextReference": {
+    "disclosure": "公式訳",
     "title": "日本語カード本文（参考）",
     "hint": "印刷されたカード本文全体です。現在のOracleや、この能力の文面と異なる場合があります。",
     "originalAbility": "能力の原文"
@@ -1367,7 +1368,9 @@
         "commander": "あなたの統率者",
         "notOwnedByCaster": "あなたがオーナーでない呪文",
         "noAbilities": "能力を持たない呪文",
-        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文"
+        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文",
+        "noncreature": "クリーチャーでない呪文",
+        "kicked": "キッカーされた呪文"
       },
       "impossible": "このマナは使用できません。",
       "convokePayment": "この召集の支払いにのみ使用可能。",
@@ -2965,7 +2968,15 @@
     "none": "なし",
     "noScheme": "計略なし",
     "deckCount": "デッキに{{count}}枚",
-    "heroCount": "英雄{{count}}人"
+    "heroCount": "英雄{{count}}人",
+    "openScheme": "{{name}}を表示",
+    "viewSchemes": "計略を見る（{{count}}）",
+    "dialogEyebrow": "アーチエネミー",
+    "dialogTitle": "計略",
+    "activeSchemes": "現在の計略",
+    "history": "記録された計略（新しい順）",
+    "noHistory": "記録された計略はありません。",
+    "turnLabel": "ターン{{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",

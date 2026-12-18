@@ -467,6 +467,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
         optional: _,             // bool
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for: _,         // OpponentMayScope: AnyOpponent/AnyPlayer, no read
@@ -2039,11 +2040,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc = acc.or(scan_target_filter(card_filter, target_ctx, mode));
-            if let Some(x) = count {
+            for x in [count, choice_count].into_iter().flatten() {
                 acc = acc.or(scan_quantity_expr(x, mode));
             }
             acc
@@ -6847,6 +6849,8 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::SourceIsFaceUp => Axes::NONE,
         StaticCondition::AdditionalCostPaid => Axes::NONE,
         StaticCondition::CastingAsVariant { variant: _ } => Axes::NONE,
+        // CR 500.1 + CR 611.3a: the current step is read directly from state.phase.
+        StaticCondition::CurrentPhaseIs { phases: _ } => Axes::NONE,
         StaticCondition::FirstCombatPhaseOfTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -8151,6 +8155,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // dynamic board read — no resolution-time axis.
+        printed_clause: _,
         grant_chain: _,
     } = def;
 
@@ -9759,6 +9764,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -11979,6 +11985,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::DuringOpponentsTurn
         | StaticCondition::SourceEnteredThisTurn
@@ -12453,6 +12460,20 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn current_phase_does_not_read_projected_turn_history() {
+        use crate::types::phase::Phase;
+
+        assert!(!static_condition_reads_projected_resource(
+            &StaticCondition::CurrentPhaseIs {
+                phases: vec![Phase::End],
+            }
+        ));
+        assert!(static_condition_reads_projected_resource(
+            &StaticCondition::FirstCombatPhaseOfTurn
+        ));
+    }
 
     /// CR 120.3a: Syr Konrad, the Grim's trigger ("... Syr Konrad deals 1 damage to each
     /// opponent.") is a fixed loss per firing; an optional trigger (Narcomoeba: "you may put it

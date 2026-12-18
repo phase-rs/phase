@@ -23244,9 +23244,15 @@ pub(super) fn handle_untap_land_for_mana(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    // CR 605.3b: the tap is on record and some of its mana is unspent — the
-    // same check that publishes the undo affordance.
+    // The tap is on record and some of its mana is unspent — the same check
+    // that publishes the undo affordance.
     super::mana_sources::check_mana_tap_undoable(state, player, object_id)?;
+    // The engine's manual mana undo withdraws the tap from this turn's history.
+    // Resolve the exact entry before refunding anything so a missing entry
+    // refuses the undo with the state unchanged.
+    let undone_tap = super::triggers::retractable_tap_key(state, object_id).ok_or_else(|| {
+        EngineError::InvalidAction("The undone mana tap has no recorded tap".to_string())
+    })?;
 
     // CR 605.3: Mana abilities resolve immediately — once consumed, irreversible.
     // CR 605.1b: Aura/Equipment with a `TapsForMana` trigger that fired off this
@@ -23304,6 +23310,11 @@ pub(super) fn handle_untap_land_for_mana(
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
     debug_assert!(untapped, "a tracked manually tapped land must be tapped");
     events.push(GameEvent::PermanentUntapped { object_id });
+    crate::game::ledger::retract_turn_tally(
+        state,
+        crate::types::resolved_commands::ResolvedTurnTally::ObjectTapped { object: undone_tap },
+    )
+    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
 
     // Remove from tracking
     if let Some(ids) = state.lands_tapped_for_mana.get_mut(&player) {
