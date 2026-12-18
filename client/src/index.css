@@ -920,6 +920,21 @@ select.select-dark option {
   --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
 }
 
+/* A phone taps each choice across at least 44px, at any fit. */
+[data-board-choice-actions] > button {
+  @variant touch-phone {
+    position: relative;
+    isolation: isolate;
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      /* Upward only: the choices sit just above the hand and plate, which paint over them. */
+      inset: min(0px, calc(100% - 44px)) 0 0;
+    }
+  }
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {

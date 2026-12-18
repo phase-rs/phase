@@ -106,6 +106,32 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
   });
 }
 
+// A phone taps each choice across at least 44px: the button's own ::before
+// grows its tap area upward when the button itself is shorter (just below it
+// lie the hand and the plate, which paint over the choices).
+for (const [width, height] of [[375, 812], [812, 375]] as const) {
+  test.describe(`phone ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true });
+    test("every player choice is tapped across 44px", async ({ page }) => {
+      await loadTargetChoice(page);
+      // Read once the row has settled: a choice still fading in can be under the prompt for a frame.
+      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) => buttons.map((button) => {
+        const height = button.getBoundingClientRect().height;
+        const before = getComputedStyle(button, "::before");
+        const drawn = before.content !== "none" && before.position === "absolute";
+        const up = drawn ? -Math.min(0, parseFloat(before.top) || 0) : 0;
+        const down = drawn ? -Math.min(0, parseFloat(before.bottom) || 0) : 0;
+        // The middle of the grown area's top and bottom edges reaches the button itself.
+        const box = button.getBoundingClientRect();
+        const reaches = (y: number) => button.contains(document.elementFromPoint(box.left + box.width / 2, y));
+        return { tall: height + up + down >= 43.5, hits: reaches(box.top - up + 1) && reaches(box.bottom + down - 1) };
+      }));
+      expect((await taps()).length).toBeGreaterThan(0);
+      await expect.poll(async () => (await taps()).filter((tap) => !tap.tall || !tap.hits)).toEqual([]);
+    });
+  });
+}
+
 test("player choice buttons scale with the screen above 1080p", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadTargetChoice(page);
