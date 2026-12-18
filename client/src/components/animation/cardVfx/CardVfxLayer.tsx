@@ -38,6 +38,7 @@ import {
   ownPermanentSurface,
   permanentSurface,
   playerHudSurface,
+  playerStruckSurface,
   resolveAim,
   sourceElement,
   zoneSurface,
@@ -574,10 +575,16 @@ class CardVfxController {
       return;
     }
     const canvasRect = this.canvas.getBoundingClientRect();
+    const to = measureCardPose(targetEl, canvasRect);
+    const struck = target.kind === "player" ? playerStruckSurface(target.playerId) : null;
+    if (struck) {
+      const { x, y } = measureCardPose(struck, canvasRect);
+      Object.assign(to, { x, y });
+    }
     const strike = {
       cause: spec.cause,
       from: measureCardPose(source, canvasRect),
-      to: measureCardPose(targetEl, canvasRect),
+      to,
       amount: spec.amount,
       tier: this.tier,
       pace: spec.pace,

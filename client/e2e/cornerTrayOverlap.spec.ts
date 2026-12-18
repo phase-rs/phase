@@ -701,6 +701,32 @@ test("a pile's expand badge is cleared when the rail covers only the badge", asy
   await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
 });
 
+// The slim-bar hand strip overlaps the bottom of the viewer's lowest row. That row draws main's badge above the card,
+// clear of the hand strip, so the strip never covers the control that expands the pile.
+for (const hasTouch of [false, true] as const) {
+  test.describe(`viewer's lowest land pile, ${hasTouch ? "touch" : "mouse"}`, () => {
+    test.use({ hasTouch });
+    for (const [width, height] of [[1024, 768], [1366, 768], [1920, 1080]] as const) {
+      test(`${width}x${height}: the land pile's count takes the tap and expands its group`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, 2, "art_crop", { piles: true });
+        const lands = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col']");
+        const badge = lands.getByRole("button", { name: /^Expand .* group$/ }).first();
+        await expect(badge).toBeVisible({ timeout: 30_000 });
+        await expect.poll(() => badge.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }), "the hand strip does not intercept the badge's centre").toBe(true);
+        const box = (await badge.boundingBox())!;
+        const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (hasTouch) await page.touchscreen.tap(centre.x, centre.y);
+        else await page.mouse.click(centre.x, centre.y);
+        await expect(lands.getByRole("button", { name: /^Collapse .* group$/ })).toBeVisible();
+      });
+    }
+  });
+}
+
 /** A touch at each offset from each card's centre reaches that card and no other. */
 async function expectOwnTaps(page: Page, cards: Locator, offsets: [number, number][]) {
   // Once the cards have finished sliding.

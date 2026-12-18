@@ -8,6 +8,7 @@ import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/p
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { blockingCreatures } from "../../viewmodel/combatView.ts";
 import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
@@ -130,6 +131,7 @@ export const GameBoard = memo(function GameBoard({
     const selectableManaCostCreatureIds = new Set<number>();
     const undoableTapObjectIds = new Set<number>();
     const committedAttackerIds = new Set<number>();
+    const committedBlockerIds = blockingCreatures(gameState?.combat);
     const incomingAttackerCounts = new Map<number, number>();
 
     if (gameState?.combat?.attackers) {
@@ -209,6 +211,7 @@ export const GameBoard = memo(function GameBoard({
         blockableAttackerIds,
         boardChoiceObjectIds,
         committedAttackerIds,
+        committedBlockerIds,
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
@@ -224,6 +227,7 @@ export const GameBoard = memo(function GameBoard({
       blockableAttackerIds,
       boardChoiceObjectIds,
       committedAttackerIds,
+      committedBlockerIds,
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,

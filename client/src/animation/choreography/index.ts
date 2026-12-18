@@ -56,6 +56,11 @@ function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): void {
   const { event } = effect;
   const landings = stepLandings(context.stepEffects);
+  // Combat blows swing the card from its painted pose (damageDealt.ts); they still report through this step's landings.
+  if (event.type === "DamageDealt" && event.data.is_combat) {
+    presentDamageDealt(effect, { ...context, landings, elapsedMs: 0 });
+    return;
+  }
   const offeredAtMs = performance.now();
   const classic = () => {
     if (context.presentationLifetime?.aborted) return;

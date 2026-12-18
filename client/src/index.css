@@ -2431,6 +2431,23 @@ select.select-dark option {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
 }
 
+/* Directional emphasis only; the assignment remains visible without motion. */
+@keyframes combat-arrow-flow {
+  to { stroke-dashoffset: -48; }
+}
+.combat-arrow-flow {
+  animation: combat-arrow-flow 900ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .combat-arrow-flow { animation: none; }
+}
+
+/* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
+[data-seat-fit-probe] [data-permanent-card],
+[data-seat-fit-probe] [data-group-visual] {
+  transform: none !important;
+}
+
 /* Repeating decorations of the command-zone guide. */
 @keyframes commander-cast-rise {
   0%, 100% { opacity: 0.2; translate: 0 5px; }

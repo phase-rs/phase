@@ -2710,8 +2710,8 @@ function GamePageContent({
           <UnActionsHost />
 
           {/* Combat SVG overlays: blocker assignments + attack target arrows */}
-          <BlockAssignmentLines effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
-          <AttackTargetLines effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
+          <BlockAssignmentLines />
+          <AttackTargetLines />
           {/* Per-attacker "needs N blockers" badges (menace / "blocked by N or more").
               Self-gates: renders nothing unless the local player is assigning blockers
               to attackers that carry a minimum-blocker requirement. */}

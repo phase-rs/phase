@@ -24,7 +24,7 @@ import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmode
 import { ActionButton } from "../ActionButton.tsx";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
-import { getGroupRenderMode } from "../groupRenderMode.ts";
+import { getGroupRenderMode, type BattlefieldRowType } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
@@ -43,10 +43,12 @@ vi.mock("../../card/CardImage.tsx", () => ({
   ),
 }));
 
-function makeObject(id: number): GameObject {
+function makeObject(id: number, controller = 0): GameObject {
   return buildGameObject({
     id,
     card_id: 100,
+    owner: controller,
+    controller,
     name: "Saproling",
     power: 1,
     toughness: 1,
@@ -59,9 +61,9 @@ function makeObject(id: number): GameObject {
   });
 }
 
-function makeState(waitingFor: WaitingFor): GameState {
+function makeState(waitingFor: WaitingFor, controller = 0): GameState {
   const objects = buildObjectMap(
-    ...[1, 2, 3, 4, 5].map((id) => makeObject(id)),
+    ...[1, 2, 3, 4, 5].map((id) => makeObject(id, controller)),
   );
   return buildGameState({
     objects,
@@ -85,7 +87,11 @@ function renderGroup(options: {
   validAttackerIds?: Set<number>;
   validTargetObjectIds?: Set<number>;
   committedAttackerIds?: Set<number>;
+  committedBlockerIds?: Set<number>;
   group?: GroupedPermanentType;
+  rowType?: BattlefieldRowType;
+  viewerBottomRow?: boolean;
+  onExpand?: () => void;
 } = {}) {
   const group = options.group ?? makeGroup();
   return render(
@@ -95,6 +101,7 @@ function renderGroup(options: {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: options.boardChoiceObjectIds ?? new Set(),
         committedAttackerIds: options.committedAttackerIds ?? new Set(),
+        committedBlockerIds: options.committedBlockerIds ?? new Set<number>(),
         incomingAttackerCounts: new Map(),
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),
@@ -107,12 +114,13 @@ function renderGroup(options: {
     >
       <GroupedPermanentDisplay
         group={group}
-        rowType="creatures"
+        rowType={options.rowType ?? "creatures"}
         renderMode={getGroupRenderMode(group, {
           manualExpanded: false,
           containsBlockableAttackerDuringBlockers: false,
         })}
-        onExpand={vi.fn()}
+        viewerBottomRow={options.viewerBottomRow}
+        onExpand={options.onExpand ?? vi.fn()}
       />
     </BoardInteractionContext.Provider>,
   );
@@ -126,6 +134,7 @@ function renderCreatureRow() {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: new Set(),
         committedAttackerIds: new Set(),
+        committedBlockerIds: new Set<number>(),
         incomingAttackerCounts: new Map(),
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),
@@ -179,6 +188,67 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     cleanup();
   });
 
+  it("marks a collapsed pile that may be declared as attackers with a dashed orange outline", () => {
+    useUiStore.setState({ combatMode: "attackers" });
+
+    const { container } = renderGroup({ validAttackerIds: new Set([1, 2, 3, 4, 5]) });
+
+    const pileRing = container.querySelector<HTMLElement>('[class*="inset-[-3px]"]');
+    expect(pileRing).not.toBeNull();
+    expect(pileRing?.className).toContain("outline-dashed");
+    expect(pileRing?.className).toContain("outline-orange-400");
+  });
+
+  it("keeps the solid orange ring once a pile is picked to attack", () => {
+    useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
+
+    const { container } = renderGroup({ validAttackerIds: new Set([1, 2, 3, 4, 5]) });
+
+    const pileRing = container.querySelector<HTMLElement>('[class*="inset-[-3px]"]');
+    expect(pileRing?.className).toContain("ring-orange-400");
+    expect(pileRing?.className).not.toContain("outline-orange-400");
+  });
+
+  it("keeps the solid sky ring on a pile of committed blockers", () => {
+    // Submitted blockers are engine facts: the UI's assignment map is already
+    // cleared, so only the committed set can keep the pile marked.
+    const { container } = renderGroup({ committedBlockerIds: new Set([1]) });
+
+    const pileRing = container.querySelector<HTMLElement>('[class*="inset-[-3px]"]');
+    expect(pileRing?.className).toContain("ring-sky-400");
+    expect(pileRing?.className).not.toContain("outline-sky-400");
+  });
+
+  it("keeps the solid sky ring on a pile holding the picked blocker awaiting its assignment", () => {
+    const waitingFor: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [1, 2, 3, 4, 5],
+        valid_block_targets: { 1: [10], 2: [10], 3: [10], 4: [10], 5: [10] },
+        block_capacities: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 },
+      },
+    };
+    useGameStore.setState({ gameState: makeState(waitingFor), waitingFor });
+    seedBlockRooms({ 1: [1], 2: [1], 3: [1], 4: [1], 5: [1] });
+    useUiStore.setState({
+      combatMode: "blockers",
+      pendingBlocker: 1,
+      combatClickHandler: vi.fn(),
+      blockerAssignments: new Map(),
+      selectedAttackers: [],
+    });
+
+    const { container } = renderGroup();
+
+    // Candidate members are dashed; the one already picked keeps the solid
+    // ring the entire pile now carries.
+    const pileRing = container.querySelector<HTMLElement>('[class*="inset-[-3px]"]');
+    expect(pileRing?.className).toContain("ring-sky-400");
+    expect(pileRing?.className).not.toContain("outline-sky-400");
+  });
+
+  // DESIGN STEP 4 (∞-pile): an accepted object-growth loop's pile renders ∞, not ×N.
   it("renders five matching creatures as one representative with a prominent count badge", () => {
     const { container } = renderGroup();
 
@@ -254,6 +324,61 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     fireEvent.click(screen.getByRole("button", { name: "Regroup duplicate creature groups" }));
 
     expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
+  });
+
+  it("draws the overhanging sibling badge only for the viewer's own bottom row", () => {
+    const onExpand = vi.fn();
+    const view = renderGroup({ rowType: "lands", viewerBottomRow: true, onExpand });
+    const bottomBadge = screen.getByRole("button", { name: "Expand Saproling group" });
+    // Main's badge: a sibling of the card, overhanging its top-left, with no on-art count inside the card.
+    expect(bottomBadge.closest("[data-permanent-card]")).toBeNull();
+    expect(bottomBadge.closest("[data-pile-count]")).toBeNull();
+    expect(view.container.querySelector("[data-pile-count]")).toBeNull();
+    expect(bottomBadge.parentElement?.querySelector("[data-permanent-card]")).not.toBeNull();
+    expect(bottomBadge.className).toContain("-left-3");
+    expect(bottomBadge.className).toContain("-top-3");
+    fireEvent.click(bottomBadge);
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const higherRow = renderGroup({ rowType: "lands" });
+    const higherBadge = screen.getByRole("button", { name: "Expand Saproling group" });
+    expect(higherBadge.closest("[data-pile-count]")).not.toBeNull();
+    expect(higherBadge.closest("[data-permanent-card]")).not.toBeNull();
+    higherRow.unmount();
+
+    const waitingFor = useGameStore.getState().waitingFor as WaitingFor;
+    useGameStore.setState({ gameState: makeState(waitingFor, 1) });
+    const opponentRow = renderGroup({ rowType: "lands", viewerBottomRow: true });
+    const opponentBadge = screen.getByRole("button", { name: "Expand Saproling group" });
+    expect(opponentBadge.closest("[data-pile-count]")).not.toBeNull();
+    expect(opponentBadge.closest("[data-permanent-card]")).not.toBeNull();
+    opponentRow.unmount();
+  });
+
+  it("takes a mouse press on the count without firing the card's primary click", () => {
+    useUiStore.setState({ combatMode: "attackers" });
+    const onExpand = vi.fn();
+    renderGroup({ validAttackerIds: new Set([1, 2, 3, 4, 5]), onExpand });
+    const badge = screen.getByRole("button", { name: "Expand Saproling group" });
+    const card = badge.closest<HTMLElement>("[data-permanent-card]")!;
+    const capture = vi.fn();
+    Object.defineProperty(card, "setPointerCapture", { configurable: true, value: capture });
+    Object.defineProperty(card, "releasePointerCapture", { configurable: true, value: vi.fn() });
+
+    const mouse = { pointerType: "mouse", pointerId: 7, isPrimary: true, button: 0 } as const;
+    fireEvent.pointerDown(badge, mouse);
+    // A captured pointer sends the rest of the press and its click to the card, as a browser does.
+    const target = capture.mock.calls.length > 0 ? card : badge;
+    fireEvent.mouseDown(target, { button: 0 });
+    fireEvent.pointerUp(target, { ...mouse, buttons: 0 });
+    fireEvent.mouseUp(target, { button: 0 });
+    fireEvent.click(target);
+
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    // The pile's Pick control is always shown while attacking; the card's primary click would open its picker.
+    expect(screen.getByRole("button", { name: "Choose Saproling token" })).toHaveAttribute("aria-expanded", "false");
+    expect(useUiStore.getState().selectedObjectId).toBeNull();
   });
 
   it("lifts an engine-selected mana source above the other cards in a staggered group", () => {
@@ -515,6 +640,7 @@ describe("BattlefieldRow render mode during blocker declaration", () => {
           blockableAttackerIds: context.blockableAttackerIds ?? new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: context.committedAttackerIds ?? new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
@@ -573,21 +699,13 @@ describe("BattlefieldRow render mode during blocker declaration", () => {
   });
 });
 
-// Real component path: <ActionButton/> (blocker click + Confirm), the pile
-// through <BattlefieldRow>, and the two blockers through <PermanentCard/>, all
-// under one BoardInteractionContext.Provider. The suite mocks only
-// game/dispatch.ts and card/CardImage.tsx (top of file); dispatchAction is the
-// observed seam. Fixture:
-//   pile 11..17, controller 1 ("Scute Swarm"); attackers 11-15 -> Player 0
-//   (the local defender); 16,17 -> Planeswalker 50. Blockers 100 ("Grizzly
-//   Bears") and 101 ("Runeclaw Bear"), controller 0.
-//   valid_block_targets: {100: [14,15,16,17], 101: [11,12,13,14,15,16,17]}
-//   block_requirements: {17: {count: 2}} (CR 509.1b/702.111b)
-//   must_be_blocked_targets: {100: [15], 101: [15]} (CR 509.1c)
-// For blocker 100 this gives four singleton stacks — {14} You; {15} You +
-// must-be-blocked; {16} Planeswalker; {17} Planeswalker + Needs 2 — so 15 is
-// the non-lowest legal Player-target member for 100, and 11-13 are legal only
-// for 101 (so blocker 100's assignments never touch them).
+// Real component path: ActionButton's blocker click + Confirm, a uniform
+// counted pile through BattlefieldRow, and the two blockers through
+// PermanentCard. Mixed destinations have their own expanded-card regression
+// below; they must no longer be used as the collapsed-picker fixture.
+// Blocker 100 reaches 14..17, blocker 101 reaches 11..17. Member 15 must be
+// blocked, and member 17 needs two blockers; each axis remains independently
+// addressable through the uniform pile's picker.
 describe("collapsed attacker pile blocker-assignment picker (integration)", () => {
   const PILE_IDS = [11, 12, 13, 14, 15, 16, 17];
 
@@ -597,8 +715,8 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     { object_id: 13, defending_player: 0, attack_target: { type: "Player", data: 0 } },
     { object_id: 14, defending_player: 0, attack_target: { type: "Player", data: 0 } },
     { object_id: 15, defending_player: 0, attack_target: { type: "Player", data: 0 } },
-    { object_id: 16, defending_player: 0, attack_target: { type: "Planeswalker", data: 50 } },
-    { object_id: 17, defending_player: 0, attack_target: { type: "Planeswalker", data: 50 } },
+    { object_id: 16, defending_player: 0, attack_target: { type: "Player", data: 0 } },
+    { object_id: 17, defending_player: 0, attack_target: { type: "Player", data: 0 } },
   ];
 
   function attackerObject(id: number): GameObject {
@@ -708,6 +826,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
           blockableAttackerIds: new Set(PILE_IDS),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(PILE_IDS),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
@@ -794,8 +913,8 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
 
-    // Reach guard: 11-13 are illegal for blocker 100, so its plain "You"
-    // stack holds only 14.
+    // 11-13 are illegal for blocker 100. Its ordinary stack chooses 14
+    // before 16; member 15 stays separately reachable by its requirement.
     const plainYou = groupWhere((label) => label.startsWith("You") && !label.includes("Must be blocked"));
     expect(within(plainYou).getByText("0 / 1")).toBeInTheDocument();
 
@@ -809,14 +928,14 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
-  it("distinguishes stacks by attack target, must-be-blocked, and minimum-blocker count, one axis at a time", () => {
+  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", () => {
     const { container } = renderBoard(blockersPrompt());
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
 
     const needsTwo = () => groupWhere((label) => label.includes("Needs 2"));
-    const plainPlaneswalker = () =>
-      groupWhere((label) => label.includes("(Planeswalker)") && !label.includes("Needs"));
+    const mustBeBlocked = () =>
+      groupWhere((label) => label.includes("Must be blocked"));
     const plainYou = () =>
       groupWhere((label) => label.startsWith("You") && !label.includes("Must be blocked"));
 
@@ -828,23 +947,40 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
 
     fireEvent.click(within(needsTwo()).getByRole("button", { name: "-1" }));
-    fireEvent.click(within(plainPlaneswalker()).getByRole("button", { name: "+1" }));
-    fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
-    expect(dispatchAction).toHaveBeenLastCalledWith({
-      type: "DeclareBlockers",
-      data: { assignments: [[100, 16]] },
-    });
-
-    fireEvent.click(within(plainPlaneswalker()).getByRole("button", { name: "-1" }));
     fireEvent.click(within(plainYou()).getByRole("button", { name: "+1" }));
     fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[100, 14]] },
     });
+
+    fireEvent.click(within(plainYou()).getByRole("button", { name: "-1" }));
+    fireEvent.click(within(mustBeBlocked()).getByRole("button", { name: "+1" }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
+    expect(dispatchAction).toHaveBeenLastCalledWith({
+      type: "DeclareBlockers",
+      data: { assignments: [[100, 15]] },
+    });
   });
 
-  it("keeps a prior assignment when switching the pending blocker, splitting by attack target and other-assigned blockers", () => {
+  it("makes differently aimed attackers individually clickable instead of opening a pile picker", () => {
+    const attackers: AttackerInfo[] = DEFAULT_ATTACKERS.map(attacker =>
+      attacker.object_id >= 16
+        ? { ...attacker, attack_target: { type: "Planeswalker", data: 50 } }
+        : attacker);
+    const { container } = renderBoard(blockersPrompt(), attackers);
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(9);
+    expect(container.querySelector("[data-group-visual]")).toBeNull();
+    clickPermanent(container, 100);
+    expect(screen.queryByRole("button", { name: "Choose Scute Swarm token" })).toBeNull();
+    clickPermanent(container, 17);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenLastCalledWith({
+      type: "DeclareBlockers", data: { assignments: [[100, 17]] },
+    });
+  });
+
+  it("keeps a prior assignment when switching the pending blocker, splitting out other-assigned blockers", () => {
     const { container } = renderBoard(blockersPrompt());
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
@@ -863,7 +999,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       );
     expect(within(blockedByGroup()).getByText("0 / 1")).toBeInTheDocument();
     // 101 "Runeclaw Bear" may block two (block_capacities), so its own
-    // unblocked stack of 3 candidates reads a ceiling of 2, not its size.
+    // unblocked stack of 4 candidates reads a ceiling of 2, not its size.
     expect(plainGroup().getAttribute("aria-label")).toContain("Unblocked");
     expect(within(plainGroup()).getByText("0 / 2")).toBeInTheDocument();
 

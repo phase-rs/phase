@@ -20,6 +20,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
+import { getSeatCount } from "../../viewmodel/seatCount.ts";
 import type { PlayerBattlefieldView } from "../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "./BattlefieldZoneOverflow.tsx";
@@ -553,6 +554,9 @@ export function PlayerArea({
   // ratio it sets is global, so every area reflows in step.
   const isOwnArea = mode === "full";
   const partitioned = battlefieldView;
+  // The viewer's own area stacks creatures, the middle row (lands/support/command), and an optional `other` row, so its
+  // lowest battlefield row — the one against the hand strip — is `other` when present and the middle row otherwise.
+  const middleRowIsBottom = isOwnArea && (partitioned?.other.length ?? 0) === 0;
 
   const creatures = creatureOverride ?? partitioned?.creatures ?? [];
   // User-chosen per-cell content alignment (left/center/right), defaulting to the
@@ -608,6 +612,7 @@ export function PlayerArea({
           side="left"
           className="justify-start px-0"
           showCollapseControl={isOwnArea}
+          viewerBottomRow={middleRowIsBottom}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && landCount > 0 ? (row) => (
             <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction} fitActual>
@@ -636,6 +641,7 @@ export function PlayerArea({
           dividerBeforeIndex={supportDividerIndex}
           className="justify-end px-0"
           showCollapseControl={isOwnArea}
+          viewerBottomRow={middleRowIsBottom}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && supportCount > 0 ? (row) => (
             <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction} fitActual>
@@ -859,6 +865,7 @@ export function PlayerArea({
                 side="left"
                 className="w-full"
                 splitOverview={splitOverview}
+                multiplayerOpponent={getSeatCount(gameState) > 2}
                 opponentCards
               />
             </div>
@@ -878,7 +885,7 @@ export function PlayerArea({
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
               <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined}>
-                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" viewerBottomRow={isOwnArea} />
               </div>
             )}
           </>

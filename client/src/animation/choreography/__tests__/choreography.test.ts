@@ -32,6 +32,14 @@ vi.mock("../../../components/animation/CardSlamAnimation.tsx", async (importOrig
   const actual = await importOriginal<typeof import("../../../components/animation/CardSlamAnimation.tsx")>();
   return {
     ...actual,
+    applyCombatSlam: vi.fn((_element: HTMLElement, _objectId: number, _x: number, _y: number, _pace: number, _band: unknown, hit: () => void) => {
+      slams.impact = hit;
+      return () => {};
+    }),
+    applyCombatKnockback: vi.fn(() => {
+      slams.knockbacks += 1;
+      return () => {};
+    }),
     applyCardSlam: vi.fn((
       _element: HTMLElement,
       _targetX: number,
@@ -300,7 +308,7 @@ const cases: Case[] = [
     name: "DamageDealt (creature-to-creature slam)",
     effect: slamAtCreature,
     seed: () => seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget)),
-    cardElement: () => document.createElement("div"),
+    cardElement: boardObjectElement,
     specKinds: ["blow", "knockback"],
     none: ["particles.slamImpact", "landDamageHit:3:false"],
     accept: ["landDamageHit:3:false"],
@@ -310,7 +318,7 @@ const cases: Case[] = [
     name: "DamageDealt (creature-to-player slam)",
     effect: slamAtPlayer,
     seed: () => seed(gameState(damageSource), gameState(damageSource)),
-    cardElement: () => document.createElement("div"),
+    cardElement: boardObjectElement,
     specKinds: ["blow"],
     none: ["particles.playerDamage", "landDamageHit:3:true"],
     accept: ["landDamageHit:3:true"],
@@ -399,6 +407,7 @@ afterEach(() => {
   useAnimationStore.getState().clearQueue();
   useAnimationStore.getState().setAnimationNewState(null);
   useGameStore.getState().reset();
+  document.body.replaceChildren();
   vi.clearAllMocks();
   vi.useRealTimers();
 });
@@ -729,6 +738,7 @@ describe("event choreographies under both presenters", () => {
 function boardObjectElement(): HTMLElement {
   const element = document.createElement("div");
   element.getBoundingClientRect = rect;
+  document.body.append(element);
   return element;
 }
 
@@ -806,6 +816,30 @@ describe("a combat pair's returning hit", () => {
     expect(calls).toContain("float:-3:#ef4444");
   });
 
+  it("keeps the burst off the life total a hit changes", () => {
+    const box = (element: HTMLElement, bounds: DOMRect) => {
+      element.getBoundingClientRect = () => bounds;
+      Object.defineProperty(element, "offsetWidth", { configurable: true, value: bounds.width });
+      return element;
+    };
+    const plate = box(document.createElement("div"), new DOMRect(100, 680, 600, 60));
+    plate.dataset.playerHud = "1";
+    const life = box(document.createElement("span"), new DOMRect(200, 700, 40, 20));
+    life.dataset.lifeTotal = "1";
+    plate.append(life);
+    const attacker = box(document.createElement("div"), new DOMRect(170, 100, 100, 75));
+    document.body.append(plate, attacker);
+    try {
+      const { specs } = run(slamAtPlayer, "accept", { cardElement: () => attacker });
+      const blow = specs.find((spec) => spec.kind === "blow");
+      // Above the number, by the radius of the burst's core and ring.
+      expect(blow).toMatchObject({ impactPosition: { x: 220, y: 700 - 56 } });
+    } finally {
+      plate.remove();
+      attacker.remove();
+    }
+  });
+
   it("shows the full hit on a player when the attacker is off screen", () => {
     const { calls, scheduled } = present(() => null, [slamAtPlayer]);
     expect(scheduled).toEqual([]);
@@ -844,7 +878,7 @@ describe("DamageDealt under reduced motion", () => {
   it("keeps the number and drops the swing, knockback and impact particles", () => {
     seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget));
 
-    const still = runStill(slamAtCreature, () => document.createElement("div"));
+    const still = runStill(slamAtCreature, boardObjectElement);
 
     expect(still.calls).toEqual(["landDamageHit:3:false"]);
     expect(still.knockbacks).toBe(0);
@@ -1369,5 +1403,24 @@ describe("a reciprocal pair's lifelink gains, replayed from the engine's report"
     const { published } = replay([0, 1, 2, 3], [], 0, 2);
 
     expect(published).toEqual([[2, 21], [0, 22]]);
+  });
+});
+
+describe("minimal combat presentation", () => {
+  it("keeps the immediate number without a swing, knockback or vignette", () => {
+    const calls: string[] = [];
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => { calls.push("sound"); });
+    try {
+      presentEffect(slamAtPlayer, {
+        stepEffects: [slamAtPlayer], owningStepMs: 900, snapshotSeq: 1,
+        pace: 1, vfxQuality: "minimal", reduceMotion: false,
+        classic: recordingClassic(calls, boardObjectElement),
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(calls).toEqual(["sound", "float:-3:#ef4444"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      sfx.mockRestore();
+    }
   });
 });

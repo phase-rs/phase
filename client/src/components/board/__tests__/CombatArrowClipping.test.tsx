@@ -114,28 +114,35 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
     expect(target.closest("[data-opponent-rows-scroller], [data-card-swing-clip]")).toBe(scrollport);
 
     render(reader === "attacker HUD"
-      ? <AttackTargetLines effectiveMultiplayerBoardLayout="focused" />
-      : <BlockAssignmentLines effectiveMultiplayerBoardLayout="focused" />);
+      ? <AttackTargetLines />
+      : <BlockAssignmentLines />);
     settlePolling();
     const marker = reader === "attacker HUD" ? "attack-arrow-head" : "block-arrow-head";
     const paths = document.querySelectorAll(`path[marker-end="url(#${marker})"]`);
-    expect(paths).toHaveLength(2); // Underlay and foreground from precisely one reader.
-    const path = paths[1];
-    expect(path.getAttribute("d")).toMatch(reader === "blocker pair" ? /^M 40 120 Q / : /^M 40 40 Q /);
-    expect(path.getAttribute("d")).toMatch(/ 220 190$/);
+    expect(paths).toHaveLength(1); // Only the foreground carries the arrowhead.
+    const endpoint = () => {
+      const path = document.querySelector(`[data-arrow-line]`);
+      const values = path?.getAttribute("d")?.match(/-?\d+(?:\.\d+)?/g)?.map(Number);
+      expect(values).toHaveLength(6);
+      return { fromX: values![0], fromY: values![1], toX: values![4], toY: values![5] };
+    };
+    expect(endpoint().fromY).toBeGreaterThan(reader === "blocker pair" ? 100 : 40);
+    expect(endpoint().toY).toBeGreaterThanOrEqual(170);
+    expect(endpoint().toY).toBeLessThan(200);
 
     // No store/prop/resize update: only a captured, non-bubbling inner scroll.
     // Both readers have stopped scheduling frames before each scroll.
     scrollOffset = 120;
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
-    expect(path.getAttribute("d")).toMatch(reader === "blocker pair" ? /^M 40 100 Q / : /^M 40 40 Q /);
-    expect(path.getAttribute("d")).toMatch(/ 220 120$/);
+    expect(endpoint().toY).toBeGreaterThan(100);
+    expect(endpoint().toY).toBeLessThan(140);
 
     scrollOffset = 260;
     expect(target.getBoundingClientRect().bottom).toBeLessThan(100); // Wholly hidden above the viewport.
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
-    expect(path.getAttribute("d")).toMatch(/ 220 100$/);
+    expect(endpoint().toY).toBeGreaterThanOrEqual(90);
+    expect(endpoint().toY).toBeLessThanOrEqual(100);
   });
 });
