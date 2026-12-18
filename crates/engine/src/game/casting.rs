@@ -24762,32 +24762,10 @@ fn modal_requires_additional_cost_declaration(modal: &crate::types::ability::Mod
     })
 }
 
-/// CR 601.2b + CR 601.2c + CR 702.33g: the target constraints of the paid
-/// "instead" override that owns a stack target declaration. Mirrors
-/// [`requires_additional_cost_declaration_before_targets`]'s chain walk so the
-/// castability preview and live declaration judge the same target set.
-pub(crate) fn additional_cost_paid_declaration_target_constraints(
-    ability: &ResolvedAbility,
-) -> &[crate::types::game_state::TargetSelectionConstraint] {
-    let mut node = Some(ability);
-    while let Some(current) = node {
-        if let Some(sub_ability) = current.sub_ability.as_deref() {
-            if matches!(
-                sub_ability.condition,
-                Some(AbilityCondition::AdditionalCostPaidInstead)
-            ) && super::ability_utils::node_has_stack_target_declaration(sub_ability)
-            {
-                return &sub_ability.target_constraints;
-            }
-        }
-        node = current.sub_ability.as_deref();
-    }
-    &ability.target_constraints
-}
-
-pub(crate) fn requires_additional_cost_declaration_before_targets(
-    ability: &ResolvedAbility,
-) -> bool {
+/// CR 601.2b + CR 601.2c + CR 702.33g: the paid "instead" override that owns a
+/// stack target declaration, if the chain has one. The single selector behind
+/// cast entry, the castability preview and the live kicker offer.
+fn additional_cost_paid_declaration(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     // Walk the full sub_ability chain (GiftDelivery nesting) for
     // AdditionalCostPaidInstead with a real target declaration. CR 601.2c is
     // the general target-choice rule; CR 702.33g governs kicker-dependent
@@ -24806,12 +24784,28 @@ pub(crate) fn requires_additional_cost_declaration_before_targets(
                 Some(AbilityCondition::AdditionalCostPaidInstead)
             ) && super::ability_utils::node_has_stack_target_declaration(sub_ability)
             {
-                return true;
+                return Some(sub_ability);
             }
         }
         node = current.sub_ability.as_deref();
     }
-    false
+    None
+}
+
+/// The target constraints of [`additional_cost_paid_declaration`], or the
+/// ability's own when no override declares targets.
+pub(crate) fn additional_cost_paid_declaration_target_constraints(
+    ability: &ResolvedAbility,
+) -> &[crate::types::game_state::TargetSelectionConstraint] {
+    &additional_cost_paid_declaration(ability)
+        .unwrap_or(ability)
+        .target_constraints
+}
+
+pub(crate) fn requires_additional_cost_declaration_before_targets(
+    ability: &ResolvedAbility,
+) -> bool {
+    additional_cost_paid_declaration(ability).is_some()
 }
 
 /// CR 702.174a / CR 601.2b: Gift is always announced before targets when present.
