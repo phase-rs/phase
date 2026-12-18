@@ -1805,7 +1805,8 @@ fn emit_damage_dealt_at_recipient(
 /// Every object in any zone counts, and so does every card outside the game that
 /// an effect can fetch (a Wish from the sideboard, a companion): those live as
 /// `DeckEntry`s in `deck_pools`, not in `state.objects`. Reads the saved faces
-/// only: its decode-time call site has no card database.
+/// only (`outside: None`): the decode-time restore runs before any card
+/// database exists, and the loop-analysis caller keeps its earlier behaviour.
 pub(crate) fn game_has_damage_history_reader(
     state: &GameState,
     reads: fn(&crate::types::ability::StaticCondition) -> bool,

@@ -26808,7 +26808,7 @@ pub enum PersistedRestoreError {
     /// history (`triggers::settle_unattributed_legacy_tap_counts`). The same
     /// holds when the save cannot prove how many of the counted taps survived
     /// a manual mana undo.
-    #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it may have changed zones, or a mana tap of it may have been undone). An ability needs that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
+    #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it may have changed zones, or a mana tap of it may have been undone). An ability in this game, or a card it can bring in, may need that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
     LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
@@ -75401,7 +75401,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     /// `state` as the released v0.145.0 writer saved it: every first-tap
-    /// condition is removed (the released parse held none). Returns the save
+    /// condition is removed, as Tale's released parse had none (a saved Captain
+    /// America is stripped too, a stricter shape than his released parse). Returns the save
     /// and how many conditions were removed.
     fn released_parse(state: GameState) -> (PersistedGameState, usize) {
         let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
@@ -75487,8 +75488,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
 
     /// CR 400.7 + CR 603.4: the checkpoint's ambiguous id-keyed tap count is
     /// decided after rehydration against the checkpoint's own definitions.
-    /// The saved Captain America, Living Legend holds the released parse (no
-    /// first-tap condition); rehydration installs the current one. On the
+    /// The saved Captain America, Living Legend has its first-tap condition
+    /// stripped (stricter than his released parse, which kept it);
+    /// rehydration installs the current one. On the
     /// checkpoint it refuses the restore; on the live board alone, or on
     /// neither board, the restore succeeds and the checkpoint's unread count
     /// is dropped.
@@ -75507,7 +75509,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             assert_eq!(
                 stripped >= 1,
                 reader_on_checkpoint || reader_on_live,
-                "reach: the saved Captain America held the released parse"
+                "reach: the saved Captain America has no first-tap condition"
             );
             let result = restore_with_installed_db(save, &db, |state| {
                 assert_eq!(
@@ -75541,8 +75543,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// CR 603.4 + CR 400.7: the checkpoint passes the same count-exactness
     /// gate. Its untapped Dryad Arbor never left the battlefield, but a manual
     /// mana tap of it can have been undone, so its count is not attributed:
-    /// Captain America, Living Legend on the checkpoint (rehydrated from the
-    /// released parse) refuses the restore, and without him the count is
+    /// Captain America, Living Legend on the checkpoint (rehydrated from a
+    /// save stripped of the condition) refuses the restore, and without him the count is
     /// dropped.
     #[test]
     fn recovered_checkpoint_untapped_land_count_is_decided_after_rehydration() {

@@ -212,8 +212,9 @@ pub(crate) fn tap_history_db() -> std::sync::Arc<CardDatabase> {
 
 /// Rewrites serialized definitions as a writer whose parse held no first-tap
 /// reader saved them (the released v0.145.0 parse of Tale of Katara and Toph
-/// and Captain America, Living Legend dropped the condition): every
-/// `condition` holding `FirstTimeObjectTappedThisTurn` is removed. Returns
+/// dropped the condition; tests also strip it from Captain America, Living
+/// Legend, whose released parse kept it, so the reader appears only after
+/// rehydration): every `condition` holding `FirstTimeObjectTappedThisTurn` is removed. Returns
 /// how many it removed.
 pub(crate) fn strip_first_tap_conditions(value: &mut serde_json::Value) -> usize {
     match value {
