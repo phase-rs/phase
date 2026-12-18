@@ -37433,6 +37433,17 @@ fn activate_with_cost_carrier(
                 "Cannot activate tap ability: permanent is tapped".to_string(),
             ));
         }
+        // CR 107.6 + CR 614.17b + CR 118.3: `{Q}` requires a tapped source, and
+        // a source whose untap is prevented can't pay the cost either. Mirror the
+        // `{T}` early gate above so each rotation symbol rejects its unpayable state.
+        if requires_untap_symbol(cost)
+            && (!obj.tapped || super::replacement::untap_would_be_prevented(state, source_id))
+        {
+            return Err(EngineError::ActionNotAllowed(
+                "Cannot activate untap ability: permanent is already untapped or can't become untapped"
+                    .to_string(),
+            ));
+        }
     }
 
     // CR 118.13a + CR 601.2b + CR 602.2b: a manually paid activation announces
@@ -37648,6 +37659,17 @@ fn activate_with_cost_carrier(
             if obj.tapped {
                 return Err(EngineError::ActionNotAllowed(
                     "Cannot activate tap ability: permanent is tapped".to_string(),
+                ));
+            }
+        }
+        // CR 107.6 + CR 614.17b + CR 118.3: mirror the non-modal `{Q}` early gate
+        // so modal paths reject an untapped or untap-prevented source before modes.
+        if ability_def.cost.as_ref().is_some_and(requires_untap_symbol) {
+            let obj = state.objects.get(&source_id).unwrap();
+            if !obj.tapped || super::replacement::untap_would_be_prevented(state, source_id) {
+                return Err(EngineError::ActionNotAllowed(
+                    "Cannot activate untap ability: permanent is already untapped or can't become untapped"
+                        .to_string(),
                 ));
             }
         }
