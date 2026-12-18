@@ -1858,14 +1858,17 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom: height === 254 ? 22 : side ? 21 : 0 } });
       await page.getByLabel(PEEK).tap();
       await openLog(page);
-      const expand = page.getByRole("button", { name: "Expand Mountain group", exact: true });
-      await scrollBoardTo(page, expand);
+      // As the log opens, before any scroll.
       const tab = await probe(page, RESTORE);
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
       expect(tab.reach.w, "touches reach that width").toBeGreaterThanOrEqual(43);
       expect(tab.tall, "and that height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
+      const expand = page.getByRole("button", { name: "Expand Mountain group", exact: true });
+      await scrollBoardTo(page, expand);
+      expect((await probe(page, RESTORE)).stolen, "scrolled to the pile, its added area still covers no control").toEqual([]);
+      expect((await beneath(page)).controls, "and no control lies under it").toEqual([]);
       const count = (await expand.boundingBox())!;
       await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
       await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
