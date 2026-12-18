@@ -511,6 +511,124 @@ describe("event choreographies under both presenters", () => {
     }
   });
 
+  it("draws no death over neighbouring UI for a pile scrolled out of its split board", () => {
+    const member = { ...boardObject(X), name: "Bear", is_token: true, display_source: "Token" as const };
+    const survivor = { ...member, id: Y };
+    seed(gameState(member, survivor), gameState(survivor));
+    // The card showed in its own slot at combat; the viewer has since scrolled its pile out.
+    const oldSlot = new DOMRect(10, 20, 63, 88);
+    const scrollport = document.createElement("div");
+    scrollport.setAttribute("data-split-seats", "");
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(Y);
+    pile.dataset.groupedIds = `${Y} ${X}`;
+    pile.getBoundingClientRect = () => new DOMRect(400, 20, 63, 88);
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    scrollport.append(pile);
+    document.body.append(scrollport);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const calls: string[] = [];
+    const recorded = recordingClassic(calls);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => oldSlot,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      expect(explosion).not.toHaveBeenCalled();
+      expect(queuePendingDeath).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+    } finally {
+      scrollport.remove();
+    }
+  });
+
+  it("still plays exactly one cue for a visible regrouped pile inside a split board", () => {
+    const member = { ...boardObject(X), name: "Bear", is_token: true, display_source: "Token" as const };
+    const survivor = { ...member, id: Y };
+    seed(gameState(member, survivor), gameState(survivor));
+    const oldSlot = new DOMRect(400, 20, 63, 88);
+    const scrollport = document.createElement("div");
+    scrollport.setAttribute("data-split-seats", "");
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(Y);
+    pile.dataset.groupedIds = `${Y} ${X}`;
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    scrollport.append(pile);
+    document.body.append(scrollport);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const recorded = recordingClassic([]);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => oldSlot,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      expect(explosion).toHaveBeenCalledOnce();
+      expect(explosion.mock.calls[0].slice(0, 2)).toEqual([41.5, 64]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        snapshot: expect.objectContaining({ objectId: X }),
+        position: { x: 10, y: 20, width: 63, height: 88 },
+      }));
+    } finally {
+      scrollport.remove();
+    }
+  });
+
+  it("draws no death over neighbouring UI for a summary tile scrolled out of its board", () => {
+    seed(gameState(boardObject(X)), gameState());
+    const scrollport = document.createElement("div");
+    scrollport.setAttribute("data-board-scrollport", "");
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 0, 80, 80);
+    const summary = document.createElement("span");
+    summary.dataset.zoneSummary = "";
+    const tile = document.createElement("button");
+    tile.dataset.groupedIds = String(X);
+    Object.defineProperty(tile, "offsetWidth", { value: 63 });
+    tile.getBoundingClientRect = () => new DOMRect(100, 200, 80, 40);
+    summary.append(tile);
+    scrollport.append(summary);
+    document.body.append(scrollport);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const calls: string[] = [];
+    const recorded = recordingClassic(calls);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => new DOMRect(400, 20, 60, 90),
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(explosion).not.toHaveBeenCalled();
+      expect(queuePendingDeath).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+    } finally {
+      scrollport.remove();
+    }
+  });
+
   it("plays a death in a summarised zone at the summary, at the card's own size", () => {
     seed(gameState(boardObject(X)), gameState());
     const summary = document.createElement("span");

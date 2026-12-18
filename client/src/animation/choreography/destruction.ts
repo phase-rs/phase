@@ -3,6 +3,7 @@ import { swingHome } from "../../components/animation/CardSlamAnimation.tsx";
 import { battlefieldSummary, permanentSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import { getCardColors } from "../wubrgColors.ts";
 import type { Choreography } from "../presenters/types.ts";
 import type { StepEffect } from "../types.ts";
@@ -47,14 +48,25 @@ export const presentDestruction: Choreography = (effect, context) => {
   // summary stands where it is now: the viewer may have regrouped it since, so
   // the box of any member, its representative's too, can be an empty slot. A pile
   // that is mid-swing dies at its home. On a summary the image keeps the card's own size.
+  // A pile or summary that its scrollport hides entirely gets no cue.
   const liveRect = () => card && (swingHome(card) ?? card.getBoundingClientRect());
+  const pileBox = card?.dataset.groupedIds ? liveRect() : null;
+  const summaryBox = summary?.getBoundingClientRect() ?? null;
+  if (card && pileBox) {
+    const visible = visibleRect(card, pileBox);
+    if (visible.width <= 0 || visible.height <= 0) return;
+  }
+  if (summary && summaryBox) {
+    const visible = visibleRect(summary, summaryBox);
+    if (visible.width <= 0 || visible.height <= 0) return;
+  }
   const captured = classic.snapshotRect(object_id) ?? classic.registryRect(object_id);
-  const summaryCentre = summary && classic.center(summary.getBoundingClientRect());
+  const summaryCentre = summaryBox && classic.center(summaryBox);
   const rect = summaryCentre
     ? captured && new DOMRect(
       summaryCentre.x - captured.width / 2, summaryCentre.y - captured.height / 2, captured.width, captured.height,
     )
-    : card?.dataset.groupedIds ? liveRect() : captured ?? liveRect();
+    : card?.dataset.groupedIds ? pileBox : captured ?? liveRect();
   const imageSnapshot = visiblePreEventSnapshot(object_id);
   const pos = summaryCentre ?? (rect ? classic.center(rect) : classic.objectPosition(object_id));
   if (pos && vfxQuality !== "minimal") {
