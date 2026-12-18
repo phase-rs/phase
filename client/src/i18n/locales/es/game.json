@@ -256,12 +256,11 @@
     "resolveAll": "Resolver todo",
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
-    "pass": "Pasar turno",
+    "endTurn": "Terminar turno",
+    "endTurnTooltip": "Termina tu turno. Si un jugador responde, recibes la prioridad; cuando eso se resuelva, tu turno seguirá terminando. Dejar de pasar lo cancela. Atajo: Espacio.",
     "stopPassing": "Dejar de pasar",
-    "passHint": "Pasar prioridad",
-    "spaceKey": "Espacio",
-    "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
-    "autoPassing": "Pasando automáticamente al paso final...",
+    "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada, un hechizo o una habilidad de otro jugador o el Control total. Atajo: Intro.",
+    "passing": "Pasando…",
     "resolvingStack": "Resolviendo la pila..."
   },
   "cardReport": {
@@ -2869,7 +2868,21 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Pasar prioridad",
-    "toNextTurn": "Próximo turno"
+    "toNextTurn": "Ir al próximo turno",
+    "goTo": {
+      "Untap": "Ir a enderezar",
+      "Upkeep": "Ir a mantenimiento",
+      "Draw": "Ir a robar",
+      "PreCombatMain": "Ir a principal 1",
+      "BeginCombat": "Ir a combate",
+      "DeclareAttackers": "Ir a atacantes",
+      "DeclareBlockers": "Ir a bloqueadores",
+      "CombatDamage": "Ir a daño",
+      "EndCombat": "Ir a fin de combate",
+      "PostCombatMain": "Ir a principal 2",
+      "End": "Ir al paso final",
+      "Cleanup": "Ir a limpieza"
+    }
   },
   "outsideGame": {
     "fromExile": "Desde el exilio",

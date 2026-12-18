@@ -253,15 +253,14 @@
     "endContinuousEffect": "Zakończ efekt {{source}} —",
     "resolve": "Rozpatrz",
     "resolveTooltip": "Przekaż priorytet, aby górny element na stosie mógł zostać rozpatrzony, jeśli każdy gracz również przekaże priorytet. Skrót: Spacja.",
-    "resolveAll": "Rozpatrz wszystko",
+    "resolveAll": "Rozpatrz stos",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż turę",
-    "stopPassing": "Zatrzymaj przekazywanie",
-    "passHint": "Oddaj priorytet",
-    "spaceKey": "Spacja",
-    "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
-    "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
+    "endTurn": "Zakończ turę",
+    "endTurnTooltip": "Zakończ swoją turę. Jeśli któryś gracz odpowie, otrzymasz priorytet; po rozpatrzeniu tura dalej się kończy. „Nie pasuj” to anuluje. Skrót: Spacja.",
+    "stopPassing": "Nie pasuj",
+    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie, czar lub zdolność innego gracza lub Pełna kontrola. Skrót: Enter.",
+    "passing": "Pasowanie…",
     "resolvingStack": "Rozpatrywanie stosu..."
   },
   "cardReport": {
@@ -2869,7 +2868,21 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toNextTurn": "Następna tura"
+    "toNextTurn": "Do następnej tury",
+    "goTo": {
+      "Untap": "Do odwracania",
+      "Upkeep": "Do utrzymania",
+      "Draw": "Do dobierania",
+      "PreCombatMain": "Do głównej fazy 1",
+      "BeginCombat": "Do walki",
+      "DeclareAttackers": "Do atakujących",
+      "DeclareBlockers": "Do blokujących",
+      "CombatDamage": "Do obrażeń",
+      "EndCombat": "Do końca walki",
+      "PostCombatMain": "Do głównej fazy 2",
+      "End": "Do kroku końca",
+      "Cleanup": "Do sprzątania"
+    }
   },
   "outsideGame": {
     "fromExile": "Z wygnania",

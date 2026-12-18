@@ -89,7 +89,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(0, priorityState(0, mode === "AutoPass" ? { priority_passing_modes: { 0: mode } } : {}));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
     expect(submitted()).toEqual([]);
@@ -100,7 +100,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(0, priorityState(0));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
     expect(sent()).toEqual([]);
@@ -111,7 +111,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(2, priorityState(2));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
     expect(sent()).toEqual([]);
@@ -121,7 +121,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
 describe("ActionButton while Pass turn is held for a response (the engine's real envelopes)", () => {
   // Held and armed windows draw one control with the same words: it cancels.
   const CANCEL = "Stop passing";
-  const NOTE = "Auto-Passing to End Step...";
+  const NOTE = "Passing…";
   const { heldOwnSeat, plainOwnRequest, delegatedController } = passTurnEnvelopes;
 
   /** The state a viewer's envelope describes: its seat, its filtered `auto_pass`,
@@ -161,9 +161,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Resolve All" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resolve all" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Pass turn" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "End turn" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Responding/)).not.toBeInTheDocument();
   });
 
@@ -182,7 +182,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     expect(vi.mocked(dispatchAction).mock.calls).toEqual([
       [{ type: "SetAutoPass", data: { mode: BASE_MODE } }],
@@ -197,7 +197,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passing…")).not.toBeInTheDocument();
   });
 
   it("the primary button dispatches PassPriority, never CancelAutoPass", () => {
@@ -286,7 +286,8 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     fireEvent.click(screen.getByRole("button", { name: CANCEL }));
 
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // The note says what is happening; the button beneath it stops it.
+    expect(screen.getByRole("status")).toHaveTextContent(NOTE);
   });
 
   it("the delegated controller gets the cancel button beside the real row when the request is not held", () => {
@@ -305,7 +306,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
     // The controller has no request of its own, so Pass turn is offered over
     // the spell as it is on an empty stack.
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: CANCEL }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
@@ -328,9 +329,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
 
     expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve all$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
     expect(submitted()).toEqual([]);
   });
@@ -339,7 +340,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     mountEnvelope(heldOwnSeat);
     render(<ActionButton />);
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /^Resolve All$/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Resolve all$/ })).toBeEnabled();
 
     act(() => {
       const state = useGameStore.getState().gameState!;
@@ -354,9 +355,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     });
 
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve all$/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Resolving Stack..." }));
     expect(sent()).toEqual([{ type: "CancelAutoPass" }]);
   });
@@ -485,7 +486,7 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
 
   it("withholds Pass turn from the seat that must act differently", () => {
     mount(shortenedWindow);
-    const button = screen.getByRole("button", { name: "Pass turn" });
+    const button = screen.getByRole("button", { name: "End turn" });
     expect(button).toBeDisabled();
     fireEvent.click(button);
     expect(sent()).toEqual([]);
@@ -493,7 +494,7 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
 
   it("offers it again after the different action", () => {
     mount(shortenedDiverged);
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
   });
 });
 
@@ -505,7 +506,7 @@ describe("ActionButton for a teammate with no manual pass left", () => {
     seatLocalPlayer(0, priorityState(0, { derived: { pass_destination: null } }));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
   });

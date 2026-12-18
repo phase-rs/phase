@@ -230,8 +230,8 @@
         "body": "Resolve means you pass priority so the top spell or ability on the stack can resolve if everyone else also passes."
       },
       "passToEnd": {
-        "title": "Pass to End",
-        "body": "Pass to End keeps passing priority for the turn unless a choice, stop, or Full Control interrupts."
+        "title": "End turn",
+        "body": "End turn keeps passing priority until the current turn ends, on any player's turn, unless a choice, a stop, another player's spell or ability, or Full Control interrupts."
       },
       "manaPayment": {
         "title": "Mana payment",

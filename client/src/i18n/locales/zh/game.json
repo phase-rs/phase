@@ -21,7 +21,6 @@
     "attackWithAll": "全体攻击",
     "attackWithNone": "不攻击",
     "attackWithNoneConfirm": "再次点击：不攻击",
-    "autoPassing": "正在自动让过至结束步骤…",
     "blockWithNone": "不阻挡",
     "blockWithNoneConfirm": "再次点击：不阻挡",
     "clearAttackers": "清除攻击者",
@@ -29,11 +28,10 @@
     "confirmAttackers": "确认攻击者（{{count}}）",
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "endContinuousEffect": "结束{{source}}的效应 ——",
-    "pass": "让过本回合",
-    "stopPassing": "停止自动让过",
-    "passHint": "让过优先权",
-    "spaceKey": "空格",
-    "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
+    "endTurn": "结束回合",
+    "endTurnTooltip": "结束你的回合。若有牌手响应，你会获得优先权；响应结算后，回合会继续结束。“停止让过”可取消。快捷键：空格。",
+    "passToEndTooltip": "持续让过优先权直到本回合结束，除非被选择、停止点、其他牌手的咒语或异能或完全操控中断。快捷键：Enter。",
+    "passing": "让过中…",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
     "resolve": "结算",
@@ -41,12 +39,27 @@
     "resolveAllTooltip": "持续让过优先权，直到堆叠结算完毕。必需的选择或停止点可能中断此过程。",
     "resolveTooltip": "让过优先权，若每位牌手都让过，堆叠顶端的物件便会结算。快捷键：空格。",
     "resolvingStack": "正在结算堆叠…",
-    "selectAttackerForBlocker": "选择该阻挡者要防御的攻击者"
+    "selectAttackerForBlocker": "选择该阻挡者要防御的攻击者",
+    "stopPassing": "停止让过"
   },
   "advance": {
+    "goTo": {
+      "Untap": "进入重置",
+      "Upkeep": "进入维持",
+      "Draw": "进入抓牌",
+      "PreCombatMain": "进入主阶段1",
+      "BeginCombat": "进入战斗",
+      "DeclareAttackers": "进入攻击宣告",
+      "DeclareBlockers": "进入阻挡宣告",
+      "CombatDamage": "进入伤害",
+      "EndCombat": "进入战斗结束",
+      "PostCombatMain": "进入主阶段2",
+      "End": "进入结束步骤",
+      "Cleanup": "进入净化"
+    },
     "passPriority": "让过优先权",
     "resolve": "结算",
-    "toNextTurn": "下一回合"
+    "toNextTurn": "进入下一回合"
   },
   "adventureCast": {
     "adventureFallback": "历险",

@@ -146,7 +146,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passing…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
@@ -165,7 +165,7 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Attack with All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Attack with None" })).toBeInTheDocument();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passing…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
@@ -226,7 +226,7 @@ describe("ActionButton", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Resolve All" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolve all" })).toBeEnabled();
   });
 
   it("starts the same engine consent transaction for local hotseat", () => {
@@ -244,7 +244,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -263,7 +263,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -282,7 +282,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -302,7 +302,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -322,7 +322,7 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Resolve All/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve all/ }));
     expect(vi.mocked(dispatchResolveAll)).toHaveBeenLastCalledWith(0);
   });
 
@@ -368,7 +368,7 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Resolve" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Resolve All" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resolve all" })).not.toBeInTheDocument();
   });
 
   // The viewer's own Resolve All overlay with priority on `priorityHolder`.
@@ -408,7 +408,7 @@ describe("ActionButton", () => {
     expect(resolve).not.toBeNull();
     expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /^Resolve All/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Resolve all/ })).toBeNull();
     fireEvent.click(resolve as HTMLElement);
     expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
   });
@@ -552,12 +552,16 @@ describe("ActionButton", () => {
     expect(all.closest(".corner-action-secondary")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Attack with None" }).closest(".corner-action-secondary")).toBeNull();
     fireEvent.click(all, { detail: 1 });
-    // The same spot now holds Clear Attackers; a second click there cannot declare.
+    // The same spot now holds Clear Attackers: the second click neither declares nor undoes the first.
     const clear = screen.getByRole("button", { name: "Clear Attackers" });
     expect(clear.closest(".corner-action-secondary")).not.toBeNull();
     fireEvent.click(clear, { detail: 2 });
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /^Confirm Attackers/ }).closest(".corner-action-secondary")).toBeNull();
+    // A separate click there does clear them.
+    fireEvent.click(clear, { detail: 1 });
     expect(screen.queryByRole("button", { name: /^Confirm Attackers/ })).toBeNull();
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
   });
 
   it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
@@ -1023,8 +1027,8 @@ describe("ActionButton", () => {
         }));
       }
       render(<ActionButton />);
-      const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "Begin Combat" });
-      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve All" : "Pass turn" });
+      const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "Go to Combat" });
+      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve all" : "End turn" });
       expect(primary).not.toHaveClass("priority-attention-glow");
 
       act(() => usePriorityAttentionStore.getState().publish({ cue: "announced", chimeCount: 1 }));

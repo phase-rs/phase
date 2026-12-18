@@ -4,6 +4,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const envelope = read("../../fixtures/adapter-contract/state_update.json");
@@ -120,14 +121,14 @@ async function observeEngine(page: Page) {
   });
 }
 
-async function load(page: Page, st: unknown, language = "en", fullControl = false) {
+async function load(page: Page, st: unknown, language = "en", fullControl = false, speed = 0) {
   await page.route("**/card-data.json", (r) => r.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (r) => r.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (r) => r.fulfill({ json: {} }));
-  await page.addInitScript(({ language, fullControl }) => localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
-    language, multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0,
+  await page.addInitScript(({ language, fullControl, speed }) => localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
+    language, multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: speed, masterVolume: 0, sfxVolume: 0,
     musicVolume: 0, cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
-    ...(fullControl ? { priorityPassingMode: "FullControl" } : {}) } })), { language, fullControl });
+    ...(fullControl ? { priorityPassingMode: "FullControl" } : {}) } })), { language, fullControl, speed });
   await page.goto("/");
   // The load dialog is localized too, so its labels come from the same catalog.
   const menu = read(`../src/i18n/locales/${language}/menu.json`);
@@ -202,16 +203,16 @@ test.describe("step names", () => {
   // One case per destination, then a populated 4-seat board. The real engine moves a populated game on by itself from the
   // Upkeep and End windows, so the populated case uses a main phase, where it holds priority.
   for (const [phase, label, seats, populated] of [
-    ["Upkeep", "Draw", 2, false],
-    ["PreCombatMain", "Begin Combat", 3, false],
-    ["PostCombatMain", "End Step", 2, false],
-    ["End", "Next Turn", 2, false],
-    ["PreCombatMain", "Begin Combat", 4, true],
+    ["Upkeep", "Go to Draw", 2, false],
+    ["PreCombatMain", "Go to Combat", 3, false],
+    ["PostCombatMain", "Go to End Step", 2, false],
+    ["End", "End turn", 2, false],
+    ["PreCombatMain", "Go to Combat", 4, true],
   ] as const) {
     test(`${phase}, ${seats} seats${populated ? ", populated hand and board" : ""}: names the step the engine publishes`, async ({ page }) => {
       await load(page, state(seats, phase, { populated }));
       await expect(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
-      await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "End turn", exact: true })).toBeEnabled();
       expect(await noOverflow(page)).toBe(true);
     });
   }
@@ -222,11 +223,184 @@ test.describe("step names", () => {
   for (const seats of [3]) {
     test(`after the viewer really passes (${seats} seats) Pass turn and Waiting are disabled`, async ({ page }) => {
       await load(page, state(seats, "PreCombatMain", { populated: true }));
-      await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toBeDisabled();
+      await page.getByRole("button", { name: "Go to Combat", exact: true }).click();
+      await expect(page.getByRole("button", { name: "End turn", exact: true })).toBeDisabled();
       await expect(page.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
       expect(await noOverflow(page)).toBe(true);
+    });
+  }
+});
+
+// Seat 1's turn. Full Control holds the viewer's window, so the labels are read at a real engine window that the engine
+// itself says leads to another step (empty stack) or to a resolution (stack).
+test.describe("another player's turn", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  for (const seats of [2, 4]) {
+    test(`${seats} seats: the main button says Pass Priority, and passes it`, async ({ page }) => {
+      await load(page, state(seats, "PreCombatMain", { populated: true, active: 1 }), "en", true);
+      const panel = page.locator("[data-action-button-panel]");
+      await expect(panel.getByRole("button", { name: "End turn", exact: true })).toBeEnabled();
+      await expect(panel.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
+      await panel.getByRole("button", { name: "Pass Priority", exact: true }).click();
+      await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
+    });
+  }
+
+  test("an armed pass reads Passing… over Stop passing, which stops it", async ({ page }) => {
+    await load(page, {
+      ...state(4, "PreCombatMain", { populated: true, active: 1 }),
+      priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } },
+      auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
+    });
+    const panel = page.locator("[data-action-button-panel]");
+    await expect(panel.getByRole("status")).toHaveText("Passing…");
+    await panel.getByRole("button", { name: "Stop passing", exact: true }).click();
+    await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
+    await expect(panel.getByRole("button", { name: "Stop passing", exact: true })).toHaveCount(0);
+  });
+});
+
+// With animation on, one set of buttons crossfades into the next, and nothing else on the screen moves for it.
+test.describe("the change between button sets", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("crossfades in place: the main button, the hand and the board stay where they are", async ({ page }) => {
+    await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), "en", true, 1);
+    const panel = page.locator("[data-action-button-panel]");
+    const main = panel.getByRole("button", { name: "Pass Priority", exact: true });
+    await expect(main).toBeEnabled();
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      const seen = window as unknown as { frames: { fading: number; main: string; rest: string }[]; recording: boolean };
+      seen.frames = [];
+      seen.recording = true;
+      const at = (el: Element) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((n) => Math.round(n)).join(","); };
+      const frame = () => {
+        const place = document.querySelector("[data-corner-slot=main]");
+        seen.frames.push({
+          fading: document.querySelectorAll(".corner-action-fading").length,
+          main: place ? at(place) : "none",
+          rest: Array.from(document.querySelectorAll("[data-hand-card], [data-testid=player-area-0] [data-permanent-card]")).map(at).join(" "),
+        });
+        if (seen.recording) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await main.click();
+    await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+    const frames = await page.evaluate(() => {
+      const seen = window as unknown as { frames: { fading: number; main: string; rest: string }[]; recording: boolean };
+      seen.recording = false;
+      return seen.frames;
+    });
+    const change = frames.slice(0, frames.findLastIndex((frame) => frame.fading > 0) + 2);
+    expect(Math.max(...frames.map((frame) => frame.fading))).toBe(1);
+    expect([...new Set(change.map((frame) => frame.main))]).toHaveLength(1);
+    expect([...new Set(change.map((frame) => frame.rest))]).toHaveLength(1);
+  });
+
+  // Mid-change the old words must be gone before the new ones show: two labels over each other read as broken
+  // ("Go Waiting age"). Every frame of the change is read; no two different labels may overlap while both show.
+  for (const { turn, active, stack, name } of [
+    { turn: "another player's turn", active: 1, stack: true, name: /^Pass Priority$/ },
+    { turn: "your own turn", active: 0, stack: false, name: /^Go to / },
+  ]) {
+    test(`on ${turn}, only one label is readable at a time`, async ({ page }) => {
+      // Four times slower, so the 160ms change spans enough frames to see its middle.
+      await load(page, state(4, "PreCombatMain", { populated: true, active, stack }), "en", true, 4);
+      const panel = page.locator("[data-action-button-panel]");
+      const main = panel.getByRole("button", { name }).first();
+      await expect(main).toBeEnabled();
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => {
+        const seen = window as unknown as { overlaps: string[]; frames: number; recording: boolean };
+        Object.assign(seen, { overlaps: [], frames: 0, recording: true });
+        const root = document.querySelector("[data-action-button-panel]")!;
+        // What the eye gets: the label's own opacity times every ancestor's, animations included.
+        const shown = (el: Element) => {
+          let opacity = 1;
+          for (let at: Element | null = el; at && at !== root.parentElement; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
+          return opacity;
+        };
+        const frame = () => {
+          seen.frames++;
+          const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({ text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el) }))
+            .filter((label) => label.text && label.box.width && label.opacity > 0.2);
+          for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
+            if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
+              seen.overlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
+            }
+          }
+          if (seen.recording) requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      });
+      await main.click();
+      // The change runs (its fading layer appears) and ends.
+      await expect(page.locator(".corner-action-fading")).not.toHaveCount(0);
+      await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+      const { overlaps, frames } = await page.evaluate(() => {
+        const seen = window as unknown as { overlaps: string[]; frames: number; recording: boolean };
+        seen.recording = false;
+        return { overlaps: seen.overlaps, frames: seen.frames };
+      });
+      // Premise: the change was watched over many frames.
+      expect(frames).toBeGreaterThan(20);
+      expect(overlaps).toEqual([]);
+    });
+  }
+});
+
+// Every language's words in the real buttons at main's corner sizes, with a mouse and on touch: each label takes two
+// lines at most, and neither row grows. The words are written into the shipped buttons, so they are measured in their font.
+for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as const) {
+  test.describe(`every language in the corner buttons, ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
+
+    test("no label needs a third line", async ({ page }) => {
+      await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), "en", true);
+      const panel = page.locator("[data-action-button-panel]");
+      await expect(panel.getByRole("button", { name: "Resolve all", exact: true })).toBeEnabled();
+      const rows: [string, string, string, string][] = [];
+      for (const language of ["en", "de", "es", "fr", "it", "ja", "pl", "pt", "zh"]) {
+        const { advance, actionButton } = game(language);
+        const main = [advance.passPriority, advance.toNextTurn, actionButton.resolve, actionButton.endTurn, ...Object.values<string>(advance.goTo)];
+        for (const left of [actionButton.endTurn, actionButton.stopPassing]) rows.push([language, main.shift() ?? advance.passPriority, left, actionButton.resolveAll]);
+        for (const name of main) rows.push([language, name, actionButton.endTurn, actionButton.resolveAll]);
+      }
+      const found = await panel.evaluate((root, rows) => {
+        const main = root.querySelector<HTMLElement>("[data-corner-slot=main]")!;
+        const [left, right] = Array.from(root.querySelectorAll<HTMLElement>(".corner-action-secondary > button"));
+        const label = (button: HTMLElement) => button.querySelector<HTMLElement>("[data-corner-label]")!;
+        const lines = (el: HTMLElement) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+        const heights = () => [main, left, right].map((b) => Math.round(b.getBoundingClientRect().height));
+        const rest = heights();
+        return rows.map(([language, m, l, r]) => {
+          label(main).textContent = m; label(left).textContent = l; label(right).textContent = r;
+          return { language, labels: [m, l, r], lines: [main, left, right].map((b) => lines(label(b))), grew: heights().some((h, i) => h !== rest[i]) };
+        }).filter((row) => row.grew || row.lines.some((n) => n > 2));
+      }, rows);
+      expect(found).toEqual([]);
+    });
+  });
+}
+
+// The 768px portrait rail, with the longest of the new words: every label stays whole, inside its button, and off its
+// neighbours. The panel reaching the hand row there is main's layout, in every language (see expectCleanPanel).
+test.describe("another player's turn, 768px", () => {
+  test.use({ viewport: { width: 768, height: 1024 } });
+
+  for (const language of ["de", "pl"]) {
+    test(`${language}: Pass Priority, End turn and Resolve all fit over a stack`, async ({ page }) => {
+      const { advance, actionButton } = game(language);
+      await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), language, true);
+      await expect(page.locator("[data-action-button-panel]").getByRole("button", { name: advance.passPriority, exact: true })).toBeEnabled();
+      const measured = await measureCornerPanel(page);
+      expect(measured.rows.flatMap((row) => row.buttons.map((button) => button.text))).toEqual([advance.passPriority, actionButton.endTurn, actionButton.resolveAll]);
+      expectCleanPanel(measured, { touch: false, handRow: false });
     });
   }
 });
@@ -242,8 +416,8 @@ for (const viewport of VIEWPORTS) {
         const strings = game(language);
         const common = read(`../src/i18n/locales/${language}/common.json`);
         await load(page, state(3, "PreCombatMain", { populated: true, yields: true }), language);
-        const main = strings.phaseName.BeginCombat;
-        const secondary = strings.actionButton.pass;
+        const main = strings.advance.goTo.BeginCombat;
+        const secondary = strings.actionButton.endTurn;
         await expect(page.getByRole("button", { name: main, exact: true })).toBeEnabled();
         // The standing-yield chip is rendered (proves the engine kept the yield and the chip mounted).
         await expect(page.getByRole("button", { name: new RegExp(strings.priorityYield.menuButtonShortActive) })).toBeVisible();
@@ -285,10 +459,9 @@ for (const viewport of VIEWPORTS) {
           for (const name of names) { probe.textContent = name; const w = probe.getBoundingClientRect().width; if (w > bestWidth) { best = name; bestWidth = w; } }
           probe.remove();
           return best;
-        }, [...Object.values<string>(strings.phaseName), strings.advance.passPriority, strings.advance.toNextTurn]);
+        }, [...Object.values<string>(strings.advance.goTo), strings.advance.passPriority, strings.advance.toNextTurn]);
         await mainButton.evaluate((el, { main, longest }) => {
-          const label = Array.from(el.childNodes).find((node) =>
-            node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === main);
+          const label = Array.from(el.querySelectorAll(".corner-action-label")).find((node) => node.textContent?.trim() === main);
           if (!label) throw new Error(`Missing primary pass label: ${main}`);
           label.textContent = longest;
         }, { main, longest });
@@ -314,8 +487,8 @@ for (const viewport of VIEWPORTS) {
       });
     }
 
-    // A stack object: under Full Control the engine holds it, the pass buttons give way to Resolve and Resolve All.
-    if (viewport.stack) test("a held stack object: Resolve and Resolve All do not overlap their neighbours", async ({ page }) => {
+    // A stack object: under Full Control the engine holds it, the pass buttons give way to Resolve and Resolve all.
+    if (viewport.stack) test("a held stack object: Resolve and Resolve all do not overlap their neighbours", async ({ page }) => {
       const strings = game("en");
       await observeEngine(page);
       await load(page, state(3, "PreCombatMain", { populated: true, yields: true, stack: true }), "en", true);
