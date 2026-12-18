@@ -4,7 +4,7 @@ import { useAnimationStore, type AnimationStore } from "../stores/animationStore
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { pressureMultiplier } from "../utils/stackPressure";
 import { effectiveStackPressure } from "../utils/stackThroughput";
-import { isDrawPresentation } from "./cardDrawFlights.ts";
+import { isCardDrawMove } from "./cardDrawFlights.ts";
 import { drawMotionPreference } from "./cardFlightTiming.ts";
 import { compileBeat } from "./compileStepsToBeats";
 import type { AnimationStep } from "./types";
@@ -39,8 +39,9 @@ export interface Director {
    * promotes it. Returns the detach function.
    */
   attachPresenter(): () => void;
-  /** The presenter has scheduled `step`'s own cues: start the beat's clock now. */
-  presented(step: AnimationStep, options?: { drawsFlew?: boolean }): void;
+  /** The presenter has scheduled `step`'s own cues: start the beat's clock now.
+   *  `drawWaitMs` is how long the draws it actually showed take (default: the step's). */
+  presented(step: AnimationStep, options?: { drawsFlew?: boolean; drawWaitMs?: number }): void;
   /** Session boundary: settle every in-flight `play()` and clear the presentation. */
   abandon(): void;
 }
@@ -160,10 +161,10 @@ function handleStepChange(): void {
   const step = state.activeStep;
   if (!step) return;
 
-  const draw = step.effects.some(({ event }) => isDrawPresentation(event));
+  const draw = step.effects.some(({ event }) => isCardDrawMove(event));
   const query = draw ? drawMotionPreference() : undefined;
   const withoutDraw = draw
-    ? step.effects.reduce((duration, effect) => isDrawPresentation(effect.event) ? duration : Math.max(duration, effect.duration), 0)
+    ? step.effects.reduce((duration, effect) => isCardDrawMove(effect.event) ? duration : Math.max(duration, effect.duration), 0)
     : step.duration;
   const skipDraw = query?.matches ?? false;
   const timing = activeTiming = {
@@ -224,7 +225,10 @@ function attachPresenter(): () => void {
  * end fires before the step advances, and a slow render cannot eat into the
  * beat. Draws with no hand on screen to fly to take no time.
  */
-function presented(step: AnimationStep, { drawsFlew = true }: { drawsFlew?: boolean } = {}): void {
+function presented(
+  step: AnimationStep,
+  { drawsFlew = true, drawWaitMs }: { drawsFlew?: boolean; drawWaitMs?: number } = {},
+): void {
   const state = useAnimationStore.getState();
   const timing = activeTiming;
   if (state.activeStep !== step || !timing) return;
@@ -234,6 +238,8 @@ function presented(step: AnimationStep, { drawsFlew = true }: { drawsFlew?: bool
   if (!drawsFlew) {
     timing.skipDraw = true;
     timing.durationMs = timing.withoutDrawMs;
+  } else if (drawWaitMs !== undefined) {
+    timing.durationMs = Math.max(timing.withoutDrawMs, drawWaitMs);
   }
   startDrawCues(timing.skipDraw ? 0 : timing.pace);
   armPresentedStep(step, timing.durationMs * timing.pace);

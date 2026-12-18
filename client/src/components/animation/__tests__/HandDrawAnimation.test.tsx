@@ -1,6 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { anonymousDrawKey } from "../../../animation/cardDrawFlights.ts";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
 import { commitPresentationTail, discardPresentationTail, trackFlight } from "../../../animation/presentationTail.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
@@ -40,20 +39,17 @@ function drawFrames() {
   return { request, advance: (now: number) => act(() => { pending?.(now); }) };
 }
 
-it.each([false, true])("lands on the committed seat slot and releases its tail (anonymous=%s)", (anonymous) => {
+it("lands on the committed hand slot and releases its tail", () => {
   const previousSeq = useGameStore.getState().lastCommittedSeq;
   const seq = previousSeq + 1;
   const cancel = vi.fn();
   const finish = trackFlight(seq, cancel);
   const { advance } = drawFrames();
   const complete = vi.fn(finish);
-  const draw = drawFixture({
-    snapshotSeq: seq, complete,
-    ...(anonymous && { objectId: anonymousDrawKey(4, 1), handIndex: 1 }),
-  });
+  const draw = drawFixture({ snapshotSeq: seq, complete });
   const { unmount, container } = render(<>
-    <div data-draw-hand="4" data-opponent-hand="4">
-      <div data-draw-hand-card="32" data-opponent-hand-card="32" data-draw-hand-slot="1" />
+    <div data-draw-hand="4" data-player-hand>
+      <div data-draw-hand-card="32" />
     </div>
     <HandDrawAnimation draw={draw} />
   </>);
@@ -71,7 +67,7 @@ it.each([false, true])("lands on the committed seat slot and releases its tail (
     commitPresentationTail(seq);
     advance(520);
     advance(680);
-    expect(flight).toHaveStyle({ transform: "translate(460px, 60px) rotate(180deg)" });
+    expect(flight).toHaveStyle({ transform: "translate(460px, 60px) rotate(0deg)" });
     expect(draw.release).toHaveBeenCalledTimes(1);
     expect(complete).not.toHaveBeenCalled();
     advance(700);
@@ -108,10 +104,7 @@ it("replaces a captured face with a back when a newer projection hides it", () =
   }
 });
 
-it.each([
-  { layer: "review" as const, releases: 1 },
-  { layer: "board" as const, releases: 0 },
-])("a $layer landing whose card art is still loading releases $releases time(s)", ({ layer, releases }) => {
+it.each(["review", "board"] as const)("a %s landing releases its card even while the art is still pending", (layer) => {
   const seq = 993;
   const previousSeq = useGameStore.getState().lastCommittedSeq;
   useGameStore.setState({ lastCommittedSeq: seq });
@@ -129,7 +122,7 @@ it.each([
     card.getBoundingClientRect = () => new DOMRect(460, 60, 60, 84);
     advance(500);
     advance(700);
-    expect(draw.release).toHaveBeenCalledTimes(releases);
+    expect(draw.release).toHaveBeenCalledTimes(1);
   } finally {
     unmount();
     useGameStore.setState({ lastCommittedSeq: previousSeq });
@@ -195,52 +188,6 @@ it("paints simultaneous Classic flights with one frame callback", () => {
       expect(back.closest("[data-hand-draw-flight]")).toHaveStyle({ visibility: "visible" });
     }
     expect(request).toHaveBeenCalledTimes(2);
-  } finally {
-    unmount();
-  }
-});
-
-it("keeps the same painted flight when switching from a focused to a split seat host", () => {
-  const { advance } = drawFrames();
-  const draw = drawFixture({ layer: "opponent" });
-  const view = (split: boolean) => <>
-    {split
-      ? <div key="split"><div data-opponent-draw-host="4" /><div data-opponent-hand="4" /></div>
-      : <div key="focus" data-flex-zone="opp-row"><div data-opponent-hand="4" /></div>}
-    <HandDrawAnimation draw={draw} />
-  </>;
-  const { rerender, unmount, container } = render(view(false));
-  try {
-    advance(150);
-    const flight = container.querySelector("[data-hand-draw-flight]");
-    expect(flight).toHaveStyle({ visibility: "visible" });
-    rerender(view(true));
-    advance(250);
-    expect(document.body.querySelector("[data-hand-draw-flight]")).toBe(flight);
-    expect(container.querySelector("[data-opponent-draw-host] [data-hand-draw-flight]")).toBeNull();
-    expect(flight).toHaveStyle({ visibility: "visible" });
-  } finally {
-    unmount();
-  }
-});
-
-it("parks a split-seat draw inside the fan's peek clip without moving its viewport pose", () => {
-  const { advance } = drawFrames();
-  const draw = drawFixture({ layer: "opponent" });
-  const { unmount, container } = render(<>
-    <section>
-      <div data-opponent-draw-host="4" />
-      <div data-opponent-draw-landing="4"><div data-opponent-hand="4" /></div>
-    </section>
-    <HandDrawAnimation draw={draw} />
-  </>);
-  try {
-    advance(150);
-    const flight = container.querySelector("[data-opponent-draw-host] [data-hand-draw-flight]");
-    expect(flight).toBeVisible();
-    advance(500);
-    expect(container.querySelector("[data-opponent-draw-landing] [data-hand-draw-flight]")).toBe(flight);
-    expect(flight).toHaveStyle({ transform: "translate(370px, 58px) rotate(-180deg)" });
   } finally {
     unmount();
   }

@@ -6,9 +6,8 @@ import type { ActiveHandDraw } from "../../animation/presenters/types.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
-import { CARD_IMAGE_REVEAL_MAX_MS } from "../card/DecodedCardImage.tsx";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
-import { anonymousDrawHandSurface, drawFaceReady, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -27,7 +26,6 @@ function between(from: CardPose, to: CardPose, t: number): CardPose {
 
 type DrawFrame = (now: number) => boolean;
 const drawFrames = new Set<DrawFrame>();
-const seatHosts = new Map<number, HTMLElement>();
 let frame: number | undefined;
 
 function requestDrawFrame() {
@@ -36,7 +34,6 @@ function requestDrawFrame() {
 
 function paintDrawFrame(now: number) {
   try {
-    // All draws in one seat share this frame's host lookup.
     for (const draw of drawFrames) {
       let flying = false;
       try {
@@ -47,7 +44,6 @@ function paintDrawFrame(now: number) {
       }
     }
   } finally {
-    seatHosts.clear();
     frame = undefined;
     requestDrawFrame();
   }
@@ -65,26 +61,14 @@ function addDrawFrame(draw: DrawFrame): () => void {
   };
 }
 
-/** The stacking context a flight lands in. Opponent fans are clipped to their
- * seat's peek window, so their flights paint inside that same clip. */
-function drawHost({ layer, ownerId }: Pick<ActiveHandDraw, "layer" | "ownerId">): HTMLElement {
-  if (layer !== "opponent") return document.body;
-  const hand = document.querySelector(`[data-opponent-hand="${ownerId}"]`);
-  return (hand && (
-    document.querySelector<HTMLElement>(`[data-opponent-draw-host="${ownerId}"]`)
-    ?? hand.closest<HTMLElement>('[data-flex-zone="opp-row"]')
-  )) ?? document.body;
-}
-
 /** The projection covers the slot through commit and the first unveiled paint. */
 export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
   const shell = useRef<HTMLDivElement>(null);
   const faces = useRef<HTMLDivElement>(null);
   const departureBack = useRef<HTMLDivElement>(null);
-  // React always portals into this element, even if its seat host is removed.
   const [portal] = useState(() => {
     const host = document.createElement("div");
-    host.style.position = "absolute"; // Never take a track in the split hand's grid.
+    host.style.position = "absolute";
     return host;
   });
   const withdrawn = useGameStore((state) => draw.snapshot !== null && drawFaceWithdrawn(state, draw));
@@ -98,18 +82,9 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     const launchAt = performance.now() + delayMs;
     const duration = CLASSIC_DRAW_FLIGHT_MS * pace;
     const flip = from !== null && snapshot !== null && !startsFaceUp;
-    let host = drawHost(draw);
-    let origin = { left: 0, top: 0 };
-    // The board column contains its painting, so a flight inside it is laid out
-    // from that column's corner, while every pose is in viewport coordinates.
-    const mount = (next: HTMLElement) => {
-      host = next;
-      host.append(portal);
-      node.style.transform = "none";
-      origin = node.getBoundingClientRect();
-    };
-    mount(host);
-    let committedAt: number | undefined;
+    document.body.append(portal);
+    node.style.transform = "none";
+    const origin = node.getBoundingClientRect();
     let landingAt: number | undefined;
     let missingFrames = 0;
     let parked = false;
@@ -121,27 +96,13 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     };
     const tick = (now: number) => {
       const committedSeq = useGameStore.getState().lastCommittedSeq;
-      if (released || draw.signal?.aborted || (draw.handIndex !== undefined && committedSeq > snapshotSeq)) {
+      if (released || draw.signal?.aborted) {
         draw.complete();
         return false;
-      }
-      if (host !== document.body) {
-        let current = seatHosts.get(ownerId);
-        if (!current) seatHosts.set(ownerId, current = drawHost(draw));
-        if (host !== current) {
-          // The old flight path need not fit the new seat's clip. Keep it in
-          // viewport space until it can aim at the real post-commit card.
-          mount(document.body);
-        }
       }
       if (now >= launchAt) {
         node.style.visibility = "visible";
         const t = clamp((now - launchAt) / duration);
-        if (t >= 1 && host.hasAttribute("data-opponent-draw-host") && portal.parentElement === host) {
-          // Travel can cross the seat below the header; the parked and landing
-          // card must paint only inside the same peek window as the real fan.
-          host.parentElement?.querySelector(`[data-opponent-draw-landing="${ownerId}"]`)?.append(portal);
-        }
         if (departureBack.current) departureBack.current.style.visibility = t < 0.5 ? "inherit" : "hidden";
         if (faces.current && flip) faces.current.style.transform = `rotateY(${180 * (1 - ease(t))}deg)`;
         if (!from) node.style.opacity = String(ease(t));
@@ -157,19 +118,15 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
           }
           paint(pose);
         } else {
-          committedAt ??= now;
-          const target = draw.handIndex === undefined
-            ? drawHandSurface(objectId, ownerId)
-            : anonymousDrawHandSurface(ownerId, draw.handIndex);
+          const target = drawHandSurface(objectId, ownerId);
           if (target) {
             missingFrames = 0;
             landingAt ??= now;
             const settle = clamp((now - landingAt) / (DRAW_LANDING_MS * pace));
             paint(between(to, measureDrawHandCard(target).pose, ease(settle)));
-            // The opening-hand review keeps its own loading face: its Keep and
-            // Mulligan buttons wait for this release, never for the art.
-            released = settle >= 1 && (draw.handIndex !== undefined || draw.layer === "review" || drawFaceReady(target)
-              || now - committedAt >= CARD_IMAGE_REVEAL_MAX_MS);
+            // The card's own placeholder covers a pending or failed image; the
+            // card must be usable as soon as the flight lands.
+            released = settle >= 1;
           } else {
             released = ++missingFrames >= 3;
           }

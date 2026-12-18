@@ -5,8 +5,8 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
-import { anonymousDrawAnchors, drawAnchors, measureAnonymousDrawHand, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
-import { anonymousDrawKey, cardDrawFlight, drawOwner, isCardDrawMove, isDrawPresentation, planCardDrawSlots } from "../cardDrawFlights.ts";
+import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { cardDrawFlight, drawOwner, isCardDrawMove, planCardDrawSlots } from "../cardDrawFlights.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -59,31 +59,13 @@ function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
 }
 
 const drawHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyMap<number, CardPose>>>();
-const anonymousHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyMap<number, CardPose>>>();
 
 function drawPresentation(effect: StepEffect, context: ChoreographyContext): DrawPresentation | undefined {
   const { event } = effect;
-  if ((event.type !== "AnonymousDraw" && !isCardDrawMove(event))
-      || context.reduceMotion || skipsDrawMotion() || context.pace <= 0
+  if (!isCardDrawMove(event) || context.reduceMotion || skipsDrawMotion() || context.pace <= 0
       || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return;
   const { gameState: pre, engineCommitEpoch: projectionEpoch } = useGameStore.getState();
   const post = useAnimationStore.getState().animationNewState;
-  if (event.type === "AnonymousDraw") {
-    const { player_id: ownerId, handIndex } = event.data;
-    const timing = effect.drawFlight;
-    if (!timing || timing.pace <= 0) return;
-    let hands = anonymousHandsByStep.get(context.stepEffects);
-    if (!hands) anonymousHandsByStep.set(context.stepEffects, hands = new Map());
-    let poses = hands.get(ownerId);
-    if (!poses) hands.set(ownerId, poses = measureAnonymousDrawHand(ownerId));
-    const libraryPileSeat = resolvePileSeat(pre, "library", ownerId);
-    const anchors = anonymousDrawAnchors(ownerId, libraryPileSeat, poses.get(anonymousDrawKey(ownerId, handIndex)));
-    return anchors && {
-      anchors, timing, snapshot: null, projectionEpoch, startsFaceUp: false,
-      startBack: libraryBack(pre, libraryPileSeat),
-      signal: context.presentationLifetime,
-    };
-  }
   const id = event.data.object_id;
   const ownerId = effect.drawFlight?.ownerId ?? drawOwner(post, pre, id);
   if (ownerId === undefined) return;
@@ -123,19 +105,17 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const landings = stepLandings(context.stepEffects);
   const offeredAtMs = performance.now();
   const draw = drawPresentation(effect, context);
-  if (isDrawPresentation(event) && !draw) return false;
+  if (isCardDrawMove(event) && !draw) return false;
   const classic = () => {
     if (context.presentationLifetime?.aborted) return;
     if (draw && (skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return;
     if (event.type === "DamageDealt" && !landings.isPending(effect)) return;
     const elapsedMs = performance.now() - offeredAtMs;
-    if (draw && (event.type === "AnonymousDraw" || isCardDrawMove(event))) {
+    if (draw && isCardDrawMove(event)) {
       const { ownerId, pace, delayMs } = draw.timing;
-      const handIndex = event.type === "AnonymousDraw" ? event.data.handIndex : undefined;
-      const objectId = event.type === "AnonymousDraw" ? anonymousDrawKey(ownerId, event.data.handIndex) : event.data.object_id;
+      const objectId = event.data.object_id;
       context.classic.spawnHandDraw({
         ...draw.anchors,
-        ...(handIndex !== undefined && { handIndex }),
         objectId, ownerId, snapshotSeq: context.snapshotSeq,
         snapshot: draw.snapshot, projectionEpoch: draw.projectionEpoch,
         startsFaceUp: draw.startsFaceUp, startBack: draw.startBack, endBack: draw.endBack,

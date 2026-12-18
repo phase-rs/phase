@@ -1,6 +1,6 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
-import { cardDrawFlight, drawOwner, inferAnonymousDraws, isCardDrawMove, isDrawPresentation, planCardDrawSlots } from "./cardDrawFlights.ts";
+import { cardDrawFlight, drawOwner, isCardDrawMove, planCardDrawSlots } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import {
   type CombatStrikeBand,
@@ -127,8 +127,6 @@ interface NormalizeEventsOptions {
   preEventState?: GameState | null;
   postEventState?: GameState | null;
   skipDrawMotion?: boolean;
-  /** Set only for live multiplayer projections, never for local or restore paths. */
-  drawObserver?: number;
 }
 
 type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast">;
@@ -1272,23 +1270,15 @@ export function normalizeEvents(
     steps.push({ effects: [effect], duration: effect.duration });
   }
 
-  const { drawObserver, preEventState, postEventState } = options ?? {};
-  if (drawObserver !== undefined && preEventState && postEventState) {
-    const inferred = inferAnonymousDraws(events, preEventState, postEventState, drawObserver);
-    if (inferred.length) {
-      steps.push({ effects: inferred.map((event) => ({ event, duration: 0, drawSound: true })), duration: 0 });
-    }
-  }
-
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
   for (const step of steps) {
-    if (!step.effects.some(({ event }) => isDrawPresentation(event))) continue;
+    if (!step.effects.some(({ event }) => isCardDrawMove(event))) continue;
     const slots = planCardDrawSlots(
       step.effects.map(({ event }) => event),
       (id) => drawOwner(options?.postEventState, options?.preEventState, id) ?? drawPlayers.get(id),
     );
     for (const effect of step.effects) {
-      if (!isDrawPresentation(effect.event)) continue;
+      if (!isCardDrawMove(effect.event)) continue;
       const slot = slots.get(effect.event);
       if (slot) effect.drawFlight = cardDrawFlight(slot, drawPace);
       if (drawCueMoves.has(effect.event)) effect.drawSound = true;
@@ -1297,5 +1287,5 @@ export function normalizeEvents(
     step.duration = stepDuration(step.effects);
   }
 
-  return holdNamedGainsInReportOrder(steps, preEventState);
+  return holdNamedGainsInReportOrder(steps, options?.preEventState);
 }

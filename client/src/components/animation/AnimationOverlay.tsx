@@ -12,7 +12,7 @@ import {
 // The Director owns the one step clock that advances animationStore's active
 // step; the overlay only reports when it has presented a step.
 import { director } from "../../animation/director.ts";
-import { isDrawPresentation } from "../../animation/cardDrawFlights.ts";
+import { isCardDrawMove } from "../../animation/cardDrawFlights.ts";
 import { cancelPresentationTails, trackFlight } from "../../animation/presentationTail.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
@@ -206,9 +206,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const spawnHandDraw = useCallback((draw: HandDrawRequest) => {
     if (draw.signal?.aborted) return;
     const id = ++nextDrawId.current;
-    const release = useAnimationStore.getState().holdDrawVeil(
-      draw.objectId, draw.handIndex === undefined ? undefined : draw.snapshotSeq,
-    );
+    const release = useAnimationStore.getState().holdDrawVeil(draw.objectId);
     const complete = () => {
       if (drawsByObject.current.get(draw.objectId) !== complete) return;
       drawsByObject.current.delete(draw.objectId);
@@ -339,13 +337,21 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
 
     let offered = 0;
     let flew = 0;
+    // Wait for every non-draw effect and only the draws this step actually showed.
+    let waitMs = 0;
     for (const effect of activeStep.effects) {
       const shown = presentEffect(effect, capturedContext);
-      if (!isDrawPresentation(effect.event)) continue;
-      offered++;
-      if (shown) flew++;
+      if (isCardDrawMove(effect.event)) {
+        offered++;
+        if (shown) {
+          flew++;
+          waitMs = Math.max(waitMs, effect.duration);
+        }
+      } else {
+        waitMs = Math.max(waitMs, effect.duration);
+      }
     }
-    director.presented(activeStep, { drawsFlew: offered === 0 || flew > 0 });
+    director.presented(activeStep, offered === 0 ? {} : { drawsFlew: flew > 0, drawWaitMs: waitMs });
 
     return () => {
       presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);

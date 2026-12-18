@@ -97,8 +97,6 @@ export interface DrawPresentation {
 
 export interface HandDrawRequest extends DrawAnchors {
   objectId: ObjectId;
-  /** Set for an inferred seat slot; objectId then holds only its presentation key. */
-  handIndex?: number;
   ownerId: PlayerId;
   snapshotSeq: number;
   snapshot: AnimationImageSnapshot | null;

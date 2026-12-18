@@ -1,8 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ImgHTMLAttributes, type ReactNode } from "react";
 
-/** Actual image readiness has a wall-clock bound, independent of animation pace. */
-export const CARD_IMAGE_REVEAL_MAX_MS = 5_000;
-
 interface Decode {
   key: string;
   ready: boolean;

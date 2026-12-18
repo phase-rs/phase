@@ -178,7 +178,7 @@ describe("GamePage free-reveal mulligan", () => {
     expect(dispatchMock).toHaveBeenCalledWith(FREE_REVEAL);
   });
 
-  it("keeps the buttons locked for a card still entering beside one that flew in", async () => {
+  it("keeps the buttons locked after the card entrances finish while a draw flight is outstanding", async () => {
     const cards = [7, 9].map((id) => gameObjectFactory.creature().withId(id).named(`Card ${id}`).inHand().build());
     const state = gameStateFactory
       .withPlayers(playerFactory.withId(0).withHand(7, 9).build(), 1)
@@ -192,11 +192,19 @@ describe("GamePage free-reveal mulligan", () => {
         gameId: "free-reveal", gameMode: "online", gameState: state, waitingFor: OPEN_ROUND, legalActions: [KEEP, MULLIGAN],
       });
     });
-    renderGamePage();
-    act(land);
+    const { container } = renderGamePage();
+    const entering = container.querySelector<HTMLElement>('[data-draw-hand-card="7"]');
+    expect(entering).not.toBeNull();
+    // Let the one normal entrance finish while the flight for card 9 is still held.
+    await waitFor(() => expect(entering!.style.opacity).toBe("1"), { timeout: 3_000 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
 
     expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Mulligan/ })).toBeNull();
+
+    act(land);
     expect(await screen.findByRole("button", { name: "Keep Hand" }, { timeout: 3_000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Mulligan/ })).toBeInTheDocument();
   });
 
   it("derives no free-reveal button when the engine issued none", async () => {

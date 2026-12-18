@@ -321,16 +321,15 @@ describe("card flight effect", () => {
     expect(harness.releases).toEqual(["land"]);
   });
 
-  it("keeps a draw at its projected pose through a long step and hands off only to a decoded real slot", () => {
+  it("releases a landed draw on its real slot without waiting for its face image", () => {
     const element = document.createElement("div");
     const real = { ...TO, w: 48, h: 73, x: TO.x - 20, angleDeg: -8 };
     let committed = false;
-    let ready = false;
     const dispose = vi.fn();
     const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
       committed: () => committed,
       aim: () => committed
-        ? { kind: "own", el: element, pose: real, opacity: 1, faceImagesSettled: ready }
+        ? { kind: "own", el: element, pose: real, opacity: 1, faceImagesSettled: false }
         : { kind: "provisional", el: null, pose: TO },
       draw: { cancelled: () => false, dispose },
     });
@@ -341,11 +340,9 @@ describe("card flight effect", () => {
 
     committed = true;
     harness.frame(4116);
-    expect(harness.frame(4316)).toBe(true);
     expectPose(harness.flight.currentState(), real);
     expect(harness.releases).toEqual([]);
-    ready = true;
-    expect(harness.frame(4332)).toBe(true);
+    expect(harness.frame(4316)).toBe(true);
     expect(harness.releases).toEqual(["land"]);
     expect(harness.frame(4348)).toBe(false);
     harness.flight.dispose(false);

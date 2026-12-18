@@ -47,9 +47,8 @@ interface AnimationStoreState {
   positionRegistry: Map<number, DOMRect>;
   animationNewState: GameState | null;
   animationLegalActionsByObject: LegalActionsResult["legalActionsByObject"];
-  /** Draw replacements veil only hand surfaces, never a later zone's card.
-   * An anonymous slot belongs only to the snapshot that assigned its index. */
-  drawVeils: ReadonlyMap<ObjectId, { snapshotSeq?: number }>;
+  /** Draw replacements veil only hand surfaces, never a later zone's card. */
+  drawVeils: ReadonlyMap<ObjectId, object>;
   displayedLife: DisplayedLifeTotals | null;
   /**
    * Objects the active step presents itself — e.g. the two cards a meld forge
@@ -99,7 +98,7 @@ interface AnimationStoreActions {
   registerPosition: (objectId: number, rect: DOMRect) => void;
   getPosition: (objectId: number) => DOMRect | undefined;
   setAnimationNewState: (state: GameState | null, actions?: LegalActionsResult["legalActionsByObject"]) => void;
-  holdDrawVeil: (id: ObjectId, snapshotSeq?: number) => () => void;
+  holdDrawVeil: (id: ObjectId) => () => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
   recordDisplayedLife: (
     members: readonly number[],
@@ -222,8 +221,8 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   setAnimationNewState: (state, actions) => set({ animationNewState: state, animationLegalActionsByObject: actions }),
 
-  holdDrawVeil: (id, snapshotSeq) => {
-    const veil = { snapshotSeq };
+  holdDrawVeil: (id) => {
+    const veil = {};
     set((state) => ({ drawVeils: new Map(state.drawVeils).set(id, veil) }));
     return () => set((state) => {
       if (state.drawVeils.get(id) !== veil) return state;

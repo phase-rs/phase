@@ -141,6 +141,31 @@ function expectSameSlot(parked: Box, slot: Box) {
   }
 }
 
+/** Pass priority until the active opponent has drawn for the turn; no flight may appear. */
+async function passForOpponentDraw(page: Page, handCard: string, count: number) {
+  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.locator(handCard)).toHaveCount(count);
+  await page.evaluate(() => {
+    const seen = { flight: false };
+    Object.assign(window, { opponentDraw: seen });
+    const sample = () => {
+      if (document.querySelector("[data-hand-draw-flight]")) seen.flight = true;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await page.keyboard.press("Space");
+  await expect(page.locator(handCard)).toHaveCount(count + 1);
+  // Give a flight that started on the draw commit time to mount before asserting none did.
+  await page.waitForTimeout(300);
+  const seen = await page.evaluate(() => {
+    const state = window as Window & { opponentDraw?: { flight: boolean } };
+    return state.opponentDraw?.flight;
+  });
+  expect(seen, "an opponent's draw shows no flight").toBe(false);
+  expect(await page.locator("[data-hand-draw-flight]").count()).toBe(0);
+}
+
 for (const [width, height, hand, preferences] of [
   [1366, 1024, 7, {}],
   [1920, 1080, 7, {}],
@@ -160,16 +185,14 @@ for (const [width, height, hand, preferences] of [
   });
 }
 
-test("an opponent's draw flies to its own slot with the log docked left", async ({ page }) => {
+test("an opponent's draw shows no flight with the log docked left", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await load(page, 4, 1, { logPanelLastChoice: "open", logDockSide: "left" });
-  const { flight, slot } = await drawForTurn(page, "[data-opponent-hand-card]", 4);
-  expectSameSlot(flight.parked, slot);
+  await passForOpponentDraw(page, "[data-opponent-hand-card]", 4);
 });
 
-test("an opponent's draw flies to its own slot in a four-player split view", async ({ page }) => {
+test("an opponent's draw shows no flight in a four-player split view", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, 1, { multiplayerBoardLayout: "split" }, 4);
-  const { flight, slot } = await drawForTurn(page, '[data-opponent-hand="1"] [data-opponent-hand-card]', 4);
-  expectSameSlot(flight.parked, slot);
+  await passForOpponentDraw(page, '[data-opponent-hand="1"] [data-opponent-hand-card]', 4);
 });

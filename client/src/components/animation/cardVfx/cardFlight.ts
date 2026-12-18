@@ -23,7 +23,6 @@ import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
 import { DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../../animation/cardFlightTiming.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
-import { CARD_IMAGE_REVEAL_MAX_MS } from "../../card/DecodedCardImage.tsx";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, FlightDestination, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
@@ -654,7 +653,6 @@ class CardFlightEffect implements CardFlight {
         (!draw || Math.abs(previous.pose.angleDeg - aim.pose.angleDeg) < LAND_STATIONARY_PX) &&
         Math.abs(previous.opacity - aim.opacity) < LAND_STATIONARY_OPACITY) ||
       nowMs - this.arrivedMs >= LAND_STATIONARY_WAIT_MAX_MS * pace;
-    if (draw && !aim.faceImagesSettled && nowMs - this.arrivedMs < CARD_IMAGE_REVEAL_MAX_MS) return true;
     if (stationary) this.land(nowMs, aim.pose, frame);
     return true;
   }
