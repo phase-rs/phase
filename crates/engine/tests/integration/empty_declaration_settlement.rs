@@ -5,7 +5,7 @@
 //! at an empty declaration.
 //!
 //! Oracle text of Dour Port-Mage, Glorious Anthem, Zulaport Cutthroat, Extractor
-//! Demon, Frenzy Sliver, Archangel of Tithes, Giant Spider, Blood Pet, Propaganda,
+//! Demon, Frenzy Sliver, Archangel of Tithes, Giant Spider, Blood Pet, Blood Artist, Propaganda,
 //! Loyal Sentry, Theoretical Duplication, Banisher Priest, Castle, Elvish Visionary, Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
 //! Heelcutter verified against
 //! `data/mtgjson/AtomicCards.json`.
@@ -399,6 +399,7 @@ fn pass_turn_on_an_emptied_attack_places_the_departure_trigger() {
 const GLORY_BOUND_INITIATE: &str = "You may exert this creature as it attacks. When you do, it gets +1/+3 and gains lifelink until end of turn.";
 const COALITION_SKYKNIGHT: &str = "Flying\nEnlist (As this creature attacks, you may tap a nonattacking creature you control without summoning sickness. When you do, add its power to this creature's until end of turn.)";
 const BLOOD_PET: &str = "Sacrifice this creature: Add {B}.";
+const BLOOD_ARTIST: &str = "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.";
 const PROPAGANDA: &str = "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you.";
 
 /// CR 509.2 + CR 509.2a + CR 117.5: a player's own block declaration puts the
@@ -467,12 +468,17 @@ fn block_tax_sacrifice_trigger_leaves_priority_with_the_active_player() {
     assert_trigger_on_stack(&runner, demon);
 }
 
-/// CR 508.1j + CR 508.2 + CR 603.3b: the same for an attack declaration.
+/// CR 508.1j + CR 508.2 + CR 603.3b: the same for an attack declaration. The
+/// demon and the artist are distinguishable, so both Pets' triggers must be
+/// ordered in one batch before the active player gets priority.
 #[test]
 fn attack_tax_sacrifice_trigger_leaves_priority_with_the_active_player() {
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let demon = add_extractor_demon(&mut scenario, P1);
+    let artist = scenario
+        .add_creature_from_oracle(P1, "Blood Artist", 0, 1, BLOOD_ARTIST)
+        .id();
     scenario.add_enchantment_from_oracle(P1, "Propaganda", PROPAGANDA);
     for _ in 0..2 {
         scenario.add_creature_from_oracle(P0, "Blood Pet", 1, 1, BLOOD_PET);
@@ -492,26 +498,50 @@ fn attack_tax_sacrifice_trigger_leaves_priority_with_the_active_player() {
         .act(GameAction::PayCombatTax { accept: true })
         .expect("the Blood Pets pay");
     let waiting = runner.state().waiting_for.clone();
-    match waiting {
-        WaitingFor::OrderTriggers { player, triggers } => {
-            assert_eq!(player, P1, "P1 controls both Extractor Demons triggers");
-            assert_eq!(
-                triggers.len(),
-                2,
-                "both Blood Pets' departures are one ordering group"
-            );
-        }
-        other => panic!("expected P1 to order the two triggers, got {other:?}"),
-    }
+    let (player, triggers) = match waiting {
+        WaitingFor::OrderTriggers { player, triggers } => (player, triggers),
+        other => panic!("expected P1 to order the batch, got {other:?}"),
+    };
+    assert_eq!(player, P1, "P1 controls the demon and the artist");
+    assert_eq!(
+        triggers.len(),
+        4,
+        "both Pets' departure triggers are one ordering batch: {triggers:?}"
+    );
+    assert_eq!(
+        triggers.iter().filter(|t| t.source_id == demon).count(),
+        2,
+        "both Extractor Demon triggers are in the batch: {triggers:?}"
+    );
+    assert_eq!(
+        triggers.iter().filter(|t| t.source_id == artist).count(),
+        2,
+        "both Blood Artist triggers are in the batch: {triggers:?}"
+    );
     runner
-        .act(GameAction::OrderTriggers { order: vec![0, 1] })
-        .expect("P1 orders the two triggers");
-    for _ in 0..2 {
-        choose_player_target(&mut runner, P0);
+        .act(GameAction::OrderTriggers {
+            order: (0..triggers.len()).collect(),
+        })
+        .expect("P1 orders the batch");
+    loop {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            choose_player_target(&mut runner, P0);
+        } else if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+            panic!("triggers were split into more than one batch");
+        } else {
+            break;
+        }
     }
 
     assert_active_player_priority(&runner);
-    assert_eq!(trigger_sources(&runner), vec![demon, demon]);
+    let mut sources = trigger_sources(&runner);
+    sources.sort();
+    let mut expected = vec![demon, demon, artist, artist];
+    expected.sort();
+    assert_eq!(sources, expected);
 }
 
 /// CR 704.3 + CR 509.2: a creature that state-based actions find dead once the
