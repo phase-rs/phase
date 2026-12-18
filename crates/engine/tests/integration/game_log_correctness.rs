@@ -2996,11 +2996,11 @@ fn departure_face(events: &[GameEvent], id: ObjectId, from: Zone, to: Zone) -> O
 }
 
 /// CR 406.3 + CR 701.24a: a card that went through a shuffled face-down pile onto
-/// the battlefield face down left exile face down, and nothing the action published
-/// ties its printed name to that permanent. A face-up departure into the pile
+/// the battlefield face down left exile face down, and the log of that action has no
+/// row naming it as that permanent. A face-up departure into the pile
 /// (`public_origin`, CR 400.2) keeps its row, with the name cleared; a hidden one
 /// (a library card) has no row at all.
-fn assert_pile_member_stays_anonymous(
+fn assert_pile_move_concealment(
     result: &ActionResult,
     state: &GameState,
     id: ObjectId,
@@ -3032,7 +3032,7 @@ fn assert_pile_member_stays_anonymous(
     }
     assert!(
         !log_names(entries, id, name),
-        "no published row may tie {name} to its face-down permanent: {entries:?}"
+        "no row of this action's log may name {name}: {entries:?}"
     );
     assert!(
         !entries
@@ -3050,7 +3050,7 @@ fn assert_pile_member_stays_anonymous(
 /// CR 400.2 + CR 406.3 + CR 701.40a: discriminating pair for
 /// `face_down_return_from_a_public_zone_stays_public` — Ghastly Conscription exiles
 /// the creature cards face down, shuffles that pile, and manifests them, so the
-/// published log cannot tie either printed card to its face-down permanent.
+/// log of that action omits both manifest return rows and names neither card.
 #[test]
 fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
     let db = shared_card_db().expect("integration card fixture");
@@ -3077,7 +3077,7 @@ fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
         state.waiting_for
     );
     for (id, name) in [(bears, "Grizzly Bears"), (runeclaw, "Runeclaw Bear")] {
-        assert_pile_member_stays_anonymous(&resolved, state, id, name, Some(Zone::Graveyard));
+        assert_pile_move_concealment(&resolved, state, id, name, Some(Zone::Graveyard));
     }
 }
 
@@ -3131,15 +3131,14 @@ fn expose_the_culprit_cloak_from_face_down_pile_stays_hidden_in_log() {
         (dog_walker, "Dog Walker"),
         (granite_witness, "Granite Witness"),
     ] {
-        assert_pile_member_stays_anonymous(&selected, state, id, name, Some(Zone::Battlefield));
+        assert_pile_move_concealment(&selected, state, id, name, Some(Zone::Battlefield));
     }
 }
 
 /// CR 406.3 + CR 701.24a + CR 701.40a: Jeskai Infiltrator's compound "exile it and
 /// the top card of your library in a face-down pile, shuffle that pile, then
-/// manifest those cards" exiles both cards face down, so the published log ties
-/// neither printed card to its manifested permanent, and the hidden library card
-/// is never named.
+/// manifest those cards" exiles both cards face down. The trigger-resolution log
+/// omits both manifest return rows and never names the library card.
 #[test]
 fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
     let db = shared_card_db().expect("integration card fixture");
@@ -3191,7 +3190,7 @@ fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
         state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "expected empty stack and Priority after Jeskai Infiltrator's trigger"
     );
-    assert_pile_member_stays_anonymous(
+    assert_pile_move_concealment(
         &resolved,
         state,
         infiltrator,
@@ -3199,7 +3198,7 @@ fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
         Some(Zone::Battlefield),
     );
     // CR 401.2: the library card never showed its face, so it has no row at all.
-    assert_pile_member_stays_anonymous(&resolved, state, top_card, "Grizzly Bears", None);
+    assert_pile_move_concealment(&resolved, state, top_card, "Grizzly Bears", None);
     assert!(
         !resolved.log_entries.iter().any(|entry| is_move_line(
             entry,

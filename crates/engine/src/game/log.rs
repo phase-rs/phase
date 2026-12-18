@@ -4281,9 +4281,9 @@ mod tests {
 
     /// CR 400.2 + CR 406.3 + CR 701.24a: a card that leaves a public zone into a face-down pile
     /// keeps its public row, but when the same batch takes it out of that pile face down (a
-    /// shuffled pile manifested), the row carries no name, so the log cannot tie the card to
-    /// the face-down permanent it became. The control leaves a face-up exile, and its rows stay
-    /// named.
+    /// shuffled pile manifested), the row carries no name, so that batch's rows do not tie the
+    /// card to the face-down permanent it became. The control leaves a face-up exile, and its
+    /// rows stay named.
     #[test]
     fn pile_entry_row_is_unnamed_when_the_card_leaves_the_pile_face_down() {
         let mut state = GameState::new_two_player(42);
