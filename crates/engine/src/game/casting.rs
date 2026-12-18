@@ -35088,7 +35088,7 @@ fn settle_witness_mana_ability(
                     // satisfy the outer Untap-direction cost, making them
                     // eligible targets for Halo's own untap leg.
                     ranked.sort_by_key(|&id| {
-                        state.objects.get(&id).map_or(true, |object| {
+                        state.objects.get(&id).is_none_or(|object| {
                             let joins_untap_filter = !object.tapped
                                 && !super::replacement::untap_would_be_prevented(&state, id)
                                 && super::filter::matches_target_filter(
@@ -35106,16 +35106,15 @@ fn settle_witness_mana_ability(
                     // untap filter so the paid cost does not reduce the outer
                     // activation's currently eligible untap targets.
                     ranked.sort_by_key(|&id| {
-                        state.objects.get(&id).map_or(true, |object| {
-                            let removes_untap_target = object.tapped
+                        state.objects.get(&id).is_none_or(|object| {
+                            object.tapped
                                 && !super::replacement::untap_would_be_prevented(&state, id)
                                 && super::filter::matches_target_filter(
                                     &state,
                                     id,
                                     outer_filter,
                                     &ctx,
-                                );
-                            removes_untap_target
+                                )
                         })
                     });
                 }
