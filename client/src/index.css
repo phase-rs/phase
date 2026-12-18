@@ -886,9 +886,9 @@ select.select-dark option {
   :root {
     /* The Two mains row: 34px (44px for a finger; 0.8 of that below 1500px with a
        mouse, where the bar is zoomed). The mode chips stand 44px tall in it, so the
-       gap below scales with the screen to keep their lower edge on screen. */
+       gap below (9px, scaled) keeps their lower edge, 8.4px under the row, on screen. */
     --player-bar-height: calc(34px * var(--screen-scale));
-    --player-bar-bottom: calc(6px * var(--screen-scale));
+    --player-bar-bottom: calc(9px * var(--screen-scale));
     /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
        the bar's top edge, so the hand is lifted exactly as far as the bar covers
        and no card is clipped. */
@@ -2500,8 +2500,6 @@ select.select-dark option {
   [data-two-mains] { zoom: 0.8; }
   /* The mode chips keep their 44px click area at the smaller row. */
   [data-two-mains] [data-testid="priority-mode-chips"] { zoom: 1.25; }
-  /* The 44px chips overhang the 27px row by 8px each side: lift them off the screen's edge so the bottom of their click area is not clipped. */
-  [data-two-mains] [data-testid="priority-mode-chips"] { translate: 0 calc(-1 * max(0px, 8.4px - var(--player-bar-bottom, 0px))); }
 }
 @media (pointer: coarse) {
   [data-two-mains] { --two-mains-h: 44px; }
@@ -2623,6 +2621,8 @@ select.select-dark option {
 .two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] { border-color: transparent; background-color: transparent; }
 /* The hand and drop icons read at the weight of the step labels (about 1.2x), kept on their centre. */
 .two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] svg { scale: 1.2; }
+/* A hair of room after the last chip, so its 44px target is never flush with the row's clip. */
+.two-mains-modes { margin-right: 2px; }
 [data-more-badges="0"] > :nth-child(-n + 0),
 [data-more-badges="1"] > :nth-child(-n + 1), [data-more-badges="2"] > :nth-child(-n + 2),
 [data-more-badges="3"] > :nth-child(-n + 3) { display: none; }

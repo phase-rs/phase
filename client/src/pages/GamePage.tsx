@@ -2346,9 +2346,9 @@ function GamePageContent({
                 // This container's content width excludes only the piles and
                 // action rail; the side buttons reserve nothing in it.
                 paddingLeft: "var(--hand-piles-reserve, 0px)",
-                // 8px of clear board between a full-width bar and the action
-                // panel, whose left edge the reserve ends on.
-                paddingRight: "calc(var(--corner-hand-reserve, 0px) + 8px)",
+                // The same reserve the hand row pads by (its 16px already keeps the
+                // bar clear of the action panel), so the two centres coincide.
+                paddingRight: "var(--corner-hand-reserve, 0px)",
                 zIndex: GAME_Z.slimBar,
               }}
             >

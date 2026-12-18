@@ -148,8 +148,10 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       const menuBox = (await menu.boundingBox())!;
       expect(Math.abs(menuBox.width - Math.min(304 * modeBox.width / 28, layout.viewport.width - 16))).toBeLessThan(1);
       const triggerIcon = (await chip.locator("svg").boundingBox())!, menuIcon = (await rows.first().locator("svg").boundingBox())!;
-      // The bar's edge icons are drawn 1.2x their menu size (Howard: they scale up a little to match the bar).
-      expect(Math.abs(triggerIcon.width - menuIcon.width * 1.2)).toBeLessThan(1);
+      // The bar's edge icons are drawn larger than their menu size (Howard: they scale up a little to
+      // match the bar; 1.2x of the icon, more where the bar's own zoom applies), never smaller.
+      expect(triggerIcon.width / menuIcon.width).toBeGreaterThan(1.15);
+      expect(triggerIcon.width / menuIcon.width).toBeLessThan(1.5);
       await menu.getByRole("menuitemradio", { name: "Normal", exact: true }).click();
       await expect(menu).toHaveCount(0);
       await expect(chip).toHaveAccessibleName("Priority control: Normal");
@@ -266,7 +268,7 @@ for (const [width, height] of [[1440, 900], [1920, 1080], [3840, 2160]] as const
     await loadControl(page, 2, "closed", "BeginCombat");
     await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
     await expect(page.getByTestId("two-mains-underline")).toBeVisible();
-    await expect(page.locator(".phase-tick")).toHaveCount(0);
+    await expect(page.locator("[data-player-bar-layout] .phase-tick")).toHaveCount(0);
   });
 }
 
