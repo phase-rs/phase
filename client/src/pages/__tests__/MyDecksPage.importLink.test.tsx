@@ -319,6 +319,23 @@ describe("MyDecksPage import link", () => {
     expect(loadActiveGame()).toEqual(pointer);
   });
 
+  it("asks before launching when a game becomes resumable while a start=now link prepares", async () => {
+    let releaseGate!: (verdict: { compatible: boolean; reasons: string[] }) => void;
+    mocks.formatGate.mockReturnValue(new Promise((resolve) => { releaseGate = resolve; }));
+    renderAt(`#import=${encodeURIComponent(BOLT_LIST)}&play=ai&start=now`);
+    await waitFor(() => expect(mocks.formatGate).toHaveBeenCalledOnce());
+
+    const pointer = { id: "other-tab", mode: "ai" as const, difficulty: "Medium" };
+    saveActiveGame(pointer);
+    await act(async () => {
+      releaseGate({ compatible: true, reasons: [] });
+    });
+
+    expect(await screen.findByRole("button", { name: "Play without saving" })).toBeInTheDocument();
+    expect(launchAiGame).not.toHaveBeenCalled();
+    expect(loadActiveGame()).toEqual(pointer);
+  });
+
   it("ignores an oversized link and clears the hash", async () => {
     renderAt(`#import=${"a".repeat(8193)}&play=ai&start=now`);
 

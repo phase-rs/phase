@@ -1058,6 +1058,7 @@ describe("MultiplayerPage host server", () => {
             formatConfig: { format: "Commander", max_players: 2 },
             launchDeck: expect.objectContaining({ name: "Test Deck" }),
             freshAiGameId: expect.any(String),
+            aiSeats: [{ difficulty: "Hard", deckId: "saved:Chosen", deckName: "Chosen" }],
           },
         },
       );

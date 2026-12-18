@@ -65,6 +65,11 @@ export function MyDecksPage() {
           openLinkDialog(immediateLink, t("importDeck.errorNoCards"));
           return;
         }
+        // Another tab can start a game while this one prepares, so ask again right before launching.
+        if (loadActiveGame()) {
+          openLinkDialog(immediateLink, null);
+          return;
+        }
         launchImportedDeck(navigate, {
           deck: captureParsedLaunchDeck(prepared.deck),
           format: prepared.format,

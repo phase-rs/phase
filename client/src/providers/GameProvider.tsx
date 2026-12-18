@@ -89,6 +89,7 @@ import {
   loadP2PHostSessionStrict,
   markNativeSoloSessionTerminal,
   type NativeSoloSessionIdentity,
+  type AiSeatMeta,
 } from "../services/gamePersistence";
 import type { DraftRunState } from "../services/quickDraftPersistence";
 import { draftSessionFormatConfig } from "../services/draftFormatConfig";
@@ -894,6 +895,8 @@ export interface GameProviderProps {
   /** Only the Start Match push that allocated this ID, never reload or Back. */
   freshAiLaunch?: boolean;
   launchDeck?: LaunchDeckSnapshot;
+  /** The AI seats this game was launched with, used when its resume pointer could not be stored. */
+  launchAiSeats?: AiSeatMeta[];
   onWsEvent?: (event: WsAdapterEvent) => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
   onReady?: () => void;
@@ -925,6 +928,7 @@ export function GameProvider({
   serverUrl: originUrl,
   pile,
   launchDeck,
+  launchAiSeats,
   freshAiLaunch = false,
   onWsEvent,
   onP2PEvent,
@@ -1942,7 +1946,7 @@ export function GameProvider({
         localSelection.bracket,
         localSelection.combo,
         suppliedPile,
-        resolveLocalAiSeatPlan(gameId, playerCount ?? 2),
+        resolveLocalAiSeatPlan(gameId, playerCount ?? 2, launchAiSeats),
         localSelection,
         localSleeves,
       );
@@ -2696,7 +2700,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, freshAiLaunch]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, launchAiSeats, freshAiLaunch]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would

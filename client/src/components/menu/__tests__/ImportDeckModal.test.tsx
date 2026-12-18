@@ -917,6 +917,25 @@ Deck
       expect(screen.getByPlaceholderText(/Paste deck list here/i)).toBeInTheDocument();
     });
 
+    it("cannot go back to the list while a started save waits", async () => {
+      const user = userEvent.setup();
+      const onPlay = vi.fn();
+      render(<ImportDeckModal open onClose={vi.fn()} onImported={vi.fn()} initialText={BOLT_LIST} launchRequest={launchRequest(onPlay)} />);
+      await user.click(screen.getByRole("button", { name: "Import & Play" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Start game" })).toBeEnabled());
+      expect(screen.getByRole("button", { name: "Back to import" })).toBeEnabled();
+
+      const library = await holdLibrary();
+      await user.click(screen.getByRole("button", { name: "Start game" }));
+      await waitForPendingSave();
+      await user.click(screen.getByRole("button", { name: "Back to import" }));
+      expect(screen.queryByPlaceholderText(/Paste deck list here/i)).toBeNull();
+      expect(screen.getByRole("button", { name: "Back to import" })).toBeDisabled();
+      await library.release();
+
+      await waitFor(() => expect(onPlay).toHaveBeenCalledOnce());
+    });
+
     it("a double Start saves and launches once", async () => {
       const user = userEvent.setup();
       const onPlay = vi.fn();

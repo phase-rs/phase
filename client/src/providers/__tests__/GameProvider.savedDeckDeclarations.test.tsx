@@ -256,13 +256,17 @@ function seat(deckId: string) {
   return { difficulty: "Medium", deckId };
 }
 
-async function startedDeckList(playerCount: number): Promise<DeckList> {
+async function startedDeckList(
+  playerCount: number,
+  launchAiSeats?: { difficulty: string; deckId: string }[],
+): Promise<DeckList> {
   render(
     <GameProvider
       gameId="saved-declarations"
       mode="ai"
       playerCount={playerCount}
       formatConfig={formatMetadata("Commander")!.default_config}
+      launchAiSeats={launchAiSeats}
     >
       <div />
     </GameProvider>,
@@ -315,6 +319,16 @@ describe("a saved deck's combo declaration reaches its own seat", () => {
     for (const deck of [deckList.player, deckList.opponent, ...deckList.ai_decks]) {
       expect(deck.bracket_tier).toBeNull();
     }
+  });
+
+  it("seats the launch's opponent over the preferences when the game's pointer was not stored", async () => {
+    for (const name of ["Mine", "Launched", "Preferred"]) saveDeck(name, UNDECLARED);
+    localStorage.setItem(ACTIVE_DECK_KEY, "Mine");
+    preferences.aiSeats = [seat("saved:Preferred")];
+
+    const deckList = await startedDeckList(2, [seat("saved:Launched")]);
+
+    expect(deckList.opponent.main_deck).toEqual(["Launched Card"]);
   });
 
   it("binds a saved custom sleeve to the extra AI seat and keeps its hash out of the deck list", async () => {

@@ -154,7 +154,9 @@ function ImportLaunchPanel({ format, difficulty, starting, onStart, onBack }: Im
       </button>
       <button
         onClick={onBack}
-        className="text-sm text-white/40 transition-colors hover:text-white/70"
+        // A save in progress launches when it finishes, so leaving it goes through Cancel.
+        disabled={starting}
+        className="text-sm text-white/40 transition-colors hover:text-white/70 disabled:opacity-50"
       >
         {t("importDeck.backToImport")}
       </button>

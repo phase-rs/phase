@@ -40,7 +40,7 @@ describe("launchAiGame", () => {
       pile: "Pile A",
     });
     expect(navigate).toHaveBeenCalledWith(`/game/${id}?mode=ai&${QUERY}`, expect.anything());
-    expect(navigate.mock.calls[0][1]).toStrictEqual({ state: { formatConfig, freshAiGameId: id } });
+    expect(navigate.mock.calls[0][1]).toStrictEqual({ state: { formatConfig, freshAiGameId: id, aiSeats } });
     expect(useGameStore.getState().gameId).toBe(id);
   });
 

@@ -98,6 +98,25 @@ describe("deckImport", () => {
       expect(await prepareImportedDeckLaunch(text, null)).toMatchObject({ type: "Ready", format: fallback });
     });
 
+    it("refuses a card count too large to expand, before the gate is asked", async () => {
+      await expect(prepareImportedDeckLaunch("1500 Plains\n\nSideboard\n501 Island", null)).rejects.toThrow("at most 2000 cards");
+      expect(mocks.formatGate).not.toHaveBeenCalled();
+
+      expect(await prepareImportedDeckLaunch("60 Plains", null)).toMatchObject({ type: "Ready", format: "Standard" });
+      expect(mocks.formatGate).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["Freeform" as const, ["Freeform"]],
+      [null, []],
+    ])("infers a commander under the requested format (%s)", async (requested, format) => {
+      await prepareImportedDeckLaunch(`1 ${ATRAXA}\n99 Plains`, requested);
+      expect(mocks.inferCommander).toHaveBeenCalledExactlyOnceWith(
+        [{ name: ATRAXA, count: 1 }, { name: "Plains", count: 99 }],
+        ...format,
+      );
+    });
+
     it("keeps an explicit format without asking the gate", async () => {
       mocks.formatGate.mockImplementation(() => {
         throw new Error("the gate must not be asked");
@@ -129,7 +148,14 @@ describe("deckImport", () => {
       expect(navigate).toHaveBeenCalledOnce();
       expect(navigate).toHaveBeenCalledWith(
         `/game/${id}?mode=ai&difficulty=Hard&format=Standard&players=2&match=bo1`,
-        { state: { formatConfig, freshAiGameId: id, launchDeck } },
+        {
+          state: {
+            formatConfig,
+            freshAiGameId: id,
+            aiSeats: [{ difficulty: "Hard", deckId: null }],
+            launchDeck,
+          },
+        },
       );
       expect(usePreferencesStore.getState().aiSeats).toEqual(SEED_SEATS);
     });
