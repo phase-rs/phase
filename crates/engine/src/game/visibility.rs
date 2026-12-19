@@ -5511,8 +5511,8 @@ fn redact_observed_face_down_stack_to_battlefield_event(
 /// CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2: project a draw event for a
 /// viewer without private access to the drawer. Draws happen one card at a
 /// time (CR 121.2), so each `CardDrawn` becomes a single-card
-/// `CardsDrawn { count: 1 }` that also names the hand position the draw filled (`hand_slot`,
-/// CR 402.3). Anyone may count the cards in another player's
+/// `CardsDrawn { count: 1 }` that may also carry `hand_slot`, a display index into the hand as it
+/// stands after the batch. Anyone may count the cards in another player's
 /// hand and library (CR 402.3, CR 401.3), but hand and library are hidden
 /// zones (CR 400.2), so the projected event carries no `object_id` and no
 /// `nth_in_turn` / `nth_in_step` ordinals.
@@ -5558,11 +5558,10 @@ fn project_card_drawn_for_viewer(
     if last_earlier_destination != Some(Zone::Hand) {
         return None;
     }
-    // CR 402.3: the viewer may know how many cards a hand holds and where each sits in it, not
-    // which card it is. A card keeps its id across zones, so the viewer cannot tell a card drawn
-    // again (Timetwister) from one it kept by comparing hands: the slot says which hand position
-    // this draw filled. A card drawn twice in the batch, or one that left the hand again, has no
-    // slot of its own to report.
+    // Display index, not a rules concept: where this card sits in the drawer's hand after the
+    // batch. A card keeps its id across zones, so the viewer cannot tell a card drawn again
+    // (Timetwister) from one it kept by comparing hands. Only the last draw of an object in the
+    // batch reports a slot, and only if the object ended in the hand.
     let drawn_again = events[index + 1..].iter().any(|later| {
         matches!(later, GameEvent::CardDrawn { object_id: again, .. } if again == object_id)
     });

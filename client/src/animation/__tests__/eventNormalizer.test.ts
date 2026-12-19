@@ -223,7 +223,7 @@ describe("normalizeEvents", () => {
     });
 
     it("flies a card drawn again after it was shuffled away, from the slot the engine names (Timetwister)", () => {
-      // CR 402.3: an opponent with two cards in hand (301, 302) shuffles them into the library and
+      // An opponent with two cards in hand (301, 302) shuffles them into the library and
       // draws seven. Two of the seven are those same cards, so comparing hands finds only five new
       // ids; the count's `hand_slot` says which of the seven positions each draw filled.
       const post = [305, 301, 306, 302, 307, 303, 304];

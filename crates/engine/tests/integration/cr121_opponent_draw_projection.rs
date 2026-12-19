@@ -300,8 +300,7 @@ fn opponent_and_spectator_wire_matches_the_client_golden() {
         7,
         "the caster drew seven, two of them the cards that were already in hand"
     );
-    // CR 402.3: each of the seven draws tells the other seat which hand slot it filled, with no
-    // card named, so the two cards that went back and forth are as visible as the five new ones.
+    // Each of the seven draws tells the other seat which hand slot it filled, with no card named, so the two cards that went back and forth are as visible as the five new ones.
     for viewer in [P1, SPECTATOR] {
         let mut slots: Vec<u32> = filter_events_for_viewer(&resolution, cast.state(), viewer)
             .iter()

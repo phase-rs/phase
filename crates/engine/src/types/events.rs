@@ -1693,7 +1693,7 @@ pub enum GameEvent {
     CardsDrawn {
         player_id: PlayerId,
         count: u32,
-        /// CR 402.3 + CR 400.2: set only on the count-only projection a viewer
+        /// Display index, set only on the count-only projection a viewer
         /// without private access to the drawer receives (the engine's own
         /// emission leaves it `None`). The index in the drawer's hand, as that
         /// viewer's snapshot lists it, of the single card this event reports

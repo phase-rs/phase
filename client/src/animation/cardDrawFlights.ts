@@ -25,13 +25,13 @@ export interface UncountedDraw {
   index: number;
   owner: PlayerId;
   remaining: number;
-  /** The hand position the engine says this one draw filled (CR 402.3), when it said. */
+  /** The hand position the engine says this one draw filled, when it said. */
   handSlot?: number;
 }
 
 /** CR 400.2 + CR 121.2: a viewer who may not see a hand is sent no library-to-hand move for a draw,
  *  only the count (`CardsDrawn`), and no id of the card. A count that carries the hand slot the
- *  engine says it filled (CR 402.3) is placed at that slot of the new hand, which holds for a card
+ *  engine says it filled is placed at that slot of the new hand, which holds for a card
  *  drawn again after it was shuffled away, whose id was already in the hand before (Timetwister).
  *  A count without a slot (an older server) falls back on the ids the hand gained across the batch
  *  that no visible move to a hand explains. Each draw gets one id, placed just before its count so
