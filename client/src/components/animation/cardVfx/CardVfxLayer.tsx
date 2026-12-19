@@ -41,6 +41,7 @@ import {
   ownPermanentSurface,
   permanentSurface,
   playerHudSurface,
+  playerStruckRect,
   resolveAim,
   resolveDrawAim,
   sourceElement,
@@ -585,10 +586,21 @@ class CardVfxController {
       return;
     }
     const canvasRect = this.canvas.getBoundingClientRect();
+    const to = measureCardPose(targetEl, canvasRect);
+    if (target.kind === "player") {
+      // A split seat's life readout can scroll behind the band edge: land the
+      // strike where Classic does, on the visible part, while keeping the HUD
+      // pose's dimensions for the effect size.
+      const struck = playerStruckRect(target.playerId);
+      if (struck) {
+        to.x = struck.left + struck.width / 2 - canvasRect.left;
+        to.y = struck.top + struck.height / 2 - canvasRect.top;
+      }
+    }
     const strike = {
       cause: spec.cause,
       from: measureCardPose(source, canvasRect),
-      to: measureCardPose(targetEl, canvasRect),
+      to,
       amount: spec.amount,
       tier: this.tier,
       pace: spec.pace,

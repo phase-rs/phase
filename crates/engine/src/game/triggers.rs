@@ -59539,6 +59539,7 @@ pub mod tests {
                 // not); stamped as the resolving-effect placement the
                 // doc's Amass-army sibling row describes.
                 cause: crate::types::proposed_event::CounterCause::ResolvingEffect,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),

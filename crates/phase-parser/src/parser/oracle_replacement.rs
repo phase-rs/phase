@@ -60,18 +60,19 @@ use super::oracle_util::{
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, CastVariantPaid, ChoiceType,
-    ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator, ContinuousModification,
-    ControllerRef, CopyManaValueLimit, CountScope, CounterReplacementSubject, DamageModification,
-    DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope, DieRollIgnoreRule,
-    DrawReplacementScope, Duration, Effect, EffectScope, FilterProp, LibraryInstructionActor,
-    LibraryPosition, ManaModification, ManaReplacementScope, ManaSpendPermission,
-    PermissionGrantee, PlayerFilter, PreventionAmount, PreventionApplicationScope,
-    PreventionFormula, PreventionScope, QuantityExpr, QuantityModification, QuantityRef,
-    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ReplacementPlayerScope, RoundingMode, SourceExclusion, StaticCondition,
-    StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TokenAttackDestination,
-    TriggerConstraint, TriggerDefinition, TypeFilter, TypedFilter,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastVariantPaid,
+    ChoiceType, ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator,
+    ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
+    CounterReplacementSubject, DamageModification, DamageRedirectTarget, DamageTargetFilter,
+    DamageTargetPlayerScope, DieRollIgnoreRule, DrawReplacementScope, Duration, Effect,
+    EffectScope, FilterProp, LibraryInstructionActor, LibraryPosition, ManaModification,
+    ManaReplacementScope, ManaSpendPermission, PermissionGrantee, PlayerFilter, PreventionAmount,
+    PreventionApplicationScope, PreventionFormula, PreventionScope, QuantityExpr,
+    QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, ReplacementPlayerScope,
+    RoundingMode, SourceExclusion, StaticCondition, StaticDefinition, SubAbilityLink,
+    TapStateChange, TargetFilter, TokenAttackDestination, TriggerConstraint, TriggerDefinition,
+    TypeFilter, TypedFilter,
 };
 use crate::types::ability::{CardPlayMode, CastingPermission, PlayerScope};
 use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
@@ -866,6 +867,8 @@ fn parse_replacement_line_inner(
         || nom_primitives::scan_contains(&lower, "counter would be put on")
         || nom_primitives::scan_contains(&lower, "would put one or more counters")
         || nom_primitives::scan_contains(&lower, "would put a counter")
+        // CR 614.1a: the scope-anchor combinator is the detector — every anchor routes here (Zabaz, the Glimmerwasp's keyword-triggered anchor has no other marker).
+        || nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor).is_some()
     {
         if let Some(def) = parse_counter_replacement(&lower, &text) {
             return Some(def);
@@ -14874,16 +14877,21 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
     let mut def = ReplacementDefinition::new(ReplacementEvent::AddCounter)
         .quantity_modification(modification)
         .description(original_text.to_string());
-    if let Some((valid_card, anchor)) = parse_counter_replacement_valid_card(lower) {
-        def = def.valid_card(valid_card);
-        // CR 614.16: effect-worded doublers ("if an effect would put ...",
-        // Doubling Season) apply only to effect-caused placements; bare
-        // wordings ("counters would be put on ...", Constrictor) stay
-        // cause-blind. The gate arm reads the placement's `CounterCause` at
-        // runtime.
-        if matches!(anchor, CounterScopeAnchor::EffectWorded) {
-            def = def.condition(ReplacementCondition::EffectCausedPlacement);
+    match parse_counter_replacement_scope(lower) {
+        Some((anchor, Some(valid_card))) => {
+            def = def.valid_card(valid_card);
+            if let Some(condition) = anchor.condition() {
+                def = def.condition(condition);
+            }
         }
+        // CR 614.1a + CR 702.43a: a keyword-triggered anchor is the line's only
+        // routing evidence, and its origin gate is meaningful only on the scoped
+        // object; without a parsed scope the definition would replace every
+        // placement, so fail closed and leave the line unsupported.
+        Some((CounterScopeAnchor::KeywordTriggered(_), None)) => return None,
+        // Pre-existing behavior: bare / effect-worded lines without an object scope
+        // (actor-scoped Vorinclex wordings) keep their scope-free definition.
+        Some((CounterScopeAnchor::EffectWorded | CounterScopeAnchor::Bare, None)) | None => {}
     }
     // CR 614.1a: Vorinclex/Halving Season count doublers-and-halvers scope by the
     // player *putting* the counters (the actor), per the official Vorinclex ruling
@@ -14918,24 +14926,51 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
 
 /// CR 614.16: which counter-replacement scope wording the anchor matched —
 /// the effect-worded branch ("an effect would put ...", Doubling Season)
-/// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the bare
-/// branch ("counters would be put on ...", Constrictor) leaves it untagged.
+/// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the
+/// keyword-triggered branch ("a modular triggered ability would put ...",
+/// Zabaz, the Glimmerwasp) stamps `ReplacementCondition::PlacementByTaggedAbility`,
+/// and the bare branch ("counters would be put on ...", Constrictor) leaves it
+/// untagged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CounterScopeAnchor {
     EffectWorded,
     Bare,
+    /// CR 702.43a + CR 614.1a: "a <keyword> triggered ability would put …"
+    /// (Zabaz, the Glimmerwasp) — only placements proposed by that keyword's
+    /// triggered ability.
+    KeywordTriggered(AbilityTag),
 }
 
-fn parse_counter_replacement_valid_card(lower: &str) -> Option<(TargetFilter, CounterScopeAnchor)> {
+impl CounterScopeAnchor {
+    /// The replacement condition each scope wording carries.
+    fn condition(self) -> Option<ReplacementCondition> {
+        match self {
+            // CR 614.16: effect-worded doublers ("if an effect would put ...",
+            // Doubling Season) apply only to effect-caused placements. The gate
+            // arm reads the placement's `CounterCause` at runtime.
+            Self::EffectWorded => Some(ReplacementCondition::EffectCausedPlacement),
+            // CR 614.1a + CR 702.43a: keyword-origin gate.
+            Self::KeywordTriggered(tag) => {
+                Some(ReplacementCondition::PlacementByTaggedAbility { tag })
+            }
+            // Bare wordings stay cause-blind (Winding Constrictor).
+            Self::Bare => None,
+        }
+    }
+}
+
+/// The scope anchor a counter-replacement line uses, with its object scope
+/// when the type phrase and tail after the anchor parse (`None` otherwise).
+fn parse_counter_replacement_scope(
+    lower: &str,
+) -> Option<(CounterScopeAnchor, Option<TargetFilter>)> {
     let (_, anchor, after_anchor) =
         nom_primitives::scan_preceded(lower, parse_counter_replacement_scope_anchor)?;
     let (filter, rest) = parse_type_phrase_folding(after_anchor);
-    if !is_counter_replacement_object_scope(&filter)
-        || parse_counter_replacement_scope_tail(rest).is_err()
-    {
-        return None;
-    }
-    Some((filter, anchor))
+    let scope = (is_counter_replacement_object_scope(&filter)
+        && parse_counter_replacement_scope_tail(rest).is_ok())
+    .then_some(filter);
+    Some((anchor, scope))
 }
 
 fn is_counter_replacement_object_scope(filter: &TargetFilter) -> bool {
@@ -14963,6 +14998,22 @@ fn parse_counter_replacement_scope_anchor(input: &str) -> OracleResult<'_, Count
         value(
             CounterScopeAnchor::EffectWorded,
             tag("an effect would put a counter on "),
+        ),
+        // CR 702.43a + CR 614.1a: "a <keyword> triggered ability would put … on " —
+        // gated to placements proposed by that keyword's triggered ability.
+        map(
+            (
+                nom_primitives::parse_article,
+                nom_primitives::parse_triggered_ability_tag,
+                tag(" triggered ability would put "),
+                alt((tag("one or more "), tag("a "))),
+                opt(terminated(
+                    nom_primitives::parse_strict_counter_type,
+                    tag(" "),
+                )),
+                alt((tag("counters on "), tag("counter on "))),
+            ),
+            |(_, ability_tag, _, _, _, _)| CounterScopeAnchor::KeywordTriggered(ability_tag),
         ),
     ))
     .parse(input)
@@ -30302,6 +30353,102 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 ..
             })) if type_filters == vec![TypeFilter::Creature]
         ));
+        // CR 614.16: the bare anchor carries no origin or cause gate — the
+        // sibling of Zabaz's keyword-triggered anchor below.
+        assert_eq!(def.condition, None);
+    }
+
+    const ZABAZ_LINE_2: &str = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+
+    /// T-P1 — CR 614.1a + CR 702.43a: Zabaz, the Glimmerwasp's verbatim second
+    /// line parses to an `AddCounter` replacement adding one +1/+1 counter to a
+    /// creature you control, gated to placements a modular triggered ability
+    /// proposes.
+    #[test]
+    fn counter_replacement_keyword_triggered_anchor_zabaz() {
+        let def = parse_replacement_line(ZABAZ_LINE_2, "Zabaz, the Glimmerwasp")
+            .expect("Zabaz's modular-gated counter replacement must parse");
+        let expected = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(QuantityModification::Plus { value: 1 })
+            .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+            .valid_card(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
+            .condition(ReplacementCondition::PlacementByTaggedAbility {
+                tag: AbilityTag::Modular,
+            })
+            .description(ZABAZ_LINE_2.to_string());
+        assert_eq!(def, expected);
+    }
+
+    /// T-P2 — CR 702.43a + CR 614.1a + CR 614.16: the counter-scope anchor
+    /// building block. The keyword-triggered arm composes article, keyword,
+    /// verb phrase, count, optional counter type and noun; the existing bare
+    /// and effect-worded arms are unchanged. The first input is Zabaz, the
+    /// Glimmerwasp's printed wording. The singular ("a counter") and untyped
+    /// ("one or more counters") inputs are synthetic: no printed card has them,
+    /// Zabaz is the nearest, and they pin the two wordings the effect-worded
+    /// anchors also accept.
+    #[test]
+    fn counter_scope_anchor_keyword_triggered_arm() {
+        for input in [
+            "a modular triggered ability would put one or more +1/+1 counters on ",
+            "a modular triggered ability would put a counter on ",
+            "a modular triggered ability would put one or more counters on ",
+        ] {
+            assert_eq!(
+                parse_counter_replacement_scope_anchor(input),
+                Ok((
+                    "",
+                    CounterScopeAnchor::KeywordTriggered(AbilityTag::Modular)
+                )),
+                "{input:?}"
+            );
+        }
+        assert_eq!(
+            parse_counter_replacement_scope_anchor("an effect would put a counter on "),
+            Ok(("", CounterScopeAnchor::EffectWorded))
+        );
+        assert_eq!(
+            parse_counter_replacement_scope_anchor("counters would be put on "),
+            Ok(("", CounterScopeAnchor::Bare))
+        );
+        for hostile in [
+            // Boast is an activated keyword, not a triggered-keyword tag.
+            "a boast triggered ability would put a counter on ",
+            // "triggered" is part of the grammar.
+            "a modular ability would put a counter on ",
+        ] {
+            assert!(
+                parse_counter_replacement_scope_anchor(hostile).is_err(),
+                "{hostile:?} must not match a counter-scope anchor"
+            );
+        }
+    }
+
+    /// T-P4 — CR 614.1a + CR 702.43a: a keyword-anchored line whose object
+    /// scope does not parse fails closed instead of producing an ungated
+    /// every-placement replacement. Synthetic hostile text: no printed card
+    /// exhibits this shape — the "a <keyword> triggered ability would" grammar
+    /// has exactly one printed card, Zabaz, the Glimmerwasp ("If a modular
+    /// triggered ability would put one or more +1/+1 counters on a creature you
+    /// control, that many plus one +1/+1 counters are put on it instead."),
+    /// whose verbatim line is T-P1's positive; " this turn" here breaks the
+    /// scope tail.
+    #[test]
+    fn counter_replacement_keyword_triggered_anchor_fails_closed_without_scope() {
+        let text = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control this turn, that many plus one +1/+1 counters are put on it instead.";
+        let lower = text.to_lowercase();
+        // Reach-guard: the anchor is found, so the gate routes the line to the
+        // counter branch and the `None` comes from the fail-closed arm.
+        let (_, anchor, _) =
+            nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor)
+                .expect("keyword-triggered anchor present");
+        assert_eq!(
+            anchor,
+            CounterScopeAnchor::KeywordTriggered(AbilityTag::Modular)
+        );
+        assert_eq!(parse_replacement_line(text, "Zabaz, the Glimmerwasp"), None);
     }
 
     fn controlled_or_branch_types(valid_card: Option<TargetFilter>) -> Vec<Vec<TypeFilter>> {

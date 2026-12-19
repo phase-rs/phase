@@ -257,6 +257,10 @@ export function ScrollableCardStrip({
     };
   }, [updateScrollState, stripRef]);
 
+  // Adding or removing cards changes how far the strip scrolls without resizing
+  // or scrolling it, so neither listener above reports it.
+  useEffect(updateScrollState, [children, updateScrollState]);
+
   const scroll = useCallback(
     (direction: -1 | 1) => {
       const el = stripRef.current;
