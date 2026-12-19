@@ -2,6 +2,12 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { drawFaceWithdrawn } from "../../animation/cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS, DRAW_LANDING_MS, FAN_SETTLE_MAX_MS } from "../../animation/cardFlightTiming.ts";
+import {
+  DRAW_RETARGET_MS,
+  type DrawApproachState,
+  INITIAL_DRAW_APPROACH,
+  stepDrawApproach,
+} from "../../animation/drawApproach.ts";
 import type { ActiveHandDraw } from "../../animation/presenters/types.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -92,8 +98,13 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     const origin = node.getBoundingClientRect();
     let landingAt: number | undefined;
     let missingFrames = 0;
-    let parked = false;
     let released = false;
+    let approach: DrawApproachState = { ...INITIAL_DRAW_APPROACH };
+    let lastFrameMs: number | null = null;
+    let targetPose: CardPose = to;
+    let retargetDelta: CardPose | null = null;
+    let retargetAt = 0;
+    let tracking = false;
     const fanSettled = createHandSettleTracker(ownerId);
     const paint = (pose: CardPose) => {
       node.style.width = `${pose.w}px`;
@@ -132,39 +143,72 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
       }
       if (now >= launchAt) {
         node.style.visibility = "visible";
-        const t = clamp((now - launchAt) / duration);
+        const committed = committedSeq >= snapshotSeq;
+        const dt = lastFrameMs === null ? Math.max(0, now - launchAt) : Math.max(0, now - lastFrameMs);
+        lastFrameMs = now;
+        approach = stepDrawApproach(approach, dt, duration, committed);
+        const t = approach.progress;
         if (departureBack.current) departureBack.current.style.visibility = t < 0.5 ? "inherit" : "hidden";
         if (faces.current && flip) faces.current.style.transform = `rotateY(${180 * (1 - ease(t))}deg)`;
         if (!from) node.style.opacity = String(ease(t));
-        if (t < 1 || committedSeq < snapshotSeq) {
-          if (parked) return true;
-          parked = t >= 1;
-          const pose = from ? between(from, to, ease(t)) : to;
-          if (from) {
-            const lift = Math.sin(Math.PI * t);
-            pose.y -= lift * to.h * 0.24;
-            pose.w *= 1 + lift * 0.14;
-            pose.h *= 1 + lift * 0.14;
+        const target = committed ? drawHandSurface(objectId, ownerId) : null;
+        if (target) {
+          missingFrames = 0;
+          const live = measureDrawHandCard(target).pose;
+          if (!tracking) {
+            tracking = true;
+            // Keep the angle on the same branch `between` already used for `to`.
+            const originAngle = from?.angleDeg ?? 0;
+            const oldRel = ((targetPose.angleDeg - originAngle + 540) % 360) - 180;
+            const liveRel = ((live.angleDeg - originAngle + 540) % 360) - 180;
+            retargetDelta = {
+              x: targetPose.x - live.x,
+              y: targetPose.y - live.y,
+              w: targetPose.w - live.w,
+              h: targetPose.h - live.h,
+              angleDeg: oldRel - liveRel,
+            };
+            retargetAt = now;
           }
-          paint(pose);
-          paintPlateClip();
-          paintStripClip(ease(clamp((t - 0.6) / 0.4)));
-        } else {
-          const target = drawHandSurface(objectId, ownerId);
+          targetPose = live;
+        }
+        let aimed = targetPose;
+        let gliding = false;
+        if (retargetDelta) {
+          const elapsed = now - retargetAt;
+          if (elapsed >= DRAW_RETARGET_MS) retargetDelta = null;
+          else {
+            const remaining = 1 - ease(elapsed / DRAW_RETARGET_MS);
+            aimed = {
+              x: targetPose.x + retargetDelta.x * remaining,
+              y: targetPose.y + retargetDelta.y * remaining,
+              w: targetPose.w + retargetDelta.w * remaining,
+              h: targetPose.h + retargetDelta.h * remaining,
+              angleDeg: targetPose.angleDeg + retargetDelta.angleDeg * remaining,
+            };
+            gliding = true;
+          }
+        }
+        const pose = from ? between(from, aimed, ease(t)) : aimed;
+        if (from) {
+          const lift = Math.sin(Math.PI * t);
+          pose.y -= lift * aimed.h * 0.24;
+          pose.w *= 1 + lift * 0.14;
+          pose.h *= 1 + lift * 0.14;
+        }
+        paint(pose);
+        paintPlateClip();
+        paintStripClip(ease(clamp((t - 0.6) / 0.4)));
+        if (committed && t >= 1) {
           if (target) {
-            missingFrames = 0;
             landingAt ??= now;
-            const settle = clamp((now - landingAt) / (DRAW_LANDING_MS * pace));
-            paint(between(to, measureDrawHandCard(target).pose, ease(settle)));
-            paintPlateClip();
-            paintStripClip(1);
             // Release only once the whole hand fan has stopped: the engine
-            // commit starts a ~150 ms neighbour re-fan that outlasts this landing
-            // leg, and handing over early shows the neighbours' settle as a jump.
-            // The card's own placeholder covers a pending or failed image; the
-            // card must be usable as soon as the flight lands.
+            // commit starts a ~150 ms neighbour re-fan, and handing over early
+            // shows the neighbours' settle as a jump. The card's own placeholder
+            // covers a pending or failed image; the card must be usable as soon
+            // as the flight lands.
             released =
-              (settle >= 1 && fanSettled()) ||
+              (!gliding && fanSettled()) ||
               now - landingAt >= (DRAW_LANDING_MS + FAN_SETTLE_MAX_MS) * pace;
           } else {
             released = ++missingFrames >= 3;

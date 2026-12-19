@@ -372,7 +372,9 @@ describe("card flight effect", () => {
     harness.frame(0);
     expect(harness.frame(4100)).toBe(true);
     expect(harness.releases).toEqual([]);
-    expectPose(harness.flight.currentState(), TO);
+    // The uncommitted leg approaches its provisional slot but never reaches it.
+    expect(harness.flight.currentState().x).toBeCloseTo(TO.x, 0);
+    expect(harness.flight.currentState().y).toBeCloseTo(TO.y, 0);
 
     committed = true;
     harness.frame(4116);
@@ -382,6 +384,67 @@ describe("card flight effect", () => {
     expect(harness.releases).toEqual(["land"]);
     harness.flight.dispose(false);
     expect(dispose).toHaveBeenCalledWith(false);
+  });
+
+  it("keeps a draw flight moving while the commit is pending instead of parking on the provisional slot", () => {
+    const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
+      aim: () => ({ kind: "provisional", el: null, pose: { ...TO } }),
+      draw: { cancelled: () => false, dispose: vi.fn() },
+    });
+    const positions: Array<{ x: number; y: number }> = [];
+    for (let ms = 0; ms <= 1500; ms += FRAME_MS) {
+      harness.frame(ms);
+      const { x, y } = harness.flight.currentState();
+      positions.push({ x, y });
+    }
+    const deltas = positions.slice(1).map((pose, i) => Math.hypot(pose.x - positions[i].x, pose.y - positions[i].y));
+    // Every 16 ms frame moves until the approach nears the uncommitted cap.
+    for (const delta of deltas) expect(delta).toBeGreaterThan(0);
+    // Past the slow-from point the speed is monotonically non-increasing.
+    for (let i = 18; i < deltas.length; i += 1) {
+      expect(deltas[i]).toBeLessThanOrEqual(deltas[i - 1] + 1e-9);
+    }
+    // It has approached, but never reached, the provisional slot.
+    const end = positions[positions.length - 1];
+    expect(Math.hypot(end.x - TO.x, end.y - TO.y)).toBeGreaterThan(0);
+    expect(Math.hypot(end.x - FROM.x, end.y - FROM.y)).toBeLessThan(Math.hypot(TO.x - FROM.x, TO.y - FROM.y));
+    expect(harness.releases).toEqual([]);
+  });
+
+  it("glides from the provisional slot to the own node on a late commit without restarting the leg", () => {
+    const element = document.createElement("div");
+    const real = { ...TO, w: 48, h: 73, x: TO.x - 20, angleDeg: -8 };
+    let committed = false;
+    let settled = false;
+    const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
+      committed: () => committed,
+      aim: () => committed
+        ? { kind: "own", el: element, pose: { ...real }, opacity: 1, faceImagesSettled: true, settled }
+        : { kind: "provisional", el: null, pose: { ...TO } },
+      draw: { cancelled: () => false, dispose: vi.fn() },
+    });
+    const position = () => {
+      const { x, y } = harness.flight.currentState();
+      return { x, y };
+    };
+    for (let ms = 0; ms <= 336; ms += FRAME_MS) harness.frame(ms);
+    const beforePrevious = position();
+    harness.frame(352);
+    const before = position();
+    committed = true;
+    harness.frame(368);
+    const after = position();
+    const previousDelta = Math.hypot(before.x - beforePrevious.x, before.y - beforePrevious.y);
+    const changeDelta = Math.hypot(after.x - before.x, after.y - before.y);
+    // The leg keeps moving across the aim-key change: no restart to a standstill.
+    expect(changeDelta).toBeGreaterThan(0);
+    expect(changeDelta).toBeLessThanOrEqual(2 * previousDelta + 1e-9);
+    for (let ms = 384; ms <= 896; ms += FRAME_MS) harness.frame(ms);
+    expect(harness.releases).toEqual([]);
+    expectPose(harness.flight.currentState(), real);
+    settled = true;
+    harness.frame(912);
+    expect(harness.releases).toEqual(["land"]);
   });
 
   it("a draw flight holds its release while the hand fan is unsettled, then lands when it settles", () => {

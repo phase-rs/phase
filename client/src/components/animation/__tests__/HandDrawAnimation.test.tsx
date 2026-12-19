@@ -68,7 +68,7 @@ it("lands on the committed hand slot and releases its tail", () => {
     const flight = screen.getByText("Card back").closest("[data-hand-draw-flight]");
     advance(500);
     expect(draw.release).not.toHaveBeenCalled();
-    expect(flight).toHaveStyle({ transform: "translate(370px, 58px) rotate(-180deg)" });
+    expect(flight).toHaveStyle({ visibility: "visible" });
 
     useGameStore.setState({ lastCommittedSeq: seq });
     commitPresentationTail(seq);
@@ -146,14 +146,14 @@ it("paints a main hand draw in the viewport stacking context, offset from the fl
   const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(320, 12, 0, 0));
   const { unmount, container } = render(<>
     <div data-flex-zone="player-row"><div data-player-hand data-draw-hand="4" /></div>
-    <HandDrawAnimation draw={drawFixture({ layer: "board" })} />
+    <HandDrawAnimation draw={drawFixture({ layer: "board", from: null, to: { x: 400, y: 100, w: 60, h: 84, angleDeg: 0 } })} />
   </>);
   try {
     advance(500);
     const flight = screen.getByText("Card back").closest<HTMLElement>("[data-hand-draw-flight]")!;
     expect(container.querySelector("[data-hand-draw-flight]")).toBeNull();
     expect(Number(flight.style.zIndex)).toBe(GAME_Z.handDrag);
-    expect(flight).toHaveStyle({ transform: "translate(50px, 46px) rotate(-180deg)" });
+    expect(flight).toHaveStyle({ transform: "translate(50px, 46px) rotate(0deg)" });
   } finally {
     unmount();
     rect.mockRestore();
@@ -328,6 +328,32 @@ it("holds a Classic landing until the hand fan stops moving, then releases on th
     // The neighbours stop: the next sample confirms the fan is at rest.
     advance(826);
     expect(draw.release).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    useGameStore.setState({ lastCommittedSeq: previousSeq });
+  }
+});
+
+it("keeps moving before commit instead of parking at the slot", () => {
+  const previousSeq = useGameStore.getState().lastCommittedSeq;
+  const { advance } = drawFrames();
+  const draw = drawFixture();
+  const { unmount } = render(<HandDrawAnimation draw={draw} />);
+  try {
+    const flight = screen.getByText("Card back").closest<HTMLElement>("[data-hand-draw-flight]")!;
+    let previous: string | null = null;
+    let run = 0;
+    for (let now = 0; now <= 1000; now += 16) {
+      advance(now);
+      if (now < 464) continue;
+      if (flight.style.transform === previous) run += 1;
+      else {
+        previous = flight.style.transform;
+        run = 1;
+      }
+      expect(run).toBeLessThan(3);
+    }
+    expect(draw.release).not.toHaveBeenCalled();
   } finally {
     unmount();
     useGameStore.setState({ lastCommittedSeq: previousSeq });
