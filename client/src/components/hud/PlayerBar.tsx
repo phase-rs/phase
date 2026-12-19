@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -125,6 +126,18 @@ function findBarSlot(frame: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** Scratch strip mock-ups: the seat's identity beside its life total. */
+function StripAvatar({ label, seatColor, avatarIdentity }: { label: string; seatColor?: string; avatarIdentity?: PlayerAvatarIdentity | null }) {
+  const avatar = usePlayerAvatarImage(avatarIdentity ?? null);
+  return (
+    <span aria-hidden className="two-mains-avatar" style={{ "--seat": seatColor ?? "#94a3b8" } as CSSProperties}>
+      {avatar.src ? (
+        <img src={avatar.src} alt="" draggable={false} onError={() => avatar.advanceFailedSource(avatar.src as string)} />
+      ) : label.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
 interface PlayerBarProps {
   playerId: PlayerId;
   /** Display name, used by the avatar's hover preview and accessible name. */
@@ -164,6 +177,7 @@ export function PlayerBar({
   label,
   tone,
   seatColor,
+  avatarIdentity,
   underAttack,
   step,
   onClick,
@@ -451,6 +465,7 @@ export function PlayerBar({
           title={`${label} - ${step.turn}`}
           className={`relative flex min-w-9 shrink-0 items-center justify-center rounded-md px-0.5 ${tone === "lime" ? "cursor-pointer ring-2 ring-lime-300" : ""}`}
         >
+          {stripMode && <StripAvatar label={label} seatColor={seatColor} avatarIdentity={avatarIdentity} />}
           <div data-glide="life" data-testid="bar-life" className="two-mains-life flex leading-none [&_span]:!py-0">
             <LifeTotal playerId={playerId} size="lg" hideLabel pop />
           </div>
