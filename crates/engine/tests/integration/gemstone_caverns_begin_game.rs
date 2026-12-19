@@ -1141,3 +1141,168 @@ fn gemstone_caverns_starting_player_gets_no_begin_game_prompt() {
         "Gemstone Caverns must stay in the starting player's hand",
     );
 }
+
+/// Build a two-player game in which P1's whole library (and so its opening
+/// hand) is Gemstone Caverns plus six Forests and P0's is seven Forests, then
+/// start it through the CR 103.1 production entry point: a die roll decides who
+/// chooses, and that player names the starting player. Returns the state at the
+/// mulligan decision.
+fn start_through_die_roll_choice(db: &CardDatabase, starting_player: PlayerId) -> GameState {
+    let mut state = GameState::new(format_for_seats(2), 2, 42);
+    for (player, names) in [
+        (PlayerId(0), vec!["Forest"; 7]),
+        (
+            PlayerId(1),
+            std::iter::once("Gemstone Caverns")
+                .chain(std::iter::repeat_n("Forest", 6))
+                .collect(),
+        ),
+    ] {
+        for name in names {
+            let face = db
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} must be in the card database"));
+            create_object_from_card_face(&mut state, face, player);
+        }
+    }
+
+    let result = engine::game::engine::start_game(&mut state);
+    state.waiting_for = result.waiting_for;
+    let WaitingFor::ChooseStartingPlayer {
+        player: chooser, ..
+    } = state.waiting_for
+    else {
+        panic!(
+            "reach guard: the start rests at the CR 103.1 choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    let result = apply(
+        &mut state,
+        chooser,
+        GameAction::ChooseStartingPlayer {
+            player: starting_player,
+        },
+    )
+    .expect("the die-roll winner names the starting player");
+    state.waiting_for = result.waiting_for;
+    assert!(
+        matches!(state.waiting_for, WaitingFor::MulliganDecision { .. }),
+        "reach guard: the mulligan flow is open, got {:?}",
+        state.waiting_for
+    );
+    state
+}
+
+/// Issue #8999: Gemstone Caverns' opening-hand action must be offered in a game
+/// started the way real games start. CR 103.1: the die-roll winner names the
+/// starting player; P0 is named, so P1 is not the starting player and its
+/// opening-hand Caverns is offered (CR 103.6 + CR 103.6a). Accepting puts it
+/// onto the battlefield with its luck counter and exiles a card from P1's hand.
+#[test]
+fn gemstone_caverns_is_offered_when_the_die_roll_winner_names_the_opponent_to_start() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut state = start_through_die_roll_choice(db, PlayerId(0));
+    keep_both_hands(&mut state);
+
+    let caverns = gemstone_in_hand(&state);
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+
+    assert_eq!(state.objects[&caverns].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&caverns]
+            .counters(Reader::Outside)
+            .get(&CounterType::Generic("luck".to_string()))
+            .copied(),
+        Some(1),
+        "Gemstone Caverns begins the game with a luck counter on it"
+    );
+    assert_eq!(
+        state.players[1].hand.len(),
+        5,
+        "P1 put Caverns onto the battlefield and exiled one more card from its seven"
+    );
+    assert_first_turn_begins(&state, PlayerId(0));
+}
+
+/// Issue #8999, the other half of the card: "If this card is in your opening
+/// hand and you're not the starting player". CR 103.1: when the die-roll winner
+/// names Caverns' holder as the starting player, the condition is false, so no
+/// prompt is offered. The first turn begins with Caverns still in P1's hand,
+/// where it is an ordinary land that taps for {C}.
+#[test]
+fn gemstone_caverns_is_not_offered_when_its_holder_is_named_to_start() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut state = start_through_die_roll_choice(db, PlayerId(1));
+    keep_both_hands(&mut state);
+
+    let caverns = gemstone_in_hand(&state);
+    assert_eq!(state.objects[&caverns].zone, Zone::Hand);
+    assert_eq!(state.players[1].hand.len(), 7);
+    assert_first_turn_begins(&state, PlayerId(1));
+}
+
+/// Issue #8999: CR 103.5 + CR 103.6: the opening hand is the hand a player keeps
+/// after mulligans, so a non-starting player who mulligans into Gemstone
+/// Caverns and keeps is still offered its opening-hand action. P1's library is
+/// exactly seven cards, so the redraw is the same seven; P1 bottoms a Forest
+/// and keeps six cards with Caverns among them.
+#[test]
+fn gemstone_caverns_is_offered_after_its_holder_mulligans() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let (mut state, _) = setup_game(db);
+
+    let mut mulliganed = false;
+    while let WaitingFor::MulliganDecision { pending, .. } = state.waiting_for.clone() {
+        let entry = pending
+            .first()
+            .expect("a pending mulligan decision")
+            .clone();
+        let action = match entry.phase {
+            engine::types::game_state::MulliganDecisionPhase::BottomCards { count, .. } => {
+                assert_eq!(entry.player, PlayerId(1), "only P1 mulliganed");
+                let forests: Vec<_> = state.players[1]
+                    .hand
+                    .iter()
+                    .copied()
+                    .filter(|id| state.objects[id].name == "Forest")
+                    .take(usize::from(count))
+                    .collect();
+                GameAction::SelectCards { cards: forests }
+            }
+            engine::types::game_state::MulliganDecisionPhase::Declare
+                if entry.player == PlayerId(1) && !mulliganed =>
+            {
+                mulliganed = true;
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Mulligan,
+                }
+            }
+            engine::types::game_state::MulliganDecisionPhase::Declare => {
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                }
+            }
+        };
+        let result = apply(&mut state, entry.player, action).expect("mulligan step");
+        state.waiting_for = result.waiting_for;
+    }
+    assert!(mulliganed, "reach guard: P1 took a mulligan");
+    assert_eq!(
+        state.players[1].hand.len(),
+        6,
+        "reach guard: P1 kept six cards after one mulligan"
+    );
+
+    let caverns = gemstone_in_hand(&state);
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+
+    assert_eq!(state.objects[&caverns].zone, Zone::Battlefield);
+    assert_first_turn_begins(&state, PlayerId(0));
+}
