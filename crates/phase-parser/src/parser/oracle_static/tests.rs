@@ -47466,12 +47466,17 @@ fn parenthesized_own_cast_zone_rule_lowers_permission_and_restriction() {
     assert_eq!(restriction, haakon_restriction);
 }
 
-/// The parenthetical is recognized only as a whole line holding exactly the
-/// cast-zone rule; other reminder text and near shapes stay reminder text.
-/// Dark Tutor is the only printed member, so every line but the first is a
-/// synthetic near miss of its rule (no printed card carries them).
+/// Dark Tutor's printed parenthetical parses to its cast-zone rule; every
+/// other shape here is reminder text or a near miss that must stay unparsed.
+/// The test must discriminate: a parser that always returns `None` passes the
+/// rejection rows only because Dark Tutor's line is absent.
 #[test]
 fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
+    let printed = "(Cast only from your graveyard. Then exile it.)";
+    assert!(
+        try_parse_parenthesized_own_cast_zone_rule(printed).is_some(),
+        "{printed} must lower"
+    );
     for line in [
         // Reminder text of a CR-defined rule (CR 205.4e legendary sorcery).
         "(You may cast a legendary sorcery only if you control a legendary creature or planeswalker.)",

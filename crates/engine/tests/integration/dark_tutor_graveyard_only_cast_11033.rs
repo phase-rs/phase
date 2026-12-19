@@ -20,6 +20,7 @@
 //! atomic record (inlined): it is not in the integration fixture.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -46,6 +47,8 @@ const HELA_ATOMIC: &str = r#"{"data":{"Hela, Mistress of Darkness // Dark Tutor"
 const DARK_TUTOR_MANA: &[ManaType] = &[Black, Black, Colorless];
 /// Hela's printed cost: {4}{B}{B}.
 const HELA_MANA: &[ManaType] = &[Black, Black, Colorless, Colorless, Colorless, Colorless];
+const BEARS: &str = "Grizzly Bears";
+const HUMILITY: &str = "All creatures lose all abilities and have base power and toughness 1/1.";
 
 fn hela_db() -> CardDatabase {
     let path = std::env::temp_dir().join(format!(
@@ -372,32 +375,76 @@ fn yixlid_jailer_stops_the_graveyard_cast() {
 }
 
 /// CR 109.2: Humility ("All creatures lose all abilities...") names a bare card
-/// type, which means battlefield permanents; it can't strip Hela's Adventure
-/// face's permission in the graveyard, so Dark Tutor is still offered.
+/// type, which means battlefield permanents; it can't strip Dark Tutor's
+/// Adventure face's graveyard permission, so Dark Tutor is still offered and
+/// castable from the graveyard.
 #[test]
 fn humility_does_not_stop_the_graveyard_cast() {
-    let (r, hela) = board(Zone::Graveyard, DARK_TUTOR_MANA);
-    let mut state = r.state().clone();
+    let db = hela_db();
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    let humility = s
-        .add_creature(P1, "Humility", 1, 1)
-        .with_static_definition(
-            StaticDefinition::continuous()
-                .affected(TargetFilter::Typed(TypedFilter::creature()))
-                .modifications(vec![ContinuousModification::RemoveAllAbilities]),
-        )
-        .id();
-    let donor = s.build();
-    let mut obj = donor.state().objects[&humility].clone();
-    obj.id = ObjectId(9_000);
-    state.battlefield.push_back(obj.id);
-    state.objects.insert(obj.id, obj);
-    let humble = GameRunner::from_state(state);
-    assert!(
-        offered(&humble, hela),
-        "Dark Tutor is offered under Humility"
+    s.with_library_top(P0, &["Spare A", "Spare B", "Spare C"]);
+    let hela = s.add_real_card(P0, HELA, Zone::Graveyard, &db);
+    // Humility is an enchantment: its creature filter excludes itself, so its
+    // RemoveAllAbilities stays active instead of switching itself off.
+    let _humility = s.add_enchantment_from_oracle(P1, "Humility", HUMILITY).id();
+    let bears = s.add_creature(P0, BEARS, 2, 2).id();
+    s.with_mana_pool(
+        P0,
+        DARK_TUTOR_MANA
+            .iter()
+            .map(|m| ManaUnit::new(*m, ObjectId(0), false, vec![]))
+            .collect(),
     );
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), &db);
+    assert_dark_tutor_parsed(&r, hela);
+    // Humility is active: Bears (2/2) is stripped to a 1/1. If Humility had
+    // been a creature matching its own filter it would have removed its own
+    // ability and Bears would stay 2/2.
+    r.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(r.state_mut());
+    let bears = &r.state().objects[&bears];
+    assert_eq!(
+        bears.power(Reader::Outside),
+        Some(1),
+        "Humility sets base power 1/1"
+    );
+    assert_eq!(
+        bears.toughness(Reader::Outside),
+        Some(1),
+        "Humility sets base toughness 1/1"
+    );
+    // Dark Tutor is offered and castable from the graveyard under Humility.
+    assert!(offered(&r, hela), "Dark Tutor is offered under Humility");
+    let life_before = r.life(P0);
+    let adventure_face = GameAction::ChooseAdventureFace { creature: false };
+    r.act(cast_action(&r, hela))
+        .expect("start the graveyard cast");
+    assert_eq!(
+        engine::ai_support::legal_actions(r.state()),
+        vec![adventure_face.clone()],
+        "only Dark Tutor is offered under Humility"
+    );
+    r.act(adventure_face).expect("cast Dark Tutor");
+    pass_until_prompt_or_empty(&mut r);
+    let WaitingFor::SearchChoice { cards, .. } = &r.state().waiting_for else {
+        panic!(
+            "Dark Tutor searches the library; waiting_for = {:?}",
+            r.state().waiting_for
+        )
+    };
+    let found = cards[0];
+    r.act(GameAction::SelectCards { cards: vec![found] })
+        .expect("choose the searched card");
+    pass_until_prompt_or_empty(&mut r);
+    assert!(r.state().stack.is_empty(), "Dark Tutor resolved");
+    assert_eq!(
+        r.state().objects[&hela].zone,
+        Zone::Exile,
+        "Dark Tutor is exiled"
+    );
+    assert_eq!(r.life(P0), life_before - 3, "you lose 3 life");
 }
 
 /// CR 601.3: without its cost, the graveyard cast is not offered — the offer is

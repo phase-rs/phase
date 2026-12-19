@@ -15,7 +15,8 @@
 //! a refusal can only come from the restriction, and every refusal row is paired
 //! with a Grizzly Bears control through the same production route.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     CastingRestriction, ContinuousModification, Effect, FilterProp, StaticDefinition, TargetFilter,
@@ -34,6 +35,7 @@ use ManaType::{Black, Blue, Colorless, Green, Red, White};
 const HAAKON_NAME: &str = "Haakon, Stromgald Scourge";
 const HAAKON: &str = "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.";
 const BEARS: &str = "Grizzly Bears";
+const HUMILITY: &str = "All creatures lose all abilities and have base power and toughness 1/1.";
 const APPRAISER_NAME: &str = "Geological Appraiser";
 const APPRAISER: &str = "When this creature enters, if you cast it, discover 3. (Exile cards from the top of your library until you exile a nonland card with mana value 3 or less. Cast it without paying its mana cost or put it into your hand. Put the rest on the bottom in a random order.)";
 const SHIKO_NAME: &str = "Shiko, Paragon of the Way";
@@ -265,9 +267,32 @@ fn yixlid_jailer_stops_haakons_graveyard_cast() {
 /// in the graveyard, so his graveyard cast still works.
 #[test]
 fn humility_does_not_stop_haakons_graveyard_cast() {
-    let (mut r, haakon) =
-        haakon_in_graveyard_with("Humility", TargetFilter::Typed(TypedFilter::creature()));
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let haakon = add_haakon(&mut s, Zone::Graveyard);
+    // Humility is an enchantment: its creature filter excludes itself, so its
+    // RemoveAllAbilities stays active instead of switching itself off.
+    let _humility = s.add_enchantment_from_oracle(P1, "Humility", HUMILITY).id();
+    let bears = s.add_real_card(P0, BEARS, Zone::Battlefield, db());
+    let mut r = build(s);
     assert_haakon_parsed(&r, haakon);
+    // Humility is active: Bears (2/2) is stripped to a 1/1. If Humility had
+    // been a creature matching its own filter it would have removed its own
+    // ability and Bears would stay 2/2.
+    r.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(r.state_mut());
+    let bears = &r.state().objects[&bears];
+    assert_eq!(
+        bears.power(Reader::Outside),
+        Some(1),
+        "Humility sets base power 1/1"
+    );
+    assert_eq!(
+        bears.toughness(Reader::Outside),
+        Some(1),
+        "Humility sets base toughness 1/1"
+    );
+    add_mana(&mut r, HAAKON_MANA);
     cast_and_resolve(&mut r, haakon);
     assert_eq!(names_in(&r, HAAKON_NAME, Zone::Battlefield), 1);
 }
