@@ -13,8 +13,8 @@
 //! CR 715.3a: when casting an adventurer card as an Adventure, only the
 //! alternative characteristics are evaluated to see if it can be cast, so the
 //! face's restriction refuses the hand cast and its permission opens the
-//! graveyard cast. CR 715.3d: the resolved Adventure is exiled ("Then exile
-//! it."), and its owner may then cast Hela from exile.
+//! graveyard cast. The resolved spell is exiled ("Then exile it."), and nothing
+//! on the card lets its owner cast Hela from exile.
 //!
 //! The card is built by `CardDatabase::from_mtgjson` from its printed MTGJSON
 //! atomic record (inlined): it is not in the integration fixture.
@@ -224,11 +224,11 @@ fn only_hela_casts_from_hand() {
     assert_eq!(r.state().objects[&hela].name, HELA);
 }
 
-/// CR 601.3 + CR 715.3a + CR 715.3d: from its owner's graveyard only the Dark
-/// Tutor face is offered; it resolves (search, lose 3 life), is exiled, and Hela
-/// may then be cast from exile.
+/// CR 601.3 + CR 715.3a: from its owner's graveyard only the Dark Tutor face is
+/// offered; it resolves (search, lose 3 life) and is exiled, and Hela can't then
+/// be cast from exile.
 #[test]
-fn dark_tutor_casts_from_graveyard_then_hela_from_exile() {
+fn dark_tutor_casts_from_graveyard_and_hela_stays_in_exile() {
     let (mut r, hela) = board(Zone::Graveyard, DARK_TUTOR_MANA);
     assert!(offered(&r, hela), "the graveyard cast is offered");
 
