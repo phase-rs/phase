@@ -6,7 +6,9 @@ import {
   APPROACH_CAP,
   DRAW_RETARGET_MS,
   type DrawApproachState,
+  drawFlightDurationMs,
   INITIAL_DRAW_APPROACH,
+  recordDrawRelease,
   stepDrawApproach,
 } from "../../animation/drawApproach.ts";
 import type { ActiveHandDraw } from "../../animation/presenters/types.ts";
@@ -92,7 +94,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     if (!node) return;
     const { from, to, pace, delayMs, snapshot, startsFaceUp, snapshotSeq, objectId, ownerId } = draw;
     const launchAt = performance.now() + delayMs;
-    const duration = CLASSIC_DRAW_FLIGHT_MS * pace;
+    const duration = drawFlightDurationMs(CLASSIC_DRAW_FLIGHT_MS) * pace;
     const flip = from !== null && snapshot !== null && !startsFaceUp;
     document.body.append(portal);
     node.style.transform = "none";
@@ -219,6 +221,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             released = ++missingFrames >= 3;
           }
           if (released) {
+            recordDrawRelease((now - launchAt) / pace);
             draw.release();
           }
         }

@@ -6,6 +6,7 @@ import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts
 import type { QuietRemoval } from "../../../animation/presenters/types.ts";
 import { cancelDrawFlights, director } from "../../../animation/director.ts";
 import { isDrawEffect } from "../../../animation/cardDrawFlights.ts";
+import { resetDrawApproachEstimate } from "../../../animation/drawApproach.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -214,6 +215,7 @@ async function playLantern({ extraEvents = [] }: { extraEvents?: GameEvent[] } =
 }
 
 beforeEach(() => {
+  resetDrawApproachEstimate();
   vi.useFakeTimers();
   motion.reduced = false;
   activeBox.boxes.length = 0;

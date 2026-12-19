@@ -1,5 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CLASSIC_DRAW_FLIGHT_MS } from "../../../animation/cardFlightTiming.ts";
+import { drawFlightDurationMs, resetDrawApproachEstimate } from "../../../animation/drawApproach.ts";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
 import { commitPresentationTail, discardPresentationTail, presentationCancelEpoch, trackFlight } from "../../../animation/presentationTail.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
@@ -14,6 +16,7 @@ vi.mock("../ResolvedAnimationImage.tsx", () => ({
 }));
 
 afterEach(() => vi.restoreAllMocks());
+beforeEach(() => resetDrawApproachEstimate());
 
 function drawFixture(overrides: Partial<ActiveHandDraw> = {}): ActiveHandDraw {
   const { engineCommitEpoch, lastCommittedSeq } = useGameStore.getState();
@@ -401,6 +404,65 @@ it("releases a Classic landing at the fan-settle cap while the neighbours keep m
     expect(draw.release).toHaveBeenCalledTimes(1);
   } finally {
     unmount();
+    useGameStore.setState({ lastCommittedSeq: previousSeq });
+  }
+});
+
+it("learns the release lag from a draw and lengthens the next flight past the nominal end", () => {
+  const previousSeq = useGameStore.getState().lastCommittedSeq;
+  const seq = previousSeq + 1;
+  const { advance } = drawFrames();
+  let firstReleases = 0;
+  const first = drawFixture({ snapshotSeq: seq, release: () => { firstReleases += 1; } });
+  const firstRender = render(<HandDrawAnimation draw={first} />);
+  let base = 0;
+  try {
+    for (let now = 0; now <= 896; now += 16) advance(now);
+    expect(firstReleases).toBe(0);
+    useGameStore.setState({ lastCommittedSeq: seq });
+    for (let now = 912; now <= 2000 && firstReleases === 0; now += 16) {
+      advance(now);
+      if (firstReleases > 0) base = now;
+    }
+    expect(firstReleases).toBe(1);
+    // The ~960 ms (unpaced) release is recorded and lengthens the next flight.
+    expect(drawFlightDurationMs(CLASSIC_DRAW_FLIGHT_MS)).toBeGreaterThan(CLASSIC_DRAW_FLIGHT_MS);
+  } finally {
+    firstRender.unmount();
+  }
+
+  const second = drawFixture();
+  const secondRender = render(<HandDrawAnimation draw={second} />);
+  try {
+    const flight = screen.getByText("Card back").closest<HTMLElement>("[data-hand-draw-flight]")!;
+    const position = () => {
+      const match = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(flight.style.transform);
+      return { x: Number(match?.[1]), y: Number(match?.[2]) };
+    };
+    const learned = drawFlightDurationMs(CLASSIC_DRAW_FLIGHT_MS);
+    const nominalEnd = 0.8 * CLASSIC_DRAW_FLIGHT_MS;
+    const target = 0.8 * learned;
+    expect(target).toBeGreaterThan(nominalEnd);
+    let previous: { x: number; y: number } | null = null;
+    let motionAtTarget = 0;
+    for (let elapsed = 0; ; elapsed += 16) {
+      advance(base + elapsed);
+      const current = position();
+      if (previous) {
+        const motion = Math.hypot(current.x - previous.x, current.y - previous.y);
+        if (elapsed >= target) {
+          motionAtTarget = motion;
+          break;
+        }
+      }
+      previous = current;
+    }
+    // The learned duration keeps the card visibly moving past the nominal 450 ms
+    // end, at 0.8 of the learned duration (still approaching before commit).
+    expect(motionAtTarget).toBeGreaterThan(0.5);
+    expect(second.release).not.toHaveBeenCalled();
+  } finally {
+    secondRender.unmount();
     useGameStore.setState({ lastCommittedSeq: previousSeq });
   }
 });
