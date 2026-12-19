@@ -2771,10 +2771,10 @@ select.select-dark option {
   html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.28; }
   html[data-strip="1"] {
     --k: clamp(1, calc(100dvh / 768px), 2.2);
-    --player-bar-height: calc(34px * var(--k));
+    --player-bar-height: calc(30px * var(--k));
   }
   /* The HUD widget is already zoomed by --screen-scale; the strip scales by --k alone, so cancel it. */
-  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(34px * var(--k)); zoom: calc(1 / var(--screen-scale, 1)); }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(30px * var(--k)); zoom: calc(1 / var(--screen-scale, 1)); }
   html[data-strip="1"] [data-two-mains] [data-testid="priority-mode-chips"] { zoom: var(--k); }
   html[data-strip="1"] [data-glide="mana"], html[data-strip="1"] [data-plate-badges] { zoom: var(--k); }
   /* The table edge: a lit top line that fades at both ends, a soft turn-owner tint, rounded shoulders. */
@@ -2804,17 +2804,17 @@ select.select-dark option {
   /* Identity and life. */
   .two-mains-avatar {
     flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 50%;
-    width: calc(24px * var(--k)); height: calc(24px * var(--k)); border: calc(2px * var(--k)) solid var(--seat, #94a3b8);
+    width: calc(22px * var(--k)); height: calc(22px * var(--k)); border: calc(2px * var(--k)) solid var(--seat, #94a3b8);
     background: #0f172a; color: #fff; font-weight: 800; font-size: calc(14px * var(--k)); line-height: 1;
     box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), 0 0 calc(12px * var(--k)) -2px color-mix(in srgb, var(--seat, #94a3b8) 75%, transparent);
   }
   .two-mains-avatar img { width: 100%; height: 100%; object-fit: cover; }
-  html[data-strip="1"] .two-mains-life span { font-size: calc(22px * var(--k)); font-weight: 800; font-variant-numeric: tabular-nums; color: #f1f5f9; text-shadow: 0 1px 0 rgb(0 0 0 / 0.5); }
+  html[data-strip="1"] .two-mains-life span { font-size: calc(20px * var(--k)); font-weight: 800; font-variant-numeric: tabular-nums; color: #f1f5f9; text-shadow: 0 1px 0 rgb(0 0 0 / 0.5); }
   html[data-strip="1"] .two-mains-life { min-width: calc(48px * var(--k)); justify-content: center; }
   html[data-strip="1"] [data-two-mains][data-turn-mine] .two-mains-life span { color: #ecfdf5; }
   /* Steps: every icon readable, the current step a pill, set stops outlined with a bar. */
   html[data-strip="1"] .two-mains-step {
-    height: calc(28px * var(--k)); min-width: calc(28px * var(--k)); padding: 0 calc(5px * var(--k)); border-radius: calc(7px * var(--k));
+    height: calc(25px * var(--k)); min-width: calc(25px * var(--k)); padding: 0 calc(5px * var(--k)); border-radius: calc(7px * var(--k));
     color: #d3dbe8; opacity: 1;
     transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms, min-width 240ms cubic-bezier(0.2, 0, 0, 1), padding 240ms;
   }
@@ -3040,3 +3040,14 @@ html[data-strip] .phase-tile-flash { animation: strip-step-flash 420ms ease-out;
   0% { box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0.2); }
   100% { box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0); }
 }
+/* Smooth step change: the step name is always in the tile and only its width and opacity change, so the old pill closes and
+   the new one opens together on one 240ms curve (no label popping in or out, no stepped min-width). */
+html[data-strip="1"] .two-mains-step .two-mains-step-name {
+  display: inline-block; max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; margin-left: calc(-6px * var(--k));
+  transition: max-width 240ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms ease, margin-left 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+html[data-strip="1"] .two-mains-step[data-phase-current] .two-mains-step-name,
+html[data-strip="1"] .two-mains-step .two-mains-step-name[data-shown] { max-width: calc(120px * var(--k)); opacity: 1; margin-left: 0; }
+html[data-strip="1"] .two-mains-step { transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms, padding 240ms cubic-bezier(0.2, 0, 0, 1); }
+html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: calc(25px * var(--k)) !important; padding: 0 calc(10px * var(--k)); }
+html[data-strip="1"] .two-mains-group-members .two-mains-step .two-mains-step-name { max-width: none; opacity: 1; margin-left: 0; display: block; }

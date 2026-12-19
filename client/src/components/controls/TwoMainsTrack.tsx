@@ -62,7 +62,7 @@ function PhaseStep({ phase, showName = false }: { phase: Phase; showName?: boole
       aria-pressed={stop !== undefined}
     >
       <PhaseIconFor phase={phase} className="h-3.5 w-3.5 shrink-0" />
-      {(isActive || showName) && <span aria-hidden className="two-mains-step-name">{label}</span>}
+      <span aria-hidden className="two-mains-step-name" data-shown={isActive || showName ? "" : undefined}>{label}</span>
       <GameplayTooltip id={tooltipId}>{tooltip}</GameplayTooltip>
     </button>
   );
