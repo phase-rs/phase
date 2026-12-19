@@ -113,7 +113,6 @@ use super::mana_abilities::{
     cost_paid_object_candidates, inline_preamble_outcomes, instruction_outcomes, is_mana_ability,
 };
 use super::mana_sources::{has_tap_component, mana_options_from_production};
-use super::object_reads::Reader;
 use super::replacement::{hypothetical_produced_mana_types, produced_mana_may_be_replaced};
 use super::restrictions::ability_usage_key;
 use super::triggers::{
@@ -130,7 +129,6 @@ use crate::types::ability::{
 };
 use crate::types::ability_visit::visit_own_resolution_effects;
 use crate::types::card_type::CoreType;
-use crate::types::counter::CounterType;
 use crate::types::events::ManaTapState;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
@@ -252,24 +250,13 @@ fn cost_paid_candidate_union(
     }
     members.iter().fold(ManaTypeSet::EMPTY, |union, &member| {
         let mut projected = state.clone();
-        let changed = projected.objects.get_mut(&member).is_some_and(|object| {
-            let stun_replaces_untap = object
-                .counters(Reader::Rule)
-                .contains_key(&CounterType::Stun);
-            if object.zone == Zone::Battlefield && object.tapped && !stun_replaces_untap {
-                object.tapped = false;
-                true
-            } else {
-                false
-            }
-        });
-        if changed {
-            super::layers::mark_layers_full_if_dimension_read_live(
-                &mut projected,
-                super::layers::LayerInvalidationDimension::TappedState,
-            );
-            super::layers::flush_layers(&mut projected);
+        let mut events = Vec::new();
+        if super::restrictions::untap_permanent_for_cost(&mut projected, member, &mut events)
+            .is_err()
+        {
+            return union;
         }
+        super::layers::flush_layers(&mut projected);
         let solution = solve(&projected, &[member]);
         union.union(solution.set_of(member))
     })

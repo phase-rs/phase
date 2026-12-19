@@ -8,6 +8,7 @@ thread_local! {
     static PASS_TURN_RESPONSE_PROBES: Cell<u64> = const { Cell::new(0) };
     static PASS_AUTHORIZATION_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
     static UNTAP_WITNESS_ROOT_SCOPE_ENTRIES: Cell<u64> = const { Cell::new(0) };
+    static UNTAP_WITNESS_SCOPE_WORK_REQUESTED: Cell<u64> = const { Cell::new(0) };
     static UNTAP_WITNESS_SCOPE_WORK_SPENT: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -26,6 +27,25 @@ pub fn untap_witness_root_scope_entries() -> u64 {
 #[cfg(feature = "test-support")]
 pub fn reset_untap_witness_root_scope_entries() {
     UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(|count| count.set(0));
+}
+
+/// CR 601.2g: count witness work attempted against the shared scope budget,
+/// including charges rejected for exceeding the remaining allowance.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_untap_witness_scope_work_requested(work: usize) {
+    UNTAP_WITNESS_SCOPE_WORK_REQUESTED
+        .with(|count| count.set(count.get().saturating_add(work as u64)));
+}
+
+/// CR 601.2g: witness work requested of shared scopes on this thread.
+#[cfg(feature = "test-support")]
+pub fn untap_witness_scope_work_requested() -> u64 {
+    UNTAP_WITNESS_SCOPE_WORK_REQUESTED.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_untap_witness_scope_work_requested() {
+    UNTAP_WITNESS_SCOPE_WORK_REQUESTED.with(|count| count.set(0));
 }
 
 /// CR 601.2g: count witness work actually charged to the shared scope budget.
@@ -2174,6 +2194,8 @@ pub fn reset() {
     reset_declared_life_charge_counters();
     #[cfg(feature = "test-support")]
     reset_untap_witness_root_scope_entries();
+    #[cfg(feature = "test-support")]
+    reset_untap_witness_scope_work_requested();
     #[cfg(feature = "test-support")]
     reset_untap_witness_scope_work_spent();
     #[cfg(feature = "test-support")]

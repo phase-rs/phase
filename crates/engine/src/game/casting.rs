@@ -27333,6 +27333,28 @@ fn target_dependent_cost_reduction_present(
             }))
 }
 
+/// CR 601.2g-h: in-place form of the auto-tap affordability probe. Callers
+/// that need the post-auto-tap board can keep ownership of `simulated` and
+/// inspect it after a `true` verdict.
+fn can_pay_mana_cost_after_auto_tap_with_context_in_place(
+    simulated: &mut GameState,
+    player: PlayerId,
+    source_id: Option<ObjectId>,
+    cost: &crate::types::mana::ManaCost,
+    ctx: Option<&PaymentContext<'_>>,
+    excluded_sources: &HashSet<ObjectId>,
+) -> bool {
+    can_pay_mana_cost_after_auto_tap_with_context_and_cache(
+        simulated,
+        player,
+        source_id,
+        cost,
+        ctx,
+        excluded_sources,
+        AutoTapProbeOptions::default(),
+    )
+}
+
 /// Returns true if the player can pay this mana cost after auto-tapping
 /// currently activatable mana sources in a cloned game state.
 ///
@@ -27346,14 +27368,13 @@ pub(super) fn can_pay_mana_cost_after_auto_tap_with_context(
     ctx: Option<&PaymentContext<'_>>,
     excluded_sources: &HashSet<ObjectId>,
 ) -> bool {
-    can_pay_mana_cost_after_auto_tap_with_context_and_cache(
+    can_pay_mana_cost_after_auto_tap_with_context_in_place(
         &mut simulated,
         player,
         source_id,
         cost,
         ctx,
         excluded_sources,
-        AutoTapProbeOptions::default(),
     )
 }
 
@@ -29288,14 +29309,20 @@ pub fn can_pay_ability_mana_cost_after_auto_tap(
     )
 }
 
-pub fn can_pay_ability_mana_cost_after_auto_tap_excluding(
+/// CR 601.2g-h + CR 118.3: run the normal automatic-payment probe for an
+/// activated ability on a fresh clone of `state`, returning the post-payment
+/// board when it succeeds so a caller can recheck prerequisites (such as an
+/// Untap leg's eligible creatures) against the same board whose mana was
+/// actually paid. The automatic payer remains the sole authority over any
+/// sacrifice it chooses.
+fn ability_mana_payment_board_after_auto_tap(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
     ability_index: Option<usize>,
     cost: &crate::types::mana::ManaCost,
     excluded_sources: &HashSet<ObjectId>,
-) -> bool {
+) -> Option<GameState> {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_ability_mana_auto_tap_probe_clone();
     let mut simulated = state.clone();
@@ -29304,14 +29331,38 @@ pub fn can_pay_ability_mana_cost_after_auto_tap_excluding(
     let activation_context = activation_payment_context(&simulated, source_id, ability_index);
     let activation_ctx = activation_context.as_payment_context();
 
-    can_pay_mana_cost_after_auto_tap_with_context(
-        simulated,
+    let payable = can_pay_mana_cost_after_auto_tap_with_context_in_place(
+        &mut simulated,
         player,
         Some(source_id),
         cost,
         Some(&activation_ctx),
         excluded_sources,
+    );
+    if !payable {
+        return None;
+    }
+    super::layers::flush_layers(&mut simulated);
+    Some(simulated)
+}
+
+pub fn can_pay_ability_mana_cost_after_auto_tap_excluding(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &crate::types::mana::ManaCost,
+    excluded_sources: &HashSet<ObjectId>,
+) -> bool {
+    ability_mana_payment_board_after_auto_tap(
+        state,
+        player,
+        source_id,
+        ability_index,
+        cost,
+        excluded_sources,
     )
+    .is_some()
 }
 
 /// CR 605.3b + CR 616.1 + CR 605.4a + CR 608.2d: how an affordability probe
@@ -35188,6 +35239,46 @@ std::thread_local! {
         RefCell::new(UntapWitnessSearchContext::default());
 }
 
+// CR 601.2g: test-only scoped override for the per-root untap-witness work
+// budget. Only a depth-zero scope initialization reads the override, so
+// nested witness scopes still inherit the outer remaining allowance.
+#[cfg(feature = "test-support")]
+std::thread_local! {
+    static UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE: RefCell<Option<usize>> =
+        RefCell::new(None);
+}
+
+/// CR 601.2g: installs `budget` for the duration of `action`, restoring the
+/// previous override on drop (including panic); nesting is supported. Only a
+/// depth-zero witness scope initialization reads the override, so nested
+/// scopes still inherit the outer remaining allowance.
+#[cfg(feature = "test-support")]
+pub fn with_untap_witness_scope_work_budget<R>(budget: usize, action: impl FnOnce() -> R) -> R {
+    struct BudgetGuard(Option<usize>);
+    impl Drop for BudgetGuard {
+        fn drop(&mut self) {
+            UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE.with(|slot| {
+                *slot.borrow_mut() = self.0;
+            });
+        }
+    }
+    let previous = UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE
+        .with(|slot| std::mem::replace(&mut *slot.borrow_mut(), Some(budget)));
+    let _guard = BudgetGuard(previous);
+    action()
+}
+
+#[cfg(feature = "test-support")]
+fn untap_witness_scope_initial_work() -> usize {
+    UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE
+        .with(|slot| slot.borrow().unwrap_or(MAX_UNTAP_WITNESS_SCOPE_WORK))
+}
+
+#[cfg(not(feature = "test-support"))]
+fn untap_witness_scope_initial_work() -> usize {
+    MAX_UNTAP_WITNESS_SCOPE_WORK
+}
+
 /// CR 601.2g: install one shared witness budget/memo scope around any snapshot
 /// entry point that can reach an untap-cost witness query (legal-action
 /// enumeration, direct candidate validation, display read-out, or direct
@@ -35211,7 +35302,7 @@ pub(crate) fn with_untap_witness_search_scope<R>(action: impl FnOnce() -> R) -> 
         let mut context = context.borrow_mut();
         if context.depth == 0 {
             context.memo.clear();
-            context.remaining_work = MAX_UNTAP_WITNESS_SCOPE_WORK;
+            context.remaining_work = untap_witness_scope_initial_work();
             #[cfg(feature = "test-support")]
             crate::game::perf_counters::record_untap_witness_root_scope_entry();
         }
@@ -35227,6 +35318,8 @@ fn witness_scope_charge(work: usize) -> bool {
         if context.depth == 0 {
             return true;
         }
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_untap_witness_scope_work_requested(work);
         if context.remaining_work < work {
             context.remaining_work = 0;
             return false;
@@ -35382,28 +35475,52 @@ fn manual_activation_untap_window_witness_inner(
         None if rotation_payable_now => return None,
         None => {}
     }
-    let reached = |witness: &GameState| {
+    let reached = |witness: &GameState| -> Option<GameState> {
         if !witness_scope_charge(1) {
-            return false;
+            return None;
         }
+        // Cheap rejection on the searched board before the mana-payment probe
+        // clones another board.
         let untap_ready = untap_leg.is_none_or(|(count, filter)| {
             untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter)
                 >= count
         });
-        untap_ready
+        if !(untap_ready
             && activation_cost_source_rotation_payable(witness, player, source_id, cost)
-            && cost.is_payable_for_activation(witness, player, source_id, ability_index)
-            && witness_mana_payment_possible(
-                witness,
+            && cost.is_payable_for_activation(witness, player, source_id, ability_index))
+        {
+            return None;
+        }
+        // CR 601.2g + CR 601.2h + CR 701.26b: the automatic payment itself can
+        // consume a creature that the Untap leg needs (sacrificing Wild
+        // Cantor for mana), so acceptance must recheck untap readiness, source
+        // rotation payability, and full structural payability on the
+        // post-mana-payment board that actually pays.
+        let payment_board = witness_mana_payment_board(
+            witness,
+            player,
+            source_id,
+            ability_index,
+            cost,
+            &mana_cost,
+        )?;
+        let untap_ready = untap_leg.is_none_or(|(count, filter)| {
+            untap_leg_eligible_count(
+                &payment_board,
                 player,
                 source_id,
                 ability_index,
                 cost,
-                &mana_cost,
-            )
+                filter,
+            ) >= count
+        });
+        (untap_ready
+            && activation_cost_source_rotation_payable(&payment_board, player, source_id, cost)
+            && cost.is_payable_for_activation(&payment_board, player, source_id, ability_index))
+        .then_some(payment_board)
     };
-    if reached(state) {
-        return Some(state.clone());
+    if let Some(board) = reached(state) {
+        return Some(board);
     }
     if !witness_mana_window_can_create_target(
         state,
@@ -35429,8 +35546,8 @@ fn manual_activation_untap_window_witness_inner(
             if !witness_scope_charge(1) {
                 return None;
             }
-            if reached(witness) {
-                return Some(witness.clone());
+            if let Some(board) = reached(witness) {
+                return Some(board);
             }
             let successor_cap = MAX_WITNESS_CANDIDATES;
             for successor in manual_activation_untap_witness_successors(
@@ -35446,8 +35563,8 @@ fn manual_activation_untap_window_witness_inner(
                 if !witness_scope_charge(1) {
                     return None;
                 }
-                if reached(&successor) {
-                    return Some(successor);
+                if let Some(board) = reached(&successor) {
+                    return Some(board);
                 }
                 let signature = witness_state_signature(&successor, player);
                 if seen.contains(&signature)
@@ -35496,22 +35613,24 @@ fn manual_activation_untap_window_witness_inner(
     None
 }
 
-/// CR 601.2g + CR 118.3: the witness's full mana check — the cost's mana
-/// component must be payable from the simulated activations' credited mana
-/// (already in the witness pool) plus the remaining untapped sources.
-fn witness_mana_payment_possible(
+/// CR 601.2g + CR 118.3 + CR 601.2h: the witness's full mana check — the
+/// cost's mana component must be payable from the simulated activations'
+/// credited mana (already in the witness pool) plus the remaining untapped
+/// sources. Returns the post-auto-tap payment board so the caller can recheck
+/// non-mana prerequisites on the board that actually pays.
+fn witness_mana_payment_board(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
     ability_index: Option<usize>,
     cost: &AbilityCost,
     mana_cost: &ManaCost,
-) -> bool {
+) -> Option<GameState> {
     if mana_cost.is_without_paying_mana() {
-        return true;
+        return Some(state.clone());
     }
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
-    can_pay_ability_mana_cost_after_auto_tap_excluding(
+    ability_mana_payment_board_after_auto_tap(
         state,
         player,
         source_id,

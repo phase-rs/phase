@@ -17,12 +17,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TapStateChange;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, GameState, ManaChoice, ManaChoicePrompt, PayCostKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -52,6 +53,10 @@ const DISPATCH_ORACLE: &str =
     "Tap target creature.\nMetalcraft — If you control three or more artifacts, exile that creature.";
 const PONDER_ORACLE: &str =
     "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.";
+const RISHKAR_ORACLE: &str = "When Rishkar enters, put a +1/+1 counter on each of up to two target creatures.\nEach creature you control with a counter on it has \"{T}: Add {G}.\"";
+const MISHRA_S_FACTORY_ORACLE: &str = "{T}: Add {C}.\n{1}: This land becomes a 2/2 Assembly-Worker artifact creature until end of turn. It's still a land.\n{T}: Target Assembly-Worker creature gets +1/+1 until end of turn.";
+const FLOODPITS_DROWNER_ORACLE: &str = "Flash\nVigilance\nWhen this creature enters, tap target creature an opponent controls and put a stun counter on it.\n{1}{U}, {T}: Shuffle this creature and target creature with a stun counter on it into their owners' libraries.";
+const GIANT_GROWTH_ORACLE: &str = "Target creature gets +3/+3 until end of turn.";
 
 const FIVE_COLORS: [ManaType; 5] = [
     ManaType::White,
@@ -103,6 +108,14 @@ fn pool(runner: &GameRunner, player: PlayerId) -> Vec<ManaType> {
         .units()
         .map(|unit| unit.color)
         .collect()
+}
+
+fn stun_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
+    runner.state().objects[&object_id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Stun)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn offers(runner: &GameRunner, source: ObjectId, ability_index: usize) -> bool {
@@ -743,6 +756,178 @@ fn benthic_explorers_owner_vs_controller_filter() {
     assert!(
         tapped(&runner, p1_owned_forest),
         "the P0-controlled Forest is not eligible for \"an opponent controls\""
+    );
+}
+
+struct BenthicRishkarBoard {
+    runner: GameRunner,
+    benthic: ObjectId,
+    factory: ObjectId,
+    growth: ObjectId,
+}
+
+/// Builds the shared Benthic/Rishkar/Augusta board, animates Mishra's Factory
+/// through its printed ability, then has P0 cast Floodpits Drowner onto the
+/// Factory (proving the tap + stun counter through production).
+/// `prior_stun_counters` seeds extra stun counters before Drowner enters so the
+/// final board has that many + 1.
+fn benthic_rishkar_stun_board(prior_stun_counters: u32) -> BenthicRishkarBoard {
+    let mut scenario = new_scenario();
+    let benthic = add_benthic_from_oracle(&mut scenario);
+    scenario.add_creature_from_oracle(P1, "Rishkar, Peema Renegade", 2, 2, RISHKAR_ORACLE);
+    scenario.add_creature_from_oracle(P1, "Augusta, Dean of Order", 1, 3, AUGUSTA_ORACLE);
+    let factory = scenario
+        .add_land_from_oracle(P1, "Mishra's Factory", MISHRA_S_FACTORY_ORACLE)
+        .id();
+    if prior_stun_counters > 0 {
+        scenario.with_counter(factory, CounterType::Stun, prior_stun_counters);
+    }
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(P0, "Giant Growth", true, GIANT_GROWTH_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        })
+        .id();
+    let drowner = scenario
+        .add_creature_to_hand_from_oracle(P0, "Floodpits Drowner", 2, 1, FLOODPITS_DROWNER_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    // P0 pays Drowner's {1}{U} with two Islands; P1 pays Factory's {1}
+    // animation cost from the seeded pool.
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    // Hand priority to P1 (the active player is P0) so P1 can activate its
+    // Factory's printed animation ability.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass priority to P1 for the Factory animation");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach-guard: P1 holds priority for the Factory animation"
+    );
+    runner.activate(factory, 1).resolve();
+    assert!(
+        runner.state().objects[&factory]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "reach-guard: Mishra's Factory animated into an artifact creature"
+    );
+    let outcome = runner.cast(drowner).target_object(factory).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "reach-guard: Floodpits Drowner and its enters trigger must settle cleanly; got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert!(
+        runner.state().objects[&factory].tapped,
+        "reach-guard: Floodpits Drowner's enters trigger tapped Mishra's Factory"
+    );
+    assert_eq!(
+        stun_counters(&runner, factory),
+        prior_stun_counters + 1,
+        "reach-guard: Floodpits Drowner's enters trigger added one stun counter"
+    );
+    assert!(
+        pool(&runner, P0).is_empty(),
+        "reach-guard: casting Drowner left P0's mana pool empty before Benthic resolves"
+    );
+    BenthicRishkarBoard {
+        runner,
+        benthic,
+        factory,
+        growth,
+    }
+}
+
+/// CR 106.7 + CR 608.2h + CR 608.2k + CR 122.1d: with one stun counter on the
+/// animated Mishra's Factory, Benthic Explorers' untap cost removes that
+/// counter and leaves Factory tapped, so Rishkar no longer grants it
+/// "{T}: Add {G}". The cost-paid cast estimate must see only Factory's own
+/// {C}, withhold Giant Growth, and still offer Benthic.
+#[test]
+fn benthic_explorers_cast_estimate_removes_stun_counter_for_rishkar_grant() {
+    let BenthicRishkarBoard {
+        mut runner,
+        benthic,
+        factory,
+        growth,
+    } = benthic_rishkar_stun_board(0);
+    assert_eq!(stun_counters(&runner, factory), 1);
+    assert!(
+        !can_cast_object_now(runner.state(), P0, growth),
+        "CR 106.7 + CR 122.1d: removing the sole stun counter leaves Factory without a counter, so Rishkar grants no {{G}} and Giant Growth is not castable"
+    );
+    assert!(
+        !cast_is_offered(runner.state(), growth),
+        "Giant Growth must not be offered from the pre-untap Rishkar grant"
+    );
+    assert!(
+        offers(&runner, benthic, 0),
+        "reach-guard: Benthic Explorers itself remains activatable"
+    );
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, factory);
+
+    assert_eq!(activation.prompt_options, None);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Colorless]);
+    assert_eq!(stun_counters(&runner, factory), 0);
+    assert!(
+        tapped(&runner, factory),
+        "CR 122.1d leaves the stunned land tapped"
+    );
+}
+
+/// CR 106.7 + CR 608.2h + CR 608.2k + CR 122.1d: with two stun counters,
+/// Benthic's untap cost removes one and leaves one; Factory remains a
+/// counter-bearing creature so Rishkar's "{T}: Add {G}" remains alongside its
+/// own {C}. Giant Growth is offered, and the activation offers Green plus
+/// Colorless while the actual resolution removes exactly one counter.
+#[test]
+fn benthic_explorers_cast_estimate_keeps_rishkar_grant_with_second_stun_counter() {
+    let BenthicRishkarBoard {
+        mut runner,
+        benthic,
+        factory,
+        growth,
+    } = benthic_rishkar_stun_board(1);
+    assert_eq!(stun_counters(&runner, factory), 2);
+    assert!(
+        can_cast_object_now(runner.state(), P0, growth),
+        "CR 106.7 + CR 608.2h: after one stun counter is removed another remains, so Rishkar still grants {{G}} and Giant Growth is castable"
+    );
+    assert!(cast_is_offered(runner.state(), growth));
+    assert!(offers(&runner, benthic, 0));
+
+    let activation = activate_benthic_and_choose_land(&mut runner, benthic, factory);
+
+    let options = activation
+        .prompt_options
+        .as_ref()
+        .expect("Green and Colorless require a colour prompt");
+    assert!(
+        options.contains(&ManaType::Green),
+        "Green from Rishkar's remaining grant, got {options:?}"
+    );
+    assert!(
+        options.contains(&ManaType::Colorless),
+        "Colorless from Factory's own ability, got {options:?}"
+    );
+    choose(&mut runner, ManaType::Green);
+    assert_eq!(pool(&runner, P0), vec![ManaType::Green]);
+    assert_eq!(stun_counters(&runner, factory), 1);
+    assert!(
+        tapped(&runner, factory),
+        "CR 122.1d leaves the stunned land tapped"
     );
 }
 

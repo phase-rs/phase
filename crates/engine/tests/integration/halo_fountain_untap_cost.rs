@@ -37,7 +37,9 @@
 //! - Benthic Explorers: `{T}, Untap a tapped land an opponent controls: Add
 //!   one mana of any type that land could produce.`
 
-use engine::ai_support::{activation_block_reasons, legal_actions, validated_candidate_actions};
+use engine::ai_support::{
+    activation_block_reasons, legal_actions, legal_actions_full, validated_candidate_actions,
+};
 use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
@@ -64,6 +66,8 @@ const BLOSSOMBIND_ORACLE: &str = "Enchant creature\nWhen this Aura enters, tap e
 const SPRINGLEAF_DRUM_ORACLE: &str =
     "{T}, Tap an untapped creature you control: Add one mana of any color.";
 const AVACYN_PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+const WILD_CANTOR_ORACLE: &str =
+    "({R/G} can be paid with either {R} or {G}.)\nSacrifice this creature: Add one mana of any color.";
 const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
 const PRINCESS_LUCREZIA_ORACLE: &str = "{T}: Add {U}.";
 const APPRENTICE_WIZARD_ORACLE: &str = "{U}, {T}: Add {C}{C}{C}.";
@@ -434,6 +438,187 @@ fn halo_fountain_manual_mana_before_cost_can_untap_mana_creature() {
     assert!(tapped(runner.state(), halo));
     resolve_priority(&mut runner);
     assert_eq!(citizen_count(&runner), 1, "the token was created");
+}
+
+/// CR 601.2g + CR 601.2h + CR 701.26b: Halo Fountain's `{W}{W}, {T}, Untap two
+/// tapped creatures` draw ability cannot be offered when its only mana-window
+/// route sacrifices the already-tapped Wild Cantor for mana. Automatic payment
+/// consumes the sole tapped creature besides the mana window's tapped Avacyn's
+/// Pilgrim, leaving fewer than two tapped creatures for the Untap leg.
+#[test]
+fn halo_fountain_manual_draw_not_offered_when_payment_sacrifices_untap_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let cantor = scenario
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR_ORACLE)
+        .id();
+    scenario.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE);
+    let mut runner = scenario.build();
+    tap(&mut runner, cantor);
+
+    let flat = legal_actions(runner.state());
+    assert!(
+        !flat.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 1,
+                ..
+            } if *source_id == halo
+        )),
+        "no payment mode may offer Halo's draw activation: the auto-payer would sacrifice Wild Cantor, leaving one tapped creature for the Untap two cost; legal actions: {flat:?}"
+    );
+    let (_flat, _costs, grouped) = legal_actions_full(runner.state());
+    assert!(
+        grouped
+            .get(&halo)
+            .is_none_or(|actions| actions.iter().all(|action| !matches!(
+                action,
+                GameAction::ActivateAbility {
+                    source_id,
+                    ability_index: 1,
+                    ..
+                } if *source_id == halo
+            ))),
+        "the grouped legal-action view must also withhold Halo's draw activation"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: halo,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .is_err(),
+        "direct Manual activation of Halo's draw ability is rejected"
+    );
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+
+    // Paired positive reach guard: adding an untapped Plains lets payment use
+    // Plains + Pilgrim without sacrificing Wild Cantor, so the Manual draw
+    // activation is offered.
+    let mut positive = GameScenario::new();
+    positive.at_phase(Phase::PreCombatMain);
+    let halo_positive = add_halo(&mut positive);
+    let cantor_positive = positive
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR_ORACLE)
+        .id();
+    positive.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE);
+    positive.add_basic_land(P0, ManaColor::White);
+    let mut positive_runner = positive.build();
+    tap(&mut positive_runner, cantor_positive);
+    assert!(
+        offers(&positive_runner, halo_positive, 1),
+        "with an untapped Plains the auto-payer can preserve Wild Cantor, so Halo's draw activation is offered"
+    );
+}
+
+/// CR 601.2g + CR 601.2h + CR 701.26b: the paired positive board's Manual draw
+/// activation pays `{W}{W}` from Plains + Avacyn's Pilgrim without sacrificing
+/// the tapped Wild Cantor, then surfaces both tapped creatures as Untap choices
+/// and resolves the draw.
+#[test]
+fn halo_fountain_manual_draw_preserves_untap_creatures_after_mana_payment() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let cantor = scenario
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR_ORACLE)
+        .id();
+    let pilgrim = scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE)
+        .id();
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    scenario.with_library_top(P0, &["Drawn Card"]);
+    let mut runner = scenario.build();
+    tap(&mut runner, cantor);
+    assert!(offers(&runner, halo, 1));
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual Halo draw activation opens the CR 601.2g mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Plains for {W} during the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { .. }),
+        "the mana window remains open after tapping Plains, got {:?}",
+        result.waiting_for
+    );
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: pilgrim,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap Avacyn's Pilgrim for {W} during the mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { .. }),
+        "the mana window remains open after tapping Pilgrim, got {:?}",
+        result.waiting_for
+    );
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        count,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert_eq!(*count, 2);
+    assert!(
+        choices.contains(&cantor) && choices.contains(&pilgrim),
+        "both tapped creatures are offered to the Untap cost, got {choices:?}"
+    );
+    let hand_before = runner.state().players[0].hand.len();
+    let library_before = runner.state().players[0].library.len();
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![cantor, pilgrim],
+        })
+        .expect("untap both creatures to pay Halo's cost");
+    resolve_priority(&mut runner);
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Battlefield,
+        "Wild Cantor survives the mana payment"
+    );
+    assert!(!tapped(runner.state(), cantor));
+    assert!(!tapped(runner.state(), pilgrim));
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "Halo's second ability drew a card"
+    );
+    assert_eq!(runner.state().players[0].library.len(), library_before - 1);
 }
 
 #[test]
@@ -3906,10 +4091,16 @@ fn halo_fountain_many_lands_witness_work_is_bounded() {
 
 /// CR 601.2g: a board whose mana creatures pass the witness precheck actually
 /// enters the bounded search for more than one Halo ability. One refresh (and
-/// a second refresh) must install one shared witness scope and charge no more
-/// than the shared work budget.
+/// a second refresh) must install one shared witness scope whose admitted work
+/// stays within the test-scoped budget while attempted work exceeds it.
+///
+/// Mutation sensitivity: removing the budget comparison admits over-budget
+/// work so spent > TEST_BUDGET; recording requested only after admission makes
+/// requested <= TEST_BUDGET; removing spent recording fails spent > 0;
+/// ignoring the scoped override fails the requested > TEST_BUDGET reach.
 #[test]
 fn halo_fountain_mana_creature_witness_search_stays_within_shared_budget() {
+    const TEST_BUDGET: usize = 8;
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     add_halo(&mut scenario);
@@ -3917,44 +4108,69 @@ fn halo_fountain_mana_creature_witness_search_stays_within_shared_budget() {
         scenario.add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ELVES_ORACLE);
     }
     let runner = scenario.build();
-    let budget = engine::game::casting::untap_witness_scope_work_budget();
 
     let root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
-    let work_before = engine::game::perf_counters::untap_witness_scope_work_spent();
-    let _ = engine::ai_support::legal_actions_full(runner.state());
+    let requested_before = engine::game::perf_counters::untap_witness_scope_work_requested();
+    let spent_before = engine::game::perf_counters::untap_witness_scope_work_spent();
+    engine::game::casting::with_untap_witness_scope_work_budget(TEST_BUDGET, || {
+        let _ = engine::ai_support::legal_actions_full(runner.state());
+    });
     let root_delta = engine::game::perf_counters::untap_witness_root_scope_entries() - root_before;
-    let work_delta = engine::game::perf_counters::untap_witness_scope_work_spent() - work_before;
+    let requested_delta =
+        engine::game::perf_counters::untap_witness_scope_work_requested() - requested_before;
+    let spent_delta = engine::game::perf_counters::untap_witness_scope_work_spent() - spent_before;
     assert_eq!(
         root_delta, 1,
         "one refresh must install exactly one shared witness budget/memo scope"
     );
     assert!(
-        work_delta > 0,
-        "reach-guard: the mana-creature board must pass the precheck and charge witness search work"
+        spent_delta > 0,
+        "reach-guard: the mana-creature board must pass the precheck and charge admitted witness work"
     );
     assert!(
-        work_delta <= budget,
-        "one refresh must stay within the shared witness work budget: {work_delta} > {budget}"
+        requested_delta > TEST_BUDGET as u64,
+        "the bounded search must attempt work past the test budget: {requested_delta} <= {TEST_BUDGET}"
+    );
+    assert!(
+        spent_delta <= TEST_BUDGET as u64,
+        "admitted witness work must stay within the test budget: {spent_delta} > {TEST_BUDGET}"
+    );
+    assert!(
+        spent_delta <= requested_delta,
+        "spent witness work cannot exceed requested work: {spent_delta} > {requested_delta}"
     );
 
     let second_root_before = engine::game::perf_counters::untap_witness_root_scope_entries();
-    let second_work_before = engine::game::perf_counters::untap_witness_scope_work_spent();
-    let _ = engine::ai_support::legal_actions_full(runner.state());
+    let second_requested_before = engine::game::perf_counters::untap_witness_scope_work_requested();
+    let second_spent_before = engine::game::perf_counters::untap_witness_scope_work_spent();
+    engine::game::casting::with_untap_witness_scope_work_budget(TEST_BUDGET, || {
+        let _ = engine::ai_support::legal_actions_full(runner.state());
+    });
     let second_root_delta =
         engine::game::perf_counters::untap_witness_root_scope_entries() - second_root_before;
-    let second_work_delta =
-        engine::game::perf_counters::untap_witness_scope_work_spent() - second_work_before;
+    let second_requested_delta =
+        engine::game::perf_counters::untap_witness_scope_work_requested() - second_requested_before;
+    let second_spent_delta =
+        engine::game::perf_counters::untap_witness_scope_work_spent() - second_spent_before;
     assert_eq!(
         second_root_delta, 1,
         "a repeated refresh must install its own single shared witness scope"
     );
     assert!(
-        second_work_delta > 0,
+        second_spent_delta > 0,
         "reach-guard: the second refresh again runs the bounded witness search"
     );
     assert!(
-        second_work_delta <= budget,
-        "a repeated refresh must stay within the shared witness work budget: {second_work_delta} > {budget}"
+        second_requested_delta > TEST_BUDGET as u64,
+        "the repeated refresh must attempt work past the test budget: {second_requested_delta} <= {TEST_BUDGET}"
+    );
+    assert!(
+        second_spent_delta <= TEST_BUDGET as u64,
+        "a repeated refresh must stay within the test budget: {second_spent_delta} > {TEST_BUDGET}"
+    );
+    assert!(
+        second_spent_delta <= second_requested_delta,
+        "spent witness work cannot exceed requested work on the second refresh: {second_spent_delta} > {second_requested_delta}"
     );
 }
 
