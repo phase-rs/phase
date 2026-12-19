@@ -172,23 +172,60 @@ interface ScrollingAncestor {
   scrollsY: boolean;
 }
 
-const scrollingAncestorCache = new WeakMap<Element, { parent: Element | null; ancestors: readonly ScrollingAncestor[] }>();
+interface CachedOverflow {
+  scrollsX: boolean;
+  scrollsY: boolean;
+  resizes: number;
+}
 
-/** The ancestors of `element` that scroll, nearest first. Finding them reads
- *  every ancestor's computed style, so the list is kept while the element
- *  stays under the same parent: a scroll moves cards, not which boxes scroll. */
+/** Whether each box scrolls, read from its computed style once and kept until
+ *  that box's own class or style changes (a creature row turns its overflow on
+ *  and off through its inline style as it shrinks and grows, keeping its
+ *  cards) or the window resizes. A plain scroll changes neither, so scrolling
+ *  reads no styles. */
+const overflowCache = new WeakMap<Element, CachedOverflow>();
+let resizeGeneration = 0;
+
+let overflowWatcher: MutationObserver | null = null;
+
+/** One page-wide watcher, installed on first use and kept for the page's life,
+ *  so a box's overflow is forgotten when its own class or style changes even
+ *  while no measuring loop is running, and a loop starting (as when the arrows
+ *  of an attack declaration mount) need not forget anything. */
+function watchOverflow(): void {
+  if (overflowWatcher !== null || typeof document === "undefined" || !document.body) return;
+  if (typeof MutationObserver !== "undefined") {
+    overflowWatcher = new MutationObserver((records) => {
+      for (const record of records) overflowCache.delete(record.target as Element);
+    });
+    overflowWatcher.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+  }
+  // Media rules can change any box's overflow when the window resizes.
+  window.addEventListener("resize", () => { resizeGeneration += 1; });
+}
+
+function overflowOf(parent: Element): CachedOverflow {
+  watchOverflow();
+  const cached = overflowCache.get(parent);
+  if (cached && cached.resizes === resizeGeneration) return cached;
+  const { overflowX, overflowY } = getComputedStyle(parent);
+  const overflow = {
+    scrollsX: overflowX === "auto" || overflowX === "scroll",
+    scrollsY: overflowY === "auto" || overflowY === "scroll",
+    resizes: resizeGeneration,
+  };
+  overflowCache.set(parent, overflow);
+  return overflow;
+}
+
+/** The ancestors of `element` that scroll, nearest first. */
 function scrollingAncestors(element: Element): readonly ScrollingAncestor[] {
-  const cached = scrollingAncestorCache.get(element);
-  if (cached && cached.parent === element.parentElement) return cached.ancestors;
   const ancestors: ScrollingAncestor[] = [];
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     if (parent === document.body || parent === document.documentElement) break;
-    const { overflowX, overflowY } = getComputedStyle(parent);
-    const scrollsX = overflowX === "auto" || overflowX === "scroll";
-    const scrollsY = overflowY === "auto" || overflowY === "scroll";
+    const { scrollsX, scrollsY } = overflowOf(parent);
     if (scrollsX || scrollsY) ancestors.push({ parent, scrollsX, scrollsY });
   }
-  scrollingAncestorCache.set(element, { parent: element.parentElement, ancestors });
   return ancestors;
 }
 
@@ -471,6 +508,7 @@ export function useLiveElementRects(
     function onTransitionSettled(event: Event): void {
       if (!isOverlayEvent(event)) wakeSettled();
     }
+
 
     wake();
 

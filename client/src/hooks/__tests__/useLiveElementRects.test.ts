@@ -158,6 +158,42 @@ describe("useLiveElementRects", () => {
     expect(result.current.get("card")?.left).toBe(300);
   });
 
+  it("follows a row that starts and then stops scrolling while its card stays mounted", async () => {
+    // The creature row turns its own overflow on when it is too short for its
+    // cards and off again when it grows, keeping the same card elements.
+    const row = document.createElement("div");
+    row.getBoundingClientRect = () => new DOMRect(0, 100, 400, 100);
+    const card = document.createElement("div");
+    card.dataset.objectId = "1";
+    card.getBoundingClientRect = () => new DOMRect(20, 260, 60, 84);
+    row.append(card);
+    const seatPlate = document.createElement("div");
+    seatPlate.dataset.seatPlate = "";
+    seatPlate.getBoundingClientRect = () => new DOMRect(300, 400, 120, 48);
+    document.body.append(row, seatPlate);
+    const anchors = new Map([["card", ['[data-object-id="1"]', "[data-seat-plate]"]]]);
+    const { result } = renderHook(() => useLiveElementRects(anchors));
+    act(() => flushFrames(1));
+    expect(result.current.get("card")?.left).toBe(20);
+
+    // The row starts scrolling: the card below its box is hidden, so the arrow
+    // moves to the seat, as a fresh measurement would.
+    await act(async () => {
+      row.style.overflowY = "auto";
+      await Promise.resolve();
+      flushFrames(2);
+    });
+    expect(result.current.get("card")?.left).toBe(300);
+
+    // It stops scrolling: the card shows again and takes the arrow back.
+    await act(async () => {
+      row.style.overflowY = "";
+      await Promise.resolve();
+      flushFrames(2);
+    });
+    expect(result.current.get("card")?.left).toBe(20);
+  });
+
   it.each(["pile", "seat"] as const)("falls back from a fully clipped drawer card to its %s", (fallback) => {
     const drawer = document.createElement("div");
     drawer.dataset.cardSwingClip = "";
