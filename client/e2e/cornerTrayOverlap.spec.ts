@@ -759,56 +759,56 @@ test("a melded creature's extra width is counted in the one-line size beside the
 });
 
 // Howard, 2026-12-18: the commander's home is above the action buttons, part of the button column, never in the board's row. Approved frames: audit/series/commander-home/r2/c-narrow (prototype dcf628b304).
-/** Main's own board cards before Undo (sorted width x height, e19c9d1f6e): the commander's home never shrinks one. */
-const MAIN_OWN_CARDS: Record<string, number[][]> = {
-  "mouse 1024x768 2p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
-  "mouse 1024x768 2p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
-  "mouse 1024x768 4p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
-  "mouse 1024x768 4p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
-  "mouse 1121x768 2p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
-  "mouse 1121x768 2p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
-  "mouse 1121x768 4p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
-  "mouse 1121x768 4p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
-  "mouse 1366x768 2p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
-  "mouse 1366x768 2p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
-  "mouse 1366x768 4p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
-  "mouse 1366x768 4p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
-  "mouse 1920x1080 2p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "mouse 1920x1080 2p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "mouse 1920x1080 4p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "mouse 1920x1080 4p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "mouse 2560x1440 2p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "mouse 2560x1440 2p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "mouse 2560x1440 4p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "mouse 2560x1440 4p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "mouse 3840x2160 2p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "mouse 3840x2160 2p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "mouse 3840x2160 4p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "mouse 3840x2160 4p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "touch 1024x768 2p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
-  "touch 1024x768 2p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [151.2, 113.4]],
-  "touch 1024x768 4p log closed": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
-  "touch 1024x768 4p log open": [[84.2, 71.5], [94.4, 80.3], [94.4, 80.3], [125, 93.7]],
-  "touch 1121x768 2p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
-  "touch 1121x768 2p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [146.4, 109.8]],
-  "touch 1121x768 4p log closed": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
-  "touch 1121x768 4p log open": [[87.7, 74.5], [98.4, 83.6], [98.4, 83.6], [120.2, 90.1]],
-  "touch 1366x768 2p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
-  "touch 1366x768 2p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [136.6, 102.5]],
-  "touch 1366x768 4p log closed": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
-  "touch 1366x768 4p log open": [[94.7, 80.5], [106.3, 90.3], [106.3, 90.3], [110.4, 82.8]],
-  "touch 1920x1080 2p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "touch 1920x1080 2p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "touch 1920x1080 4p log closed": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "touch 1920x1080 4p log open": [[131.2, 111.5], [147.2, 125.1], [147.2, 125.1], [200, 150]],
-  "touch 2560x1440 2p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "touch 2560x1440 2p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "touch 2560x1440 4p log closed": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "touch 2560x1440 4p log open": [[174.9, 148.6], [196.2, 166.8], [196.2, 166.8], [266.7, 200]],
-  "touch 3840x2160 2p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "touch 3840x2160 2p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "touch 3840x2160 4p log closed": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
-  "touch 3840x2160 4p log open": [[262.3, 222.9], [294.3, 250.1], [294.3, 250.1], [400, 300]],
+/** Main's own board cards before Undo, by object id (width x height, e19c9d1f6e): the commander's home never shrinks one. */
+const MAIN_OWN_CARDS: Record<string, Record<string, [number, number]>> = {
+  "mouse 1024x768 2p log closed": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1024x768 2p log open": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1024x768 4p log closed": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1024x768 4p log open": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1121x768 2p log closed": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1121x768 2p log open": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1121x768 4p log closed": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1121x768 4p log open": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1366x768 2p log closed": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1366x768 2p log open": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1366x768 4p log closed": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1366x768 4p log open": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1920x1080 2p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 1920x1080 2p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 1920x1080 4p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 1920x1080 4p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 2560x1440 2p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 2560x1440 2p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 2560x1440 4p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 2560x1440 4p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 3840x2160 2p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "mouse 3840x2160 2p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "mouse 3840x2160 4p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "mouse 3840x2160 4p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 1024x768 2p log closed": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1024x768 2p log open": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1024x768 4p log closed": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1024x768 4p log open": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1121x768 2p log closed": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1121x768 2p log open": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1121x768 4p log closed": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1121x768 4p log open": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1366x768 2p log closed": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1366x768 2p log open": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1366x768 4p log closed": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1366x768 4p log open": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1920x1080 2p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 1920x1080 2p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 1920x1080 4p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 1920x1080 4p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 2560x1440 2p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 2560x1440 2p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 2560x1440 4p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 2560x1440 4p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 3840x2160 2p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 3840x2160 2p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 3840x2160 4p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 3840x2160 4p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
 };
 
 interface HomeState {
@@ -819,7 +819,7 @@ interface HomeState {
   tab: { left: number; top: number; right: number; bottom: number } | null;
   overlaps: string[];
   gaps: number[];
-  own: number[][];
+  own: Record<string, number[]>;
 }
 
 /** The commander's place in the rail's home and what of the board lies over it, in plain numbers. */
@@ -896,11 +896,10 @@ async function readHome(page: Page): Promise<HomeState> {
       }
     }
 
-    const own = Array.from(document.querySelectorAll("[data-rail-yield] [data-permanent-card]"))
-      .map((el) => el.getBoundingClientRect())
-      .filter((r) => r.width > 0 && r.height > 0)
-      .map((r) => [Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10])
-      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const own = Object.fromEntries(Array.from(document.querySelectorAll<HTMLElement>("[data-rail-yield] [data-permanent-card]"))
+      .map((el) => [el.dataset.permanentCard ?? "", el.getBoundingClientRect()] as const)
+      .filter(([, r]) => r.width > 0 && r.height > 0)
+      .map(([id, r]) => [id, [Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10]]));
 
     return { card, inHome, rail: { left: railBox.left, right: railBox.right }, statusTop, tab, overlaps, gaps, own };
   });
@@ -924,13 +923,13 @@ function checkHome(state: HomeState, label: string, key: string) {
   }
   const expected = MAIN_OWN_CARDS[key];
   if (expected) {
-    expect(state.own.length, `${where}: own board card count`).toBe(expected.length);
-    for (let i = 0; i < Math.min(state.own.length, expected.length); i++) {
-      const [width, height] = state.own[i];
-      const [wantWidth, wantHeight] = expected[i];
+    // Each card against its own size on main, so one card shrinking fails even if another grows.
+    expect(Object.keys(state.own).sort(), `${where}: own board cards`).toEqual(Object.keys(expected).sort());
+    for (const [id, [wantWidth, wantHeight]] of Object.entries(expected)) {
+      const [width, height] = state.own[id] ?? [0, 0];
       // Never smaller than main's (a card may grow into the cell the commander left).
-      expect(width, `${where}: own board card ${i} width`).toBeGreaterThanOrEqual(wantWidth - 0.5);
-      expect(height, `${where}: own board card ${i} height`).toBeGreaterThanOrEqual(wantHeight - 0.5);
+      expect(width, `${where}: own board card ${id} width`).toBeGreaterThanOrEqual(wantWidth - 0.5);
+      expect(height, `${where}: own board card ${id} height`).toBeGreaterThanOrEqual(wantHeight - 0.5);
     }
   }
 }
