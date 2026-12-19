@@ -54,25 +54,42 @@ use crate::support::shared_card_db as load_db;
 
 #[test]
 fn amount_assignment_controls_project_shared_capacity_and_row_limits() {
-    let initial = project_amount_assignment_controls(&[(1, 0), (2, 0)], Some(2));
+    let initial = project_amount_assignment_controls(&[(1, 0), (2, 0)], 0, Some(2));
     assert_eq!(initial.remaining, Some(2));
     assert!(initial.confirmable);
 
-    let partial = project_amount_assignment_controls(&[(1, 1), (2, 0)], Some(2));
+    let partial = project_amount_assignment_controls(&[(1, 1), (2, 0)], 0, Some(2));
     assert_eq!(partial.remaining, Some(1));
     assert!(!partial.rows[0].can_increment && partial.rows[0].can_decrement);
     assert!(partial.rows[1].can_increment && !partial.rows[1].can_decrement);
 
-    let full = project_amount_assignment_controls(&[(1, 1), (2, 1)], Some(2));
+    let full = project_amount_assignment_controls(&[(1, 1), (2, 1)], 0, Some(2));
     assert_eq!(full.remaining, Some(0));
     assert!(full.confirmable && full.rows.iter().all(|row| !row.can_increment));
 
-    assert!(!project_amount_assignment_controls(&[(1, 2)], None).confirmable);
-    assert!(!project_amount_assignment_controls(&[(2, 2), (1, 1)], Some(2)).confirmable);
-    assert!(!project_amount_assignment_controls(&[(u32::MAX, u32::MAX), (1, 1)], None).confirmable);
-    let uncapped = project_amount_assignment_controls(&[(1, 1), (2, 1)], None);
+    assert!(!project_amount_assignment_controls(&[(1, 2)], 0, None).confirmable);
+    assert!(!project_amount_assignment_controls(&[(2, 2), (1, 1)], 0, Some(2)).confirmable);
+    assert!(
+        !project_amount_assignment_controls(&[(u32::MAX, u32::MAX), (1, 1)], 0, None).confirmable
+    );
+    let uncapped = project_amount_assignment_controls(&[(1, 1), (2, 1)], 0, None);
     assert_eq!(uncapped.remaining, None);
     assert!(uncapped.confirmable && uncapped.rows[1].can_increment);
+}
+
+/// CR 608.2d: a published minimum keeps an under-filled draft editable but not
+/// confirmable ("remove a counter" needs one); a zero minimum confirms at zero.
+#[test]
+fn amount_assignment_controls_require_the_published_minimum() {
+    let empty = project_amount_assignment_controls(&[(1, 0), (1, 0)], 1, Some(1));
+    assert!(!empty.confirmable && !empty.exact_confirmable);
+    assert!(empty.rows.iter().all(|row| row.can_increment));
+
+    let one = project_amount_assignment_controls(&[(1, 1), (1, 0)], 1, Some(1));
+    assert!(one.confirmable && one.exact_confirmable);
+    assert!(one.rows.iter().all(|row| !row.can_increment));
+
+    assert!(project_amount_assignment_controls(&[(1, 0), (1, 0)], 0, Some(1)).confirmable);
 }
 
 fn priority_view(state: &GameState) -> engine::types::interaction::ViewerInteraction {
@@ -863,6 +880,7 @@ fn assert_glacian_tap_x_prompt(state: &GameState, board: &GlacianBoard, count: u
         kind:
             engine::types::game_state::PayCostKind::TapCreatures {
                 mode: engine::types::ability::TapCreaturesSelectionMode::Fixed,
+                ..
             },
         choices,
         count: published_count,

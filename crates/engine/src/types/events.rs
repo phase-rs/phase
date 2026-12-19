@@ -1306,10 +1306,63 @@ impl StackResolutionOutcome {
     }
 }
 
+/// A completed pile operation whose identities and positions have distinct audiences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryPileOperation {
+    Partition,
+    BottomOrder,
+    /// CR 404.3: the private submission ordering approved graveyard arrivals.
+    GraveyardOrder,
+    BottomPlacement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryPileDisclosure {
+    pub operation: LibraryPileOperation,
+    pub player: PlayerId,
+    /// CR 701.20a: Revealed identities, sorted independently of library position.
+    pub face_up_names: Vec<String>,
+    /// CR 701.20e + CR 401.4: Private membership or order, with public length.
+    pub private_cards: Vec<ObjectId>,
+    /// CR 723.4: Captured at emission and removed from viewer projections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) audience: Vec<PlayerId>,
+}
+
+impl LibraryPileDisclosure {
+    pub fn for_viewer(&self, viewer: Option<PlayerId>) -> Self {
+        let mut disclosure = self.clone();
+        if viewer.is_none_or(|viewer| !self.audience.contains(&viewer)) {
+            disclosure.private_cards.fill(ObjectId(0));
+        }
+        disclosure.audience.clear();
+        disclosure
+    }
+
+    pub(crate) fn project_action(&self, action: &mut crate::types::actions::GameAction) {
+        use crate::types::actions::GameAction;
+        match self.operation {
+            LibraryPileOperation::Partition => {
+                if let GameAction::SubmitPilePartition { pile_a } = action {
+                    pile_a.clone_from(&self.private_cards);
+                }
+            }
+            LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                if let GameAction::SelectCards { cards } = action {
+                    cards.clone_from(&self.private_cards);
+                }
+            }
+            LibraryPileOperation::BottomPlacement => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
     GameStarted,
+    /// CR 700.3a + CR 401.4: Record membership or placement without exposing private linkage.
+    LibraryPileDisclosed(Box<LibraryPileDisclosure>),
     /// CR 400.2 + CR 701.23e: private knowledge captured while searching a
     /// hidden zone is transported only to its latched audience; it is not a
     /// public reveal or a searched-a-library marker.
@@ -1859,6 +1912,18 @@ pub enum GameEvent {
         /// spell or ability's controller, not necessarily the source object's
         /// current controller.
         countered_by_controller: PlayerId,
+    },
+    /// CR 601.2 + CR 733.1: casting a spell was reversed before it finished. The
+    /// spell returns to the zone it came from, and (CR 733.1) no abilities trigger
+    /// and no effects apply as a result of the undone action.
+    SpellCastCancelled {
+        player_id: PlayerId,
+        object_id: ObjectId,
+        /// CR 733.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
+        /// The enclosing effect may move the card afterward, so the resulting state says where it ends up.
+        /// `None` for a copy created outside the game (CR 707.13): outside the game
+        /// is not a zone (CR 400.11), so there is nowhere for it to return to.
+        returned_to: Option<Zone>,
     },
     CounterAdded {
         object_id: ObjectId,

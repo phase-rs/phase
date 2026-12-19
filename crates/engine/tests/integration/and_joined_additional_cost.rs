@@ -10,6 +10,7 @@ use engine::types::ability::{
     ReplacementMode, TargetFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -133,7 +134,17 @@ fn ruthless_disposal_without_a_creature_is_not_cast() {
         "the cast is reversed, not continued to a discard prompt: {:?}",
         result.waiting_for
     );
-    assert!(result.events.is_empty());
+    // CR 733.1: reversing the cast reports it (so a viewer can return the card)
+    // and nothing else: no ability triggers and no effect applies.
+    assert_eq!(
+        result.events,
+        vec![GameEvent::SpellCastCancelled {
+            player_id: P0,
+            object_id: board.spell,
+            returned_to: Some(Zone::Hand),
+        }],
+        "the reversed cast reports only its cancellation"
+    );
 
     let state = runner.state();
     assert_eq!(state.objects[&board.fodder].zone, Zone::Hand);

@@ -157,7 +157,7 @@ fn released_v0_146_walker_tracker_branchwalker_recording_replays_to_its_explore_
     assert!(matches!(before.waiting_for, WaitingFor::Priority { .. }));
 
     let divergent = player
-        .action_at(PREFIX)
+        .action_at_for_viewer(PREFIX, None)
         .expect("the recording holds the divergent action");
     assert_eq!(divergent.seq, DIVERGENT_SEQ);
     assert_eq!(divergent.action, GameAction::PassPriority);
@@ -246,7 +246,7 @@ fn released_v0_146_phased_out_branchwalker_recording_replays_without_a_walker_tr
         .expect("the production loader accepts the released recording");
     assert_eq!(player.len(), PHASED_OUT_TOTAL_ACTIONS);
     let ripple = player
-        .action_at(RIPPLE_CAST_SEQ)
+        .action_at_for_viewer(RIPPLE_CAST_SEQ, None)
         .expect("the recording holds P1's Reality Ripple cast");
     assert_eq!(ripple.actor, PlayerId(1));
     assert!(matches!(ripple.action, GameAction::CastSpell { .. }));

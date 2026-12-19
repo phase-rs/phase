@@ -319,7 +319,7 @@ test.describe("the hand's minimum height", () => {
 
   // 4K takes the minimum from the page's inline style; an upright tablet takes it from the stylesheet (the whole hand row).
   // The docked log shortens the board's grid, so a row's percentage is taken of a shorter height: the drag must follow.
-  for (const [width, height, touch, log, banner] of [[3840, 2160, false, false, false], [768, 1024, true, false, false], [768, 1024, true, true, false], [768, 1024, true, true, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}, log ${log ? "open" : "closed"}${banner ? ", connection banner showing" : ""}`, async ({ browser }) => {
+  for (const [width, height, touch, log, banner] of [[3840, 2160, false, false, false], [768, 1024, true, false, false], [768, 1024, true, true, false], [768, 1024, true, true, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}, log ${log ? "open" : "closed"}${banner ? ", with simulated connection-banner padding" : ""}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
     const page = await context.newPage();
     await open(page, 2, 7, log);
@@ -363,7 +363,7 @@ test.describe("the hand's minimum height", () => {
 
 test.describe("the viewer's creatures on a short window", () => {
   test.use({ viewport: { width: 1280, height: 600 } });
-  test("giving height to the opponent leaves the viewer's own Grizzly Bears visible and tappable (full cards)", async ({ page }) => {
+  test("the viewer's own full-card Grizzly Bears stays visible and tappable with a small saved hand row", async ({ page }) => {
     // A saved bottom row of 40px and top row of 85px, as main lets a player drag them at this size; Medium full cards.
     await open(page, 4, 7, false, undefined, false, false, { top: { pct: 14.17, pxCap: 85 }, bottom: { pct: 6.67, pxCap: 40 } }, "full_card");
     await expect.poll(() => bandFloor(page)).toBeGreaterThan(40);

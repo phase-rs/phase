@@ -328,11 +328,13 @@ fn counter_move_distribution_candidates(
 }
 
 /// CR 107.1c + CR 608.2d: Coarse candidates for a `RemoveCountersChoice`
-/// prompt — the two extremal legal answers: "remove none" (empty selection) and
-/// "remove the most" (every available counter of every type, or — for a capped
-/// "remove up to N counters" prompt — the first `max_total` of them in
-/// published order). The full legal space (any per-type subset) is
-/// combinatorial, so the AI only needs enough variety to never wedge. The
+/// prompt — the two extremal legal answers: "remove none" (empty selection,
+/// offered only when the prompt's published `min_total` is zero) and "remove
+/// the most" (every available counter of every type, or — for a capped prompt
+/// — the first `max_total` of them in published order). A printed count
+/// ("remove a counter") publishes `min_total == max_total`, so its only coarse
+/// answer removes exactly that many. The full legal space (any per-type subset)
+/// is combinatorial, so the AI only needs enough variety to never wedge. The
 /// engine validates every submitted selection directly.
 // ponytail: two extremal candidates; add per-type partials if a policy ever
 // wants finer counter-shedding control.
@@ -340,6 +342,7 @@ fn counter_removal_candidates(
     player: PlayerId,
     available: &[CounterRemovalBudget],
     max_total: Option<u32>,
+    min_total: u32,
     optionality: AnswerOptionality,
 ) -> Vec<CandidateAction> {
     let make_candidate = |response| {
@@ -349,7 +352,10 @@ fn counter_removal_candidates(
             Some(player),
         )
     };
-    let mut actions = vec![make_candidate(CounterRemovalResponse::Remove(Vec::new()))];
+    let mut actions = Vec::new();
+    if min_total == 0 {
+        actions.push(make_candidate(CounterRemovalResponse::Remove(Vec::new())));
+    }
     if optionality == AnswerOptionality::Optional {
         actions.push(make_candidate(CounterRemovalResponse::Decline));
     }
@@ -526,9 +532,10 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
             player,
             available,
             max_total,
+            min_total,
             optionality,
             ..
-        } => counter_removal_candidates(*player, available, *max_total, *optionality),
+        } => counter_removal_candidates(*player, available, *max_total, *min_total, *optionality),
         // CR 603.3b: Trigger ordering enumeration. Full n! permutations explode
         // (8! = 40320) so cap at n <= 4 (24 perms); larger groups generate only
         // identity + reverse, which is enough variety for search lookahead to
@@ -2593,6 +2600,7 @@ pub fn candidate_actions_broad_with_probe(
             kind:
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                    ..
                 },
             choices,
             ..
@@ -2615,6 +2623,7 @@ pub fn candidate_actions_broad_with_probe(
             kind:
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    ..
                 },
             choices,
             count,
@@ -4757,6 +4766,16 @@ fn priority_actions(state: &GameState, player: PlayerId) -> Vec<CandidateAction>
 }
 
 pub(crate) fn priority_actions_with_probe(
+    state: &GameState,
+    player: PlayerId,
+    probe: Option<&casting::PriorityCastProbe>,
+) -> Vec<CandidateAction> {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        priority_actions_with_probe_inner(state, player, probe)
+    })
+}
+
+fn priority_actions_with_probe_inner(
     state: &GameState,
     player: PlayerId,
     probe: Option<&casting::PriorityCastProbe>,
@@ -8019,7 +8038,7 @@ mod tests {
             eligible: eligible.iter().copied().collect(),
             remaining_subjects: im::Vector::new(),
             completed: im::Vector::new(),
-            chooser: PlayerId(1),
+            chooser: crate::types::game_state::PileChooserRole::Seat(PlayerId(1)),
             chosen_pile_effect: Box::new(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Proliferate,
@@ -10345,6 +10364,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -10377,6 +10397,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 3,
@@ -10396,6 +10417,43 @@ mod tests {
             sizes,
             vec![3],
             "CR 601.2h: a fixed count: 3 cost admits exactly one selection size"
+        );
+    }
+
+    /// CR 701.26b + CR 601.2h: the Untap-direction fixed-count legitimation
+    /// prompt enumerates the same exact-count subsets (the AI candidate mode
+    /// logic is direction-neutral and reads the engine-provided bounds).
+    #[test]
+    fn candidate_actions_broad_keeps_fixed_untap_creatures_exact() {
+        let mut state = GameState::new_two_player(42);
+        let choices = vec![ObjectId(1), ObjectId(2), ObjectId(3)];
+        state.waiting_for = WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Untap,
+            },
+            choices: choices.clone(),
+            count: 2,
+            min_count: 2,
+            resume: CostResume::Resolution,
+        };
+        let mut selections: Vec<Vec<ObjectId>> = candidate_actions_broad(&state)
+            .iter()
+            .filter_map(|candidate| match &candidate.action {
+                GameAction::SelectCards { cards } => Some(cards.clone()),
+                _ => None,
+            })
+            .collect();
+        selections.sort();
+        assert_eq!(
+            selections,
+            vec![
+                vec![ObjectId(1), ObjectId(2)],
+                vec![ObjectId(1), ObjectId(3)],
+                vec![ObjectId(2), ObjectId(3)],
+            ],
+            "Untap fixed-count offers every exact-count subset"
         );
     }
 

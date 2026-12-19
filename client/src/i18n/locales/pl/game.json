@@ -1594,6 +1594,8 @@
       "destinationTop": "na wierzchu twojej biblioteki",
       "destinationBattlefield": "na pole bitwy",
       "destinationHand": "do twojej ręki",
+      "titleGraveyardOrder": "Ułóż karty trafiające na twój cmentarz",
+      "hintGraveyardOrder": "Ułóż te karty od dołu do góry.",
       "titleSplit": "Podziel pozostałe karty",
       "subtitleSplit_one": "Ułóż karty: {{count}} trafi na wierzch twojej biblioteki, pozostałe {{remaining}} trafią na spód",
       "subtitleSplit_other": "Ułóż karty: {{count}} trafią na wierzch twojej biblioteki, pozostałe {{remaining}} trafią na spód",
@@ -2210,6 +2212,7 @@
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",
     "additionalDiscard": "+ Odrzuć kartę",
     "additionalTapCreatures": "+ Obróć stwory",
+    "additionalUntapCreatures": "+ Odkręć stwory",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2253,7 +2256,9 @@
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
       "decline": "Gotowe",
       "tapSubtype": "Przekręć nieprzekręconą istotę typu {{subtype}}, którą kontrolujesz",
+      "untapSubtype": "Odkręć przekręconą istotę typu {{subtype}}, którą kontrolujesz",
       "tapCreature": "Przekręć nieprzekręconą istotę",
+      "untapCreature": "Odkręć przekręconą istotę",
       "payEnergy": "Zapłać {{amount}} energii"
     },
     "gift": {
@@ -2786,6 +2791,13 @@
     "keep": "Zachowaj"
   },
   "separatePiles": {
+    "faceDown": "Zakryty",
+    "faceUp": "Odkryty",
+    "chooseFaceDown": "Wybierz zakryty stos",
+    "chooseFaceUp": "Wybierz odkryty stos",
+    "partitionLibrarySubtitle": "Rozdziel karty na dwa stosy. {{chooser}} wybierze jeden.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Przeciwnik",
     "chooserName": "Gracz {{number}}",
     "partitionTitle": "Rozdziel na dwa stosy",
     "partitionSubtitle": "Rozdziel swoje stwory na dwa stosy. {{chooser}} wybierze jeden.",

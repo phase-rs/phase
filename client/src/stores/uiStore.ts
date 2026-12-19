@@ -22,6 +22,7 @@ import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
  */
 export type BlockerAssignments = Map<ObjectId, Set<ObjectId>>;
 export type PreviewPlacement = "cursor" | "side";
+type PreviewInput = "touch" | "other";
 /** Where a preview was opened, for a surface that must close only its own. */
 export type PreviewSource = "playerHand" | "stack" | "pointerHover";
 export type DebugContextMenuSurface =
@@ -142,12 +143,14 @@ function flushPendingShow(): void {
 
 interface DeliberateInspection {
   mark: number;
-  id: ObjectId;
+  /** Null for a published card name without a game object (`fallbackCardName`). */
+  id: ObjectId | null;
   faceIndex: number;
   placement: PreviewPlacement;
   fallbackCardName: string | null;
   source: PreviewSource | null;
   owner: string | null;
+  input: PreviewInput;
 }
 
 const CLEARED_PREVIEW = {
@@ -157,18 +160,32 @@ const CLEARED_PREVIEW = {
   previewPlacement: "cursor",
   previewSource: null,
   previewSticky: false,
+  previewInput: null,
   altHeld: false,
   previewOwner: null,
   restoredInspection: false,
 } as const;
 
-/** The owner a pointer surface gives the requests made on card `id` (a long press, a click),
- *  so that card's own hover leave, and only that, closes them. */
-export const hoverOwner = (id: ObjectId): string => `hover:${id}`;
+const previewInputOf = (pointerType: string | undefined): PreviewInput =>
+  pointerType === "touch" ? "touch" : "other";
+
+/** Whether the preview shows object `id`, or the name-only card `name` when `id` is null. */
+function showsTarget(
+  s: Pick<UiStoreState, "inspectedObjectId" | "inspectedCardName">,
+  id: ObjectId | null,
+  name: string | null,
+): boolean {
+  return id != null ? s.inspectedObjectId === id : s.inspectedCardName === name;
+}
+
+/** The owner a pointer surface gives the requests made on it (a long press, a click), so that
+ *  surface's own hover leave, and only that, closes them. The surface is a card's object id, or
+ *  the key of a tile showing a published card name, which has no object. */
+export const hoverOwner = (surface: ObjectId | string): string => `hover:${surface}`;
 
 // Set while `leaveInspect` runs, and kept by the leave waiting out its grace period when the
-// card being left is the one whose preview is shown.
-let leavingCardId: ObjectId | null = null;
+// surface being left is the one whose preview is shown.
+let leavingSurface: ObjectId | string | null = null;
 let pendingLeaveIsShownCards = false;
 
 function cancelPreviewTimers(): void {
@@ -349,6 +366,9 @@ interface UiStoreState {
   blockOffer: BlockOffer | null;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
+  /** The input that opened the preview: a touch inspection gets the tap-enabled overlay
+   *  and face switch at any width; mouse and keyboard keep the pointer-transparent peek. */
+  previewInput: PreviewInput | null;
   /** The last explicit request for a preview (tap, click, long press), kept apart
    *  from hover so a hover cannot take its place across a pending refusal. */
   deliberateInspection: DeliberateInspection | null;
@@ -513,44 +533,54 @@ interface UiStoreActions {
   selectObject: (id: ObjectId | null) => void;
   hoverObject: (id: ObjectId | null) => void;
   /** `timing` defaults to "hover" (subject to the configurable preview latency);
-   *  "immediate" bypasses the delay for explicit-intent triggers (long-press). */
+   *  "immediate" bypasses the hover delay; a request kept until dismissed is
+   *  `inspectObjectSticky`. A string target is a published card name without a
+   *  game object. `pointerType` is the input that asked for the preview. */
   inspectObject: (
-    id: ObjectId | null,
+    target: ObjectId | string | null,
     faceIndex?: number,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
     owner?: string,
+    pointerType?: string,
   ) => void;
   /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
   isPreviewShownOrPending: () => boolean;
   /** How many previews have been asked for so far; a later, larger value means a newer request. */
   previewRequestMark: () => number;
   /** Open a preview from an explicit interaction and keep it visible until a
-   * later outside interaction dismisses it. */
+   * later outside interaction dismisses it. A string target is a published card
+   * name without a game object; `pointerType` is the input that asked for it. */
   inspectObjectSticky: (
-    id: ObjectId,
+    target: ObjectId | string,
     faceIndex?: number,
     placement?: PreviewPlacement,
     fallbackCardName?: string,
     source?: PreviewSource,
     owner?: string,
+    pointerType?: string,
   ) => void;
   /** Close the preview, or the held-back request, that `owner` asked for, and nothing
    *  else. Returns whether it owned either. Unlike a hover leave it is immediate. */
   closePreviewOf: (owner: string) => boolean;
-  /** The pointer left card `id`: a hover leave that names its card. A request a refusal held
-   *  back outlasts the leave of any card, except the leave of the pointer surface (`hoverOwner(id)`)
-   *  that made it: a log click for the same card is not that surface's. */
-  leaveInspect: (id: ObjectId) => void;
+  /** Keep a touch request when the mouse crosses between its surface and preview. */
+  retainTouchPreview: (owner: string, leavingIntoPreview?: boolean) => boolean;
+  /** The pointer left `surface` (a card's object id, or a published-name tile's key): a hover
+   *  leave that names its surface. A request a refusal held back outlasts the leave of any
+   *  surface, except the leave of the pointer surface (`hoverOwner(surface)`) that made it: a log
+   *  click for the same card is not that surface's. */
+  leaveInspect: (surface: ObjectId | string) => void;
   /** Ask for a preview from an interaction that means it (a click): shown at once, unless a
-   *  refusal or a card release still being decided holds previews back, when it waits. */
+   *  refusal or a card release still being decided holds previews back, when it waits, keeping
+   *  `pointerType`, the input that asked for it. */
   requestInspect: (
     id: ObjectId,
     faceIndex?: number,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
+    pointerType?: string,
   ) => void;
   dismissPreview: () => void;
   setAltHeld: (held: boolean) => void;
@@ -703,6 +733,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   blockOffer: null,
   combatClickHandler: null,
   previewSticky: false,
+  previewInput: null,
   deliberateInspection: null,
   previewOwner: null,
   restoredInspection: false,
@@ -759,12 +790,15 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setDebugHighlightedPlayerId: (id) => set({ debugHighlightedPlayerId: id }),
   setAltHeld: (held) => set({ altHeld: held }),
   setShiftHeld: (held) => set({ shiftHeld: held }),
-  isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
+  isPreviewShownOrPending: () =>
+    get().inspectedObjectId != null || get().inspectedCardName != null || pendingShow != null,
   previewRequestMark: () => previewRequestCount,
-  inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source, owner) => {
+  inspectObject: (target, faceIndex, timing = "hover", placement = "cursor", source, owner, pointerType) => {
     // Dropped while a refusal holds previews back: a hover is not a request to keep.
     if (get().cardReturnPreviewOwners.size > 0) return;
-    if (id != null) {
+    if (target != null) {
+      const id = typeof target === "number" ? target : null;
+      const name = typeof target === "string" ? target : null;
       previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
       // pending delayed-show for a previous target before scheduling this one.
@@ -772,19 +806,20 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       const applyInspect = () =>
         set((s) => ({
           inspectedObjectId: id,
-          inspectedCardName: null,
+          inspectedCardName: name,
           inspectedFaceIndex: faceIndex ?? 0,
           previewPlacement: placement,
           previewSource: source ?? null,
+          previewInput: previewInputOf(pointerType),
           // Inspecting a DIFFERENT object replaces (dismisses) the previous
           // preview, so a pinned Alt state must not leak onto the new card —
           // Alt has to be pressed again to expand it. Re-inspecting the SAME
           // object (e.g. a face flip or a re-hover) preserves the pin so the
           // reader isn't kicked out mid-scroll.
-          altHeld: s.inspectedObjectId === id ? s.altHeld : false,
+          altHeld: showsTarget(s, id, name) ? s.altHeld : false,
           // A hover is not a request to keep: replacing another card's preview drops its
           // sticky flag, so the hover's own leave closes it as it would any hover.
-          previewSticky: s.inspectedObjectId === id ? s.previewSticky : false,
+          previewSticky: showsTarget(s, id, name) ? s.previewSticky : false,
           previewOwner: owner ?? null,
           restoredInspection: false,
         }));
@@ -800,9 +835,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         window.matchMedia("(hover: hover)").matches;
       const delay =
         canHover &&
-        timing !== "immediate" &&
+        timing === "hover" &&
         prefs.cardPreviewMode !== "shift" &&
-        get().inspectedObjectId == null
+        !get().isPreviewShownOrPending()
           ? prefs.cardPreviewHoverDelayMs
           : 0;
       if (delay > 0) {
@@ -834,7 +869,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // is cancelled if a new inspectObject(id) arrives in the same frame. Keep a
       // delayed show pending until this check resolves: cancelling it immediately
       // made a configured hover delay uniquely vulnerable to transient leaves.
-      if (leavingCardId !== null && get().previewOwner === hoverOwner(leavingCardId)) pendingLeaveIsShownCards = true;
+      if (leavingSurface !== null && get().previewOwner === hoverOwner(leavingSurface)) pendingLeaveIsShownCards = true;
       if (pendingClearTimer != null) return; // already scheduled
       // Read now: the finger may lift before the clear runs.
       const heldAtLeave = get().touchHoldObjectId != null;
@@ -885,23 +920,32 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     }
   },
 
-  leaveInspect: (id) => {
+  retainTouchPreview: (owner, leavingIntoPreview = true) => {
+    if (!leavingIntoPreview) return false;
+    const { previewInput, previewOwner } = get();
+    if (previewInput !== "touch" || previewOwner !== owner) return false;
+    // A re-entry within the layout-shift grace period also cancels the pending leave.
+    cancelPreviewTimers();
+    return true;
+  },
+
+  leaveInspect: (surface) => {
     // A refusal drops every hover event, a leave included: close what this surface asked for now.
     if (get().cardReturnPreviewOwners.size > 0) {
-      get().closePreviewOf(hoverOwner(id));
+      get().closePreviewOf(hoverOwner(surface));
       return;
     }
-    leavingCardId = id;
+    leavingSurface = surface;
     try {
       get().inspectObject(null);
     } finally {
-      leavingCardId = null;
+      leavingSurface = null;
     }
   },
 
-  requestInspect: (id, faceIndex, timing, placement = "cursor", source) => {
+  requestInspect: (id, faceIndex, timing, placement = "cursor", source, pointerType) => {
     const held = get().cardReturnPreviewOwners.size > 0 || get().cardGestureHoldOwners.size > 0;
-    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source, hoverOwner(id));
+    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source, hoverOwner(id), pointerType);
     else get().inspectObject(id, faceIndex, timing, placement, source);
   },
 
@@ -918,31 +962,36 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     return true;
   },
 
-  inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source, owner) => {
+  inspectObjectSticky: (target, faceIndex = 0, placement = "cursor", fallbackCardName, source, owner, pointerType) => {
     // Deliberate requests survive a refusal; GameCardPreview hides them until
     // the return settles. Hover requests are still discarded by inspectObject.
+    const id = typeof target === "number" ? target : null;
+    const name = typeof target === "string" ? target : fallbackCardName ?? null;
+    const input = previewInputOf(pointerType);
     previewRequestCount += 1;
     cancelPreviewTimers();
     set({
       inspectedObjectId: id,
-      inspectedCardName: fallbackCardName ?? null,
+      inspectedCardName: name,
       inspectedFaceIndex: faceIndex,
       previewPlacement: placement,
       previewSource: source ?? null,
       previewSticky: true,
       previewOwner: owner ?? null,
+      previewInput: input,
       // A request made while a refusal holds previews back is revealed when it ends.
       restoredInspection: get().cardReturnPreviewOwners.size > 0,
       // Re-inspecting the same card keeps an Alt pin, as the hover path does.
-      altHeld: get().inspectedObjectId === id ? get().altHeld : false,
+      altHeld: showsTarget(get(), id, name) ? get().altHeld : false,
       deliberateInspection: {
         mark: previewRequestCount,
         id,
         faceIndex,
         placement,
-        fallbackCardName: fallbackCardName ?? null,
+        fallbackCardName: name,
         source: source ?? null,
         owner: owner ?? null,
+        input: input,
       },
     });
   },
@@ -1097,8 +1146,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           previewSource: request.source,
           previewSticky: true,
           previewOwner: request.owner,
+          previewInput: request.input,
           restoredInspection: true,
-          altHeld: state.inspectedObjectId === request.id ? state.altHeld : false,
+          altHeld: showsTarget(state, request.id, request.fallbackCardName) ? state.altHeld : false,
           cardReturnPreviewOwners: owners,
         };
       }
@@ -1238,7 +1288,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   beginTouchHold: (id) => set({ touchHoldObjectId: id, touchHoldMark: previewRequestCount }),
 
   endTouchHold: (id) => {
-    const { touchHoldObjectId, touchHoldMark, inspectedObjectId, deliberateInspection } = get();
+    const { touchHoldObjectId, touchHoldMark, inspectedObjectId, inspectedCardName, deliberateInspection } = get();
     if (touchHoldObjectId !== id) return;
     // A request made since the hold began is the player's own: it outlives the lift.
     if (deliberateInspection && deliberateInspection.mark > touchHoldMark) {
@@ -1247,7 +1297,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     }
     // Dismissal clears the hold atomically, so the exit never re-renders as a
     // docked/cursor preview for a frame.
-    if (inspectedObjectId == null || inspectedObjectId === id) get().dismissPreview();
+    if (inspectedObjectId === id || (inspectedObjectId == null && inspectedCardName == null)) get().dismissPreview();
     // Its saved request goes with it, or a later refusal would bring the card back.
     else set({
       touchHoldObjectId: null,

@@ -42,7 +42,7 @@ const cornerHolders = new Map<number, Element>();
  *  when the pointer goes and `back` when it returns to the element. */
 export function useRestingHover(
   onRest: (element: Element, point: RestingPointer) => void,
-  corner?: { readonly release: () => void; readonly back: () => void },
+  corner?: { readonly release: (target: EventTarget | null) => void; readonly back: () => void },
 ) {
   const [resting, setResting] = useState(false);
   const restingRef = useRef(false);
@@ -124,15 +124,15 @@ export function useRestingHover(
       holding.current = false;
       unhold.current = null;
     };
-    const drop = () => {
+    const drop = (target: EventTarget | null = null) => {
       end();
       reset();
-      corner?.release();
+      corner?.release(target);
     };
     const move = (event: PointerEvent) => {
       if (event.pointerId !== owner.current) return;
       const onCard = event.target instanceof Node && card.contains(event.target);
-      if (!onCard && !inFootCorner(card, event.clientX, event.clientY)) drop();
+      if (!onCard && !inFootCorner(card, event.clientX, event.clientY)) drop(event.target);
     };
     // Out of the window, or a pen lifted out of range: no move will follow.
     const gone = (event: PointerEvent) => {

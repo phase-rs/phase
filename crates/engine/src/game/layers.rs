@@ -5324,6 +5324,9 @@ pub(crate) enum LayerInvalidationDimension {
     Speed,
     /// CR 309.7: completed-dungeon readers.
     DungeonCompletion,
+    /// CR 110.5 + CR 611.3a + CR 613.5: tapped/untapped-status readers
+    /// (`Tapped`/`Untapped` filters and `SourceIsTapped`/`IsTapped` gates).
+    TappedState,
 }
 
 /// CR 611.3a: single authority for guarded layer escalation. Forces a FULL
@@ -5341,7 +5344,8 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
         LayerInvalidationDimension::LifeTotal
         | LayerInvalidationDimension::PlayerCounters
         | LayerInvalidationDimension::Speed
-        | LayerInvalidationDimension::DungeonCompletion => {
+        | LayerInvalidationDimension::DungeonCompletion
+        | LayerInvalidationDimension::TappedState => {
             any_active_static_reads_player_state(state, dimension)
         }
         LayerInvalidationDimension::Monarch => any_active_static_reads_monarch(state),
@@ -5735,6 +5739,11 @@ fn filter_prop_reads_player_state(
             .iter()
             .any(|prop| filter_prop_reads_player_state(prop, dimension)),
         FilterProp::Not { prop } => filter_prop_reads_player_state(prop, dimension),
+        // CR 110.5 + CR 611.3a: tapped/untapped status is a live filter read
+        // that a status transition can flip.
+        FilterProp::Tapped | FilterProp::Untapped => {
+            dimension == LayerInvalidationDimension::TappedState
+        }
         // Payload-free props — none read the life family. Enumerated explicitly
         // (no wildcard) so a future life-reading prop is forced through this
         // classification.
@@ -5752,8 +5761,6 @@ fn filter_prop_reads_player_state(
         | FilterProp::BlockStatus { .. }
         | FilterProp::AttackingAlone
         | FilterProp::BlockingAlone
-        | FilterProp::Tapped
-        | FilterProp::Untapped
         | FilterProp::IsSaddled
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
@@ -5986,6 +5993,11 @@ fn static_condition_reads_player_state(
         StaticCondition::CompletedADungeon => {
             dimension == LayerInvalidationDimension::DungeonCompletion
         }
+        // CR 110.5 + CR 611.3a: tapped/untapped status gates flip on a status
+        // transition.
+        StaticCondition::SourceIsTapped | StaticCondition::IsTapped { .. } => {
+            dimension == LayerInvalidationDimension::TappedState
+        }
         // Payload-free conditions — none read the life family. Enumerated
         // explicitly (no wildcard).
         StaticCondition::DevotionGE { .. }
@@ -6023,8 +6035,6 @@ fn static_condition_reads_player_state(
         | StaticCondition::IsRingBearer
         | StaticCondition::RingLevelAtLeast { .. }
         | StaticCondition::ControlsCommander { .. }
-        | StaticCondition::SourceIsTapped
-        | StaticCondition::IsTapped { .. }
         | StaticCondition::SourceIsFaceUp
         | StaticCondition::SourceIsSaddled
         | StaticCondition::SourceControllerEquals { .. }
@@ -13468,6 +13478,17 @@ fn continuous_effect_scan_zones(state: &GameState, filter: &TargetFilter) -> Vec
         zones.push(Zone::Battlefield);
     }
     zones
+}
+
+/// CR 109.2 + CR 613.1: whether a continuous effect's affected filter reaches objects in `zone`.
+/// An unzoned type filter defaults to permanents on the battlefield, so it never reaches a
+/// graveyard card; this is the same domain the layer scan uses.
+pub(crate) fn continuous_effect_reaches_zone(
+    state: &GameState,
+    filter: &TargetFilter,
+    zone: Zone,
+) -> bool {
+    continuous_effect_scan_zones(state, filter).contains(&zone)
 }
 
 /// Recursion body for [`continuous_effect_scan_zones`]. `Or` applies the

@@ -3645,6 +3645,16 @@ pub(super) fn handle_resolution_choice(
         result.events = std::mem::take(events);
         return Ok(ResolutionChoiceOutcome::ActionResult(result));
     }
+    if effects::separate_piles::private_library::handle_choice(
+        state,
+        &waiting_for,
+        &action,
+        events,
+    )? {
+        return Ok(ResolutionChoiceOutcome::WaitingFor(
+            state.waiting_for.clone(),
+        ));
+    }
     let outcome = match (waiting_for, action) {
         // CR 608.2d: the resolving effect offers only its legal optional payment choices; CR 118.12: choosing a payable branch continues the payment whose success governs the reflexive "If you do" result.
         (
@@ -5853,6 +5863,7 @@ pub(super) fn handle_resolution_choice(
         (
             WaitingFor::SeparatePilesChooseOpponent {
                 player: _,
+                purpose: _,
                 candidates,
                 eligible,
                 chooser,
@@ -5873,7 +5884,7 @@ pub(super) fn handle_resolution_choice(
                 eligible,
                 remaining_subjects: crate::im::Vector::new(),
                 completed: crate::im::Vector::new(),
-                chooser,
+                chooser: crate::types::game_state::PileChooserRole::Seat(chooser),
                 chosen_pile_effect,
                 unchosen_pile_effect,
                 source_id,
@@ -5902,6 +5913,11 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::SubmitPilePartition { pile_a },
         ) => {
+            let crate::types::game_state::PileChooserRole::Seat(chooser_seat) = chooser else {
+                return Err(EngineError::InvalidAction(
+                    "An opponent election requires private pile resolution".into(),
+                ));
+            };
             // CR 700.3a: Validate the partition is a subset of `eligible`
             // (no duplicates, no foreign ids). Empty `pile_a` is legal per
             // CR 700.3d.
@@ -5948,7 +5964,7 @@ pub(super) fn handle_resolution_choice(
                 // All subjects partitioned. Transition to chooser phase.
                 let (current, pending) = pop_first_pile_result(completed);
                 state.set_waiting_for(WaitingFor::SeparatePilesChoice {
-                    player: chooser,
+                    player: chooser_seat,
                     pending,
                     current,
                     chosen_pile_effect,
@@ -11886,7 +11902,7 @@ fn reposition_library_origins_after_batch_delivery(
         // allow-raw-zone: in-library reposition is not a zone-change event (CR 401.4 + CR 614.1).
         zones::settle_library_arrangement(state, holder, &desired, &placed);
     }
-    library_reorder.finish(state);
+    let _ = library_reorder.finish(state);
 }
 
 /// Every library that holds one of `cards`, in first-seen order.
@@ -12393,7 +12409,7 @@ fn record_own_player_choice(
     }
 }
 
-fn finish_with_continuation(
+pub(crate) fn finish_with_continuation(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
     events: &mut Vec<GameEvent>,
@@ -12595,7 +12611,7 @@ pub(crate) fn paused_payment_x_announcement(
     }
     match waiting_for {
         WaitingFor::PayCost {
-            kind: PayCostKind::TapCreatures { mode },
+            kind: PayCostKind::TapCreatures { mode, .. },
             resume: CostResume::Resolution,
             ..
         } => match mode {
@@ -12696,6 +12712,10 @@ pub(crate) fn run_batch_completion(
 ) -> crate::game::zone_pipeline::BatchMoveResult {
     use crate::types::game_state::BatchCompletion;
     match completion {
+        BatchCompletion::PrivateLibraryPiles => {
+            effects::separate_piles::private_library::finish(state, events);
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
         BatchCompletion::RecordInstructionZoneResult {
             occurrence_id,
             result_id,

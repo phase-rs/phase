@@ -932,6 +932,22 @@ select.select-dark option {
   --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
 }
 
+/* Touch-phone choices get at least 44px of tappable height unless their faces overlap a card or a control. */
+[data-board-choice-actions] > button {
+  @variant touch-phone {
+    position: relative;
+    isolation: isolate;
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      /* Upward only: the choices sit just above the hand and plate, which paint over them. */
+      /* No reach where a card or control already lies under the choice's face (TargetingOverlay). */
+      inset: var(--board-choice-reach, min(0px, calc(100% - 44px))) 0 0;
+    }
+  }
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {
@@ -1869,7 +1885,13 @@ select.select-dark option {
 /* The amber tick that glides between the phase tiles, and the one-shot flash
    of a tile that has just become current (mock-up `.flash`). Display only. */
 .phase-tick {
-  position: fixed;
+  position: absolute;
+  /* One size on every screen, 5px above its tile, whatever the screen, a fitted
+     seat or a resized widget scales that tile by. */
+  --tile-scale: calc(var(--screen-scale, 1) * var(--seat-zoom, 1) * var(--widget-scale, 1));
+  zoom: calc(1 / var(--tile-scale));
+  left: 50%;
+  top: calc(-5px - 1px * var(--tile-scale));
   z-index: 40;
   width: 12px;
   height: 4px;
