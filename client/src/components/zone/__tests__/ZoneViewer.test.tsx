@@ -470,6 +470,46 @@ describe("ZoneViewer", () => {
       expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
     });
 
+    // Assault // Battery: Assault {R} Sorcery "Assault deals 2 damage to any target." //
+    // Battery {3}{G} Sorcery "Create a 3/3 green Elephant creature token."
+    // Divination {2}{U} Sorcery "Draw two cards."
+    it("sorts a split card by the engine's mana value, both halves combined (CR 202.3d)", () => {
+      const assault = gameObjectFactory.named("Assault").sorcery().withId(21).inGraveyard()
+        .withCost(["Red"]).colored("Red").params({
+          back_face: {
+            name: "Battery",
+            power: null,
+            toughness: null,
+            card_types: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+            mana_cost: { type: "Cost", shards: ["Green"], generic: 3 },
+            keywords: [],
+            abilities: [],
+            color: ["Green"],
+            layout_kind: "Split",
+          },
+        }).build();
+      const divination = gameObjectFactory.named("Divination").sorcery().withId(22).inGraveyard()
+        .withCost(["Blue"], 2).colored("Blue").build();
+      const base = makeState(assault);
+      // Assault resolved first, then Divination.
+      const gameState = {
+        ...base,
+        objects: buildObjectMap(assault, divination),
+        players: [{ ...base.players[0], graveyard: [assault.id, divination.id] }, base.players[1]],
+        // The engine's CR 202.3d value: {R} + {3}{G} = 5 in the graveyard, {2}{U} = 3.
+        derived: { mana_values: { [assault.id]: 5, [divination.id]: 3 } },
+      };
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      expect(shownNames()).toEqual(["Assault", "Divination"]);
+
+      openOrganizer();
+      choose(/Sort/, "cmc");
+
+      // Reading only Assault's own {R} would put it first, as 1 against 3.
+      expect(shownNames()).toEqual(["Divination", "Assault"]);
+    });
+
     it("starts unfiltered each time the viewer opens", () => {
       seed("graveyard");
       const { unmount } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
