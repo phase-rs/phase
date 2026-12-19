@@ -399,6 +399,7 @@ fn proliferate_addition_plan(
                         // CR 614.16: proliferate (CR 701.34a) is a resolving
                         // effect instruction.
                         cause: CounterCause::ResolvingEffect,
+                        ability_tag: None,
                     });
                 }
             }
