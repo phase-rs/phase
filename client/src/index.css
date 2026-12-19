@@ -64,6 +64,30 @@
   }
 }
 
+/* The commander's home on top of the rail: an outline that hugs the commander and runs on
+   into the buttons' panel (CommanderRailTab). It paints behind the column (negative z
+   inside the rail's own stacking context); the seam strip hides the panel's top border
+   where the two join, and the panel's top-right corner turns square to meet it. */
+.commander-rail-tab {
+  position: absolute;
+  z-index: -10;
+  pointer-events: none;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  background: rgb(2 6 23 / 0.92);
+}
+.commander-rail-tab-seam {
+  position: absolute;
+  z-index: 5;
+  height: 3px;
+  pointer-events: none;
+  background: rgb(2 6 23);
+}
+[data-flex-zone="actionRail"]:has([data-commander-rail-tab] .commander-rail-tab) .corner-action-panel {
+  border-top-right-radius: 0;
+}
+
 /* The corner action panel is a column of rows in reading order (DOM order is
    visual order): engine offers (one full-width row each), the secondary row
    (Pass turn, Resolve All and the like), then the primary action docked at the

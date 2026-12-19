@@ -868,6 +868,14 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
 
 // Reset in Customize Layout moves the board rows back without resizing the board
 // row, so the wash has to measure again: it must still reach the screen's edge.
+test("a game with no commander keeps no room for the commander's home", async ({ page }) => {
+  await load(page, 1366, 768, "closed");
+  const home = page.locator("[data-commander-home]");
+  await expect(home).toHaveCount(1);
+  // Not just empty: an empty box would still take a gap in the rail's column.
+  expect(await home.evaluate((box) => getComputedStyle(box).display)).toBe("none");
+});
+
 test("the table wash still reaches the bottom of the screen after Customize Layout is reset", async ({ page }) => {
   await load(page, 1920, 1080, "closed");
   const wash = page.locator('.state-light[data-state-lit="true"]');
