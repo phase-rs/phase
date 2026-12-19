@@ -13,7 +13,9 @@ import {
   handFanGeometry,
   handFanVerticalMetrics,
   MULLIGAN_REVIEW_OVERLAP,
+  OPPONENT_HAND_COUNT_BADGE_CLASS,
   OPPONENT_HAND_VERTICAL_SCALE,
+  opponentHandShowsCount,
   playerHandFanSizingStyle,
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
@@ -481,6 +483,13 @@ function measureOpponentHand(container: HTMLElement, ids: readonly ObjectId[], p
     row.append(slot);
     return slot;
   });
+  // The count badge beside a large hand shifts the centred fan, so the prediction carries one too.
+  if (opponentHandShowsCount(ids.length)) {
+    const badge = document.createElement("span");
+    badge.className = OPPONENT_HAND_COUNT_BADGE_CLASS;
+    badge.textContent = String(ids.length);
+    row.append(badge);
+  }
   container.append(row);
   try {
     for (const [index, slot] of slots.entries()) {

@@ -15,10 +15,12 @@ import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import type { GameObject, ObjectId, PlayerId } from "../../adapter/types.ts";
 import { getOpponentIds, resolveFocusedOpponent } from "../../viewmodel/gameStateView.ts";
 import {
+  OPPONENT_HAND_COUNT_BADGE_CLASS,
   OPPONENT_HAND_VERTICAL_SCALE,
   handFanGeometry,
   handFanVerticalMetrics,
   opponentHandFanSizingStyle,
+  opponentHandShowsCount,
 } from "./handFanPresentation.ts";
 
 interface OpponentHandProps {
@@ -95,8 +97,8 @@ export function OpponentHand({ playerId, layout = "default" }: OpponentHandProps
           );
         })}
       </AnimatePresence>
-      {cardCount > 5 && (
-        <span className="ml-2 rounded bg-gray-700 px-1.5 py-0.5 text-xs font-medium text-gray-300">
+      {opponentHandShowsCount(cardCount) && (
+        <span className={OPPONENT_HAND_COUNT_BADGE_CLASS}>
           {cardCount}
         </span>
       )}
