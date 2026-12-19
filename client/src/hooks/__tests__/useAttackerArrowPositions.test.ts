@@ -2,8 +2,10 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ARROW_CONCERNING_WIDTH,
   ARROW_ENDPOINT_GAP,
   ARROW_HEAD_TIP_PROJECTION,
+  ARROW_QUIET_WIDTH,
 } from "../../components/targeting/arrowVisuals";
 import { useAttackerArrowPositions, type AttackerArrow } from "../useAttackerArrowPositions";
 
@@ -107,7 +109,7 @@ describe("useAttackerArrowPositions", () => {
     expect(result.current[0].attackerId).toBe(1);
     expect(result.current[0].target).toEqual({ kind: "player", playerId: 2 });
     expect(result.current[0].isAtMe).toBe(true);
-    const concerningTip = ARROW_HEAD_TIP_PROJECTION * 6;
+    const concerningTip = ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH;
     // The viewer's bar stops the visible tip one endpoint gap above its top
     // edge, at the life total's x (here the bar's centre, since this fixture
     // has no life-total child); the router pulls the path end back along its
@@ -191,7 +193,7 @@ describe("useAttackerArrowPositions", () => {
     // the path end back by the quiet head's projection.
     expect(to.x).toBeCloseTo(130, 1);
     expect(to.y).toBeCloseTo(124 + ARROW_ENDPOINT_GAP, 1);
-    expect(tipProjection).toBeCloseTo(ARROW_HEAD_TIP_PROJECTION * 4, 1);
+    expect(tipProjection).toBeCloseTo(ARROW_HEAD_TIP_PROJECTION * ARROW_QUIET_WIDTH, 1);
   });
 
   it("stops an opponent attack at the plate edge aimed at the life total", () => {
@@ -220,7 +222,7 @@ describe("useAttackerArrowPositions", () => {
     // back along the route's actual end tangent by the quiet head projection.
     expect(to.x).toBeCloseTo(710, 1);
     expect(to.y).toBeCloseTo(88 + ARROW_ENDPOINT_GAP, 1);
-    expect(tipProjection).toBeCloseTo(ARROW_HEAD_TIP_PROJECTION * 4, 1);
+    expect(tipProjection).toBeCloseTo(ARROW_HEAD_TIP_PROJECTION * ARROW_QUIET_WIDTH, 1);
     expect(to.x).toBeGreaterThan(690);
     expect(to.x).toBeLessThan(730);
     expect(to.y).toBeGreaterThan(50 + 24);
@@ -248,7 +250,7 @@ describe("useAttackerArrowPositions", () => {
     const { result } = renderHook(() => useAttackerArrowPositions(arrows));
     act(() => flushFrames(6));
 
-    const concerningTip = ARROW_HEAD_TIP_PROJECTION * 6;
+    const concerningTip = ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH;
     const [{ tipProjection }] = result.current;
     let [{ to }] = result.current;
     // `to` is the visible tip's target; the router pulls the path end back
@@ -302,7 +304,7 @@ describe("useAttackerArrowPositions", () => {
     // that line; the router trims the path end back by the quiet head.
     expect(to.x).toBeCloseTo(609.23, 1);
     expect(to.y).toBeCloseTo(92.87, 1);
-    expect(tipProjection).toBeCloseTo(ARROW_HEAD_TIP_PROJECTION * 4, 1);
+    expect(tipProjection).toBeCloseTo(ARROW_HEAD_TIP_PROJECTION * ARROW_QUIET_WIDTH, 1);
   });
 
   it("follows a layout mutation after the loop has settled", async () => {

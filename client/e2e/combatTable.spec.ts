@@ -198,7 +198,7 @@ async function expectArc(page: Page, marker: "attack" | "block", source: Locator
       const [p, r] = pair as [{ x: number; y: number }, { x: number; y: number; width: number; height: number }];
       return Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.width), Math.max(r.y - p.y, 0, p.y - r.y - r.height));
     });
-    return geometry.length > 20 && geometry.width >= 2.5 && gaps.every((gap) => gap < 20) ? "anchored" : JSON.stringify({ geometry, gaps });
+    return geometry.length > 20 && geometry.width >= 1.5 && gaps.every((gap) => gap < 20) ? "anchored" : JSON.stringify({ geometry, gaps });
   }, { timeout: 15_000 }).toBe("anchored");
 }
 

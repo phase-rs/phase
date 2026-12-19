@@ -24,14 +24,14 @@ export const ARROW_HEAD_REF_Y = 3;
  *  this much farther along the end tangent. */
 export const ARROW_HEAD_TIP_PROJECTION = ARROW_HEAD_TIP_X - ARROW_HEAD_REF_X;
 
-/** Concerning arrows draw at 6px, quiet ones at 4px at scale 1 — heavier than
- *  main's arrow so they read solidly on card art as well as the dark board.
- *  Both multiply by the screen scale at the call site. */
-export const ARROW_CONCERNING_WIDTH = 6;
-export const ARROW_QUIET_WIDTH = 4;
-/** The dark edge under the line: subtle contrast on card art, scaled with the
- *  line so it never turns the arrow into an outline. */
-export const ARROW_UNDER_STROKE_EXTRA = 3;
+/** Main's combat arrow core: 2.5px for an arrow that concerns the viewer, 2px
+ *  otherwise, at scale 1. Both multiply by the screen scale at the call site,
+ *  so the arrow keeps its weight relative to the cards from 1024 to 4K. */
+export const ARROW_CONCERNING_WIDTH = 2.5;
+export const ARROW_QUIET_WIDTH = 2;
+/** The dark edge under the line: about one core width in all, so the arrow
+ *  stays a thin bright line with a soft edge on card art. */
+export const ARROW_UNDER_STROKE_EXTRA = 2;
 export const ARROW_UNDER_STROKE_OPACITY = 0.65;
 
 export const ARROW_BLOCKED_DASH = "9 7";
@@ -39,11 +39,11 @@ export const ARROW_BLOCKED_OPACITY = 0.6;
 export const ARROW_DIMMED_OPACITY = 0.15;
 
 export const ARROW_FLOW_DASH = "2 22";
-export const ARROW_FLOW_WIDTH = 1.1;
+export const ARROW_FLOW_WIDTH = 0.8;
 export const ARROW_FLOW_OPACITY = 0.75;
 
 /** Soft halo in the line's own colour, scaled by the caller. */
-export const ARROW_GLOW_FILTER = (color: string, scale = 1) => `drop-shadow(0 0 ${4 * scale}px ${color})`;
+export const ARROW_GLOW_FILTER = (color: string, scale = 1) => `drop-shadow(0 0 ${2 * scale}px ${color})`;
 
 /** How far the visible arrowhead tip stops short of the surface it points at,
  *  in screen pixels at scale 1. Callers scale this with the screen scale and

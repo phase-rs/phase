@@ -14,6 +14,7 @@ import {
 import {
   ARROW_ENDPOINT_GAP,
   ARROW_HEAD_TIP_PROJECTION,
+  ARROW_QUIET_WIDTH,
 } from "../../targeting/arrowVisuals.ts";
 import {
   buildGameObject,
@@ -181,7 +182,7 @@ describe("BlockAssignmentLines", () => {
 
     const arrow = document.querySelector('[data-arrow-key="20:100"]');
     expect(arrow).not.toBeNull();
-    expect(arrow?.querySelector("[data-arrow-line]")).toHaveAttribute("stroke-width", "6");
+    expect(arrow?.querySelector("[data-arrow-line]")).toHaveAttribute("stroke-width", "2.5");
   });
 
   it("draws a block that concerns the viewer in sky at 6px with the glow and flow", () => {
@@ -209,7 +210,7 @@ describe("BlockAssignmentLines", () => {
 
     const line = document.querySelector("[data-arrow-line]");
     expect(line).toHaveAttribute("stroke", "#38bdf8");
-    expect(line).toHaveAttribute("stroke-width", "6");
+    expect(line).toHaveAttribute("stroke-width", "2.5");
     expect(line).toHaveAttribute("opacity", "1");
     expect(line?.getAttribute("style")).toContain("drop-shadow");
     expect(document.querySelector("[data-arrow-flow]")).not.toBeNull();
@@ -249,7 +250,7 @@ describe("BlockAssignmentLines", () => {
       });
 
       const line = document.querySelector("[data-arrow-line]");
-      expect(line).toHaveAttribute("stroke-width", "6");
+      expect(line).toHaveAttribute("stroke-width", "2.5");
       expect(line?.getAttribute("style")).toContain("drop-shadow");
     });
 
@@ -376,7 +377,7 @@ describe("BlockAssignmentLines", () => {
         );
         expect(path).not.toBeNull();
         expect(Math.abs(path!.control.y - path!.to.y)).toBeGreaterThan(10);
-        const strokeWidth = 4 * scale;
+        const strokeWidth = ARROW_QUIET_WIDTH * scale;
         const tipProjection = ARROW_HEAD_TIP_PROJECTION * strokeWidth;
         const dx = path!.to.x - path!.control.x;
         const dy = path!.to.y - path!.control.y;
@@ -424,7 +425,7 @@ describe("BlockAssignmentLines", () => {
     });
 
     const line = document.querySelector("[data-arrow-line]");
-    expect(line).toHaveAttribute("stroke-width", "4");
+    expect(line).toHaveAttribute("stroke-width", "2");
     expect(line).toHaveAttribute("opacity", "1");
     expect(line?.getAttribute("style")).toBeNull();
     expect(document.querySelector("[data-arrow-flow]")).toBeNull();

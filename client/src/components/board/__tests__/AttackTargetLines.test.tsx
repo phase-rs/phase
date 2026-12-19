@@ -196,7 +196,7 @@ describe("AttackTargetLines", () => {
     const arrow = () => document.querySelector("[data-arrow-key]");
     const line = arrow()?.querySelector("[data-arrow-line]");
     expect(line).toHaveAttribute("stroke", "#fb923c");
-    expect(line).toHaveAttribute("stroke-width", "6");
+    expect(line).toHaveAttribute("stroke-width", "2.5");
     expect(line).toHaveAttribute("opacity", "1");
     expect(line?.getAttribute("style")).toContain("drop-shadow");
     expect(arrow()?.querySelector("[data-arrow-flow]")).not.toBeNull();
@@ -297,7 +297,7 @@ describe("AttackTargetLines", () => {
     });
 
     const line = document.querySelector("[data-arrow-line]");
-    expect(line).toHaveAttribute("stroke-width", "4");
+    expect(line).toHaveAttribute("stroke-width", "2");
     expect(line).toHaveAttribute("opacity", "1");
     expect(line?.getAttribute("style")).toBeNull();
     expect(document.querySelector("[data-arrow-flow]")).toBeNull();
@@ -445,7 +445,7 @@ describe("AttackTargetLines", () => {
     const arrow = document.querySelector('[data-arrow-key="100->o200"]');
     expect(arrow).not.toBeNull();
     const line = arrow?.querySelector("[data-arrow-line]");
-    expect(line).toHaveAttribute("stroke-width", "4");
+    expect(line).toHaveAttribute("stroke-width", "2");
     expect(line?.getAttribute("style")).toBeNull();
 
     // A synthetic Siege is attacked by its controller and protected by seat 0.
@@ -462,7 +462,7 @@ describe("AttackTargetLines", () => {
     } }));
     act(() => { rafCallbacks.splice(0).forEach(frame => frame(16)); });
     expect(document.querySelector('[data-arrow-key="100->o200"] [data-arrow-line]'))
-      .toHaveAttribute("stroke-width", "6");
+      .toHaveAttribute("stroke-width", "2.5");
   });
 
   it.each(["planeswalker", "battle"] as const)("draws no arrow for an attacker whose %s left combat (CR 506.4c)", (kind) => {
@@ -566,7 +566,7 @@ describe("AttackTargetLines", () => {
       });
 
       const line = document.querySelector("[data-arrow-line]");
-      expect(line).toHaveAttribute("stroke-width", "6");
+      expect(line).toHaveAttribute("stroke-width", "2.5");
       expect(line?.getAttribute("style")).toContain("drop-shadow");
     });
 

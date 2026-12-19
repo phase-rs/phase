@@ -43,13 +43,13 @@ describe("CombatArrow", () => {
     const under = container.querySelector("[data-arrow-under]");
 
     expect(line).toHaveAttribute("stroke", "#fb923c");
-    expect(line).toHaveAttribute("stroke-width", "6");
+    expect(line).toHaveAttribute("stroke-width", "2.5");
     expect(line).toHaveAttribute("opacity", "1");
     expect(line).toHaveAttribute("marker-end", "url(#attack-head)");
     expect(line?.getAttribute("style")).toContain("drop-shadow");
 
     expect(under).toHaveAttribute("stroke", "#000");
-    expect(under).toHaveAttribute("stroke-width", "9");
+    expect(under).toHaveAttribute("stroke-width", "4.5");
     expect(under).toHaveAttribute("opacity", "0.65");
     // Only the foreground line carries the head: on the wider under-stroke the
     // same marker would draw a head too large.
@@ -68,9 +68,9 @@ describe("CombatArrow", () => {
     const under = container.querySelector("[data-arrow-under]");
 
     expect(line).toHaveAttribute("stroke", "#38bdf8");
-    expect(line).toHaveAttribute("stroke-width", "4");
+    expect(line).toHaveAttribute("stroke-width", "2");
     expect(line).toHaveAttribute("opacity", "1");
-    expect(under).toHaveAttribute("stroke-width", "7");
+    expect(under).toHaveAttribute("stroke-width", "4");
     expect(line?.getAttribute("style")).toBeNull();
     expect(container.querySelector("[data-arrow-flow]")).toBeNull();
   });
@@ -136,8 +136,8 @@ describe("CombatArrow", () => {
     const container = renderArrow({ scale: 2 });
     const line = container.querySelector("[data-arrow-line]");
     const under = container.querySelector("[data-arrow-under]");
-    expect(line).toHaveAttribute("stroke-width", "12");
-    expect(under).toHaveAttribute("stroke-width", "18");
+    expect(line).toHaveAttribute("stroke-width", "5");
+    expect(under).toHaveAttribute("stroke-width", "9");
     expect(container.querySelector("marker")).toHaveAttribute("markerUnits", "strokeWidth");
   });
 
