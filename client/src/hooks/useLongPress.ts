@@ -25,7 +25,7 @@ interface UseLongPressOptions {
  *   <div {...handlers} onClick={() => { if (!firedRef.current) handleClick(); }} />
  */
 export function useLongPress(
-  callback: () => void,
+  callback: (pointerType: string) => void,
   options?: UseLongPressOptions,
 ) {
   const { delay = LONG_PRESS_DELAY_MS } = options ?? {};
@@ -69,9 +69,10 @@ export function useLongPress(
           // Pointer capture is best-effort; long-press still works without it.
         }
       }
+      const { pointerType = "" } = e;
       timerRef.current = setTimeout(() => {
         firedRef.current = true;
-        callback();
+        callback(pointerType);
       }, delay);
     },
     [callback, delay],

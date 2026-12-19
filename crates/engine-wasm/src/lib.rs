@@ -3263,7 +3263,7 @@ fn submit_action_inner(actor: PlayerId, action: GameAction) -> Result<SubmittedA
             Ok(result) => result,
             Err(rejection) => return SubmittedAction::Rejected { rejection },
         };
-        record_replay_action(is_debug_action, actor, action.clone());
+        record_replay_action(is_debug_action, actor, action.clone(), &result.events);
         invalidate_ai_proposals();
         let (result, takeback) = hosted_record(state, actor, capture, &action, result);
         SubmittedAction::Applied {
@@ -3552,6 +3552,7 @@ fn submit_interaction_inner(
             actor,
             in_priority_window.then_some(applied.semantic_owner),
             applied.action,
+            &result.events,
         );
         invalidate_ai_proposals();
         Ok((result, is_saying))
@@ -3620,14 +3621,19 @@ fn preview_interaction_inner(
 /// Factored out of `submit_action` so it's testable under plain `cargo test`
 /// without going through `to_js`, which requires a JS runtime (see
 /// `handle_debug_create_card`'s doc comment for the same split).
-fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_replay: GameAction) {
+fn record_replay_action(
+    is_debug_action: bool,
+    actor: PlayerId,
+    action_for_replay: GameAction,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         if is_debug_action {
             cell.set(None);
         } else {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_action(actor, action_for_replay);
+                log.push_action_with_events(actor, action_for_replay, events);
             }
             cell.set(log);
         }
@@ -3637,28 +3643,37 @@ fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_repla
 /// Record an owner only for an actual priority pass. The same action also
 /// confirms payment, so the caller supplies an owner only from a pre-action
 /// Priority prompt as classified by the engine before applying the action.
-fn record_owned_action(actor: PlayerId, priority_owner: Option<PlayerId>, action: GameAction) {
+fn record_owned_action(
+    actor: PlayerId,
+    priority_owner: Option<PlayerId>,
+    action: GameAction,
+    events: &[GameEvent],
+) {
     if let (Some(semantic_owner), GameAction::PassPriority) = (priority_owner, &action) {
         REPLAY_LOG.with(|cell| {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_owned_priority_pass(actor, semantic_owner);
+                log.push_owned_priority_pass_with_events(actor, semantic_owner, events);
             }
             cell.set(log);
         });
     } else {
-        record_replay_action(false, actor, action);
+        record_replay_action(false, actor, action, events);
     }
 }
 
 /// Record the AI-only verified-pass seam. This has a distinct typed replay
 /// marker because replaying its visible `PassPriority` payload through the
 /// ordinary reducer would omit the retained stack recheck session.
-fn record_verified_ai_priority_pass(actor: PlayerId, semantic_owner: PlayerId) {
+fn record_verified_ai_priority_pass(
+    actor: PlayerId,
+    semantic_owner: PlayerId,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         let mut log = cell.take();
         if let Some(log) = log.as_mut() {
-            log.push_verified_ai_priority_pass(actor, semantic_owner);
+            log.push_verified_ai_priority_pass_with_events(actor, semantic_owner, events);
         }
         cell.set(log);
     });
@@ -11997,7 +12012,11 @@ fn submit_ai_action_proposal_inner(
         (application, priority_owner)
     }) {
         Ok((AiProposalApplication::AppliedStackPass { result }, _)) => {
-            record_verified_ai_priority_pass(actor, proposal.contract.semantic_owner);
+            record_verified_ai_priority_pass(
+                actor,
+                proposal.contract.semantic_owner,
+                &result.events,
+            );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
@@ -12008,6 +12027,7 @@ fn submit_ai_action_proposal_inner(
                 actor,
                 priority_owner,
                 action.stamped_by_host(submitted_at_ms),
+                &result.events,
             );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
@@ -14255,7 +14275,7 @@ mod replay_bridge_tests {
                 applied,
                 "passing priority while waiting on it is always legal"
             );
-            record_replay_action(false, player, GameAction::PassPriority);
+            record_replay_action(false, player, GameAction::PassPriority, &[]);
         }
 
         let replay_json =
@@ -14745,7 +14765,7 @@ mod replay_bridge_tests {
             player_id: PlayerId(0),
             count: 1,
         });
-        record_replay_action(true, PlayerId(0), debug_action);
+        record_replay_action(true, PlayerId(0), debug_action, &[]);
 
         assert!(
             !has_replay_recording(),
@@ -18033,7 +18053,7 @@ mod teammate_browser_ai_tests {
         );
 
         REPLAY_LOG.with(|cell| cell.set(Some(prefix)));
-        record_replay_action(false, P1, GameAction::PassPriority);
+        record_replay_action(false, P1, GameAction::PassPriority, &[]);
         let bare = export_replay_log().expect("the bare control exports");
         let length = load_replay_for_playback_inner(&bare).expect("the bare control loads");
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
@@ -18043,7 +18063,7 @@ mod teammate_browser_ai_tests {
             mode,
             boundary: None,
         };
-        record_owned_action(P1, Some(P1), preference.clone());
+        record_owned_action(P1, Some(P1), preference.clone(), &[]);
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];
         assert_eq!(
@@ -18090,6 +18110,12 @@ mod teammate_browser_ai_tests {
                 .collect(),
             ..Default::default()
         };
+        let mut player = deck.clone();
+        if format_config.format.is_archenemy_family() {
+            // An ongoing scheme that affects only creatures keeps this replay
+            // focused on Bolt and avoids the fixture-dependent default deck.
+            player.scheme_deck = vec!["The Very Soil Shall Shake".into()];
+        }
         let header = ReplayHeader {
             accepted_registrations: None,
             format_config,
@@ -18098,7 +18124,7 @@ mod teammate_browser_ai_tests {
             first_player: Some(P0.0),
             seed: 42,
             deck_data: Some(DeckList {
-                player: deck.clone(),
+                player,
                 opponent: deck.clone(),
                 ai_decks: vec![deck; usize::from(player_count - 2)],
                 ..Default::default()

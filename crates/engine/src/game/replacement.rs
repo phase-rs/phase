@@ -13,12 +13,12 @@ use crate::types::ability::{
     ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
     DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, ManaSpendPermission, PermissionGrantee, PlayerFilter,
-    PostReplacementContinuation, PreventionAmount, PreventionApplicationScope, PreventionFormula,
-    QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
-    ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
-    ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind, SplitDamagePortion,
-    StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
+    PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
+    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
+    ReplacementMode, ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind,
+    SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -14065,7 +14065,7 @@ pub(crate) fn liminal_entry_has_foreign_redirect(state: &GameState, event: &Prop
                 event,
             )
             .redirect_zone
-            .is_some_and(|zone| zone != Zone::Battlefield)
+            .is_some_and(|(zone, _)| zone != Zone::Battlefield)
         })
 }
 
@@ -16143,7 +16143,7 @@ fn extract_etb_counters_from_effect(
 pub(super) struct EventModifiers {
     etb_tap_state: EtbTapState,
     etb_counters: Vec<(CounterType, u32)>,
-    redirect_zone: Option<Zone>,
+    redirect_zone: Option<(Zone, LibraryShuffleMode)>,
     /// CR 110.2a: Controller override for a self-ETB replacement
     /// (`ReplacementDefinition::enters_under`). Carried as an unresolved
     /// `ControllerRef`; resolved to a concrete `PlayerId` and written onto the
@@ -16269,8 +16269,13 @@ fn event_modifiers_for_ability(
             };
         }
         if redirect.is_none() {
-            if let Effect::ChangeZone { destination, .. } = &*def.effect {
-                redirect = Some(*destination);
+            if let Effect::ChangeZone {
+                destination,
+                library_shuffle,
+                ..
+            } = &*def.effect
+            {
+                redirect = Some((*destination, *library_shuffle));
             }
         }
         if !EventModifiers::is_event_modifier_effect(&def.effect) {
@@ -17921,12 +17926,13 @@ fn apply_replacement_with(
                     }
                 }
                 // CR 614.6: Apply zone redirect (e.g., graveyard → exile for Rest in Peace).
-                if let Some(zone) = modifiers.redirect_zone {
+                if let Some((zone, shuffle_mode)) = modifiers.redirect_zone {
                     match &mut new_event {
                         ProposedEvent::ZoneChange {
                             to,
                             cause,
                             library_placement,
+                            library_shuffle,
                             enter_with_counters,
                             ..
                         } => {
@@ -17944,6 +17950,9 @@ fn apply_replacement_with(
                             *to = zone;
                             // CR 614.6: the replacement destination supersedes the
                             // original placement, even when both name Library.
+                            // CR 701.24a: a terminal rider owns the shuffle after
+                            // the card is delivered and any reveal has run.
+                            *library_shuffle = shuffle_mode;
                             *library_placement = None;
                             // CR 607.2b: the redirecting replacement's own source is
                             // the "exiled with [this object]" linked-ability

@@ -1,5 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover } from "../../utils/cardHoverProbe.ts";
+import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover, elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import {
   useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
@@ -14,6 +14,7 @@ import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
@@ -139,7 +140,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
-  const lastPointerType = useRef<string | null>(null);
+  const click = useClickPointerType();
   const calloutOpenAtPointerDown = useRef(false);
   /** Set by a touch or pen press, spent by the focus that press gives the card. */
   const touchFocusPending = useRef(false);
@@ -192,9 +193,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   }, [inspectObject, entry.source_id, previewOwner]);
   // A long press, or a click while a card's release is still being decided, is a deliberate
   // request: it waits out a refusal instead of being dropped.
-  const openStickyPreview = useCallback(() => {
+  const openStickyPreview = useCallback((pointerType?: string) => {
     if (!isLiveRef.current) return;
-    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack", previewOwner);
+    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack", previewOwner, pointerType);
   }, [inspectObjectSticky, entry.source_id, previewOwner]);
   // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
   // of its bubble opening) closes only a preview it still owns: the stack's latest request,
@@ -268,10 +269,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (pending !== null) clearTimeout(pending);
       pending = null;
     };
-    const setOnSurface = (on: boolean) => {
+    const setOnSurface = (on: boolean, relatedTarget: EventTarget | null = null) => {
       if (on === onSurface) return;
       onSurface = on;
       cancelPending();
+      if (useUiStore.getState().retainTouchPreview(previewOwner, on || elementInCardPreview(relatedTarget))) return;
       if (!on) {
         closeOwnPreview(true);
         return;
@@ -301,7 +303,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       if (overPointerType === "touch" || overPointerType === "pen") return;
       setOnSurface(event.target instanceof Element && elementInCardHover(event.target));
     };
-    const leave = () => setOnSurface(false);
+    const leave = (event: MouseEvent) => setOnSurface(false, event.relatedTarget);
     cancelHoverRest.current = cancelPending;
     card.addEventListener("pointerover", pointerOver);
     card.addEventListener("mouseover", over);
@@ -314,7 +316,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, isLive, closeOwnPreview, openPreview]);
+  }, [isMobile, isLive, closeOwnPreview, openPreview, previewOwner]);
 
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
   // CR 117.3d: a triggered ability can be pre-committed to auto-pass priority via
@@ -325,10 +327,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const {
     handlers: { onPointerDown: onLongPressPointerDown, ...longPressHandlers },
     firedRef: longPressFired,
-  } = useLongPress(() => {
+  } = useLongPress((pointerType) => {
     // A hold that began before the entry left the stack (or the stack emptied) opens nothing.
     if (!isLiveRef.current) return;
-    openStickyPreview();
+    openStickyPreview(pointerType);
     hoverReported.current = true;
     onHoverChange?.(true);
   });
@@ -480,7 +482,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
   const accessibleEntryName =
     [displaySourceName, isSpell ? "" : abilityLabel].filter(Boolean).join(", ") || t("stack.title");
-  const performEntryAction = () => {
+  // `pointerType` is the input of the click that activated the card; keyboard activation has none.
+  const performEntryAction = (pointerType?: string) => {
     if (isValidTarget) {
       dispatchAction({ type: "ChooseTarget", data: { target: { Object: choiceObjectId } } });
     } else if (
@@ -488,26 +491,27 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       useUiStore.getState().cardGestureHoldOwners.size > 0
     ) {
       // A click made while a refusal holds previews back, or a card's release is still being
-      // decided, is a request, not a hover: it waits.
-      openStickyPreview();
+      // decided, is a request, not a hover: it waits, keeping the input that asked for it.
+      openStickyPreview(pointerType);
     } else {
       openPreview();
     }
   };
-  const handleClick = () => {
+  const handleClick = (event: React.MouseEvent) => {
+    const pointerType = click.takePointerType(event);
     touchFocusPending.current = false;
     if (longPressFired.current) { longPressFired.current = false; return; }
     // A mouse click on a card already focused (Escape leaves focus there) fires no focus or
     // hover, so the click itself asks for the bubble again, as a tap does.
     onAskCallout?.();
-    if (lastPointerType.current === "touch" || lastPointerType.current === "pen") {
+    if (pointerType === "touch" || pointerType === "pen") {
       onTap?.();
       // A tap on an ability whose bubble is shut (a covered row's visible strip, say) opens
       // its bubble; the next tap inspects it, and a long press still inspects at once.
       // Choosing it as a target is never held back.
       if (tapOpensCalloutOnly()) return;
     }
-    performEntryAction();
+    performEntryAction(pointerType);
   };
   // Escape shuts this entry's bubble, from its card or from inside the bubble (focus goes
   // back to the card). An open menu or dialog of the bubble takes Escape for itself.
@@ -927,6 +931,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       aria-label={accessibleEntryName}
       aria-describedby={showCallout ? calloutId : undefined}
       className="relative cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+      {...click.handlers}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       onFocus={handleEntryFocus}
@@ -958,7 +963,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       }}
       {...longPressHandlers}
       onPointerDown={(event) => {
-        lastPointerType.current = event.pointerType;
         // Read before the tap's emulated mouse events, which open the bubble on hover screens.
         calloutOpenAtPointerDown.current = calloutOpen;
         touchFocusPending.current = event.pointerType === "touch" || event.pointerType === "pen";
