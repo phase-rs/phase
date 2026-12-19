@@ -360,6 +360,8 @@ describe("zone-scoped anchors", () => {
       const row = this.parentElement;
       if (row?.style.position === "absolute" && row.parentElement === container) {
         const index = [...row.children].indexOf(this);
+        Object.defineProperty(this, "offsetWidth", { configurable: true, value: 60 });
+        Object.defineProperty(this, "offsetHeight", { configurable: true, value: 84 });
         return new DOMRect(100 + index * 40, 10, 60, 84);
       }
       return new DOMRect(0, 0, 1000, 120);
