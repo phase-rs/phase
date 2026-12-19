@@ -1499,8 +1499,8 @@ describe("CardVfxLayer per-slot veil holds", () => {
     });
   }
 
-  const quietGraveyardFlight = (): CardFlightSpec => ({
-    ...spec(X, { from: "Graveyard", to: "Exile", ownerId: 0 }, { startFace: face(X), endFace: null }),
+  const quietGraveyardFlight = (to: "Battlefield" | "Exile" = "Battlefield"): CardFlightSpec => ({
+    ...spec(X, { from: "Graveyard", to, ownerId: 0 }, { startFace: face(X), endFace: null }),
     removal: { departingSurface: "Graveyard" },
   });
 
@@ -1565,6 +1565,31 @@ describe("CardVfxLayer per-slot veil holds", () => {
     expect(classic).not.toHaveBeenCalled();
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+  });
+
+  it("takes the object-wide hold for a quiet Graveyard->Exile flight until it lands", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(X) }, 40, 600);
+    anchor({ "data-exile-pile": "0" }, 100, 600);
+    const classic = present(quietGraveyardFlight("Exile"));
+    expect(classic).not.toHaveBeenCalled();
+    await loadFace();
+    await frames(1);
+    // The "all" hold hides every surface while the flight stands, not only the Graveyard it left.
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+
+    // The commit mounts the card's Exile ghost under its holder while the flight still carries it.
+    commitEngine();
+    anchor({ "data-exile-ghost": String(X) }, 510, 420);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    await advance(RESOLVE_FLIGHT_MS + LAND_STATIONARY_WAIT_MAX_MS + 10 * FRAME_MS);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(veiled(X)).toBe(false);
   });
 });
 

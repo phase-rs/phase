@@ -1058,7 +1058,9 @@ class CardVfxController {
     } else {
       // Only a quiet removal hides its source surface; main's card flights
       // keep the object-wide hold that also hides the destination until landing.
-      const surface: FlightVeilScope = removal?.departingSurface ?? "all";
+      // A flight into Exile keeps it too: the card's ghost under a holder mounts
+      // at commit, and the flight is still carrying the card.
+      const surface: FlightVeilScope = route.to === "Exile" ? "all" : removal?.departingSurface ?? "all";
       this.hold(objectId, "flight", holder, surface);
       if (removal) quiet = this.watchQuietRemoval(objectId, "flight", holder, snapshotSeq, removal);
     }

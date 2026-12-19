@@ -67,7 +67,9 @@ interface AnimationStoreState {
    * Which surfaces each flight veil hides. Normal card flights hold `"all"`,
    * hiding every surface (including the destination) until they land. A quiet
    * removal holds only the surface it leaves, so an actionable card in another
-   * zone is usable as soon as it commits.
+   * zone is usable as soon as it commits. Two quiet removals keep `"all"`: a flight
+   * into Exile and an exile dissolve of a card held by another permanent, because
+   * the card's ghost under its holder mounts at commit while they still carry it.
    */
   flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
   /** Whether the card VFX layer is mounted and initialised, so it presents
