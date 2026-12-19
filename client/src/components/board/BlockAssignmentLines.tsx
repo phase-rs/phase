@@ -8,13 +8,13 @@ import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useRafPositions, type ArrowLine } from "../../hooks/useRafPositions.ts";
 import { useArrowFocusTarget } from "../../hooks/useArrowFocusTarget.ts";
 import { useArrowGrowth, useArrowMotionScale } from "../../hooks/useArrowGrowth.ts";
-import { useCachedArrowRoutes, type ArrowRouteRequest } from "../../hooks/useArrowRoutes.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import {
   objectAnchorSelectors,
   playerAnchorSelectors,
 } from "../../utils/objectAnchorSelector.ts";
 import { ArrowHeadMarker, CombatArrow } from "../targeting/CombatArrow.tsx";
+import { straightArrowPath } from "../targeting/arcPath.ts";
 import {
   ARROW_CONCERNING_WIDTH,
   ARROW_HEAD_TIP_PROJECTION,
@@ -22,8 +22,6 @@ import {
   ARROW_TONE_COLORS,
   arrowIsDimmed,
 } from "../targeting/arrowVisuals.ts";
-import { usePermanentCardObstacles } from "../../hooks/usePermanentCardObstacles.ts";
-import { useArrowBounds } from "../../hooks/useArrowBounds.ts";
 import { screenScale } from "../../utils/screenScale.ts";
 import type { BlockerAssignmentPair, ObjectId, PlayerId } from "../../adapter/types.ts";
 
@@ -108,10 +106,9 @@ export function BlockAssignmentLines() {
     [pairs],
   );
   const growing = useArrowGrowth(svgRef, declarationKeys, motionScale);
-  const obstacles = usePermanentCardObstacles(pairs.length > 0);
-  const bounds = useArrowBounds(pairs.length > 0);
-  const routeRequests = useMemo<ArrowRouteRequest[]>(() => {
-    const requests: ArrowRouteRequest[] = [];
+  // Straight arrows, as on main and in the approved mock-up: no routing.
+  const paths = useMemo(() => {
+    const out = new Map<string, string>();
     for (const [pairKey, pos] of positions) {
       const [blockerId, attackerId] = pairKey.split(":");
       const blockerController = objects?.[blockerId]?.controller;
@@ -119,21 +116,10 @@ export function BlockAssignmentLines() {
       const concerning = blockerController === perspectivePlayerId
         || attackerController === perspectivePlayerId;
       const strokeWidth = (concerning ? ARROW_CONCERNING_WIDTH : ARROW_QUIET_WIDTH) * scale;
-      requests.push({
-        key: pairKey,
-        from: pos.from,
-        to: pos.to,
-        obstacles,
-        excludeIds: [blockerId, attackerId],
-        strokeWidth,
-        // The router places the visible tip along the route's end tangent.
-        tipProjection: ARROW_HEAD_TIP_PROJECTION * strokeWidth,
-        bounds,
-      });
+      out.set(pairKey, straightArrowPath(pos.from, pos.to, ARROW_HEAD_TIP_PROJECTION * strokeWidth));
     }
-    return requests;
-  }, [positions, objects, obstacles, perspectivePlayerId, scale, bounds]);
-  const paths = useCachedArrowRoutes(routeRequests, growing);
+    return out;
+  }, [positions, objects, perspectivePlayerId, scale]);
 
   if (!showArrows) return null;
 

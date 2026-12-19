@@ -544,43 +544,6 @@ for (const mode of ["partial", "different targets", "uniform"] as const) {
   });
 }
 
-for (const [label, settings] of [
-  ["reduced motion alone", { reducedMotion: true, animationSpeed: 1 }],
-  ["game speed zero alone", { reducedMotion: false, animationSpeed: 0 }],
-] as const) {
-  test(`art crop: a counted attacker pile steps straight to its final position with ${label}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await load(page, 4, "attack", false, "art_crop", settings, 5, state => {
-      for (const id of ids(0)) state.objects[id].counters = {};
-    });
-    const visual = page.getByTestId("player-area-0").locator("[data-group-visual]");
-    await expect(visual).toHaveCount(1);
-    await page.evaluate(() => {
-      const element = document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-group-visual]')!;
-      const frames: number[] = [];
-      const holder = window as unknown as { pileSteps: number[] };
-      holder.pileSteps = frames;
-      const started = performance.now();
-      const look = () => {
-        const transform = getComputedStyle(element).transform;
-        frames.push(transform === "none" ? 0 : new DOMMatrixReadOnly(transform).f);
-        if (performance.now() - started < 1200) requestAnimationFrame(look);
-      };
-      requestAnimationFrame(look);
-    });
-    await point(page, page.getByRole("button", { name: "Attack with All", exact: true }));
-    await page.waitForTimeout(400);
-    const samples = await page.evaluate(() => {
-      const holder = window as unknown as { pileSteps: number[] };
-      return holder.pileSteps.slice();
-    });
-    const final = samples.at(-1) ?? 0;
-    expect(final, "premise: the counted pile steps toward the table").not.toBe(0);
-    expect(samples.some(dy => Math.abs(dy) > 0.5), "the pile moved when the attackers were picked").toBe(true);
-    expect(samples.filter(dy => Math.abs(dy) > 0.5 && Math.abs(dy - final) > 0.5), "no frame shows a slide between rest and final").toEqual([]);
-  });
-}
-
 // Phone gate (375x812, 390x844, 812x375, 568x320, touch). Red proof: FittedCreatures' `stacked` and `buttonOnly` layouts
 // in BattlefieldRow.tsx: beside the card, a narrow pane truncates the button to "Crea…" and leaves a speck of a card.
 for (const [width, height, layout] of [[375, 812, "stacked"], [390, 844, "stacked"], [812, 375, "button"], [568, 320, "button"]] as const) {

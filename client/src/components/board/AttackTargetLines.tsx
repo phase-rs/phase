@@ -13,10 +13,7 @@ import {
 } from "../../utils/objectAnchorSelector.ts";
 import { isOneOnOne } from "../../viewmodel/gameStateView.ts";
 import { blockedAttackers } from "../../viewmodel/combatView.ts";
-import type { Point, RectLike } from "../targeting/arcPath.ts";
-import { usePermanentCardObstacles } from "../../hooks/usePermanentCardObstacles.ts";
-import { useArrowBounds } from "../../hooks/useArrowBounds.ts";
-import { useCachedArrowRoutes, type ArrowRouteRequest } from "../../hooks/useArrowRoutes.ts";
+import { straightArrowPath, type Point, type RectLike } from "../targeting/arcPath.ts";
 import { screenScale } from "../../utils/screenScale.ts";
 import {
   attackerArrowKey,
@@ -27,9 +24,6 @@ import {
 } from "../../hooks/useAttackerArrowPositions.ts";
 import { ArrowHeadMarker, CombatArrow } from "../targeting/CombatArrow.tsx";
 import {
-  ARROW_CONCERNING_WIDTH,
-  ARROW_ENDPOINT_GAP,
-  ARROW_QUIET_WIDTH,
   ARROW_TONE_COLORS,
   arrowIsDimmed,
 } from "../targeting/arrowVisuals.ts";
@@ -193,25 +187,12 @@ export function AttackTargetLines() {
     [arrows],
   );
   const growing = useArrowGrowth(svgRef, declarationKeys, motionScale);
-  const obstacles = usePermanentCardObstacles(arrowData.length > 0);
-  const bounds = useArrowBounds(arrowData.length > 0);
   const scale = screenScale();
-  const routeRequests = useMemo<ArrowRouteRequest[]>(
-    () => arrowData.map((arrow) => ({
-      key: arrow.key,
-      sourceRect: arrow.sourceRect,
-      from: arrow.from,
-      to: arrow.to,
-      tipProjection: arrow.tipProjection,
-      obstacles,
-      excludeIds: arrow.attachedObjectIds,
-      strokeWidth: (arrow.isAtMe ? ARROW_CONCERNING_WIDTH : ARROW_QUIET_WIDTH) * scale,
-      endpointGap: ARROW_ENDPOINT_GAP * scale,
-      bounds,
-    })),
-    [arrowData, obstacles, scale, bounds],
+  // Straight arrows, as on main and in the approved mock-up: no routing.
+  const paths = useMemo(
+    () => new Map(arrowData.map((arrow) => [arrow.key, straightArrowPath(arrow.from, arrow.to, arrow.tipProjection)])),
+    [arrowData],
   );
-  const paths = useCachedArrowRoutes(routeRequests, growing);
 
   if (arrowData.length === 0) return null;
 

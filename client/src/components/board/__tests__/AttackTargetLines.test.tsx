@@ -151,7 +151,7 @@ describe("AttackTargetLines", () => {
     expect(portal).not.toHaveClass(GAME_Z_LAYER.dialogHost);
   });
 
-  it("draws a concerning attack in orange at 6px and dims it while another card is hovered", () => {
+  it("draws a concerning attack in orange at the concerning weight and dims it while another card is hovered", () => {
     usePreferencesStore.setState({ vfxQuality: "full" });
     const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 1 });
     const gameState = buildGameState({

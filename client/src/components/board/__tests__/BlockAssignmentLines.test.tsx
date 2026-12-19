@@ -6,7 +6,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { GAME_Z_LAYER } from "../../../constants/ui.ts";
-import { parseArcRoutePath } from "../../../hooks/arrowRouteGlide.ts";
+
 import {
   CLOSE_ANCHOR_REACH,
   trimArrowEndpoints,
@@ -25,6 +25,14 @@ import {
   buildPlayers,
 } from "../../../test/factories/gameStateFactory.ts";
 import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
+
+/** The tail, control point and end of an `M x y Q cx cy x y` arrow path. */
+function parseArcRoutePath(d: string) {
+  const values = d.match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g)?.map(Number) ?? [];
+  if (values.length !== 6) return null;
+  const [fromX, fromY, controlX, controlY, toX, toY] = values;
+  return { from: { x: fromX, y: fromY }, control: { x: controlX, y: controlY }, to: { x: toX, y: toY } };
+}
 
 describe("BlockAssignmentLines", () => {
   let rafCallbacks: FrameRequestCallback[];
@@ -185,7 +193,7 @@ describe("BlockAssignmentLines", () => {
     expect(arrow?.querySelector("[data-arrow-line]")).toHaveAttribute("stroke-width", "2.5");
   });
 
-  it("draws a block that concerns the viewer in sky at 6px with the glow and flow", () => {
+  it("draws a block that concerns the viewer in sky at the concerning weight with the glow and flow", () => {
     usePreferencesStore.setState({ vfxQuality: "full" });
     const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 0 });
     const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 1 });
@@ -339,7 +347,7 @@ describe("BlockAssignmentLines", () => {
   });
 
   it.each([1, 2])(
-    "lands a bent block arrow's visible tip on its intended point at screen scale %i",
+    "lands a straight block arrow's visible tip on its intended point at screen scale %i",
     (scale) => {
       const widthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
       const heightDescriptor = Object.getOwnPropertyDescriptor(window, "innerHeight");
@@ -376,7 +384,6 @@ describe("BlockAssignmentLines", () => {
           document.querySelector('[data-arrow-key="20:100"] [data-arrow-line]')?.getAttribute("d") ?? "",
         );
         expect(path).not.toBeNull();
-        expect(Math.abs(path!.control.y - path!.to.y)).toBeGreaterThan(10);
         const strokeWidth = ARROW_QUIET_WIDTH * scale;
         const tipProjection = ARROW_HEAD_TIP_PROJECTION * strokeWidth;
         const dx = path!.to.x - path!.control.x;
