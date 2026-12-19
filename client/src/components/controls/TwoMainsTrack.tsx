@@ -83,7 +83,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
     <PopoverMenu
       ariaLabel={name}
       variant="dialog"
-      menuWidthPx={steps.length * 40 + 16}
+      menuWidthPx={steps.length * 48 + 28}
       ownsActivationKeys
       matchTriggerScale
       renderTrigger={({ ref, toggle }) => (
