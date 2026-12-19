@@ -313,10 +313,16 @@ test.describe("the hand's minimum height", () => {
     await expect.poll(() => bandFloor(page)).toBe(0);
   });
 
-  test("the bottom splitter follows the pointer from the edge on screen, and stops at the minimum", async ({ page }) => {
-    await page.setViewportSize({ width: 3840, height: 2160 });
+  // 4K takes the minimum from the page's inline style; an upright tablet takes it from the stylesheet (the whole hand row).
+  for (const [width, height, touch] of [[3840, 2160, false], [768, 1024, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
+    const page = await context.newPage();
     await open(page, 2, 7, false);
-    await expect.poll(() => bandFloor(page)).toBeGreaterThan(300);
+    // The band the grid draws, as a length: the saved share (150px at most) or the hand's minimum, whichever is larger.
+    await expect.poll(() => page.evaluate(() => {
+      const row = Number.parseFloat(getComputedStyle(document.querySelector<HTMLElement>('[style*="grid-template-rows"]')!).gridTemplateRows.split(" ")[2]);
+      return row;
+    })).toBeGreaterThan(150);
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
@@ -339,5 +345,6 @@ test.describe("the hand's minimum height", () => {
     await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 120, 0);
     await drag(600);
     await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam, 0);
+    await context.close();
   });
 });
