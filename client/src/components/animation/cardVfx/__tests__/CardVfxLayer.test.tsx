@@ -1758,8 +1758,8 @@ describe("CardVfxLayer exile dissolve", () => {
     snapshotSeq: queuedSeq(),
   });
 
-  async function loadFace() {
-    const loader = faceLoader();
+  async function loadFace(cardName = "Llanowar Elves") {
+    const loader = faceLoader(cardName);
     expect(loader).not.toBeNull();
     await act(async () => {
       if (loader) fireEvent.load(loader);
@@ -1787,6 +1787,47 @@ describe("CardVfxLayer exile dissolve", () => {
     });
     await advance((DISSOLVE_LIFT_S + DISSOLVE_CROSS_S + DISSOLVE_TRAVEL_S * 0.85) * 1000 + 5 * FRAME_MS);
     expect(veiled(X)).toBe(false);
+  });
+
+  it("V9-6: a quiet held exile dissolve hides its holder's Exile ghost until its flakes arrive", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    // Oblivion Ring holds the exiled Grizzly Bears under its own permanent.
+    anchor({ "data-permanent-card": "3" }, 500, 400);
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const unheld = buildGameState({ objects: buildObjectMap(after) });
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: { ...unheld, derived: { ...unheld.derived, linked_exile_ids: { "3": [X] } } },
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+    });
+    expect(removal).toMatchObject({ kind: "dissolve", holderId: 3, removal: { departingSurface: "Battlefield" } });
+
+    const classic = present(removal!);
+    await loadFace("Grizzly Bears");
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    await frames(2);
+
+    // The commit retires the old permanent and mounts the ghost under its holder while the dissolve continues.
+    commitEngine();
+    old.remove();
+    anchor({ "data-exile-ghost": String(X) }, 510, 420);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+
+    // Past half the flakes' travel, still before GHOST_ARRIVAL.
+    await advance((DISSOLVE_LIFT_S + DISSOLVE_CROSS_S + DISSOLVE_TRAVEL_S * 0.5) * 1000);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(true);
+
+    await advance(DISSOLVE_TRAVEL_S * 0.5 * 1000 + 4 * FRAME_MS);
+    expect(veiled(X)).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(false);
   });
 
   it("V9-6: a permanent with no face on the board presents Classic", async () => {
@@ -1979,6 +2020,7 @@ describe("CardVfxLayer exile dissolve", () => {
     await loadFace();
     await frames(2);
     expect(veiled(X)).toBe(true);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Exile")).toBe(false);
 
     commitEngine();
     expect(veiled(X)).toBe(true);

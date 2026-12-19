@@ -581,7 +581,9 @@ class CardVfxController {
         const board = { ...surface, objectId, tier: this.tier, pace: spec.pace };
         const holder = this.startBoardEffect(objectId);
         const release = () => this.releaseAfterCommit(objectId, "board", holder, spec.snapshotSeq);
-        this.hold(objectId, "board", holder, removal?.departingSurface ?? "all");
+        // A held exile dissolve must also hide the ghost under its holder, as main's object-wide hold did.
+        const scope = spec.kind === "dissolve" && spec.holderId !== null ? "all" : removal?.departingSurface ?? "all";
+        this.hold(objectId, "board", holder, scope);
         switch (spec.kind) {
           case "shatter": {
             // A face that loads after the front has passed breaks from its first crack.

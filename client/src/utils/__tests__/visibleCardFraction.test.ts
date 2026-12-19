@@ -37,6 +37,17 @@ describe("hasVisibleCardAnchor", () => {
     expect(hasVisibleCardAnchor(box(100, 100, 200, 39), viewport)).toBe(false);
   });
 
+  it("checks the width, height, and area boundaries independently", () => {
+    // 50 × 300 visible of a 100 × 300 card: width and fraction both pass.
+    expect(hasVisibleCardAnchor(box(0, 0, 100, 300), box(50, 0, 1000, 800))).toBe(true);
+    // 30 × 300 visible: width under 40px and only 30% of the area.
+    expect(hasVisibleCardAnchor(box(0, 0, 100, 300), box(70, 0, 1000, 800))).toBe(false);
+    // 400 × 30 visible of a 400 × 60 card: 50% of the area, but under 40px tall.
+    expect(hasVisibleCardAnchor(box(0, 0, 400, 60), box(0, 30, 1000, 800))).toBe(false);
+    // Exactly 40 × 100 visible of a 100 × 100 card: both minimums met.
+    expect(hasVisibleCardAnchor(box(100, 100, 100, 100), box(160, 100, 1000, 800))).toBe(true);
+  });
+
   it("rejects a card wholly outside the clip", () => {
     expect(hasVisibleCardAnchor(box(100, 800, 100, 100), viewport)).toBe(false);
   });
