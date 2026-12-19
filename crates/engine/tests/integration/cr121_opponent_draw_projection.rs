@@ -115,3 +115,161 @@ fn divination_draws_reach_the_opponent_as_counts_and_the_caster_in_full() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Wire golden for the client's presentation path.
+// ---------------------------------------------------------------------------
+
+use engine::game::{filter_events_for_viewer as project_events, filter_state_for_viewer};
+use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::player::PlayerId;
+
+/// The seat id the server gives a spectator (`SPECTATOR_PLAYER_ID` in
+/// `phase-server`): no seated player has it, so it sees only public facts.
+const SPECTATOR: PlayerId = PlayerId(u8::MAX);
+
+const TUTOR_ORACLE: &str =
+    "Search your library for a card, put that card into your hand, then shuffle.";
+
+/// What the client's hand presentation reads of a viewer's snapshot: whose hands hold which ids, and
+/// the objects in them as that viewer sees them (hidden cards arrive redacted). The rest of the
+/// state is large and plays no part in a draw.
+fn hands_as_seen(state: &GameState, viewer: PlayerId) -> serde_json::Value {
+    let seen =
+        serde_json::to_value(filter_state_for_viewer(state, viewer)).expect("state serializes");
+    let hands: Vec<serde_json::Value> = seen["players"]
+        .as_array()
+        .expect("players")
+        .iter()
+        .map(|player| serde_json::json!({ "id": player["id"], "hand": player["hand"] }))
+        .collect();
+    let in_hand = |id: &serde_json::Value| {
+        hands.iter().any(|player| {
+            player["hand"]
+                .as_array()
+                .is_some_and(|hand| hand.contains(id))
+        })
+    };
+    let objects: serde_json::Map<String, serde_json::Value> = seen["objects"]
+        .as_object()
+        .expect("objects")
+        .iter()
+        .filter(|(_, object)| in_hand(&object["id"]))
+        .map(|(id, object)| {
+            (
+                id.clone(),
+                serde_json::json!({
+                    "id": object["id"],
+                    "owner": object["owner"],
+                    "controller": object["controller"],
+                    "zone": object["zone"],
+                    "name": object["name"],
+                    "face_down": object["face_down"],
+                }),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "active_player": seen["active_player"],
+        "players": hands,
+        "objects": objects,
+    })
+}
+
+/// One resolving action as a viewer receives it: the viewer's snapshot before and after, and the
+/// viewer's projection of the action's events.
+fn viewer_update(
+    before: &GameState,
+    after: &GameState,
+    events: &[GameEvent],
+    viewer: PlayerId,
+) -> serde_json::Value {
+    serde_json::json!({
+        "before": hands_as_seen(before, viewer),
+        "after": hands_as_seen(after, viewer),
+        "events": project_events(events, after, viewer),
+    })
+}
+
+fn both_viewers(before: &GameState, after: &GameState, events: &[GameEvent]) -> serde_json::Value {
+    serde_json::json!({
+        "opponent": viewer_update(before, after, events, P1),
+        "spectator": viewer_update(before, after, events, SPECTATOR),
+    })
+}
+
+/// Divination and Demonic Tutor run through the engine, each projected the way
+/// the server projects an update for the other seat and for a spectator. The
+/// client replays this file through its remote update path, so what the client
+/// test starts from is what the wire carries, including event order (CR 608.2n:
+/// the spell goes to the graveyard last).
+#[test]
+fn opponent_and_spectator_wire_matches_the_client_golden() {
+    let mut divination = GameScenario::new();
+    divination.at_phase(Phase::PreCombatMain);
+    let spell = divination
+        .add_spell_to_hand_from_oracle(P0, "Divination", false, DIVINATION_ORACLE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    divination.with_library_top(P0, &["First", "Second", "Third"]);
+    let mut runner = divination.build();
+    let mut cast = runner.cast(spell).commit();
+    let mut before = cast.state().clone();
+    let mut resolution = Vec::new();
+    for _ in 0..2 {
+        before = cast.state().clone();
+        resolution = cast
+            .act(GameAction::PassPriority)
+            .expect("passing priority is accepted")
+            .events;
+        if resolution
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        {
+            break;
+        }
+    }
+    let divination_wire = both_viewers(&before, cast.state(), &resolution);
+
+    let mut tutor = GameScenario::new();
+    tutor.at_phase(Phase::PreCombatMain);
+    let spell = tutor
+        .add_spell_to_hand_from_oracle(P0, "Demonic Tutor", false, TUTOR_ORACLE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    tutor.with_library_top(P0, &["First", "Second", "Third"]);
+    let mut runner = tutor.build();
+    let mut cast = runner.cast(spell).commit();
+    for _ in 0..2 {
+        cast.act(GameAction::PassPriority)
+            .expect("passing priority is accepted");
+        if matches!(cast.state().waiting_for, WaitingFor::SearchChoice { .. }) {
+            break;
+        }
+    }
+    let WaitingFor::SearchChoice { cards, .. } = &cast.state().waiting_for else {
+        panic!("Demonic Tutor parks at a search choice");
+    };
+    let pick = cards[0];
+    let before = cast.state().clone();
+    let events = cast
+        .act(GameAction::SelectCards { cards: vec![pick] })
+        .expect("the search choice accepts one card")
+        .events;
+    let tutor_wire = both_viewers(&before, cast.state(), &events);
+
+    let golden = serde_json::json!({ "divination": divination_wire, "tutor": tutor_wire });
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../client/src/test/fixtures/opponent-draw-wire.json"
+    );
+    let committed = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    assert!(
+        committed.as_ref() == Some(&golden),
+        "the client's opponent-draw wire golden is missing or drifted from engine output; \
+         replace {path} with this:\nGOLDEN-BEGIN\n{}\nGOLDEN-END",
+        serde_json::to_string(&golden).unwrap()
+    );
+}

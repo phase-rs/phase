@@ -66,6 +66,7 @@ function addDrawFrame(draw: DrawFrame): () => void {
 export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
   const shell = useRef<HTMLDivElement>(null);
   const clipLayer = useRef<HTMLDivElement>(null);
+  const stripLayer = useRef<HTMLDivElement>(null);
   const faces = useRef<HTMLDivElement>(null);
   const departureBack = useRef<HTMLDivElement>(null);
   const [portal] = useState(() => {
@@ -108,6 +109,20 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${box.left}px ${box.top}px, ${box.left}px ${box.bottom}px, ${box.right}px ${box.bottom}px, ${box.right}px ${box.top}px, ${box.left}px ${box.top}px)`
         : "";
     };
+    // A split-board seat shows only a strip of its fan: its cards are cut at the strip's edge. The flight
+    // is cut there too as it lands, so no pixel it paints disappears when the resting card takes over.
+    const stripLayerNode = stripLayer.current;
+    const paintStripClip = (progress: number) => {
+      if (!stripLayerNode || !opponentRow) return;
+      const strip = document.querySelector<HTMLElement>(`[data-opponent-hand-clip="${ownerId}"]`);
+      const box = strip?.getBoundingClientRect();
+      if (!box || box.width <= 0 || box.height <= 0 || progress <= 0) {
+        stripLayerNode.style.clipPath = "";
+        return;
+      }
+      const edge = (open: number) => Math.max(0, open * progress);
+      stripLayerNode.style.clipPath = `inset(${edge(box.top)}px ${edge(window.innerWidth - box.right)}px ${edge(window.innerHeight - box.bottom)}px ${edge(box.left)}px)`;
+    };
     const tick = (now: number) => {
       const committedSeq = useGameStore.getState().lastCommittedSeq;
       if (released || draw.signal?.aborted) {
@@ -132,6 +147,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
           }
           paint(pose);
           paintPlateClip();
+          paintStripClip(ease(clamp((t - 0.6) / 0.4)));
         } else {
           const target = drawHandSurface(objectId, ownerId);
           if (target) {
@@ -140,6 +156,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             const settle = clamp((now - landingAt) / (DRAW_LANDING_MS * pace));
             paint(between(to, measureDrawHandCard(target).pose, ease(settle)));
             paintPlateClip();
+            paintStripClip(1);
             // The card's own placeholder covers a pending or failed image; the
             // card must be usable as soon as the flight lands.
             released = settle >= 1;
@@ -167,6 +184,10 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     : draw.layer === "review" ? GAME_Z.modal + 1
     : GAME_Z.handDrag;
   const flight = (
+    <div
+      ref={stripLayer}
+      style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: layerZ }}
+    >
     <div
       ref={clipLayer}
       style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: layerZ }}
@@ -208,6 +229,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         </div>
       )}
       </div>
+    </div>
     </div>
     </div>
   );
