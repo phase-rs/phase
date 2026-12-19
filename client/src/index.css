@@ -2485,6 +2485,32 @@ select.select-dark option {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
 }
 
+/* Directional emphasis only; the assignment remains visible without motion. */
+@keyframes combat-arrow-flow {
+  to { stroke-dashoffset: -48; }
+}
+.combat-arrow-flow {
+  animation: combat-arrow-flow 900ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .combat-arrow-flow { animation: none; }
+}
+
+/* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
+[data-seat-fit-probe] [data-permanent-card],
+/* The counted pile wrapper carries knockback in translate/rotate/scale and
+   animates its attack step with a transition; the fit probe must see it at rest. */
+[data-seat-fit-probe] [data-group-visual] {
+  transform: none !important;
+  transition: none !important;
+}
+/* A rule of their own, as for [data-object-id] above: beside `transform` the build's CSS minifier drops them. */
+[data-seat-fit-probe] [data-group-visual] {
+  translate: none !important;
+  scale: none !important;
+  rotate: none !important;
+}
+
 /* Repeating decorations of the command-zone guide. */
 @keyframes commander-cast-rise {
   0%, 100% { opacity: 0.2; translate: 0 5px; }

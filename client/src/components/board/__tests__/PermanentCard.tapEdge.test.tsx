@@ -456,7 +456,7 @@ describe("PermanentCard tap edges", () => {
       <BoardInteractionContext.Provider value={{
         activatableObjectIds: new Set(), manaTappableObjectIds: new Set([7]),
         blockableAttackerIds: new Set(), boardChoiceObjectIds: new Set(),
-        committedAttackerIds: new Set(), incomingAttackerCounts: new Map(),
+        committedAttackerIds: new Set(), committedBlockerIds: new Set(), incomingAttackerCounts: new Map(),
         selectableSacrificeObjectIds: new Set(), selectableManaCostCreatureIds: new Set(),
         showActivationRings: true, undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(), validTargetObjectIds: new Set(),
