@@ -4377,6 +4377,7 @@ mod finite_allocation {
             actor: P1,
             action,
             kind: RecordedActionKind::Submitted,
+            pile_disclosures: Vec::new(),
         };
         let wire = serde_json::to_vec(&recorded).unwrap();
         let step: RecordedAction = serde_json::from_slice(&wire).unwrap();

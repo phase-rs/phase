@@ -2391,6 +2391,43 @@ describe("PermanentCard", () => {
     expect(useUiStore.getState().hoveredObjectId).toBeNull();
   });
 
+  it("keeps a touch preview that covers the card under a stationary mouse", () => {
+    vi.useFakeTimers();
+    const { container } = renderPermanent();
+    const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
+    // React reports a leave's destination only for an element it rendered.
+    const overlay = render(<div data-card-preview data-testid="overlay" />).getByTestId("overlay");
+
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
+    fireEvent.pointerDown(host, {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      isPrimary: true,
+      pointerId: 1,
+      pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(500));
+    expect(useUiStore.getState().previewSticky).toBe(true);
+
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: overlay });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBe(1);
+
+    // Coming back onto the card must not turn the touch preview into a hover one.
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: overlay });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBe(1);
+
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: document.body });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    vi.useRealTimers();
+  });
+
   it("still cancels the long-press timer through the merged pointer-leave handler", () => {
     // useLongPress owns an onPointerLeave of its own and the hover handler wins
     // the key collision, so it must delegate — otherwise the timer survives the

@@ -121,6 +121,31 @@ export function slimHandRestingY(drop: number, width: number, rotation: number):
   return drop + width / 2 * (Math.sin(radians) - HAND_CARD_HEIGHT_SCALE * (1 - Math.cos(radians)));
 }
 
+/** How much of the fan's arc the slim hand keeps: the arc may rise at most a fifth of a card. */
+export function slimHandArcRatio(maxArc: number, cardWidth: number): number {
+  return maxArc > 0 ? Math.min(1, cardWidth * HAND_CARD_HEIGHT_SCALE * 0.2 / maxArc) : 1;
+}
+
+/** Where one resting card of the slim fan stands: the single source for the hand
+ *  itself and for anything that has to land on a card before the hand paints it
+ *  (a draw's flight). `peek` is the measured probe: its width is the card width
+ *  and `drop` the rest of the card below the strip. */
+export function slimHandRestingPose(
+  fan: { arc: (index: number) => number; rotation: (index: number) => number },
+  position: number,
+  peek: { drop: number; width: number },
+): { restingY: number; arcOffset: number; rotation: number; y: number } {
+  const rotation = fan.rotation(position);
+  const restingY = slimHandRestingY(peek.drop, peek.width, rotation);
+  const arcOffset = fan.arc(position) * slimHandArcRatio(fan.arc(0), peek.width);
+  return {
+    restingY,
+    arcOffset,
+    rotation: slimHandCardRotation(rotation, false),
+    y: slimHandCardY(0, restingY, arcOffset, "resting"),
+  };
+}
+
 /** Upright while the pointer, the selection or a drag holds it; otherwise the
  *  fan's resting tilt. */
 /** The carried face draws the fan tilt, so a slim card's straighten goes through

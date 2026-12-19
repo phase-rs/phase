@@ -149,7 +149,7 @@ export function useHandScrubPreview(
   }, []);
 
   const inspectAtPoint = useCallback(
-    (x: number, y: number) => {
+    (x: number, y: number, pointerType: string) => {
       const container = containerRef.current;
       if (!container) return null;
       const hit = cardAtPoint(container, x, y);
@@ -184,7 +184,7 @@ export function useHandScrubPreview(
       // A refusal on another surface holds previews back: the held card is still acquired (a
       // release plays it), and its preview is a request that is shown once the refusal ends.
       const refusalActive = useUiStore.getState().cardReturnPreviewOwners.size > 0;
-      inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", refusalActive ? hoverOwner(objectId) : undefined);
+      inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", refusalActive ? hoverOwner(objectId) : undefined, pointerType);
       scrubMark.current = useUiStore.getState().previewRequestMark();
       return objectId;
     },
@@ -515,11 +515,12 @@ export function useHandScrubPreview(
       }
 
       const { x, y } = startRef.current;
+      const { pointerType } = event;
       const fireHold = () => {
         timerRef.current = null;
         // The card is acquired at the normal hold boundary even while a refusal holds previews
         // back; only the preview's visibility waits (see inspectAtPoint).
-        const objectId = inspectAtPoint(x, y);
+        const objectId = inspectAtPoint(x, y, pointerType);
         scrubbingRef.current = objectId != null;
         if (objectId != null) {
           acquireHold(owner);
@@ -556,7 +557,7 @@ export function useHandScrubPreview(
       if (offsetY <= -HELD_CARD_DRAG_START_PX) draggingCardRef.current = true;
       const objectId = draggingCardRef.current
         ? activeObjectIdRef.current
-        : inspectAtPoint(event.clientX, event.clientY);
+        : inspectAtPoint(event.clientX, event.clientY, event.pointerType);
       if (objectId != null) {
         updateGesture(
           objectId,

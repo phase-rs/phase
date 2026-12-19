@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -29,6 +30,12 @@ import {
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "/test-card.png", isLoading: false }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
 }));
 
 const { dispatchActionMock } = vi.hoisted(() => ({ dispatchActionMock: vi.fn() }));
@@ -246,6 +253,76 @@ describe("StackEntry", () => {
     act(() => useUiStore.getState().dismissPreview());
   });
 
+  // A wide touch device: the tap-to-flip preview follows a touch request, as a long press's does,
+  // and a mouse or keyboard activation keeps the desktop preview.
+  it.each(["touch", "mouse", "keyboard"] as const)(
+    "keeps the input of a %s activation made during a refusal for the preview it reveals",
+    (input) => {
+      const innerWidth = window.innerWidth;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      const delver = buildGameObject({
+        id: 42,
+        name: "Delver of Secrets",
+        zone: "Stack",
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+        back_face: {
+          name: "Insectile Aberration",
+          power: 3,
+          toughness: 2,
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Insect"] },
+          mana_cost: { type: "NoCost" },
+          keywords: [],
+          abilities: [],
+          color: ["Blue"],
+        },
+      });
+      useGameStore.setState({ gameState: createGameState({ objects: buildObjectMap(delver) }) });
+      const entry = buildStackEntry({ id: 77, source_id: delver.id });
+      try {
+        render(
+          <>
+            <StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />
+            <GameCardPreview />
+          </>,
+        );
+        const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+        act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+        fireEvent.mouseOver(card);
+        if (input === "keyboard") {
+          fireEvent.keyDown(card, { key: "Enter" });
+        } else {
+          const press = { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: input };
+          fireEvent.pointerDown(card, press);
+          fireEvent.pointerUp(card, press);
+          fireEvent(card, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+        }
+        act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+        expect(useUiStore.getState()).toMatchObject({
+          inspectedObjectId: delver.id, previewSticky: true, previewInput: input === "touch" ? "touch" : "other",
+        });
+        const flip = screen.queryByRole("button", { name: /Flip/ });
+        if (input === "touch") {
+          expect(flip).toBeInTheDocument();
+          fireEvent.mouseLeave(card, { relatedTarget: flip });
+          expect(useUiStore.getState().inspectedObjectId).toBe(delver.id);
+          fireEvent.mouseOver(card, { relatedTarget: flip });
+          expect(useUiStore.getState()).toMatchObject({ previewInput: "touch", previewSticky: true });
+        } else {
+          expect(flip).not.toBeInTheDocument();
+        }
+        fireEvent.mouseLeave(card, { relatedTarget: document.body });
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      } finally {
+        act(() => {
+          useUiStore.getState().releaseCardReturnPreview("refusal");
+          useUiStore.getState().dismissPreview();
+        });
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+      }
+    },
+  );
+
   it("identifies the represented stack object and compact group for contextual errors", () => {
     const entry = buildStackEntry({ id: 77, source_id: 42 });
 
@@ -327,12 +404,14 @@ describe("StackEntry", () => {
       const { rerender } = mount(false, { onTap });
       fireEvent.pointerDown(card(), { pointerType: "touch" });
       act(() => card().focus());
+      fireEvent.pointerUp(card(), { pointerType: "touch" });
       fireEvent.click(card());
       expect(onTap).toHaveBeenCalledTimes(1);
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
 
       rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onTap={onTap} />);
       fireEvent.pointerDown(card(), { pointerType: "touch" });
+      fireEvent.pointerUp(card(), { pointerType: "touch" });
       fireEvent.click(card());
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });
@@ -340,6 +419,7 @@ describe("StackEntry", () => {
     it("still inspects on a mouse click", () => {
       mount(false);
       fireEvent.pointerDown(card(), { pointerType: "mouse" });
+      fireEvent.pointerUp(card(), { pointerType: "mouse" });
       fireEvent.click(card());
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });

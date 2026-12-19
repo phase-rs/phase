@@ -109,7 +109,7 @@ describe("useRestingHover", () => {
     const release = vi.fn();
     const lift = vi.fn();
     const Card = ({ name }: { name: string }) => {
-      const { resting, handlers } = useRestingHover(lift, { release: () => release(name), back: vi.fn() });
+      const { resting, handlers } = useRestingHover(lift, { release: (target) => release(name, target), back: vi.fn() });
       return <div data-testid={name} data-resting={resting} {...handlers} />;
     };
     const view = render(<><Card name="A" /><Card name="B" /></>);
@@ -135,7 +135,7 @@ describe("useRestingHover", () => {
     expect(release).not.toHaveBeenCalled();
 
     fireEvent.pointerMove(document.body, { ...mouse, clientX: 400, clientY: 400 });
-    expect(release).toHaveBeenCalledExactlyOnceWith("A");
+    expect(release).toHaveBeenCalledExactlyOnceWith("A", document.body);
     expect(a.dataset.resting).toBe("false");
     expect(b.dataset.resting).toBe("true");
     fireEvent.pointerLeave(b, { ...pen, relatedTarget: null });

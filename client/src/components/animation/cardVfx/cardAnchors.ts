@@ -10,6 +10,7 @@ import {
   DRAWER_REORDER_BUTTON_BOX_CLASS,
   DRAWER_REORDER_STRIP_CLASS,
   drawerOrderIsEditable,
+  HAND_CARD_HEIGHT_SCALE,
   handFanGeometry,
   handFanVerticalMetrics,
   MULLIGAN_REVIEW_OVERLAP,
@@ -17,6 +18,7 @@ import {
   OPPONENT_HAND_VERTICAL_SCALE,
   opponentHandShowsCount,
   playerHandFanSizingStyle,
+  slimHandRestingPose,
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -657,9 +659,10 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   const total = wings.reduce((sum, count) => sum + count, 0);
   const sections = wings.filter((count) => count > 0).length;
   const metrics = handFanVerticalMetrics(isCompactHeightViewport());
-  // Main lays the slim-bar hand out with the same resting fan as any other.
-  // The peeking hand's per-card drop and --hand-card-peek probe return with #12132.
-  const fan = handFanGeometry(total, "--hand-card-w", metrics.arcScale, sections);
+  // The lowered (slim) hand sizes, spaces and drops its cards differently from main's
+  // fan, so the prediction takes the same route as the hand itself.
+  const slim = container.hasAttribute("data-slim-player-hand");
+  const fan = handFanGeometry(total, "--hand-card-w", metrics.arcScale, sections, slim);
   const row = document.createElement("div");
   row.inert = true;
   row.setAttribute("aria-hidden", "true");
@@ -679,14 +682,32 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     // Anchor the prediction to the same top + padding the grown container
     // will share, with the row's own height, so the empty container's
     // collapsed bottom never pulls the predicted slot upward.
-    top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px`,
+    // The slim hand's band is bottom-anchored (`justify-end`), so a collapsed empty
+    // hand grows upward: its cards stand on the container's bottom edge, not its top.
+    ...(slim
+      ? { bottom: `${parseFloat(containerStyle.paddingBottom) || 0}px` }
+      : { top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px` }),
     height: "var(--hand-card-h)",
-    transform: liftStyle?.transform || "none",
+    transform: slim ? "none" : liftStyle?.transform || "none",
     visibility: "hidden",
     pointerEvents: "none",
   });
-  for (const [key, value] of Object.entries(playerHandFanSizingStyle(total, sections))) {
+  for (const [key, value] of Object.entries(playerHandFanSizingStyle(total, sections, slim))) {
     row.style.setProperty(key, String(value));
+  }
+  let peekProbe: HTMLElement | null = null;
+  if (slim) {
+    // The row takes the hand's own CSS (--hand-card-peek follows the card size and the
+    // screen) and its probe, so the drop is measured, not recomputed.
+    row.setAttribute("data-slim-player-hand", "");
+    row.style.setProperty("--hand-fan-max-arc", `min(${fan.arc(0)}px, calc(var(--hand-card-h) * 0.2))`);
+    peekProbe = document.createElement("span");
+    Object.assign(peekProbe.style, {
+      position: "absolute",
+      width: "var(--hand-card-w)",
+      height: "var(--hand-card-peek)",
+    });
+    row.append(peekProbe);
   }
   const slots: { el: HTMLElement; position: number }[] = [];
   let position = 0;
@@ -697,7 +718,8 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
         flexShrink: "0",
         width: "var(--hand-card-w)",
         height: "var(--hand-card-h)",
-        marginLeft: i === 0 ? "0" : fan.overlap,
+        // The slim hand's runs are one continuous fan: every seam overlaps like any other pair.
+        marginLeft: (slim ? position === 0 : i === 0) ? "0" : fan.overlap,
       });
       row.append(slot);
       if (section === 1) slots.push({ el: slot, position });
@@ -705,10 +727,13 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   }
   container.append(row);
   try {
+    const probe = peekProbe?.getBoundingClientRect();
+    const peek = probe ? { width: probe.width, drop: probe.width * HAND_CARD_HEIGHT_SCALE - probe.height } : null;
     for (const [i, { el: slot, position }] of slots.entries()) {
       const id = ids[i];
-      const rotation = fan.rotation(position);
-      const y = metrics.restingY + fan.arc(position);
+      const resting = peek ? slimHandRestingPose(fan, position, peek) : null;
+      const rotation = resting ? resting.rotation : fan.rotation(position);
+      const y = resting ? resting.y : metrics.restingY + fan.arc(position);
       slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;
       const pose = measureCardPose(slot, viewportOrigin);
       if (pose.w > 0 && pose.h > 0) poses.set(id, pose);

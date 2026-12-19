@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../adapter/types.ts";
@@ -93,6 +93,30 @@ describe("CardPreview touch hold", () => {
 
     const { width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(drawn, 5);
+  });
+
+  it.each(["Hand", "Graveyard"] as const)("keeps a double-faced %s hold in the held view, without the tap overlay", (zone) => {
+    const object = cardIn(zone, "Delver of Secrets");
+    loadCard(object);
+    const preview = (
+      <CardPreview
+        cardName={object.name}
+        backFaceName="Insectile Aberration"
+        objectId={object.id}
+        handSourceObjectId={zone === "Hand" ? object.id : undefined}
+        touchInspection
+      />
+    );
+    useUiStore.getState().beginTouchHold(object.id);
+    const held = render(preview);
+    expect(held.container.querySelector("[data-card-preview]")).toHaveClass("pointer-events-none");
+    expect(screen.queryByRole("button", { name: /Flip/ })).not.toBeInTheDocument();
+    held.unmount();
+
+    // The same inspection with no finger holding the card takes taps.
+    act(() => useUiStore.getState().endTouchHold(object.id));
+    render(preview);
+    expect(screen.getByRole("button", { name: /Flip/ })).toBeInTheDocument();
   });
 
   it.each([

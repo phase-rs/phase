@@ -96,6 +96,8 @@ export function DraggableWidget({
       style={{
         ...style,
         ...motionStyle,
+        // A mark that keeps one size inside the widget divides by this.
+        ...(scale !== 1 ? { "--widget-scale": scale } : {}),
         ...(useHomeOffset ? { x: 0, y: 0 } : {}),
         pointerEvents: dragEnabled ? "auto" : undefined,
       }}
