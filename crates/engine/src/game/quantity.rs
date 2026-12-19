@@ -31385,7 +31385,7 @@ mod tests {
             modifier: None,
             die_result: None,
             next_index: 1,
-            running_total: 0,
+            running_total: 3,
             rolled_any: true,
             rolled_results: vec![3],
             forced_ignored: Vec::new(),

@@ -296,11 +296,10 @@ fn an_ignored_roll_creates_no_treasure() {
     let barbarian = |scenario: &mut GameScenario| {
         scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
     };
-    let seed = find_seed("an even ignored roll without a tie prompt", |seed| {
+    let seed = find_seed("an even ignored roll", |seed| {
         let (mut runner, source) = board(seed, 3, barbarian);
         let events = activate(&mut runner, source);
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
-            && ignored_results(&events).first().is_some_and(|r| r % 2 == 0)
+        ignored_results(&events).first().is_some_and(|r| r % 2 == 0)
     });
     let (mut runner, source) = board(seed, 3, barbarian);
     let events = activate(&mut runner, source);
@@ -359,7 +358,7 @@ fn activate_to_prompt(runner: &mut GameRunner, source: ObjectId) -> Vec<GameEven
     events
 }
 
-/// R7. CR 706.6 2nd sentence + CR 608.2c: with Barbarian Class, a tie for the
+/// R6 (tie path). CR 706.6 + CR 608.2c: with Barbarian Class, a tie for the
 /// lowest roll asks P0 which tied roll to ignore. After the answer resumes the
 /// roll, the Treasures still count only the surviving results; the tied
 /// lowest roll is even, so counting the ignored roll would add a Treasure.
