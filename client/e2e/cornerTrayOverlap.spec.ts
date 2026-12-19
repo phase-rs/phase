@@ -997,6 +997,29 @@ test("while the layout is edited, nothing in the commander's home takes the poin
   await expect.poll(taking).toBe(0);
 });
 
+test("keyboard focus stays on the same commander when the window crosses 1024px", async ({ page }) => {
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  // The commander card is itself the button.
+  const focusable = "[data-command-dock='player'] button[data-object-id]";
+  await expect(page.locator(focusable).first()).toBeVisible({ timeout: 30_000 });
+  const focused = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      object: active?.closest("[data-command-dock='player'] [data-object-id]")?.getAttribute("data-object-id") ?? null,
+      inRail: !!active?.closest("[data-commander-home]"),
+    };
+  });
+  await page.locator(focusable).first().focus();
+  const start = await focused();
+  expect(start).toMatchObject({ inRail: true });
+  expect(start.object).not.toBeNull();
+  await page.setViewportSize({ width: 1023, height: 768 });
+  await expect.poll(focused).toEqual({ object: start.object, inRail: false });
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await expect.poll(focused).toEqual({ object: start.object, inRail: true });
+});
+
 test("with the compact command display, an open panel closes when the layout is edited", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadBoard(page, 2, "art_crop", { commandZone: "compact" });

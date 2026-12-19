@@ -1,5 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
@@ -22,6 +22,38 @@ import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { BossCardZone, CommanderCardZone, ConspiracyCardZone } from "./CommanderCardZone.tsx";
 import { CommandZone } from "./CommandZone.tsx";
 import { KEEP_TAP_SIZE } from "../board/useFitSeatZoom.ts";
+
+/** A resize can unmount this dock and mount the same one elsewhere (the board below 1024px, the
+ *  rail above it) in one commit. Whatever in it held focus hands focus to the same control of the
+ *  same object in the dock that replaces it, once that commit is done. */
+function useFocusFollowsDock(root: React.RefObject<HTMLElement | null>) {
+  // The dock renders nothing until it has content, so its node is read after every commit.
+  const last = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    last.current = root.current;
+  });
+  useLayoutEffect(() => {
+    return () => {
+      const dock = last.current;
+      const active = document.activeElement;
+      if (!dock || !(active instanceof HTMLElement) || !dock.contains(active)) return;
+      const card = active.closest("[data-object-id]");
+      const id = card?.getAttribute("data-object-id");
+      const role = dock.getAttribute("data-command-dock");
+      const label = active.getAttribute("aria-label");
+      requestAnimationFrame(() => {
+        if (document.activeElement && document.activeElement !== document.body) return;
+        const next = Array.from(document.querySelectorAll<HTMLElement>(`[data-command-dock='${role}']`))
+          .find((candidate) => candidate !== dock && candidate.getClientRects().length > 0);
+        if (!next) return;
+        const scope = id ? next.querySelector<HTMLElement>(`[data-object-id='${CSS.escape(id)}']`) ?? next : next;
+        const focusable = "button, [tabindex]:not([tabindex='-1'])";
+        const same = label ? Array.from(scope.querySelectorAll<HTMLElement>(focusable)).find((el) => el.getAttribute("aria-label") === label) : undefined;
+        (same ?? (scope.matches(focusable) ? scope : scope.querySelector<HTMLElement>(focusable)))?.focus();
+      });
+    };
+  }, []);
+}
 
 interface CommandDockProps {
   playerId: PlayerId;
@@ -66,6 +98,8 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
+  const inlineRef = useRef<HTMLDivElement | null>(null);
+  useFocusFollowsDock(inlineRef);
 
   const commandZoneLeadersForPlayer = useMemo(
     () => (gameState ? commandZoneLeaders(gameState, playerId) : []),
@@ -121,6 +155,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
   if (mode === "inline") {
     return (
       <div
+        ref={inlineRef}
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
         style={dockStyle(splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE)}
         data-debug-label="Command"
@@ -178,6 +213,7 @@ function CompactCommandDock({
     if (inactive) setOpen(false);
   }, [inactive]);
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  useFocusFollowsDock(anchorRef);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
