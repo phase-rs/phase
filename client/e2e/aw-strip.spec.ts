@@ -47,7 +47,6 @@ async function load(page: Page, strip: number, motion: "reduce" | "no-preference
   await page.route("**/card-data.json", (route) => route.fulfill({ json: CARDS }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: catalog }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((n) => { document.documentElement.dataset.strip = String(n); }, strip);
   await page.addInitScript((prefs) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: { ...prefs,
       language: "en", animationSpeedMultiplier: 1, boardBackground: "none", nativeEngineEnabled: false, battlefieldCardDisplay: "art_crop",
@@ -55,6 +54,7 @@ async function load(page: Page, strip: number, motion: "reduce" | "no-preference
       dismissedReportCardNudge: true, multiplayerSplitLayoutNudgeDismissed: true, masterVolume: 0, sfxVolume: 0, musicVolume: 0 } }));
   }, prefs);
   await page.goto("/");
+  await page.evaluate((n) => { document.documentElement.dataset.strip = String(n); }, strip);
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state(lands, tweak)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
