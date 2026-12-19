@@ -213,7 +213,7 @@ fn drive(runner: &mut GameRunner, script: &mut Script, stop: impl Fn(&GameState)
                     {
                         vec![(attacker, AttackTarget::Player(P1))]
                     }
-                    _ => vec![],
+                    Some(_) | None => vec![],
                 };
                 GameAction::DeclareAttackers {
                     attacks,
@@ -318,18 +318,19 @@ fn watches_on(
     state
         .delayed_triggers
         .iter()
-        .filter_map(|delayed| match &delayed.condition {
-            DelayedTriggerCondition::WhenNextEvent {
+        .filter_map(|delayed| {
+            let DelayedTriggerCondition::WhenNextEvent {
                 trigger, lifetime, ..
-            } if trigger.mode
+            } = &delayed.condition
+            else {
+                return None;
+            };
+            (trigger.mode
                 == (TriggerMode::ChangesController {
                     side: ControlChangeSide::Loses,
                 })
-                && trigger.valid_card == Some(TargetFilter::SpecificObject { id: object }) =>
-            {
-                Some((*lifetime, delayed.ability.context.delayed_watch_incarnation))
-            }
-            _ => None,
+                && trigger.valid_card == Some(TargetFilter::SpecificObject { id: object }))
+            .then_some((*lifetime, delayed.ability.context.delayed_watch_incarnation))
         })
         .collect()
 }

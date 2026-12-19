@@ -3208,7 +3208,15 @@ fn auriok_survivors_murdered_in_response_returns_equipment_unattached() {
         run.trigger_on_stack_when_murder_cast,
         "P1 cast Murder in response to the enters trigger"
     );
-    // @@PROMPTS@@
+    // Two optional prompts: "you may return" and "you may attach it to this
+    // creature". The attach prompt is still offered after Survivors died, although
+    // CR 608.2d forbids choosing an impossible option: the engine's optional-
+    // feasibility authority has no Attach arm yet (pre-existing, disclosed in the
+    // PR). Accepting it moves nothing (CR 701.3b), which the asserts below pin.
+    assert_eq!(
+        run.optional_prompts, 2,
+        "the return prompt and the (impossible) attach prompt for the departed Survivors"
+    );
     assert_eq!(runner.state().objects[&survivors].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&run.murder.expect("Murder")].zone,
