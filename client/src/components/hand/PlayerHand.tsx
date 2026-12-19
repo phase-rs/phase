@@ -65,7 +65,8 @@ import {
   slimHandCardRotation,
   slimHandCardTransition,
   slimHandCardY,
-  slimHandRestingY,
+  slimHandArcRatio,
+  slimHandRestingPose,
   useFanCardLayer,
   useFanAnimationY,
   useHeldTilt,
@@ -742,11 +743,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     .filter((count) => count > 0).length;
   const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale, fanSections, slimBar);
   const maxArc = fan.arc(0);
-  const arcRatio = slimBar && maxArc > 0
-    ? Math.min(1, peekMetrics.width * HAND_CARD_HEIGHT_SCALE * 0.2 / maxArc)
-    : 1;
+  const arcRatio = slimBar ? slimHandArcRatio(maxArc, peekMetrics.width) : 1;
   const restingY = (index: number) => slimBar
-    ? slimHandRestingY(peekMetrics.drop, peekMetrics.width, fan.rotation(index))
+    ? slimHandRestingPose(fan, index, peekMetrics).restingY
     : verticalMetrics.restingY;
 
   const organizerVisible = !isMobile && handCardIds.length > 0;
