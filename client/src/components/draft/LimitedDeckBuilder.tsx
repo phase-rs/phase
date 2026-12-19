@@ -36,6 +36,7 @@ import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
+import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
@@ -67,6 +68,15 @@ const LAND_COLOR_CLASSES: Record<string, string> = {
   Mountain: "bg-red-500",
   Forest: "bg-green-500",
   Wastes: "bg-neutral-300",
+};
+
+/** The List layout's color bar for a card's colors; several colors read gold. */
+const COLOR_BAR_CLASSES: Record<string, string> = {
+  W: "bg-amber-100",
+  U: "bg-blue-400",
+  B: "bg-purple-400",
+  R: "bg-red-500",
+  G: "bg-green-500",
 };
 
 const DECKBUILDING_INTERACTION = {
@@ -1250,6 +1260,67 @@ function WorkspaceDeckBuilder({
     }),
     ...phoneBasicCounts.keys(),
   ])];
+  // The List layout's Deck rows, in the engine's sections: its lands as above,
+  // then creatures by its row classification (an addition by its card type),
+  // and every other spell. Rows follow the engine's mana-value groups, with
+  // additions after; each row holds every copy of one name in its section.
+  const creatureIds = new Set(view.pool_groups.workspace_row_classification.creature_instance_ids);
+  const deckListSectionOf = (instanceId: string, name: string, virtual: boolean) => (
+    deckLandIds.has(instanceId)
+      ? "lands"
+      : (virtual
+        ? additionsByName.get(name)?.card_type?.core_types.includes("Creature") === true
+        : creatureIds.has(instanceId))
+        ? "creatures"
+        : "spells"
+  );
+  const poolById = new Map(pool.map((card) => [card.instance_id, card]));
+  const deckListRows = new Map<string, { section: string; name: string; ids: string[]; card?: DraftCardInstance }>();
+  for (const instanceId of new Set([
+    ...view.pool_groups.cmc_groups.flatMap((group) => group.cards.flatMap((entry) => entry.instance_ids)),
+    ...deckVirtualBasics.map(({ instanceId }) => instanceId),
+  ])) {
+    if (workspace.placements[instanceId]?.zone !== "deck") continue;
+    const card = poolById.get(instanceId);
+    const name = card?.name ?? deckVirtualBasics.find((basic) => basic.instanceId === instanceId)?.name;
+    if (name === undefined) continue;
+    const section = deckListSectionOf(instanceId, name, card === undefined);
+    const key = `${section}:${name}`;
+    const row = deckListRows.get(key) ?? { section, name, ids: [], card };
+    row.ids.push(instanceId);
+    deckListRows.set(key, row);
+  }
+  const deckListSections: DeckTextListSection[] = (["creatures", "spells", "lands"] as const).map((section) => ({
+    key: section,
+    label: t(`limitedDeck.list.${section}`),
+    rows: [...deckListRows].filter(([, row]) => row.section === section).map(([key, row]): DeckTextListRow => {
+      // A click takes the last copy: an addition before a drafted copy.
+      const instanceId = row.ids[row.ids.length - 1];
+      const virtual = !poolById.has(instanceId);
+      const colors = row.card?.colors ?? [];
+      return {
+        key,
+        name: row.name,
+        count: row.ids.length,
+        colorClass: section === "lands"
+          ? landColor(row.name)
+          : colors.length > 1 ? "bg-amber-400" : COLOR_BAR_CLASSES[colors[0] ?? ""] ?? "bg-slate-500",
+        manaCost: cardDataCache.get(row.name)?.mana_cost,
+        preview: {
+          name: row.name,
+          sourcePrinting: row.card === undefined
+            ? undefined
+            : { setCode: row.card.set_code, collectorNumber: row.card.collector_number },
+        },
+        actionLabel: virtual
+          ? t("limitedDeck.removeCard", { name: row.name })
+          : t("workspace.card.moveToZone", { card: row.name, zone: t("workspace.zone.sideboard") }),
+        onActivate: () => handleWorkspaceChange(activateWorkspaceInstance(
+          workspace, pool, view.pool_groups, preferences, instanceId,
+        )),
+      };
+    }),
+  }));
   const otherDeckLands = [
     ...deckCards.filter(({ instance_id }) => deckLandIds.has(instance_id) && !basicLandIds.has(instance_id))
       .map(({ instance_id, name }) => ({ instanceId: instance_id, name, virtual: false })),
@@ -1498,6 +1569,23 @@ function WorkspaceDeckBuilder({
     </button>
   );
   const desktopSubmitControl = submitControl("md", "w-full");
+  const listRail = editableController && (
+    <DeckTextList sections={deckListSections} disabled={interactionLocked} onCardHover={handleHover} />
+  );
+  // Desktop shows the Clear feedback with the Deck's controls; tablet keeps its
+  // curve and Submit in its dock.
+  const listRailFooter = editableController && (
+    <div data-list-rail-summary className="flex flex-col gap-2">
+      {tabletLayout && clearFeedback}
+      {!tabletLayout && (
+        <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+      )}
+      <span className="text-sm">
+        <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+      </span>
+      {!tabletLayout && desktopSubmitControl}
+    </div>
+  );
   const stacksRail = editableController && (
     <>
       <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />
@@ -1574,6 +1662,8 @@ function WorkspaceDeckBuilder({
         </aside>
       )}
       stacksRail={stacksRail}
+      listRail={listRail}
+      listRailFooter={listRailFooter}
       stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
       deckLandIds={deckLandIds}
       deckBoardStatus={<>

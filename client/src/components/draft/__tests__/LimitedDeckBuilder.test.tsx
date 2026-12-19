@@ -985,7 +985,8 @@ describe("LimitedDeckBuilder", () => {
     expect(deckStatus.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(submit).not.toHaveClass("w-full");
     expect(screen.getAllByRole("button", { name: "Submit Deck" })).toHaveLength(1);
-    expect(within(toolbar).getByRole("group", { name: "Layout" })).toBeInTheDocument();
+    expect(within(toolbar.querySelector<HTMLElement>("[data-builder-layout-switch]")!)
+      .getByRole("button", { name: "Layout" })).toHaveTextContent("Boards");
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
     expect(submitDeck).toHaveBeenCalledWith([]);
@@ -1016,8 +1017,8 @@ describe("LimitedDeckBuilder", () => {
     await settleWorkspaceAnalysis();
 
     const rail = screen.getByRole("complementary", { name: "Deck summary" });
-    const scroll = rail.querySelector<HTMLElement>("[data-stacks-rail-scroll]")!;
-    const footer = rail.querySelector<HTMLElement>("[data-stacks-rail-footer]")!;
+    const scroll = rail.querySelector<HTMLElement>("[data-deck-side-rail-scroll]")!;
+    const footer = rail.querySelector<HTMLElement>("[data-deck-side-rail-footer]")!;
     const [status, curve, lands] = ["[data-deck-status]", "[data-mana-curve]", "[data-stacks-lands]"]
       .map((selector) => scroll.querySelector(selector)!);
     expect(status.compareDocumentPosition(curve) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
@@ -1026,6 +1027,100 @@ describe("LimitedDeckBuilder", () => {
     expect(within(scroll).queryByRole("button", { name: "Submit Deck" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "Submit Deck" })).toHaveLength(1);
     expect(container.querySelector("[data-builder-layout='stacks']")).toContainElement(rail);
+  });
+
+  it("lists the Deck in the engine's creature, spell and land sections and returns one copy per click", async () => {
+    const creature = { ...TEST_VIEW.pool[0], instance_id: "bears", name: "Grizzly Bears", colors: ["G"], cmc: 2, type_line: "Creature - Bear" };
+    const spell = { ...TEST_VIEW.pool[0], instance_id: "shock", name: "Shock", colors: ["R"], cmc: 1, type_line: "Instant" };
+    const wilds = { ...TEST_VIEW.pool[0], instance_id: "wilds", name: "Evolving Wilds", colors: [], cmc: 0, type_line: "Land" };
+    const entry = (card: typeof creature) => ({ card, count: 1, instance_ids: [card.instance_id] });
+    const view = {
+      ...TEST_VIEW,
+      pool: [creature, spell, wilds],
+      pool_groups: {
+        ...TEST_VIEW.pool_groups,
+        // The engine's groups: mana value order, the exclusive Land type group
+        // and the creature row classification.
+        cmc_groups: [
+          { kind: "mana_value0", total: 1, cards: [entry(wilds)] },
+          { kind: "mana_value1", total: 1, cards: [entry(spell)] },
+          { kind: "mana_value2", total: 1, cards: [entry(creature)] },
+        ],
+        type_groups: [
+          { kind: "creature", total: 1, cards: [entry(creature)] },
+          { kind: "instant", total: 1, cards: [entry(spell)] },
+          { kind: "land", total: 1, cards: [entry(wilds)] },
+        ],
+        workspace_row_classification: { creature_instance_ids: ["bears"], noncreature_instance_ids: ["shock", "wilds"] },
+      },
+    } as BuilderView;
+    const changes = vi.fn();
+    function ListHarness() {
+      const [workspace, setWorkspace] = useState<DraftWorkspaceState>({
+        schemaVersion: 1,
+        placements: {
+          bears: { zone: "deck", row: 0, column: 0, order: 0 },
+          shock: { zone: "deck", row: 0, column: 0, order: 1 },
+          wilds: { zone: "deck", row: 0, column: 0, order: 2 },
+          "plains-1": { zone: "deck", row: 0, column: 0, order: 3 },
+          "plains-2": { zone: "deck", row: 0, column: 0, order: 4 },
+        },
+        virtualBasics: [{ instanceId: "plains-1", name: "Plains" }, { instanceId: "plains-2", name: "Plains" }],
+      });
+      return (
+        <LimitedDeckBuilder
+          local={{
+            view,
+            workspace,
+            preferences: { ...createDefaultDraftWorkspacePreferences(), builderLayout: "list" },
+            interactionLocked: false,
+            onWorkspaceChange: (next) => { changes(next); setWorkspace(next); },
+            onPreferencesChange: () => {},
+            onSubmitDeck: () => {},
+            onWorkspaceTransaction: acceptTransaction,
+            onAddBasicLand: () => {},
+            onRemoveBasicLand: () => {},
+          }}
+          responsiveLayout="desktop"
+        />
+      );
+    }
+    const { container } = render(<ListHarness />);
+    await settleWorkspaceAnalysis();
+
+    const rail = screen.getByRole("complementary", { name: "Deck" });
+    const section = (name: string) => within(rail).getByRole("region", { name });
+    await waitFor(() => expect(within(section("Lands")).getByRole("button", { name: "Remove Plains" })).toBeInTheDocument());
+    expect([...rail.querySelectorAll("[data-deck-text-list-section]")].map((element) => element.getAttribute("data-deck-text-list-section")))
+      .toEqual(["creatures", "spells", "lands"]);
+    expect(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" })).toBeInTheDocument();
+    expect(within(section("Noncreature spells")).getByRole("button", { name: "Move Shock to Pool" })).toBeInTheDocument();
+    expect(within(section("Lands")).getByRole("button", { name: "Move Evolving Wilds to Pool" })).toBeInTheDocument();
+    const plains = within(section("Lands")).getByRole("button", { name: "Remove Plains" });
+    expect(plains.querySelector("[data-deck-text-row-count]")).toHaveTextContent("2");
+    // The rail: its Layout choice and the Deck's controls above, the list in the
+    // middle, and the curve, counts and Submit pinned below it.
+    expect(rail.querySelector("[data-builder-layout-switch]")).toBeInTheDocument();
+    expect(within(rail).getByRole("button", { name: /^Add (Lands|Cards)$/ })).toBeInTheDocument();
+    const footer = rail.querySelector<HTMLElement>("[data-deck-side-rail-footer]")!;
+    expect(footer.querySelector("[data-mana-curve]")).toBeInTheDocument();
+    expect(footer.querySelector("[data-deck-status]")).toBeInTheDocument();
+    expect(within(footer).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+    expect(container.querySelector("[data-builder-layout='list'] [data-zone='deck']")).toBeNull();
+
+    // One click returns one copy: an added Plains goes first, a drafted copy back to the Pool.
+    fireEvent.click(plains);
+    expect(changes.mock.lastCall?.[0].virtualBasics).toEqual([{ instanceId: "plains-1", name: "Plains" }]);
+    await waitFor(() => expect(within(section("Lands")).getByRole("button", { name: "Remove Plains" })
+      .querySelector("[data-deck-text-row-count]")).toHaveTextContent("1"));
+    fireEvent.click(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" }));
+    expect(changes.mock.lastCall?.[0].placements.bears.zone).toBe("sideboard");
+    expect(within(rail).queryByRole("region", { name: "Creatures" })).toBeNull();
+    // The Pool board shows it, and a click there sends it back to the list.
+    const pool = container.querySelector<HTMLElement>("[data-builder-layout='list'] [data-zone='sideboard']")!;
+    fireEvent.click(pool.querySelector<HTMLButtonElement>('[data-instance-id="bears"] > button')!);
+    expect(changes.mock.lastCall?.[0].placements.bears.zone).toBe("deck");
+    expect(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" })).toBeInTheDocument();
   });
 
   it("fills a scrolling desktop page column with the editable builder at its content height", () => {

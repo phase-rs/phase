@@ -330,7 +330,8 @@
       "rail": "デッキ列",
       "boards": "ボード",
       "columns": "列",
-      "stacks": "スタック"
+      "stacks": "スタック",
+      "list": "リスト"
     },
     "stacks": {
       "rail": "デッキの概要",
@@ -423,6 +424,11 @@
     "versus": "対"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "クリーチャー",
+      "spells": "クリーチャー以外の呪文",
+      "lands": "土地"
+    },
     "clearDeck": "デッキを空にする",
     "undoClear": "元に戻す",
     "basicLandsCount_one": "基本土地（{{count}}）",

@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Compact pool" },
     "toolbar": { "label": "Board layout" },
     "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row", "sort": "Sort" },
-    "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards", "columns": "Columns", "stacks": "Stacks" },
+    "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards", "columns": "Columns", "stacks": "Stacks", "list": "List" },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",
@@ -362,6 +362,11 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Creatures",
+      "spells": "Noncreature spells",
+      "lands": "Lands"
+    },
     "clearDeck": "Clear deck",
     "undoClear": "Undo",
     "basicLandsCount_one": "Basic lands ({{count}})",

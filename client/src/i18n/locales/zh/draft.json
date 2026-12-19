@@ -202,6 +202,11 @@
     }
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "生物",
+      "spells": "非生物咒语",
+      "lands": "地"
+    },
     "clearDeck": "清空套牌",
     "undoClear": "撤销",
     "basicLandsCount_one": "基本地（{{count}}）",
@@ -803,7 +808,8 @@
       "rail": "套牌侧栏",
       "boards": "面板",
       "columns": "列",
-      "stacks": "牌堆"
+      "stacks": "牌堆",
+      "list": "列表"
     },
     "stacks": {
       "rail": "套牌概览",

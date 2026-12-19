@@ -70,8 +70,9 @@ export type DraftBoardRows = "one" | "two";
  * - stacks: the Deck as mana-value stacks in two rows, creatures above the
  *   other spells, beside a rail with its lands, curve and Submit, over a
  *   collapsible tray of Pool cards.
+ * - list: the Pool board as the main area beside the Deck as a text list.
  */
-export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns", "stacks"] as const;
+export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns", "stacks", "list"] as const;
 export type DraftBuilderLayout = typeof DRAFT_BUILDER_LAYOUTS[number];
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 

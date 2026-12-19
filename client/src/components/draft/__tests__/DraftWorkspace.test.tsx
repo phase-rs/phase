@@ -319,6 +319,8 @@ function StatefulWorkspace({
   deckOnlyIds = NO_DECK_ONLY_IDS,
   stacksRail,
   stacksRailFooter,
+  listRail,
+  listRailFooter,
   deckLandIds,
 }: {
   cards: readonly DraftCardInstance[];
@@ -336,6 +338,8 @@ function StatefulWorkspace({
   deckOnlyIds?: ReadonlySet<string>;
   stacksRail?: ReactNode;
   stacksRailFooter?: ReactNode;
+  listRail?: ReactNode;
+  listRailFooter?: ReactNode;
   deckLandIds?: ReadonlySet<string>;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
@@ -355,6 +359,8 @@ function StatefulWorkspace({
       fixedPool={!poolFirst}
       stacksRail={stacksRail}
       stacksRailFooter={stacksRailFooter}
+      listRail={listRail}
+      listRailFooter={listRailFooter}
       deckLandIds={deckLandIds}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
@@ -3862,6 +3868,14 @@ describe("ordering requests belong to the controls that launched them", () => {
   });
 });
 
+/** The builder's Layout choice: a menu whose trigger shows the current layout. */
+const builderLayoutControl = () => document.querySelector<HTMLElement>("[data-builder-layout-switch]")!;
+const shownBuilderLayout = () => within(builderLayoutControl()).getByRole("button", { name: "Layout" });
+function chooseBuilderLayout(label: string) {
+  fireEvent.click(shownBuilderLayout());
+  fireEvent.click(screen.getByRole("option", { name: label }));
+}
+
 describe("builder Boards layout", () => {
   const cards = [card("first"), card("second")];
   const initialWorkspace = state({
@@ -3869,7 +3883,6 @@ describe("builder Boards layout", () => {
     second: { zone: "sideboard", row: 0, column: 0, order: 1 },
   });
   const boardsPreferences = () => ({ ...createDefaultDraftWorkspacePreferences(), builderLayout: "boards" as const });
-  const layoutSwitch = () => screen.getByRole("group", { name: "Layout" });
   const composition = (container: HTMLElement) => container.querySelector<HTMLElement>(
     '[data-workspace-composition="pool-first"]',
   )!;
@@ -3888,13 +3901,12 @@ describe("builder Boards layout", () => {
         responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
       />);
       // Today's layout stays the default, with the switch in the rail's header.
-      expect(within(layoutSwitch()).getByRole("button", { name: "Deck rail" })).toHaveAttribute("aria-pressed", "true");
-      expect(within(layoutSwitch()).getByRole("button", { name: "Boards" })).toHaveAttribute("aria-pressed", "false");
+      expect(shownBuilderLayout()).toHaveTextContent("Deck rail");
       expect(composition(container)).toHaveAttribute("data-builder-layout", "rail");
-      expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(layoutSwitch());
+      expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(builderLayoutControl());
       const changesBefore = workspaceChanges.mock.calls.length;
 
-      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Boards" }));
+      chooseBuilderLayout("Boards");
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "boards" }));
       // A layout is only a presentation: no card moves.
       expect(workspaceChanges).toHaveBeenCalledTimes(changesBefore);
@@ -3911,8 +3923,8 @@ describe("builder Boards layout", () => {
       const deckToolbar = within(deck).getByRole("toolbar", { name: "Board layout" });
       expect(within(deckToolbar).getByRole("heading", { name: "Deck (0 cards)" })).toBeInTheDocument();
       expect(deckToolbar.querySelector("[data-deck-type-counts]")).toBeInTheDocument();
-      expect(deckToolbar).toContainElement(layoutSwitch());
-      expect(within(layoutSwitch()).getByRole("button", { name: "Boards" })).toHaveAttribute("aria-pressed", "true");
+      expect(deckToolbar).toContainElement(builderLayoutControl());
+      expect(shownBuilderLayout()).toHaveTextContent("Boards");
       // Each board keeps its own grouping, and the Pool keeps its filters.
       expect(within(pool).getByRole("button", { name: "Filters" })).toBeInTheDocument();
       if (responsiveLayout === "desktop") {
@@ -3931,13 +3943,13 @@ describe("builder Boards layout", () => {
       expect(pool.querySelector<HTMLElement>("[data-board-columns]")!.style.gridTemplateColumns)
         .toBe("repeat(6, minmax(0, 132px))");
 
-      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Deck rail" }));
+      chooseBuilderLayout("Deck rail");
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "rail" }));
       expect(composition(container)).toHaveAttribute("data-builder-layout", "rail");
-      expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(layoutSwitch());
+      expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(builderLayoutControl());
     });
 
-  it.each([["Boards", "boards"], ["Columns", "columns"], ["Stacks", "stacks"]] as const)(
+  it.each([["Boards", "boards"], ["Columns", "columns"], ["Stacks", "stacks"], ["List", "list"]] as const)(
     "keeps the chosen %s layout through a save and a remount", (label, layout) => {
       localStorage.clear();
       const first = render(<StatefulWorkspace
@@ -3946,7 +3958,7 @@ describe("builder Boards layout", () => {
         preferenceChanges={(next) => { saveDraftWorkspacePreferences(next); }}
         responsiveLayout="desktop" responsiveContext="builder" poolFirst
       />);
-      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: label }));
+      chooseBuilderLayout(label);
       first.unmount();
 
       const restored = loadDraftWorkspacePreferences();
@@ -3956,7 +3968,7 @@ describe("builder Boards layout", () => {
         responsiveLayout="desktop" responsiveContext="builder" poolFirst
       />);
       expect(composition(container)).toHaveAttribute("data-builder-layout", layout);
-      expect(within(layoutSwitch()).getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
+      expect(shownBuilderLayout()).toHaveTextContent(label);
       localStorage.clear();
     });
 
@@ -4080,10 +4092,11 @@ describe("builder Boards layout", () => {
       cards={cards} initialWorkspace={initialWorkspace} initialPreferences={boardsPreferences()}
       responsiveLayout={responsiveLayout} responsiveContext={responsiveContext} poolFirst={responsiveContext === "builder"}
     />);
-    expect(screen.queryByRole("group", { name: "Layout" })).toBeNull();
+    expect(document.querySelector("[data-builder-layout-switch]")).toBeNull();
     expect(screen.queryByRole("button", { name: "Boards" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Columns" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Stacks" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "List" })).toBeNull();
     expect(container.querySelector('[data-builder-layout="boards"]')).toBeNull();
     expect(container.querySelector("[data-pool-tray-toggle]")).toBeNull();
     if (responsiveLayout === "tablet-portrait") {
@@ -4106,7 +4119,6 @@ describe("builder Columns layout", () => {
     third: { zone: "sideboard", row: 0, column: 0, order: 2 },
   });
   const columnsPreferences = () => ({ ...createDefaultDraftWorkspacePreferences(), builderLayout: "columns" as const });
-  const layoutSwitch = () => screen.getByRole("group", { name: "Layout" });
   const composition = (container: HTMLElement) => container.querySelector<HTMLElement>(
     '[data-workspace-composition="pool-first"]',
   )!;
@@ -4123,9 +4135,9 @@ describe("builder Columns layout", () => {
         preferenceChanges={preferenceChanges}
         responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
       />);
-      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Columns" }));
+      chooseBuilderLayout("Columns");
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "columns" }));
-      expect(within(layoutSwitch()).getByRole("button", { name: "Columns" })).toHaveAttribute("aria-pressed", "true");
+      expect(shownBuilderLayout()).toHaveTextContent("Columns");
       const columns = composition(container);
       expect(columns).toHaveAttribute("data-builder-layout", "columns");
       expect(container.querySelector("[data-builder-deck-rail]")).toBeNull();
@@ -4147,7 +4159,7 @@ describe("builder Columns layout", () => {
       const deckToolbar = within(deck).getByRole("toolbar", { name: "Board layout" });
       expect(within(deckToolbar).getByRole("heading", { name: "Deck (0 cards)" })).toBeInTheDocument();
       expect(deckToolbar.querySelector("[data-deck-type-counts]")).toBeInTheDocument();
-      expect(deckToolbar).toContainElement(layoutSwitch());
+      expect(deckToolbar).toContainElement(builderLayoutControl());
       expect(deck.querySelector(":scope > div > div[data-drop-state]")).toHaveClass("overflow-y-auto", "[contain:size]");
       if (responsiveLayout === "desktop") {
         expect(within(pool).getByRole("button", { name: "Group by" })).toBeInTheDocument();
@@ -4260,7 +4272,6 @@ describe("builder Stacks layout", () => {
     pooled: { zone: "sideboard", row: 0, column: 0, order: 0 },
   });
   const deckLandIds = new Set(["land"]);
-  const layoutSwitch = () => screen.getByRole("group", { name: "Layout" });
   const composition = (container: HTMLElement) => container.querySelector<HTMLElement>(
     '[data-workspace-composition="pool-first"]',
   )!;
@@ -4288,7 +4299,7 @@ describe("builder Stacks layout", () => {
       const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
         .mockImplementation(async (listing) => listing.map((entry) => entry.instance_id));
       const { container, preferenceChanges, workspaceChanges } = renderStacks(responsiveLayout);
-      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Stacks" }));
+      chooseBuilderLayout("Stacks");
       // Choosing Stacks groups the Deck by mana value in two rows, one stack per value.
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
         builderLayout: "stacks",
@@ -4313,15 +4324,15 @@ describe("builder Stacks layout", () => {
       expect(rail).toHaveClass("shrink-0", "[contain:size]");
       // Only the rail's middle scrolls: the Layout choice above and Submit below
       // keep their own space, so neither ever covers its content.
-      const railScroll = rail.querySelector<HTMLElement>("[data-stacks-rail-scroll]")!;
+      const railScroll = rail.querySelector<HTMLElement>("[data-deck-side-rail-scroll]")!;
       expect(railScroll).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
       expect(within(railScroll).getByTestId("stacks-rail-content")).toBeInTheDocument();
-      const railFooter = rail.querySelector<HTMLElement>("[data-stacks-rail-footer]")!;
+      const railFooter = rail.querySelector<HTMLElement>("[data-deck-side-rail-footer]")!;
       expect(railFooter).toHaveClass("shrink-0");
       expect(railScroll.nextElementSibling).toBe(railFooter);
       expect(within(railFooter).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
-      expect(railScroll.previousElementSibling).toContainElement(layoutSwitch());
-      expect(railScroll).not.toContainElement(layoutSwitch());
+      expect(railScroll.previousElementSibling).toContainElement(builderLayoutControl());
+      expect(railScroll).not.toContainElement(builderLayoutControl());
       // Creatures in the first row, other spells in the second; the land is left to the rail.
       expect(deck.querySelector("[data-row-headers]")).toBeInTheDocument();
       expect(deck.querySelector('[data-board-row="0"] [data-instance-id="creature"]')).toBeInTheDocument();
@@ -4343,7 +4354,7 @@ describe("builder Stacks layout", () => {
         const toolbar = within(board).getByRole("toolbar", { name: "Board layout" });
         expect(within(toolbar).getByRole("button", { name: "Sort" })).toHaveAttribute("aria-haspopup", "dialog");
         expect(within(toolbar).queryByRole("button", { name: "Layout" })).toBeNull();
-        expect(toolbar).not.toContainElement(layoutSwitch());
+        expect(toolbar).not.toContainElement(builderLayoutControl());
       }
     });
 
@@ -4379,4 +4390,55 @@ describe("builder Stacks layout", () => {
     await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ colors: ["blue"] })));
     await waitFor(() => expect(container.querySelector('[data-board-strip] [data-instance-id="pooled"]')).toBeNull());
   });
+});
+
+describe("builder List layout", () => {
+  const cards = [card("first"), card("second")];
+  const initialWorkspace = state({
+    first: { zone: "sideboard", row: 0, column: 0, order: 0 },
+    second: { zone: "deck", row: 0, column: 0, order: 0 },
+  });
+
+  it.each(["desktop", "tablet-landscape"] as const)(
+    "shows the %s Pool board beside the Deck's text-list rail", (responsiveLayout) => {
+      const preferenceChanges = vi.fn();
+      const workspaceChanges = vi.fn();
+      const { container } = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        preferenceChanges={preferenceChanges} workspaceChanges={workspaceChanges}
+        responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+        listRail={<ul data-testid="deck-list"><li>second</li></ul>}
+        listRailFooter={<button type="button">Submit Deck</button>}
+      />);
+      // The Layout choice is a compact menu of every layout.
+      fireEvent.click(shownBuilderLayout());
+      expect(screen.getAllByRole("option").map((option) => option.textContent))
+        .toEqual(["Deck rail", "Boards", "Columns", "Stacks", "List"]);
+      fireEvent.click(screen.getByRole("option", { name: "List" }));
+      expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "list" }));
+      expect(shownBuilderLayout()).toHaveTextContent("List");
+
+      const list = container.querySelector<HTMLElement>('[data-workspace-composition="pool-first"]')!;
+      expect(list).toHaveAttribute("data-builder-layout", "list");
+      const pool = within(list).getByRole("region", { name: "Pool" });
+      const rail = within(list).getByRole("complementary", { name: "Deck" });
+      // The Pool board fills the main area; the Deck is the rail's text list, not a board.
+      expect([...list.children]).toEqual([pool, rail]);
+      expect(pool).toHaveClass("flex-1");
+      expect(list.querySelector('[data-zone="deck"]')).toBeNull();
+      expect(within(pool).getByRole("button", { name: "Filters" })).toBeInTheDocument();
+      expect(pool.querySelector("[data-card-stack]")).toBeInTheDocument();
+      // The rail: Layout choice and Deck heading on top, the list scrolling, the footer pinned.
+      const scroll = rail.querySelector<HTMLElement>("[data-deck-side-rail-scroll]")!;
+      expect(scroll.previousElementSibling).toContainElement(builderLayoutControl());
+      expect(within(scroll.previousElementSibling as HTMLElement).getByRole("heading", { name: "Deck (1 card)" })).toBeInTheDocument();
+      expect(within(scroll).getByTestId("deck-list")).toBeInTheDocument();
+      expect(scroll.nextElementSibling).toHaveAttribute("data-deck-side-rail-footer");
+      expect(within(scroll.nextElementSibling as HTMLElement).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+
+      // A Pool click sends a copy into the Deck.
+      fireEvent.click(container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="first"] > button')!);
+      expect(lastWorkspaceChange(workspaceChanges).placements.first.zone).toBe("deck");
+    });
 });

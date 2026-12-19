@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Kompaktowa pula" },
     "toolbar": { "label": "Układ planszy" },
     "layout": { "label": "Układ", "columns": "Kolumny", "maxPerRow": "Maksymalna liczba kolumn w wierszu", "decreaseMaxPerRow": "Zmniejsz maksymalną liczbę kolumn w wierszu", "increaseMaxPerRow": "Zwiększ maksymalną liczbę kolumn w wierszu", "sort": "Sortuj" },
-    "builderLayout": { "label": "Układ", "rail": "Talia z boku", "boards": "Plansze", "columns": "Kolumny", "stacks": "Stosy" },
+    "builderLayout": { "label": "Układ", "rail": "Talia z boku", "boards": "Plansze", "columns": "Kolumny", "stacks": "Stosy", "list": "Lista" },
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {
       "label": "Filtry",
@@ -354,6 +354,11 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Stwory",
+      "spells": "Czary niebędące stworami",
+      "lands": "Krainy"
+    },
     "clearDeck": "Wyczyść talię",
     "undoClear": "Cofnij",
     "basicLandsCount_one": "Lądy podstawowe ({{count}})",

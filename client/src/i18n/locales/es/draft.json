@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Diseño del tablero" },
     "layout": { "label": "Diseño", "columns": "Columnas", "maxPerRow": "Máximo de columnas por fila", "decreaseMaxPerRow": "Reducir máximo de columnas por fila", "increaseMaxPerRow": "Aumentar máximo de columnas por fila", "sort": "Ordenar" },
-    "builderLayout": { "label": "Diseño", "rail": "Mazo lateral", "boards": "Tableros", "columns": "Columnas", "stacks": "Pilas" },
+    "builderLayout": { "label": "Diseño", "rail": "Mazo lateral", "boards": "Tableros", "columns": "Columnas", "stacks": "Pilas", "list": "Lista" },
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {
       "label": "Filtros",
@@ -354,6 +354,11 @@
     "versus": "contra"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Criaturas",
+      "spells": "Hechizos que no son criatura",
+      "lands": "Tierras"
+    },
     "clearDeck": "Vaciar mazo",
     "undoClear": "Deshacer",
     "basicLandsCount_one": "Tierras básicas ({{count}})",

@@ -1,0 +1,84 @@
+import type { CardHoverInfo } from "../../card/CardPreview";
+import { RichLabel } from "../../mana/RichLabel";
+
+/** One row of the Deck's text list: every copy of one card in one section. */
+export interface DeckTextListRow {
+  key: string;
+  name: string;
+  count: number;
+  /** The color bar's class, from the card's colors (or a basic land's color). */
+  colorClass: string;
+  /** The card's printed mana cost in brace notation, when the card data has it. */
+  manaCost?: string;
+  preview: CardHoverInfo;
+  /** What a click does, for assistive technology: one copy back to the Pool, or an addition removed. */
+  actionLabel: string;
+  onActivate(): void;
+}
+
+/** A titled group of rows, such as the engine's creatures, other spells or lands. */
+export interface DeckTextListSection {
+  key: string;
+  label: string;
+  rows: readonly DeckTextListRow[];
+}
+
+/**
+ * The Deck as a text list: sections of rows, each row a quantity, a color bar,
+ * the card's name and its mana cost. A row is one button that moves one copy
+ * out of the Deck. The caller decides the sections, their order and what a
+ * row does; the list only lays them out.
+ */
+export function DeckTextList({ sections, emptyLabel, disabled = false, onCardHover }: {
+  sections: readonly DeckTextListSection[];
+  /** Shown while every section is empty; absent when the surroundings already say so. */
+  emptyLabel?: string;
+  disabled?: boolean;
+  onCardHover?(info: CardHoverInfo | null): void;
+}) {
+  const shown = sections.filter((section) => section.rows.length > 0);
+  if (shown.length === 0) {
+    return emptyLabel === undefined
+      ? null
+      : <p data-deck-text-list-empty className="px-1 text-xs text-fg-muted">{emptyLabel}</p>;
+  }
+  return (
+    <div data-deck-text-list className="flex flex-col gap-3">
+      {shown.map((section) => (
+        <section key={section.key} data-deck-text-list-section={section.key} aria-label={section.label}>
+          <h3 className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-fg-muted">
+            {section.label} ({section.rows.reduce((total, row) => total + row.count, 0)})
+          </h3>
+          <ul className="flex flex-col gap-0.5">
+            {section.rows.map((row) => (
+              <li key={row.key}>
+                <button
+                  type="button"
+                  data-deck-text-row={row.name}
+                  disabled={disabled}
+                  aria-label={row.actionLabel}
+                  title={row.actionLabel}
+                  onClick={row.onActivate}
+                  onMouseEnter={() => onCardHover?.(row.preview)}
+                  onMouseLeave={() => onCardHover?.(null)}
+                  onFocus={() => onCardHover?.(row.preview)}
+                  onBlur={() => onCardHover?.(null)}
+                  className="flex min-h-8 w-full items-center gap-2 overflow-hidden rounded-[6px] border border-hairline bg-black/24 pr-2 text-left text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <span aria-hidden="true" className={`w-1.5 self-stretch ${row.colorClass}`} />
+                  <span data-deck-text-row-count className="w-5 shrink-0 text-right font-mono text-xs tabular-nums text-fg-muted">
+                    {row.count}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{row.name}</span>
+                  {row.manaCost !== undefined && row.manaCost !== "" && (
+                    <RichLabel text={row.manaCost} size="xs" className="inline-flex shrink-0 items-center gap-0.5" />
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
