@@ -12901,6 +12901,9 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
             EffectOutcomeSignal::RepeatDirectiveReached => {
                 ("EffectOutcomeRepeatDirectiveReached", Handled)
             }
+            EffectOutcomeSignal::PutAtLibraryPositionArrived => {
+                ("EffectOutcomePutAtLibraryPositionArrived", Handled)
+            }
         },
         AbilityCondition::EventOutcomeWon => ("EventOutcomeWon", Handled),
         AbilityCondition::CoinFlipOutcome { .. } => ("CoinFlipOutcome", Handled),

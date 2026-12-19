@@ -21468,7 +21468,8 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             signal: EffectOutcomeSignal::CurrentScopeSucceeded
                 | EffectOutcomeSignal::Guessed { .. }
                 | EffectOutcomeSignal::RevealUntilMatched
-                | EffectOutcomeSignal::RepeatDirectiveReached,
+                | EffectOutcomeSignal::RepeatDirectiveReached
+                | EffectOutcomeSignal::PutAtLibraryPositionArrived,
         }
         | AbilityCondition::EventOutcomeWon
         | AbilityCondition::CoinFlipOutcome { .. }

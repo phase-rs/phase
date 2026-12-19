@@ -23678,6 +23678,85 @@ fn conjunctive_every_creature_type_runed_stalactite() {
 }
 
 #[test]
+fn conjunctive_pump_and_color_on_enchanted_creature() {
+    // SHAPE: CR 303.4m + CR 604.4: both changes belong to one grant on the Aura's host.
+    for (name, text, toughness) in [
+        (
+            "Sinister Strength",
+            "Enchant creature\nEnchanted creature gets +3/+1 and is black.",
+            1,
+        ),
+        (
+            "Grave Servitude",
+            "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nEnchant creature\nEnchanted creature gets +3/-1 and is black.",
+            -1,
+        ),
+    ] {
+        let parsed = oracle::parse_oracle_text(
+            text,
+            name,
+            &["Enchant".into()],
+            &["Enchantment".into()],
+            &["Aura".into()],
+        );
+        let mut roots = parsed.abilities.iter().chain(
+            parsed.triggers.iter().filter_map(|trigger| trigger.execute.as_deref()),
+        );
+        assert!(!roots.any(oracle::has_unimplemented), "{name}");
+        let [grant] = parsed.statics.as_slice() else {
+            panic!("{name}: expected a single static, got {:?}", parsed.statics);
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous, "{name}");
+        assert_eq!(grant.condition, None, "{name}");
+        assert_eq!(
+            grant.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::EnchantedBy])
+            )),
+            "{name}"
+        );
+        // CR 208.1 + CR 105.3: modify both stats and replace all previous colors.
+        let expected = [
+            ContinuousModification::AddPower { value: 3 },
+            ContinuousModification::AddToughness { value: toughness },
+            ContinuousModification::SetColor { colors: vec![ManaColor::Black] },
+        ];
+        assert_eq!(grant.modifications, expected, "{name}");
+
+        // The shared collector receives the predicate with or without the final period.
+        let line = text.lines().next_back().unwrap();
+        let lower = line.to_lowercase();
+        let (_, predicate) = attached_subject_filter(&TextPair::new(line, &lower)).unwrap();
+        for body in [predicate, predicate.trim_end_matches('.')] {
+            assert_eq!(parse_continuous_modifications(body), expected, "{body}");
+        }
+    }
+}
+
+#[test]
+fn conjunctive_pump_and_additive_color_and_type() {
+    // SHAPE: Ghoulflesh. CR 105.3 + CR 205.1b: "in addition" retains colors and types.
+    let grant = parse_static_line(
+        "Enchanted creature gets -1/-1 and is a black Zombie in addition to its other colors and types.",
+    )
+    .unwrap();
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(
+        grant.modifications,
+        [
+            ContinuousModification::AddPower { value: -1 },
+            ContinuousModification::AddToughness { value: -1 },
+            ContinuousModification::AddColor {
+                color: ManaColor::Black
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Zombie".into()
+            },
+        ]
+    );
+}
+
+#[test]
 fn parse_continuous_modifications_picks_up_every_creature_type() {
     // Direct test of the parse_continuous_modifications arm — used by
     // every conjunctive caller (parse_continuous_gets_has,

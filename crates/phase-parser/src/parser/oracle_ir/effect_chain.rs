@@ -1055,6 +1055,12 @@ pub(crate) struct ClauseIr {
     /// targeted "of their choice" controlled by the phase-trigger active player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_chooser: Option<TargetFilter>,
+    /// CR 608.2d: The named player an optional subject ("its owner may",
+    /// "its controller may") selects as the announcer even when the clause's
+    /// effect has no player slot to carry the anaphor (e.g. an optional
+    /// `PutAtLibraryPosition`). Lowering-only; never serialized into the trace.
+    #[serde(skip)]
+    pub(crate) optional_player_actor: Option<TargetFilter>,
     /// CR 115.10a + CR 701.41a: producer-declared target-choice timing captured
     /// from `ParseContext` after this chunk was parsed. When `Some`, it outranks
     /// the text-scan ladder in `lower::target_choice_timing_for_clause`, which
@@ -1229,6 +1235,7 @@ impl ClauseIr {
             unless_pay,
             target_selection_mode,
             target_chooser,
+            optional_player_actor,
             declared_target_choice_timing,
             printed_color_choice,
             declared_player_group,
@@ -1271,6 +1278,7 @@ impl ClauseIr {
         *unless_pay = None;
         *target_selection_mode = TargetSelectionMode::Chosen;
         *target_chooser = None;
+        *optional_player_actor = None;
         *declared_target_choice_timing = None;
         *printed_color_choice = None;
         *declared_player_group = None;
@@ -1462,6 +1470,7 @@ impl ClauseIrBuilder {
             unless_pay: None,
             target_selection_mode: TargetSelectionMode::Chosen,
             target_chooser: None,
+            optional_player_actor: None,
             declared_target_choice_timing: None,
             printed_color_choice: None,
             declared_player_group: None,
@@ -1557,6 +1566,7 @@ impl ClauseIrBuilder {
         .unless_pay(c.unless_pay)
         .target_selection_mode(c.target_selection_mode)
         .target_chooser(c.target_chooser)
+        .optional_player_actor(c.optional_player_actor)
         .declared_target_choice_timing(c.declared_target_choice_timing)
         .printed_color_choice(c.printed_color_choice)
         .declared_player_group(c.declared_player_group)
@@ -1657,6 +1667,7 @@ pub(crate) struct ClauseDraft<'a> {
     unless_pay: Option<UnlessPayModifier>,
     target_selection_mode: TargetSelectionMode,
     target_chooser: Option<TargetFilter>,
+    optional_player_actor: Option<TargetFilter>,
     declared_target_choice_timing: Option<TargetChoiceTiming>,
     printed_color_choice: Option<ChoiceType>,
     declared_player_group: Option<ChosenGroupId>,
@@ -1828,6 +1839,10 @@ impl ClauseDraft<'_> {
     }
     pub(crate) fn target_chooser(mut self, v: Option<TargetFilter>) -> Self {
         self.target_chooser = v;
+        self
+    }
+    pub(crate) fn optional_player_actor(mut self, v: Option<TargetFilter>) -> Self {
+        self.optional_player_actor = v;
         self
     }
     /// CR 115.10a + CR 701.41a: declare THIS clause's target-choice timing
@@ -2228,6 +2243,7 @@ impl ClauseDraft<'_> {
             unless_pay: self.unless_pay,
             target_selection_mode: self.target_selection_mode,
             target_chooser: self.target_chooser,
+            optional_player_actor: self.optional_player_actor,
             declared_target_choice_timing: self.declared_target_choice_timing,
             printed_color_choice: self.printed_color_choice,
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
