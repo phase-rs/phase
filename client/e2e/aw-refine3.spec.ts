@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test";
 
 const SIDE: string = "strip";
-const OUT = `/tmp/aw-c1`;
+const OUT = `/tmp/aw-c2`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;
@@ -110,7 +110,7 @@ const SC = [
   ["2_opponent-turn-stops", (s: any) => ({ ...s, active_player: 1, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } } })],
   ["3_menu-open-stops", (s: any) => s],
 ] as const;
-const SZ = [[1024, 768, false], [1366, 768, false], [1920, 1080, false], [1366, 1024, true], [1024, 1366, true]] as const;
+const SZ = [[1024, 768, false], [1366, 768, false], [1920, 1080, false], [2560, 1440, false], [1366, 1024, true], [1024, 1366, true]] as const;
 for (const [w, h, touch] of SZ) for (const [name, tweak] of SC) {
   const tag = `${SIDE}_2p_${w}x${h}${touch ? "t" : ""}_${name}`;
   test(`awrefine3 ${tag}`, async ({ browser }) => {

@@ -32,7 +32,9 @@ import { useRowGlide } from "./useRowGlide.ts";
 const BADGE_CAPS = [Infinity, 3, 2, 1, 0] as const;
 
 /** Scratch strip mock-ups: the densest step of the fit ladder (five step groups). */
-const STRIP_MAX_DENSITY = 4;
+const STRIP_MAX_DENSITY = 5;
+/** From this level the steps are five group tiles; level 5 only shrinks the mana pips and badges further. */
+const STRIP_GROUPED_DENSITY = 4;
 
 /** How much of the bar its measured width can hold. `full` shows the eleven
  *  phase tiles and the trailing plate content inline; `compact` gives the
@@ -591,7 +593,7 @@ export function PlayerBar({
         ) : (
           <div ref={tilesRef} className="flex shrink-0 items-center gap-1.5">
             {stepChip}
-            <TwoMainsTrack grouped={stripMode && density >= STRIP_MAX_DENSITY} />
+            <TwoMainsTrack grouped={stripMode && density >= STRIP_GROUPED_DENSITY} />
           </div>
         )}
         <StripDock slot="modes" seatColor={seatColor}><div className="two-mains-right">

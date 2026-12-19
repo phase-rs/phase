@@ -5,7 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-const OUT = `/tmp/aw-c1`;
+const OUT = `/tmp/aw-c2`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-life-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;
@@ -69,7 +69,7 @@ async function load(page: Page, strip: number, motion: "reduce" | "no-preference
 
 const away = (page: Page) => page.mouse.move(2, Math.round((page.viewportSize()?.height ?? 1080) / 2));
 
-const SIZES = [[1366, 768], [1920, 1080], [3840, 2160]] as const;
+const SIZES = [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const;
 const SCENES = [
   ["1_your-turn", (s: any) => s],
   ["2_opponent-turn", (s: any) => ({ ...s, active_player: 1, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } } })],

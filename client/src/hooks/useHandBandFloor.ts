@@ -70,7 +70,7 @@ export function useHandBandFloor(active: boolean): void {
       const battlefield = document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')?.getBoundingClientRect().height ?? 0;
       // The viewer's area gives it only while its rows stay usable: never on a short window, and never more than a
       // fixed share of the battlefield (the battlefield does not change with what moves between the two seats).
-      const transfer = window.innerHeight < TRANSFER_MIN_WINDOW_PX
+      const transfer = window.innerHeight < TRANSFER_MIN_WINDOW_PX || root.dataset.strip
         ? 0
         : Math.min(OPPONENT_SHARE_OF_EXCESS * Math.max(0, floor - savedPx), TRANSFER_MAX_BATTLEFIELD_SHARE * battlefield);
       root.style.setProperty("--hand-band-excess", `${Math.round(transfer)}px`);

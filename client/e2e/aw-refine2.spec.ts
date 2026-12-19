@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test";
 
 const SIDE: string = "strip";
-const OUT = `/tmp/aw-c1`;
+const OUT = `/tmp/aw-c2`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;
@@ -106,7 +106,7 @@ const SCENES2 = [
   ["3_menu-open", (s: any) => s],
   ["4_full-mana-two-badges", RICH],
 ] as const;
-const SIZES2 = [[1024, 768, false], [1366, 768, false], [1920, 1080, false], [1366, 1024, true], [1024, 1366, true]] as const;
+const SIZES2 = [[1024, 768, false], [1366, 768, false], [1920, 1080, false], [2560, 1440, false], [1366, 1024, true], [1024, 1366, true]] as const;
 for (const seats of [2, 4]) for (const [w, h, touch] of SIZES2) {
   for (const [name, tweak] of SCENES2) {
     if (name === "4_full-mana-two-badges" && seats === 4) continue;
