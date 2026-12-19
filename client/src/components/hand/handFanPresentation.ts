@@ -408,8 +408,13 @@ export function handFanGeometry(
   const reserved = slimBar
     ? `var(${cardWidthVar}) * ${slimHandEndsWidth(geometry.rotation(0))}`
     : `var(${cardWidthVar}) * ${runs + edge}`;
+  // Scratch strip mock-ups: a resting card gives up at most a tenth of its width, so every card shows its name and
+  // cost; the budget still tightens it where it must.
+  const preferred = slimBar && typeof document !== "undefined" && document.documentElement.dataset.strip
+    ? `calc(var(${cardWidthVar}) * -0.1)`
+    : geometry.overlap;
   const overlap = cardWidthVar === "--hand-card-w" && totalCards > runs
-    ? `calc(max(${overlapFloor}, min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - ${reserved}) / ${totalCards - runs} - var(${cardWidthVar})))))`
+    ? `calc(max(${overlapFloor}, min(${preferred}, calc((${HAND_FAN_WIDTH_BUDGET} - ${reserved}) / ${totalCards - runs} - var(${cardWidthVar})))))`
     : geometry.overlap;
   return {
     ...geometry,

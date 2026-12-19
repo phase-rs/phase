@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsSlimBar } from "../../hooks/useIsSlimBar.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
@@ -33,6 +34,8 @@ interface ActionRailStatusRowProps {
  */
 export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
+  // The slim bar draws the phase row and the mode chips; a phone, or a screen under 1024px wide, keeps them here.
+  const phone = !useIsSlimBar();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
   // on the left), so there a compact height is a short landscape screen.
@@ -60,12 +63,12 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
           <MobilePhaseChip compact />
           <PriorityModeChip />
         </>
-      ) : (
+      ) : phone ? (
         <div data-tap-through className="flex shrink-0 items-center gap-1.5 lg:hidden">
           <MobilePhaseChip compact={isMobile} />
           {isMobile && <PriorityModeChip />}
         </div>
-      )}
+      ) : null}
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
       <HandBadge compact={compact} />

@@ -3321,7 +3321,13 @@
       "AutoPass": "Przekazuje priorytet do początku twojej następnej tury, potem wraca poprzedni tryb."
     }
   },
+  "phaseStep": {
+    "mainNumbered": "Główna {{number}}",
+    "combatNumbered": "Walka {{number}}",
+    "combat": "Etapy walki"
+  },
   "playerBar": {
+    "manaTotal": "{{total}} many",
     "detailsTitle": "Szczegóły paska",
     "moreAria": "Pokaż więcej szczegółów paska"
   },

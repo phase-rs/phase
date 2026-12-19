@@ -163,6 +163,78 @@ test("choices follow the plate when it is dragged to the middle of the board", a
     .toEqual({ abovePlate: true, followed: true, fullAndClickable: true });
 });
 
+// A slow drag must move the row with the plate frame by frame. One that sets
+// its final place in a single frame shows the whole move as one large step.
+for (const [width, height] of [[1920, 1080], [1440, 900]] as const) {
+  test(`choices follow a slowly dragged plate without a single-frame jump at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadTargetChoice(page);
+    await expect.poll(() => placement(page)).toMatchObject(placed);
+    await page.keyboard.press("Control+Shift+L");
+    // Bring the plate up beside the row first: only a plate that reaches the row moves it.
+    const rest = (await page.locator(bottomHud).boundingBox())!;
+    await page.mouse.move(rest.x + 4, rest.y + rest.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rest.x + 4, 560 + rest.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    await page.evaluate((actionRow) => {
+      const frames: { top: number; left: number }[][] = [];
+      let running = true;
+      const record = () => {
+        if (!running) return;
+        frames.push(Array.from(document.querySelectorAll(`${actionRow} > button`), (button) => {
+          const box = button.getBoundingClientRect();
+          return { top: box.top, left: box.left };
+        }));
+        requestAnimationFrame(record);
+      };
+      Object.assign(window, { __choiceFrames: frames, __stopChoiceFrames: () => { running = false; } });
+      requestAnimationFrame(record);
+    }, actionRow);
+    const plate = (await page.locator(bottomHud).boundingBox())!;
+    const x = plate.x + 4;
+    const startY = plate.y + plate.height / 2;
+    // 90px up in 45 steps of 2px, each about a frame apart, so a row that
+    // follows the plate moves ~2px per frame and a one-frame jump shows whole.
+    await page.mouse.move(x, startY);
+    await page.mouse.down();
+    for (let step = 1; step <= 45; step++) {
+      await page.mouse.move(x, startY - step * 2);
+      await page.waitForTimeout(16);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    const recorded = await page.evaluate(() => {
+      const state = window as unknown as {
+        __choiceFrames: { top: number; left: number }[][];
+        __stopChoiceFrames: () => void;
+      };
+      state.__stopChoiceFrames();
+      const frames = state.__choiceFrames;
+      let maxDelta = 0;
+      for (let i = 1; i < frames.length; i++) {
+        frames[i].forEach((box, j) => {
+          const before = frames[i - 1][j];
+          if (!before) return;
+          maxDelta = Math.max(maxDelta, Math.abs(box.top - before.top), Math.abs(box.left - before.left));
+        });
+      }
+      const first = frames[0] ?? [];
+      const last = frames[frames.length - 1] ?? [];
+      return {
+        count: frames.length,
+        maxDelta,
+        moved: Math.max(0, ...last.map((box, i) => (first[i] ? first[i].top - box.top : 0))),
+      };
+    });
+    await page.keyboard.press("Escape");
+    expect(recorded.count, "frames recorded across the drag and its settle").toBeGreaterThanOrEqual(20);
+    expect(recorded.moved, "the row must follow the plate up the board").toBeGreaterThan(20);
+    expect(recorded.maxDelta, `largest single-frame move of a choice button: ${recorded.maxDelta.toFixed(2)}px`).toBeLessThanOrEqual(4);
+  });
+}
+
 test("choices stay clear of the prompt when the plate is dragged to sit level with it", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadTargetChoice(page);

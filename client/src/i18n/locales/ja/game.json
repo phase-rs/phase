@@ -3321,7 +3321,13 @@
       "AutoPass": "あなたの次のターンが始まるまでパスし、その後は直前の設定に戻ります。"
     }
   },
+  "phaseStep": {
+    "mainNumbered": "メイン{{number}}",
+    "combatNumbered": "戦闘{{number}}",
+    "combat": "戦闘ステップ"
+  },
   "playerBar": {
+    "manaTotal": "マナ{{total}}点",
     "detailsTitle": "バーの詳細",
     "moreAria": "バーの詳細を表示"
   },

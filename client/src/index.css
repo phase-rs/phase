@@ -896,8 +896,11 @@ select.select-dark option {
    the corner column's reserve, the docked log and the pile cluster. */
 @media (min-width: 64rem) {
   :root {
-    --player-bar-height: calc(54px * var(--screen-scale));
-    --player-bar-bottom: 6px;
+    /* The Two mains row: 34px (44px for a finger; 0.8 of that below 1500px with a
+       mouse, where the bar is zoomed). The mode chips stand 44px tall in it, so the
+       gap below (9px, scaled) keeps their lower edge, 8.4px under the row, on screen. */
+    --player-bar-height: calc(34px * var(--screen-scale));
+    --player-bar-bottom: calc(9px * var(--screen-scale));
     /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
        the bar's top edge, so the hand is lifted exactly as far as the bar covers
        and no card is clipped. */
@@ -921,6 +924,8 @@ select.select-dark option {
       )
     );
   }
+  @media (pointer: coarse) { :root { --player-bar-height: calc(44px * var(--screen-scale)); } }
+  @media (pointer: fine) and (max-width: 1499px) { :root { --player-bar-height: calc(27.2px * var(--screen-scale)); } }
 }
 
 /* The board column owns the one computed corner-control scale. It is also the
@@ -2526,4 +2531,372 @@ select.select-dark option {
     height: max(100%, 2.75rem);
     translate: -50% -50%;
   }
+}
+
+/* "Two mains": the local player's unboxed row along the bottom. */
+[data-two-mains] { --two-mains-h: 34px; }
+@media (max-width: 1499px) and (pointer: fine) {
+  [data-two-mains] { zoom: 0.8; }
+  /* The mode chips keep their 44px click area at the smaller row. */
+  [data-two-mains] [data-testid="priority-mode-chips"] { zoom: 1.25; }
+}
+@media (pointer: coarse) {
+  [data-two-mains] { --two-mains-h: 44px; }
+}
+.two-mains-row { height: var(--two-mains-h); }
+/* The band owns its strip: solid, with finished rounded top ends, and it runs down
+   past the screen's edge so no hand card shows below it or through it. */
+.two-mains-fade {
+  position: absolute;
+  /* Drawn 480px wider each side than the row and clipped back to it, so useRowGlide can
+     open and close it with the items (BAND_SPAN_PX). */
+  inset: 0 -480px calc(-1 * var(--player-bar-bottom, 0px) - 200px);
+  clip-path: inset(0 480px 0 480px round 12px 12px 0 0);
+  pointer-events: none;
+  border-radius: 12px 12px 0 0;
+  background: #02040c;
+  box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.16);
+}
+.two-mains-life span { color: #34e27a; font-size: 21px; font-weight: 800; line-height: 1; }
+.two-mains-who { color: var(--turn); font-size: 13px; font-weight: 700; }
+/* The row is three parts: life and mana on the left, the steps in the middle, the mode
+   chips on the right. The outer parts take equal room, so the steps stay on the row's centre
+   (and with it the hand's) and the two ends balance. */
+/* One row, as tall as the bar: a mode chip's taller click area spills over it, never grows it.
+   The outer parts never shrink below their content, so a row too wide for its slot overflows
+   (and the bar folds) instead of the steps sliding under the chips. */
+[data-hud-bar-content] { display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); grid-template-rows: var(--two-mains-h); align-items: center; gap: 0; }
+.two-mains-left, .two-mains-right { display: flex; align-items: center; min-width: 0; gap: 24px; }
+.two-mains-left { justify-self: start; }
+.two-mains-right { justify-self: end; justify-content: flex-end; }
+/* The steps: small tiles, equal gaps, the two mains set off a little from the groups around them. */
+.two-mains-track, .two-mains-group { display: flex; align-items: center; gap: 6px; }
+.two-mains-track { height: var(--two-mains-h); }
+.two-mains-track > :nth-child(2), .two-mains-track > :nth-child(4) { margin: 0 8px; }
+.two-mains-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 1.5px solid transparent;
+  border-radius: 7px;
+  color: #8896ab;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+/* The click area runs past the drawn tile, up to the row's height. */
+.two-mains-step::before { content: ""; position: absolute; inset: -4px -3px; }
+.two-mains-step:hover { color: #fff; background: rgb(255 255 255 / 0.05); }
+.two-mains-step:focus-visible { outline: 2px solid #67e8f9; outline-offset: 1px; }
+.two-mains-step-name { font-weight: 700; }
+/* A step that has begun this turn is filled; the current one is wide, named and lit. */
+.two-mains-step[data-phase-done] { background: rgb(34 211 238 / 0.1); color: #a5e6f1; }
+.two-mains-step[data-phase-current] { background: rgb(8 51 68 / 0.82); border-color: rgb(103 232 249 / 0.45); color: #fff; }
+/* A stop is the tile outlined in its scope's colour (amber all turns, emerald your turns, rose opponents'). */
+.two-mains-step[data-phase-stop="AllTurns"] { --stop: var(--color-amber-400); }
+.two-mains-step[data-phase-stop="OwnTurn"] { --stop: var(--color-emerald-400); }
+.two-mains-step[data-phase-stop="OpponentsTurns"] { --stop: var(--color-rose-400); }
+.two-mains-step[data-phase-stop] { border-color: var(--stop); background: rgb(255 255 255 / 0.08); color: #e2e8f0; }
+@media (max-width: 1499px) {
+  .two-mains-left, .two-mains-right { gap: 12px; }
+}
+/* A finger: the tiles spread so each keeps its own 44px, as main's touch bar does. */
+@media (pointer: coarse) {
+  .two-mains-track, .two-mains-group { gap: 18px; }
+  .two-mains-left, .two-mains-right { gap: 20px; }
+  .two-mains-track { margin: 0 12px; }
+  .two-mains-step { min-width: 28px; }
+  .two-mains-step::before { inset: -11px -9px; }
+}
+/* The pass-mode and mana controls are bare icons on this row. */
+.two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] { border-color: transparent; background-color: transparent; }
+/* The hand and drop icons read at the weight of the step labels (about 1.2x), kept on their centre. */
+.two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] svg { scale: 1.2; }
+/* A hair of room after the last chip, so its 44px target is never flush with the row's clip. */
+.two-mains-modes { margin-right: 2px; }
+[data-more-badges="0"] > :nth-child(-n + 0),
+[data-more-badges="1"] > :nth-child(-n + 1), [data-more-badges="2"] > :nth-child(-n + 2),
+[data-more-badges="3"] > :nth-child(-n + 3) { display: none; }
+[data-plate-badges][data-badge-cap="0"] > * { display: none; }
+[data-plate-badges][data-badge-cap="1"] > :nth-child(n + 2),
+[data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
+[data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }
+
+/* ===== Scratch strip mock-ups (never pushed). html[data-strip="1|2|3"] picks the direction. =====
+   1 = table edge, 2 = floating plate, 3 = split strip. The bar never overlays the hand: the hand
+   band is clipped at a fixed line, and every resting card ends there. */
+@media (min-width: 64rem) {
+  html[data-strip="1"] { --player-bar-bottom: 0px; --strip-clip: var(--player-bar-height); }
+  html[data-strip="3"] { --player-bar-bottom: 0px; --strip-clip: var(--player-bar-height); }
+  html[data-strip="2"] {
+    --player-bar-bottom: calc(6px * var(--screen-scale));
+    --strip-clip: calc(var(--player-bar-bottom) + var(--player-bar-height) + 10px * var(--screen-scale));
+  }
+  html[data-strip] { --strip-line: rgb(251 113 133 / 0.5); --strip-who: #fb7185; }
+  html[data-strip]:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.7); --strip-who: #34d399; }
+  html[data-strip] [data-slim-hand-band] {
+    bottom: var(--strip-clip) !important;
+    clip-path: inset(-100vh -100vw 0 -100vw);
+  }
+  /* The strip is drawn on the bar's slot (below the bar's own content), as wide as its zone. */
+  html[data-strip="1"] [data-player-bar-slot]::before,
+  html[data-strip="3"] [data-player-bar-slot]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    bottom: 0;
+    height: var(--player-bar-height);
+    background: #02040c;
+    border-top: 2px solid var(--strip-line);
+    transition: border-color 240ms cubic-bezier(0.2, 0, 0, 1);
+    pointer-events: none;
+  }
+  html[data-strip="1"] [data-player-bar-slot]::before { left: var(--hand-piles-reserve, 0px); right: var(--corner-hand-reserve, 0px); }
+  html[data-strip="3"] [data-player-bar-slot]::before {
+    left: 0; right: 0;
+    background:
+      linear-gradient(90deg, transparent calc(var(--hand-piles-reserve, 0px) - 1px), #1e293b 0 var(--hand-piles-reserve, 0px),
+        transparent 0 calc(100% - var(--corner-hand-reserve, 0px)), #1e293b 0 calc(100% - var(--corner-hand-reserve, 0px) + 1px), transparent 0),
+      #02040c;
+  }
+  html[data-strip="1"] .two-mains-fade, html[data-strip="3"] .two-mains-fade { display: none; }
+  /* 2: a plate as wide as the fan, with its own gap of board under the hand. */
+  html[data-strip="2"] .two-mains-fade {
+    inset: 0 -480px 0;
+    clip-path: inset(0 480px 0 480px round 12px);
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px var(--strip-line);
+    transition: box-shadow 280ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  html[data-strip="2"] .two-mains-row { min-width: calc((var(--hand-fan-span, 0px) + 24px) / var(--screen-scale)); }
+  /* The docks outside the bar: life and the mode chips. */
+  .strip-dock { position: absolute; display: flex; align-items: center; pointer-events: none; }
+  .strip-dock:empty { display: none; }
+  .strip-dock > * { pointer-events: auto; zoom: var(--screen-scale); }
+  html[data-strip="3"] .strip-dock-life { left: 0; bottom: 0; width: var(--hand-piles-reserve, 0px); height: var(--player-bar-height); justify-content: center; }
+  html[data-strip="3"] .strip-dock-modes { right: 0; bottom: 0; width: var(--corner-hand-reserve, 0px); height: var(--player-bar-height); justify-content: center; }
+  html[data-strip="2"] .strip-dock-life {
+    left: 12px;
+    bottom: calc(max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw)) * 1.4 + 36px);
+    height: var(--player-bar-height);
+  }
+  html[data-strip="3"] [data-flex-zone="playerPiles"] { bottom: var(--player-bar-height) !important; }
+  html[data-strip="3"] [data-flex-zone="actionRail"] { bottom: calc(env(safe-area-inset-bottom) + var(--action-btn-bottom) + var(--player-bar-height)) !important; }
+  /* Emphasis: a calm life number, the current step in the turn owner's colour, set stops stay lit,
+     everything else steps back on an opponent's turn. */
+  html[data-strip] .two-mains-life span { color: #e8eef7; }
+  html[data-strip] .two-mains-step { transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; }
+  html[data-strip] .two-mains-step[data-phase-current] {
+    --turn: var(--strip-who);
+    background: color-mix(in srgb, var(--turn) 26%, transparent);
+    border-color: color-mix(in srgb, var(--turn) 85%, transparent);
+    color: #fff;
+  }
+  html[data-strip]:not(:has([data-turn-mine])) .two-mains-step:not([data-phase-stop]):not([data-phase-current]) { opacity: 0.55; }
+}
+@media (min-width: 64rem) and (pointer: fine) and (max-width: 1499px) {
+  .strip-dock > * { zoom: calc(var(--screen-scale) * 0.8); }
+  .strip-dock [data-testid="priority-mode-chips"] { zoom: 1.25; }
+  html[data-strip="2"] .two-mains-row { min-width: calc((var(--hand-fan-span, 0px) + 24px) / (var(--screen-scale) * 0.8)); }
+}
+@media (min-width: 64rem) {
+  html[data-strip="2"] .strip-dock-life > .two-mains-left {
+    padding: 0 12px; height: 100%; border-radius: 10px; background: #02040c;
+    box-shadow: inset 0 0 0 1px var(--strip-line);
+  }
+}
+
+/* ===== Refine 1-4 (scratch), one block. Direction 1 along the bottom edge, scaled with the screen's height:
+   --k is 1 at 768px tall, 1.41 at 1080, 1.9 at 1440, 2.8 at 2160 (a finger gets a gentler slope). Strip 34k (44k touch),
+   life 26k, tiles 30k high with 18k icons, current step a pill with a 14k label. The bar never folds: a measured fit
+   ladder (data-density 0..4) keeps every step and stop in the row. The hand is the v2 hand; the strip tucks under it. ===== */
+@property --strip-who { syntax: "<color>"; inherits: true; initial-value: #34d399; }
+@property --strip-tint { syntax: "<number>"; inherits: true; initial-value: 0.1; }
+@media (min-width: 64rem) {
+  html[data-strip] { transition: --strip-who 260ms cubic-bezier(0.2, 0, 0, 1), --strip-tint 260ms cubic-bezier(0.2, 0, 0, 1); }
+  html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.28; }
+  html[data-strip="1"] {
+    --k: clamp(1, calc(100dvh / 768px), 2.2);
+    --player-bar-height: calc(40px * var(--k));
+  }
+  /* The HUD widget is already zoomed by --screen-scale; the strip scales by --k alone, so cancel it. */
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(40px * var(--k)); zoom: calc(1 / var(--screen-scale, 1)); }
+  html[data-strip="1"] [data-two-mains] [data-testid="priority-mode-chips"] { zoom: var(--k); }
+  html[data-strip="1"] [data-glide="mana"], html[data-strip="1"] [data-plate-badges] { zoom: var(--k); }
+  /* The table edge: a lit top line that fades at both ends, a soft turn-owner tint, rounded shoulders. */
+  html[data-strip="1"] [data-player-bar-slot]::before {
+    border-top: 0;
+    border-radius: calc(12px * var(--k)) calc(12px * var(--k)) 0 0;
+    background:
+      linear-gradient(180deg, color-mix(in srgb, var(--strip-who) calc(var(--strip-tint) * 100%), transparent), transparent 90%),
+      linear-gradient(180deg, #0d1424, #04070f);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 -12px 30px -14px color-mix(in srgb, var(--strip-who) 60%, transparent);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 calc(36px * var(--k)), #000 calc(100% - 36px * var(--k)), transparent);
+            mask-image: linear-gradient(90deg, transparent, #000 calc(36px * var(--k)), #000 calc(100% - 36px * var(--k)), transparent);
+  }
+  html[data-strip="1"] [data-player-bar-slot]::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    bottom: calc(var(--player-bar-height) - 2px * var(--k));
+    height: calc(2px * var(--k));
+    left: calc(var(--hand-piles-reserve, 0px) + 14px * var(--k));
+    right: calc(var(--corner-hand-reserve, 0px) + 14px * var(--k));
+    background: linear-gradient(90deg, transparent, var(--strip-who) 16%, var(--strip-who) 84%, transparent);
+    opacity: 0.9;
+    border-radius: 2px;
+    pointer-events: none;
+  }
+  /* Identity and life. */
+  .two-mains-avatar {
+    flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 50%;
+    width: calc(28px * var(--k)); height: calc(28px * var(--k)); border: calc(2px * var(--k)) solid var(--seat, #94a3b8);
+    background: #0f172a; color: #fff; font-weight: 800; font-size: calc(14px * var(--k)); line-height: 1;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), 0 0 calc(12px * var(--k)) -2px color-mix(in srgb, var(--seat, #94a3b8) 75%, transparent);
+  }
+  .two-mains-avatar img { width: 100%; height: 100%; object-fit: cover; }
+  html[data-strip="1"] .two-mains-life span { font-size: calc(26px * var(--k)); font-weight: 800; font-variant-numeric: tabular-nums; color: #f1f5f9; text-shadow: 0 1px 0 rgb(0 0 0 / 0.5); }
+  html[data-strip="1"] .two-mains-life { min-width: calc(48px * var(--k)); justify-content: center; }
+  html[data-strip="1"] [data-two-mains][data-turn-mine] .two-mains-life span { color: #ecfdf5; }
+  /* Steps: every icon readable, the current step a pill, set stops outlined with a bar. */
+  html[data-strip="1"] .two-mains-step {
+    height: calc(32px * var(--k)); min-width: calc(32px * var(--k)); padding: 0 calc(5px * var(--k)); border-radius: calc(8px * var(--k));
+    color: #d3dbe8; opacity: 1;
+    transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms, min-width 240ms cubic-bezier(0.2, 0, 0, 1), padding 240ms;
+  }
+  html[data-strip="1"] .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
+  html[data-strip="1"]:not(:has([data-turn-mine])) .two-mains-step:not([data-phase-stop]):not([data-phase-current]) { opacity: 0.82; }
+  html[data-strip="1"] .two-mains-step[data-phase-current] {
+    min-width: calc(132px * var(--k)); justify-content: center; gap: calc(6px * var(--k));
+    box-shadow: 0 0 calc(14px * var(--k)) -4px var(--strip-who);
+  }
+  html[data-strip="1"] .two-mains-step-name { font-size: calc(14px * var(--k)); }
+  html[data-strip="1"] .two-mains-step[data-phase-stop]::after {
+    content: ""; position: absolute; left: calc(4px * var(--k)); right: calc(4px * var(--k)); bottom: calc(2px * var(--k));
+    height: calc(3px * var(--k)); border-radius: 2px; background: var(--stop);
+  }
+  html[data-strip="1"] .two-mains-track, html[data-strip="1"] .two-mains-group { gap: calc(4px * var(--k)); }
+  html[data-strip="1"] .two-mains-who { font-size: calc(14px * var(--k)); }
+  html[data-strip="1"] .two-mains-left, html[data-strip="1"] .two-mains-right { gap: calc(12px * var(--k)); }
+  .two-mains-left > .two-mains-life, .two-mains-left [data-hud-target] { gap: calc(8px * var(--k)); }
+  /* The priority menu opens above the resting hand and left of the rail, over neither. */
+  html[data-strip="1"] [role="menu"][aria-label="Priority control"] {
+    top: auto !important;
+    bottom: calc(var(--hand-band-floor, 0px) + 8px) !important;
+    left: auto !important;
+    right: calc(21.5rem * var(--screen-scale) + 3rem) !important;
+    max-height: calc(100dvh - var(--hand-band-floor, 0px) - 24px) !important;
+  }
+  /* Fit ladder. 1: whose turn becomes a dot. 2: smaller pips, badges, tiles. 3: compact step row. 4: five groups. */
+  html[data-strip="1"] :is([data-density="1"], [data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-who {
+    font-size: 0; width: calc(9px * var(--k)); height: calc(9px * var(--k)); border-radius: 50%; background: var(--strip-who); flex: none;
+  }
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-life span { font-size: calc(24px * var(--k)); }
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-life { min-width: calc(40px * var(--k)); }
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) [data-glide="mana"],
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) [data-plate-badges] { zoom: calc(var(--k) * 0.85); }
+  html[data-strip="1"] [data-density="2"] .two-mains-step:not([data-phase-current]) { min-width: calc(27px * var(--k)); padding: 0 calc(3px * var(--k)); }
+  html[data-strip="1"] [data-density="2"] .two-mains-step[data-phase-current] { min-width: calc(120px * var(--k)); }
+  html[data-strip="1"] [data-density="2"] .two-mains-track, html[data-strip="1"] [data-density="2"] .two-mains-group { gap: calc(3px * var(--k)); }
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) [data-glide="mana"],
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) [data-plate-badges] { zoom: calc(var(--k) * 0.72); }
+  html[data-strip="1"] [data-density="3"] .two-mains-step:not([data-phase-current]) { min-width: calc(23px * var(--k)); padding: 0 calc(2px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: calc(16px * var(--k)); height: calc(16px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(104px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: calc(2px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-left, html[data-strip="1"] [data-density="3"] .two-mains-right { gap: calc(8px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-track > :nth-child(2),
+  html[data-strip="1"] [data-density="3"] .two-mains-track > :nth-child(4) { margin: 0 calc(4px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-step:not([data-phase-current]) { min-width: calc(32px * var(--k)); padding: 0 calc(4px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] { min-width: calc(112px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-track { gap: calc(4px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-track > :nth-child(2),
+  html[data-strip="1"] [data-density="4"] .two-mains-track > :nth-child(4) { margin: 0; }
+  html[data-strip="1"] [data-density="4"] .two-mains-left, html[data-strip="1"] [data-density="4"] .two-mains-right { gap: calc(8px * var(--k)); }
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-avatar { display: none; }
+  html[data-strip="1"] [data-density="2"] .two-mains-avatar { width: calc(24px * var(--k)); height: calc(24px * var(--k)); font-size: calc(12px * var(--k)); }
+  .two-mains-group-count { font-size: 11px; font-weight: 700; margin-left: 2px; color: #e2e8f0; }
+  .two-mains-group-members { display: flex; gap: 4px; padding: 6px; }
+  .two-mains-group-members .two-mains-step-name { display: none; }
+  .two-mains-group-members .two-mains-step[data-phase-current] { min-width: 32px; }
+}
+@media (min-width: 64rem) and (pointer: coarse) {
+  html[data-strip="1"] { --k: clamp(1, calc(100dvh / 1000px), 1.5); --player-bar-height: calc(44px * var(--k)); }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(44px * var(--k)); }
+  html[data-strip="1"] .two-mains-step { height: calc(44px * var(--k)); min-width: calc(44px * var(--k)); }
+  html[data-strip="1"] .two-mains-step::before { inset: 0; }
+  html[data-strip="1"] .two-mains-track, html[data-strip="1"] .two-mains-group { gap: 0; }
+  html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: calc(124px * var(--k)); }
+  html[data-strip="1"] [data-density="2"] .two-mains-step:not([data-phase-current]),
+  html[data-strip="1"] [data-density="3"] .two-mains-step:not([data-phase-current]),
+  html[data-strip="1"] [data-density="4"] .two-mains-step:not([data-phase-current]) { min-width: calc(44px * var(--k)); padding: 0 4px; }
+  html[data-strip="1"] [data-density="2"] .two-mains-step[data-phase-current],
+  html[data-strip="1"] [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(108px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
+  html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: 0; }
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] { min-width: calc(84px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] .two-mains-step-name { font-size: calc(13px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-life { min-width: calc(36px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-left, html[data-strip="1"] [data-density="4"] .two-mains-right { gap: 4px; }
+  html[data-strip="1"] [data-density="4"] [data-glide="mana"], html[data-strip="1"] [data-density="4"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
+  html[data-strip="1"] [data-density="4"] .two-mains-track { gap: 2px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-avatar { display: none; }
+  .two-mains-group-members .two-mains-step { min-width: 44px; height: 44px; }
+}
+
+/* ===== Refine 5 (scratch): findings of the independent review. ===== */
+@media (min-width: 64rem) {
+  /* Identity: a framed capsule, in the seat colour, that never drops its avatar. */
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-avatar { display: grid; width: calc(22px * var(--k)); height: calc(22px * var(--k)); font-size: calc(11px * var(--k)); }
+  html[data-strip="1"] .two-mains-left [data-hud-target] {
+    padding: calc(2px * var(--k)) calc(10px * var(--k)) calc(2px * var(--k)) calc(3px * var(--k)); border-radius: 999px;
+    background: color-mix(in srgb, var(--seat-cap, #94a3b8) 16%, #0a1120); border: 1px solid color-mix(in srgb, var(--seat-cap, #94a3b8) 60%, transparent);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+  }
+  /* The slab: an opaque face, a clear top edge with end caps, a stronger turn tint. */
+  html[data-strip="1"] [data-player-bar-slot]::before {
+    -webkit-mask-image: none; mask-image: none;
+    border: 1px solid rgb(255 255 255 / 0.12); border-bottom: 0;
+    background:
+      linear-gradient(180deg, color-mix(in srgb, var(--strip-who) calc(var(--strip-tint) * 100%), transparent), transparent 95%),
+      linear-gradient(180deg, #121b2f, #060a14);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 -10px 18px -10px rgb(0 0 0 / 0.6), 0 -14px 32px -12px color-mix(in srgb, var(--strip-who) 70%, transparent);
+  }
+  html[data-strip="1"] [data-player-bar-slot]::after {
+    left: calc(var(--hand-piles-reserve, 0px) + 6px * var(--k)); right: calc(var(--corner-hand-reserve, 0px) + 6px * var(--k));
+    height: calc(3px * var(--k)); bottom: calc(var(--player-bar-height) - 3px * var(--k)); opacity: 1;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--strip-who) 35%, transparent), var(--strip-who) 8%, var(--strip-who) 92%, color-mix(in srgb, var(--strip-who) 35%, transparent));
+    border-radius: calc(12px * var(--k)) calc(12px * var(--k)) 0 0;
+  }
+  html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.5; }
+  html[data-strip="1"] .two-mains-who { color: var(--strip-who); }
+  html[data-strip="1"] .two-mains-step[data-phase-stop]::after { height: calc(4px * var(--k)); }
+  html[data-strip="1"] .two-mains-group-members { gap: 6px; padding: 8px; }
+  html[data-strip="1"] .two-mains-group-members .two-mains-step { flex-direction: column; height: auto; min-height: 52px; min-width: 64px; padding: 6px 4px; gap: 3px; }
+  html[data-strip="1"] .two-mains-group-members .two-mains-step-name { display: block; font-size: 11px; white-space: nowrap; }
+  html[data-strip="1"] .two-mains-group-members .two-mains-step svg { width: 20px; height: 20px; }
+}
+@media (min-width: 64rem) and (pointer: coarse) {
+  html[data-strip="1"] { --k: clamp(1, calc(100dvh / 1000px), 1.3); }
+  /* Drawn tile inside the strip with room for its outline and bar; the hit box stays 44px. */
+  html[data-strip="1"] .two-mains-step { height: calc(38px * var(--k)); min-width: 44px; }
+  html[data-strip="1"] .two-mains-step::before { inset: calc(-3px * var(--k)) 0; }
+  html[data-strip="1"] [data-density="4"] .two-mains-step:not([data-phase-current]) { min-width: 44px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] { min-width: calc(80px * var(--k)); }
+  html[data-strip="1"] [data-density="4"] .two-mains-avatar { display: grid; width: calc(20px * var(--k)); height: calc(20px * var(--k)); font-size: calc(10px * var(--k)); }
+}
+@media (orientation: portrait) {
+  /* The v2 hand's portrait peek: a bit more than half, so a name, cost and art stay readable (portrait only). */
+  html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * 0.75); }
+}
+
+/* Refine 6 (scratch): the capsule slims down at the dense levels so the step row keeps its room. */
+@media (min-width: 64rem) {
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-left [data-hud-target] { padding: calc(2px * var(--k)) calc(6px * var(--k)) calc(2px * var(--k)) calc(2px * var(--k)); gap: calc(5px * var(--k)); }
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-left [data-hud-target] { padding: calc(1px * var(--k)) calc(4px * var(--k)) calc(1px * var(--k)) calc(1px * var(--k)); gap: calc(4px * var(--k)); }
 }

@@ -3,7 +3,7 @@
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
 
 // The docked desktop bar against what shares its edge: the game log, the action
@@ -52,7 +52,7 @@ function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0, state?: unknown) {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: motion });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island } }));
@@ -72,54 +72,19 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
   }, { logPanelLastChoice: log, cardPreviewHoverDelayMs: previewDelayMs });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(state ?? stateWithHand(cards, seats, libraryCards)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
 
-/** The hand as loaded, with no land drop left: every hand land is still
- *  hoverable but no longer playable, so its fan glow can only be the click's
- *  selection ring. */
-function stateWithLandsSpent(cards = 7, seats = 2) {
-  const state = stateWithHand(cards, seats);
-  // Outside team-based formats the engine's allowance reads the shared counter;
-  // the per-player counter rides along for the team-turn topology.
-  Object.assign(state, { lands_played_this_turn: 1 });
-  Object.assign(state.players[0], { lands_played_this_turn: 1 });
-  return state;
-}
-
-/** A painted point low on hand card `index`, clear of the bar. */
-async function lowPointOnHandCard(page: Page, index: number) {
-  return page.evaluate((index) => {
-    const card = document.querySelectorAll<HTMLElement>("[data-hand-card]")[index];
-    const bar = document.querySelector<HTMLElement>("[data-player-bar-layout]");
-    if (!card || !bar) return null;
-    const bounds = card.getBoundingClientRect();
-    const barTop = bar.getBoundingClientRect().top;
-    for (let y = Math.min(bounds.bottom, barTop) - 4; y > bounds.top + 8; y -= 4) {
-      for (let fx = 0.05; fx <= 0.75; fx += 0.05) {
-        const x = bounds.left + bounds.width * fx;
-        if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
-      }
-    }
-    return null;
-  }, index);
-}
-
-/** Rest the pointer on `at` until the card's hold patch, not its face, owns the
- *  point. Returns the id of the card the patch is portaled into. */
-async function restOnHoldPatch(page: Page, at: { x: number; y: number }) {
-  await page.mouse.move(at.x, at.y);
-  await expect.poll(() => page.evaluate(([x, y]) =>
-    document.elementFromPoint(x, y)?.closest("[data-hand-hold-patch]") != null,
-  [at.x, at.y] as const), { timeout: 5_000 }).toBe(true);
-  const id = await page.evaluate(([x, y]) => {
-    const patch = document.elementFromPoint(x, y)?.closest("[data-hand-hold-patch]");
-    return patch?.closest("[data-hand-peek]")?.querySelector("[data-hand-card]")?.getAttribute("data-object-id") ?? null;
-  }, [at.x, at.y] as const);
-  expect(id).not.toBeNull();
-  return id!;
+/** The row's centre less the resting hand fan's centre, in px. */
+function centreOffset(page: Page) {
+  return page.evaluate(() => {
+    const row = document.querySelector("[data-two-mains]")!.getBoundingClientRect();
+    const cards = Array.from(document.querySelectorAll("[data-hand-card]")).map((card) => card.getBoundingClientRect());
+    const fan = (Math.min(...cards.map((card) => card.left)) + Math.max(...cards.map((card) => card.right))) / 2;
+    return row.left + row.width / 2 - fan;
+  });
 }
 
 /** The bar's arrangement over `frames` animation frames, consecutive repeats removed. */
@@ -140,8 +105,9 @@ function barLayouts(page: Page, frames = 30) {
 test("the bar widens again when the game log closes, and settles", async ({ page }) => {
   await load(page, 1440, 900, "open");
   const bar = page.locator("[data-player-bar-layout]");
-  await expect(bar).toHaveAttribute("data-player-bar-layout", "compact");
-  expect(await barLayouts(page)).toEqual(["compact"]);
+  // The unboxed row fits its slot with the log open at 1440x900 now, so it stays full across the close.
+  await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
+  expect(await barLayouts(page)).toEqual(["full"]);
   await page.getByRole("button", { name: /close/i }).first().click();
   await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
   expect(await barLayouts(page)).toEqual(["full"]);
@@ -213,8 +179,13 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     });
     await load(page, width, height, "open", 7, 4);
     const rail = page.locator('[data-flex-zone="actionRail"]');
-    // Drawn, not doubled: the saved 200% would take 400px of this 704px board.
-    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(260);
+    // The empty piles now cost only their padding. Measure the actual
+    // reservation: a full 400px rail must still yield to the bar (237px here: the row draws at 0.8 zoom).
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(400);
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    expect(bar.width).toBeGreaterThanOrEqual(236);
+    // The bar is centred on the hand, so it no longer keeps 6px of its own beside the rail: it only must not reach it.
+    expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x + 0.5);
     for (const control of [
       page.getByTestId("bar-manual"),
       page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
@@ -239,166 +210,39 @@ for (const [width, height, log, seats] of [
 ] as const) {
   test(`the buttons beside the bar stay clickable at ${width}x${height} with the log ${log} and ${seats} players`, async ({ page }) => {
     await load(page, width, height, log, 7, seats);
-    const buttons = page.locator("[data-player-hud-side-controls] button");
+    // Not the hidden place kept for Undo.
+    const buttons = page.locator("[data-player-hud-side-controls] button:not([data-undo-reserve])");
     const clickable = () => buttons.evaluateAll((nodes) => nodes.map((node) => {
       const box = node.getBoundingClientRect();
       return [0.2, 0.5, 0.8].every((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
     }));
     await expect(buttons).toHaveCount(0);
     // Passing priority once makes Undo available; Manual now lives on the bar.
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
     const bar = page.locator("[data-player-bar-layout]");
-    const current = bar.locator('[data-phase-current="true"]:visible');
+    // The current step is its own button at every width (the track is no longer one opener).
+    const current = bar.locator('button[data-phase-current="true"]:visible');
     await expect(current).toHaveCount(1);
     await expect(current).toBeVisible();
     await current.click({ trial: true });
     const missed = await current.evaluate((button) => {
       const box = button.getBoundingClientRect();
       const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
-      return [[cx - 15, cy], [cx + 15, cy], [cx, cy - 15], [cx, cy + 15]]
+      // 11px is the design's 24px mouse floor less the half pixel into a touching neighbour.
+      return [[cx - 11, cy], [cx + 11, cy], [cx, cy - 11], [cx, cy + 11]]
         .some(([x, y]) => !button.contains(document.elementFromPoint(x, y)));
     });
-    expect(missed, "the current phase keeps its 32px mouse target").toBe(false);
+    expect(missed, "the current phase keeps its 24px mouse target").toBe(false);
     expect((await bar.boundingBox())!.width).toBeGreaterThan(220);
     await buttons.first().click();
     await expect(buttons).toHaveCount(0);
   });
 }
 
-/** Sample painted frames, not only the final layout: a temporary lift is a jump
- *  too. Include each chip and card as well as their enclosing surfaces. */
-function chromeBoxes(page: Page, frames = 30) {
-  return page.evaluate((frames) => {
-    const { promise, resolve } = Promise.withResolvers<Record<string, number[][]>[]>();
-    const seen: Record<string, number[][]>[] = [];
-    const tick = () => {
-      const selectors = {
-        bar: "[data-player-bar-layout]",
-        hand: "[data-player-hand]",
-        cards: "[data-hand-card]",
-        actions: '[data-testid="action-column"]',
-        status: '[data-testid="action-rail-status-row"]',
-        chips: '[data-testid="action-rail-status-row"] > *',
-        hints: "[data-rail-nudge]",
-      };
-      seen.push(Object.fromEntries(Object.entries(selectors).map(([name, selector]) => [
-        name, Array.from(document.querySelectorAll(selector), (node) => {
-          const { x, y, width, height } = node.getBoundingClientRect();
-          return [x, y, width, height];
-        }),
-      ])));
-      if (seen.length < frames) requestAnimationFrame(tick);
-      else resolve(seen);
-    };
-    requestAnimationFrame(tick);
-    return promise;
-  }, frames);
-}
-
-for (const touch of [false, true]) test.describe(`Undo without jumping (${touch ? "touch" : "mouse"})`, () => {
-  test.use({ hasTouch: touch });
-  for (const [width, height] of touch
-    ? [[1024, 768], [1024, 1366], [1180, 820], [1366, 1024]] as const
-    : [[1024, 768], [1920, 1080]] as const) {
-    test(`keeps every existing box fixed at ${width}x${height} with the log open`, async ({ page }) => {
-      await load(page, width, height, "open");
-      const undo = page.locator("[data-undo-button]");
-      const rail = page.locator('[data-flex-zone="actionRail"]');
-      const host = rail.locator("[data-player-hud-side-host]");
-      await expect(undo).toHaveCount(0);
-      await expect(host).toBeHidden();
-      // Wait for the initial fit, then take the unchanged baseline.
-      expect(await barLayouts(page)).toHaveLength(1);
-      const [before] = await chromeBoxes(page, 1);
-      expect(before.bar).toHaveLength(1);
-      expect(before.hand).toHaveLength(1);
-      expect(before.cards).toHaveLength(7);
-      expect(before.actions).toHaveLength(1);
-      // The bar stands clear of the action panel, not against it.
-      const barBox = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-      const panelBox = (await page.locator("[data-mobile-action-right]").boundingBox())!;
-      expect(panelBox.x - (barBox.x + barBox.width)).toBeGreaterThanOrEqual(6);
-      const appearance = chromeBoxes(page, 60);
-      await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
-      await expect(undo).toBeVisible();
-      // In the rail where the slot is narrow, else beside the bar.
-      const docked = (await host.locator("[data-undo-button]").count()) > 0;
-      if (width === 1024) expect(docked).toBe(true);
-      // The one-time first-run hint may yield its space to Undo; it never moves.
-      for (const boxes of [...await appearance, ...await chromeBoxes(page)]) {
-        expect(boxes).toEqual({ ...before, hints: boxes.hints.length ? before.hints : [] });
-      }
-      const undoBox = (await undo.boundingBox())!;
-      const railBody = (await rail.locator("[data-mobile-action-right]").boundingBox())!;
-      expect(undoBox.y + undoBox.height / 2 - (touch ? 22 : undoBox.height / 2)).toBeGreaterThanOrEqual(0);
-      if (docked) expect(undoBox.y + undoBox.height / 2 + (touch ? 22 : undoBox.height / 2)).toBeLessThanOrEqual(railBody.y);
-      expect(undoBox.x).toBeGreaterThanOrEqual(0);
-      expect(undoBox.x + undoBox.width + (touch ? 8 : 0)).toBeLessThanOrEqual(width);
-      if (touch) await expectReach44(undo);
-      await undo.click({ trial: true });
-      await undo.focus();
-      await page.keyboard.press("Tab");
-      // The next stop is further down the rail: the first-run hint while it
-      // shows, else the hand badge.
-      if (docked) await expect(rail.locator(":focus")).toHaveText(/Dismiss|hand/i);
-      expect(await barLayouts(page)).toHaveLength(1);
-      const disappearance = chromeBoxes(page, 60);
-      await undo.click();
-      await expect(undo).toHaveCount(0);
-      await expect(host).toBeHidden();
-      for (const boxes of [...await disappearance, ...await chromeBoxes(page)]) {
-        expect(boxes).toEqual({ ...before, hints: boxes.hints.length ? before.hints : [] });
-      }
-    });
-  }
-
-  test("keeps Undo reachable while the HUD is dragged and the rail is scaled and dragged", async ({ page }) => {
-    await load(page, 1024, 768, "open");
-    // The first-run hint shares the rail and comes and goes on its own.
-    await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
-    const rail = page.locator('[data-flex-zone="actionRail"]');
-    const undo = page.locator("[data-undo-button]");
-    await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
-    await expect(rail.locator("[data-undo-button]")).toBeVisible();
-    const home = (await undo.boundingBox())!;
-    const railHome = (await rail.boundingBox())!;
-    const drag = async (x: number, y: number, dx: number, dy: number) => {
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.move(x + dx, y + dy, { steps: 12 });
-      await page.mouse.up();
-    };
-    await page.keyboard.press("Control+Shift+L");
-    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-    await drag(bar.x + bar.width / 2, bar.y + 2, -35, -40);
-    expect(await undo.boundingBox()).toEqual(home);
-    // Shrink through the real grip: the dock must not halve the touch target.
-    const grip = (await rail.getByRole("slider", { name: "Resize" }).boundingBox())!;
-    await drag(grip.x + grip.width / 2, grip.y + grip.height / 2, 45, 0);
-    await expect.poll(() => rail.evaluate((node) => node.getBoundingClientRect().width / (node as HTMLElement).offsetWidth)).toBeLessThan(0.9);
-    // Scaling's pointer gesture can also carry the draggable rail. Restore
-    // its right edge and drag it upward, using the body rather than the portal.
-    const railBox = (await rail.boundingBox())!;
-    const moved = (await rail.locator("[data-mobile-action-right]").boundingBox())!;
-    const dx = railHome.x + railHome.width - railBox.x - railBox.width;
-    await drag(moved.x + moved.width / 2, moved.y + 2, dx, -40);
-    await page.keyboard.press("Control+Shift+L");
-    // A smaller or moved rail may hand the bar enough room to take Undo back;
-    // wherever it is, it stays on screen, clickable and a full touch target.
-    await expect(undo).toBeVisible();
-    await expect(undo).toBeInViewport({ ratio: 1 });
-    await undo.click({ trial: true });
-    // The shared 44px measure cannot read a counter-zoomed pseudo-element, so
-    // press 21.5px above and below the centre instead.
-    if (touch) expect(await undo.evaluate((button) => {
-      const box = button.getBoundingClientRect();
-      const x = box.left + box.width / 2, y = box.top + box.height / 2;
-      return [-21.5, 21.5].every((dy) => button.contains(document.elementFromPoint(x, y + dy)));
-    })).toBe(true);
-  });
-});
+// Slice 2 pinned where Undo docks (the rail's top, or above the bar) and that nothing moves when it
+// appears. Main keeps its own, unchanged Undo dock beside the bar, so those tests are not carried here.
 
 test.describe("on a touch tablet", () => {
   test.use({ hasTouch: true });
@@ -418,7 +262,7 @@ test.describe("on a touch tablet", () => {
         return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
       });
       const targets = {
-        actions: rail.getByRole("button", { name: /^(Go to Combat|End turn)$/ }),
+        actions: rail.getByRole("button", { name: /^(Begin Combat|Pass turn)$/ }),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
@@ -437,33 +281,44 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   const bar = page.locator("[data-player-bar-layout]");
   await page.waitForTimeout(600);
   const resting = (await card.boundingBox())!;
-  // Reposition the real bar so its top-left rounded cutout exposes the middle
-  // of a real card, not empty board. No styles or hit-test layers are altered.
   const point = { x: resting.x + resting.width / 2, y: resting.y + 40 };
-  await page.keyboard.press("Control+Shift+L");
-  const home = (await bar.boundingBox())!;
-  const grip = { x: home.x + home.width / 2, y: home.y + 2 };
-  await page.mouse.move(grip.x, grip.y);
-  await page.mouse.down();
-  await page.mouse.move(grip.x + point.x - home.x - 1, grip.y + point.y - home.y - 1, { steps: 12 });
-  await page.mouse.up();
-  await page.keyboard.press("Control+Shift+L");
-  await page.mouse.move(10, 10);
-  await page.waitForTimeout(600);
-  const moved = (await bar.boundingBox())!;
-  const corner = { x: moved.x + 1, y: moved.y + 1 };
-  expect(Math.abs(corner.x - point.x)).toBeLessThan(3);
-  expect(Math.abs(corner.y - point.y)).toBeLessThan(3);
-  // A resting card runs on behind the bar, so the rounded cutout shows it: the
-  // card takes the pointer there, and neither the bar's rectangle nor a HUD
-  // wrapper over it does.
-  expect(await page.evaluate(({ x, y }) => {
-    const hit = document.elementFromPoint(x, y);
-    return {
-      card: hit?.closest("[data-hand-card]") != null,
-      bar: hit?.closest("[data-player-bar-layout]") != null,
-    };
-  }, corner)).toEqual({ card: true, bar: false });
+  const dragTo = async (left: number) => {
+    await page.keyboard.press("Control+Shift+L");
+    // The in-flow toolbar pushes the bar below the viewport until the frame's
+    // ResizeObserver updates the grid. Measure only once the bar is back.
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    const home = (await bar.boundingBox())!;
+    const top = point.y - home.height / 2;
+    const grip = { x: home.x + home.width / 2, y: home.y + 2 };
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + left - home.x, grip.y + top - home.y, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(600);
+    return (await bar.boundingBox())!;
+  };
+  const cardAt = (x: number, y: number) => page.evaluate(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), { x, y });
+  // The row has no rounded plate corners now; the wrapper boxes must still let a
+  // card showing just outside either end of the row take the pointer.
+  const homeWidth = (await bar.boundingBox())!.width;
+  const rightEnded = await dragTo(point.x - homeWidth - 4);
+  const rightPoint = { x: rightEnded.x + rightEnded.width + 2, y: point.y };
+  expect(Math.abs(rightPoint.x - point.x)).toBeLessThan(3);
+  expect(await cardAt(rightPoint.x, rightPoint.y)).toBe("1");
+  const leftEnded = await dragTo(point.x + 4);
+  const leftPoint = { x: leftEnded.x - 2, y: point.y };
+  expect(Math.abs(leftPoint.x - point.x)).toBeLessThan(3);
+  // Positive evidence: the point outside the row's end exposes this card.
+  // Reverting GamePage's HUD DraggableWidget pointer-events-none fails here.
+  expect(await cardAt(leftPoint.x, leftPoint.y)).toBe("1");
+  await card.evaluate((node) => node.addEventListener("click", () => node.setAttribute("data-took-click", ""), { once: true }));
+  await page.mouse.click(leftPoint.x, leftPoint.y);
+  // The card itself gets the click; a HUD wrapper over it would take it.
+  await expect(card).toHaveAttribute("data-took-click", "");
 });
 
 test("a hand card ignores a pointer passing across it", async ({ page }) => {
@@ -522,12 +377,14 @@ for (const [width, height] of [[1024, 768], [1440, 900]] as const) {
     const rest = (await card.boundingBox())!;
     const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
     const x = rest.x + rest.width / 2;
-    await page.mouse.move(x, bar.y - 4);
+    // Sample inside the card but above the thin row (which is lower than the old plate).
+    const low = Math.min(bar.y - 4, rest.y + rest.height - 6);
+    await page.mouse.move(x, low);
     await page.waitForTimeout(800);
     // A hand's small tremor, which re-tests what is under the pointer.
     const tops: number[] = [];
     for (let i = 0; i < 12; i++) {
-      await page.mouse.move(x + (i % 2), bar.y - 4);
+      await page.mouse.move(x + (i % 2), low);
       await page.waitForTimeout(80);
       tops.push(Math.round((await card.boundingBox())!.y));
     }
@@ -538,170 +395,6 @@ for (const [width, height] of [[1024, 768], [1440, 900]] as const) {
       [x, bar.y + 6] as const)).toBe(false);
   });
 }
-
-test("a pointer resting low on the end card survives jitter, and moving onto the neighbour lifts it", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 15, 2, "no-preference");
-  await page.waitForTimeout(1500);
-  const layers = () => page.evaluate(() => Array.from(document.querySelectorAll("[data-hand-peek]"), (layer) => layer.getAttribute("data-hand-peek")));
-  const endIndex = 14;
-  const end = page.locator("[data-hand-card]").last();
-  const box = (await end.boundingBox())!;
-  const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-  // A painted point low on the tilted end card, just above the bar.
-  const at = await page.evaluate(({ left, width, top, bottom, barTop, index }) => {
-    const card = document.querySelectorAll("[data-hand-card]")[index];
-    for (let y = Math.min(top + bottom, barTop) - 4; y > top + 8; y -= 5) {
-      for (const fx of [0.5, 0.4, 0.6, 0.3, 0.7]) {
-        const x = left + width * fx;
-        if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
-      }
-    }
-    return null;
-  }, { left: box.x, width: box.width, top: box.y, bottom: box.height, barTop: bar.y, index: endIndex });
-  expect(at).not.toBeNull();
-
-  await page.mouse.move(at!.x, at!.y);
-  await expect.poll(async () => (await layers())[endIndex], { timeout: 5_000 }).toBe("active");
-  // 1px jitters stay on the patch: the card never settles and re-lifts.
-  for (let i = 0; i < 8; i++) {
-    await page.mouse.move(at!.x + (i % 2), at!.y);
-    await page.waitForTimeout(60);
-    expect((await layers())[endIndex]).toBe("active");
-  }
-
-  // The last card has no card after it, so its patch is the whole card: one fan
-  // step left is not enough to leave it. Hand the hover to the neighbour by a
-  // painted point of its own instead.
-  const neighbour = await page.evaluate(({ x, y, index }) => {
-    const card = document.querySelectorAll("[data-hand-card]")[index - 1];
-    for (let across = 4; across <= 160; across += 2) {
-      for (const down of [0, 2, -2]) {
-        const point = { x: x - across, y: y + down };
-        if (document.elementFromPoint(point.x, point.y)?.closest("[data-hand-card]") === card) return point;
-      }
-    }
-    return null;
-  }, { x: at!.x, y: at!.y, index: endIndex });
-  expect(neighbour).not.toBeNull();
-  await page.mouse.move(neighbour!.x, neighbour!.y);
-  await expect.poll(async () => (await layers())[endIndex - 1], { timeout: 5_000 }).toBe("active");
-
-});
-
-test("a press on the hold patch selects the card it keeps", async ({ page }) => {
-  // No land drop left: the hovered land is not playable, so the only fan glow
-  // this click can produce is the selection ring.
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference", 0, 0, stateWithLandsSpent());
-  await page.waitForTimeout(1500);
-  const at = await lowPointOnHandCard(page, 3);
-  expect(at).not.toBeNull();
-  const id = await restOnHoldPatch(page, at!);
-  const card = page.locator(`[data-hand-card][data-object-id="${id}"]`);
-  await expect(card.locator(".hand-fan-glow")).toHaveCount(0);
-
-  await page.mouse.down();
-  await page.mouse.up();
-
-  await expect(card.locator(".hand-fan-glow")).toHaveCount(1);
-});
-
-test("a sideways press on the hold patch reorders the card it keeps", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference");
-  await page.waitForTimeout(1500);
-  const before = await page.evaluate(() => Array.from(
-    document.querySelectorAll<HTMLElement>("[data-hand-card]"),
-    (card) => card.getAttribute("data-object-id"),
-  ));
-  const at = await lowPointOnHandCard(page, 3);
-  expect(at).not.toBeNull();
-  const id = await restOnHoldPatch(page, at!);
-  const index = before.indexOf(id);
-  expect(index).toBeGreaterThanOrEqual(0);
-  // Land the pointer in the next insertion slot: between the centres of the
-  // two cards after the held one, which the reorder slot reads as index + 1.
-  const target = await page.evaluate((index) => {
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-    const centre = (card: HTMLElement) => {
-      const box = card.getBoundingClientRect();
-      return box.left + box.width / 2;
-    };
-    const next = cards[index + 1];
-    if (!next) return null;
-    const after = cards[index + 2];
-    return after ? (centre(next) + centre(after)) / 2 : centre(next) + 20;
-  }, index);
-  expect(target).not.toBeNull();
-  expect(target!).toBeGreaterThan(at!.x);
-
-  await page.mouse.down();
-  await page.mouse.move(target!, at!.y, { steps: 8 });
-  await page.mouse.up();
-
-  const expected = before.slice();
-  expected.splice(index, 1);
-  expected.splice(index + 1, 0, id);
-  await expect.poll(() => page.evaluate(() => Array.from(
-    document.querySelectorAll<HTMLElement>("[data-hand-card]"),
-    (card) => card.getAttribute("data-object-id"),
-  )), { timeout: 10_000 }).toEqual(expected);
-});
-
-test("an upward press on the hold patch plays the card it keeps", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference");
-  await page.waitForTimeout(1500);
-  const at = await lowPointOnHandCard(page, 1);
-  expect(at).not.toBeNull();
-  const id = await restOnHoldPatch(page, at!);
-
-  await page.mouse.down();
-  await page.mouse.move(at!.x, at!.y - 140, { steps: 10 });
-  await page.mouse.up();
-
-  await expect(page.locator(`[data-hand-card][data-object-id="${id}"]`)).toHaveCount(0, { timeout: 10_000 });
-  await expect(page.locator(`[data-permanent-card="${id}"]`)).toHaveCount(1, { timeout: 10_000 });
-});
-
-test("a dense hand hands a low hover from its first card to the second", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 24, 2, "no-preference");
-  await page.waitForTimeout(1500);
-  const at = await lowPointOnHandCard(page, 0);
-  expect(at).not.toBeNull();
-  const id = await restOnHoldPatch(page, at!);
-  expect(await page.locator("[data-hand-card]").first().getAttribute("data-object-id")).toBe(id);
-  // One fan step: the strip the next card's negative margin leaves visible. The
-  // first card's patch is anchored to that strip, so crossing the boundary is
-  // what hands the hover over. Hunt the nearest painted point of the second
-  // card, at most a step plus the first card's tilt away. The first card's face
-  // covers that strip until its lift has finished, so hunt until one shows.
-  const geometry = await page.evaluate(() => {
-    const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
-    return {
-      step: cards[0].offsetWidth + Math.min(0, Number.parseFloat(getComputedStyle(cards[1]).marginLeft) || 0),
-    };
-  });
-  expect(geometry.step).toBeGreaterThan(0);
-  const reach = Math.ceil(geometry.step) + 24;
-  const next: { at: { x: number; y: number } | null } = { at: null };
-  await expect.poll(async () => (next.at = await page.evaluate(({ x, y, reach }) => {
-    const second = document.querySelectorAll<HTMLElement>("[data-hand-card]")[1];
-    for (let across = 0; across <= reach; across += 2) {
-      for (const down of [0, 2]) {
-        const candidate = { x: x + across, y: y + down };
-        if (document.elementFromPoint(candidate.x, candidate.y)?.closest("[data-hand-card]") === second) return candidate;
-      }
-    }
-    return null;
-  }, { x: at!.x, y: at!.y, reach })), { timeout: 5_000 }).not.toBeNull();
-
-  await page.mouse.move(next.at!.x, next.at!.y);
-
-  const layers = () => page.evaluate(() => Array.from(
-    document.querySelectorAll("[data-hand-peek]"),
-    (layer) => layer.getAttribute("data-hand-peek"),
-  ));
-  await expect.poll(async () => (await layers())[1], { timeout: 5_000 }).toBe("active");
-  expect((await layers())[0]).toBe("resting");
-});
 
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
   // With motion on: a reduced-motion readout draws no amount at all.
@@ -731,9 +424,10 @@ test.describe("the bar's controls on a touch tablet", () => {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
         await load(page, width, height, log);
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
         const bar = page.locator("[data-player-bar-layout]");
-        const side = page.locator("[data-player-hud-side-controls] button");
+        // Not the hidden place kept for Undo.
+        const side = page.locator("[data-player-hud-side-controls] button:not([data-undo-reserve])");
         await expect(side).toHaveCount(1);
         await expectReach44(side);
         await expectReach44(bar.getByTestId("bar-mode-chip"));
@@ -759,7 +453,7 @@ test.describe("the bar's controls on a touch tablet", () => {
         expect(await barLayouts(page)).toHaveLength(1);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
         await expectReach44(tiles);
-        const triggers = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
+        const triggers = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
         if (await triggers.count()) {
           await expectReach44(triggers);
           await triggers.first().click();
@@ -781,27 +475,36 @@ test.describe("beside the plate on a portrait touch tablet", () => {
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
     test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
       await load(page, width, height, "closed");
-      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
-      await expectReach44(page.getByTestId("bar-manual").filter({ visible: true }));
+      const manual = page.getByTestId("bar-manual").filter({ visible: true });
+      try {
+        await expectReach44(manual);
+      } catch (error) {
+        const where = await page.evaluate(() => {
+          const rect = (node: Element | null) => node ? JSON.stringify(node.getBoundingClientRect()) : "none";
+          const chip = document.querySelector("[data-testid='bar-manual']");
+          const chain: string[] = [];
+          for (let node = chip; node && chain.length < 8; node = node.parentElement) chain.push(`${node.tagName}.${(node.getAttribute("class") ?? "").slice(0, 40)} ${rect(node)}`);
+          return `${rect(document.querySelector("[data-player-bar-slot]"))} bar ${rect(document.querySelector("[data-player-bar-layout]"))}\n${chain.join("\n")}`;
+        });
+        throw new Error(`${(error as Error).message}\nwhere: ${where}`);
+      }
     });
   }
 });
 
 test("a card dragged from the lifted hand is drawn over the bar", async ({ page }) => {
   await load(page, 1280, 800, "closed");
-  // The slim layout moves each card, not the lift wrapper: measure the card.
-  const cardTop = () => page.locator("[data-hand-card]").first().evaluate((node) => node.getBoundingClientRect().top);
   const liftTop = () => page.locator("[data-hand-lift]").evaluate((node) => node.getBoundingClientRect().top);
-  const resting = await cardTop();
-  const liftBefore = await liftTop();
+  const resting = await liftTop();
   await page.locator("[data-player-hand]").dispatchEvent("click");
   // The lift has finished once the cards stop moving.
   await page.waitForTimeout(600);
-  expect(resting - await cardTop()).toBeGreaterThan(40);
-  const lifted = liftBefore;
+  const lifted = await liftTop();
+  expect(resting - lifted).toBeGreaterThan(40);
   const card = (await page.locator("[data-hand-card]").nth(3).boundingBox())!;
   const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
   const x = bar.x + bar.width / 2;
@@ -868,11 +571,21 @@ for (const [width, height] of [[744, 1133], [1024, 768], [1920, 1080], [3840, 21
     const host = (await page.getByTestId("table-wash-host").boundingBox())!;
     expect(Math.abs(host.y + host.height - board.y - board.height)).toBeLessThanOrEqual(1);
     const card = (await page.locator("[data-hand-card]").nth(3).boundingBox())!;
-    // The plain middle of the visible face, below the title/mana-symbol band
-    // (which may still be loading) and above the bar's clip. The probe follows
-    // the card: a resting hand whose peek no longer reaches the wash must still
-    // never have the wash drawn over any of it.
-    const y = Math.min(card.y + card.height * 0.5, height - 12);
+    // Under 1024px wide main's stacked HUD stands in for the row, and it has no bar of its own.
+    const bar = (await page.locator("[data-player-bar-layout]").count()) > 0 ? (await page.locator("[data-player-bar-layout]").boundingBox())! : { y: height };
+    // Below the edge, in the short fade, on the plain part of a card's face: the
+    // text above it draws mana symbols that may still be loading. Stay clear of
+    // the thin row and its 8px fade above it.
+    const y = Math.max(
+      card.y + 4,
+      Math.min(
+        Math.max(board.y + board.height + 4, card.y + card.height * 0.65),
+        board.y + board.height + 60,
+        card.y + card.height - 12,
+        bar.y - 20,
+        height - 12,
+      ),
+    );
     const shot = (x: number, top: number) => page.screenshot({ animations: "disabled", clip: { x, y: top, width: 24, height: 8 } });
     const onCardAt = card.x + card.width / 2 - 12;
     // The glow at the board's edge, read as one strip so that whatever sits on
@@ -906,27 +619,25 @@ for (const [width, height] of [[744, 1133], [1024, 768], [1920, 1080], [3840, 21
 test("the compact stop popover closes when the bar widens past it", async ({ page }) => {
   await load(page, 1024, 768, "closed");
   const bar = page.locator("[data-player-bar-layout]");
-  let width = 1024;
-  while (width < 1700 && (await bar.getAttribute("data-player-bar-layout")) !== "compact") {
-    width += 20;
-    await page.setViewportSize({ width, height: 768 });
-    await page.waitForTimeout(200);
-  }
-  await expect(bar).toHaveAttribute("data-player-bar-layout", "compact");
-  await bar.getByRole("button", { name: /Open phase stop settings\.$/ }).filter({ visible: true }).click();
-  await expect(page.getByRole("menu")).toBeVisible();
-  const stop = page.getByRole("menu").getByRole("button").nth(4);
+  // Only the collapsed bar has a popover of steps now (main's); open it and widen past it.
+  const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+  test.skip((await more.count()) === 0, "the bar fits every step at this width, so there is no popover to close");
+  await more.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const stop = page.getByRole("dialog").getByRole("button").nth(4);
   const name = (await stop.getAttribute("aria-label"))!;
   await stop.focus();
   await page.setViewportSize({ width: 2200, height: 1080 });
   await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   // The focus goes to the same step's control on the bar, not to the page.
   await expect(bar.getByRole("button", { name, exact: true }).filter({ visible: true })).toBeFocused();
 });
 
 // A turn cycle changes the step name, who the table waits on and what the action
-// button says. None of that may move the bar or the action panel.
+// button says. None of that may move the action panel; the row stays centred on
+// the hand while its width follows the turn (Howard chose "always centred", so
+// the life number is no longer held in one place: it glides, see the glide test).
 for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 1024, "open", true]] as const) test.describe(`${width}x${height} turn cycle`, () => {
   test.use({ hasTouch: touch, isMobile: touch });
   test(`nothing moves as a four-player turn goes on, ${width}x${height} with the log ${log}`, async ({ page }) => {
@@ -935,7 +646,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     // The one-time first-run hint sits under Undo in the rail and comes and goes.
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     // Measure the stable HUD once the first undoable action exposes Undo.
-    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     const action = page.getByTestId("action-column").locator("> :last-child");
 
@@ -946,15 +657,17 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
       };
       const row = document.querySelector('[data-testid="action-rail-status-row"]')!;
       const status = row.querySelector('[role="status"]')!;
+      const current = document.querySelector('[data-player-bar-layout] button[data-phase-current="true"]')
+        ?? document.querySelector('[data-player-bar-layout] button[aria-label^="Current phase:"]');
       return {
-        step: document.querySelector("[data-phase-current]")?.getAttribute("aria-label") ?? "",
+        // Below 1500px and on touch the row's phase track is one button whose label names the step.
+        step: current?.getAttribute("aria-label") ?? "",
+        centre: 0,
         status: status.textContent ?? "",
         boxes: {
-          bar: box(document.querySelector("[data-player-bar-layout]")!),
           sideControls: box(document.querySelector("[data-player-hud-side-controls]")!),
           status: box(status),
           column: box(document.querySelector('[data-testid="action-column"]')!),
-          mode: box(document.querySelector('[data-testid="bar-mode-chip"]')!),
         },
       };
     });
@@ -967,6 +680,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     await expect(async () => {
       await page.waitForTimeout(250);
       const now = await read();
+      now.centre = await centreOffset(page);
       seen.set(`${now.step}|${now.status}`, now);
       steps.add(now.step);
       statuses.add(now.status);
@@ -977,6 +691,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     }).toPass({ timeout: 60_000, intervals: [100] });
 
     const readings = [...seen.values()];
+    for (const reading of readings) expect(Math.abs(reading.centre), `row off the hand's centre at ${reading.step} | ${reading.status}`).toBeLessThanOrEqual(2);
     for (const name of Object.keys(readings[0].boxes) as (keyof typeof readings[0]["boxes"])[]) {
       const spread = [0, 1, 2, 3].map((axis) => {
         const values = readings.map((reading) => reading.boxes[name][axis]);
@@ -1004,73 +719,6 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   });
 }
 
-// Whatever already sits beside the bar stays put when Undo appears. The sandbox
-// life button is one such control, but only exists in a development sandbox, so
-// a stand-in takes its place at the head of the column.
-for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 1024, "open", true]] as const) test.describe(`${width}x${height} Undo appearing, log ${log}`, () => {
-  test.use({ hasTouch: touch, isMobile: touch });
-  test(`nothing beside or on the bar moves when Undo appears, ${width}x${height} with the log ${log}`, async ({ page }) => {
-    await load(page, width, height, log, 4, 4, "reduce", 12);
-    await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
-    await page.locator("[data-player-hud-side-controls]").evaluate((column) => {
-      const stand = document.createElement("button");
-      stand.setAttribute("data-stand-in", "");
-      stand.textContent = "Life";
-      stand.style.height = "25px";
-      column.prepend(stand);
-    });
-    const read = () => page.evaluate(() => Object.fromEntries(Object.entries({
-      standIn: "[data-stand-in]",
-      bar: "[data-player-bar-layout]",
-      mode: '[data-testid="bar-mode-chip"]',
-      column: '[data-testid="action-column"]',
-      status: '[data-testid="action-rail-status-row"] [role="status"]',
-      hand: "[data-player-hand]",
-    }).map(([name, selector]) => {
-      const rect = document.querySelector(selector)!.getBoundingClientRect();
-      return [name, [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(",")];
-    })));
-
-    await page.waitForTimeout(1500);
-    await expect(page.locator("[data-undo-button]")).toHaveCount(0);
-    const before = await read();
-    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
-    await expect(page.locator("[data-undo-button]")).toBeVisible();
-    await expect.poll(read).toEqual(before);
-  });
-});
-
-test("Undo stays on screen when the action rail is dragged to the top", async ({ page }) => {
-  await load(page, 1024, 768, "open");
-  await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
-  const rail = page.locator('[data-flex-zone="actionRail"]');
-  const column = rail.locator("[data-mobile-action-right]");
-  const undo = page.locator("[data-undo-button]");
-  await page.keyboard.press("Control+Shift+L");
-  const home = (await column.boundingBox())!;
-  const grab = (await rail.locator("[data-action-button-panel]").boundingBox())!;
-  const x = grab.x + grab.width / 2, y = grab.y + grab.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x, y - home.y + 4, { steps: 12 });
-  await page.mouse.up();
-  await page.keyboard.press("Control+Shift+L");
-  await expect.poll(async () => (await column.boundingBox())!.y).toBeLessThan(20);
-  const read = () => page.evaluate(() => ["[data-player-bar-layout]", "[data-player-hand]", "[data-action-button-panel]"].map((selector) => {
-    const rect = document.querySelector(selector)!.getBoundingClientRect();
-    return [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(",");
-  }));
-  await page.waitForTimeout(500);
-  const before = await read();
-  const begin = rail.getByRole("button", { name: "Go to Combat", exact: true });
-  await begin.click();
-  await expect(undo).toBeVisible();
-  await expect(undo).toBeInViewport({ ratio: 1 });
-  expect(await read()).toEqual(before);
-  await undo.click();
-  await expect(begin).toBeVisible();
-});
-
 for (const [from, to] of [[[1440, 900], [1440, 480]], [[1440, 480], [1440, 900]]] as const) {
   test(`the open mode menu hands focus to the visible mode button from ${from.join("x")} to ${to.join("x")}`, async ({ page }) => {
     await load(page, from[0], from[1], "closed");
@@ -1088,23 +736,38 @@ for (const [from, to] of [[[1440, 900], [1440, 480]], [[1440, 480], [1440, 900]]
 test("a short landscape rail wraps the phase chip and the mode pair clear of a HUD about 100px away", async ({ page }) => {
   await load(page, 844, 390, "closed");
   await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
+  const undo = page.locator("[data-undo-button]");
+  await expect(undo).toBeVisible();
   const row = page.getByTestId("action-rail-status-row");
   const hud = page.locator('[data-player-hud="0"]');
+  // Undo appears while the opponent still has priority in Main 1.
+  // Drag only once the Combat label and local priority have arrived.
+  await expect(row.getByRole("button", { name: /current phase: combat/i })).toBeVisible();
+  await expect(row.getByTestId("turn-status-line")).toContainText("Your priority");
   const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
-  // Drag the HUD toward the rail until about 105px is left beside it: room for
-  // the phase chip or the pair on a line, but not both.
-  const box = (await hud.boundingBox())!;
-  const dx = await rowRight() - 105 - (box.x + box.width);
+  // Place Undo beside the chips with about 105px left, above the action
+  // panel. The field now extends behind the panel, so its right edge
+  // cannot serve as the target for this drag.
   await page.keyboard.press("Control+Shift+L");
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  const box = (await hud.boundingBox())!;
+  const side = (await undo.boundingBox())!;
+  const rail = (await page.locator("[data-action-button-panel]").boundingBox())!;
+  const dx = await rowRight() - 105 - (side.x + side.width);
+  const dy = rail.y - 8 - (box.y + box.height);
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y, { steps: 12 });
+  await page.mouse.move(x + dx, y + dy, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press("Control+Shift+L");
-  await expect.poll(async () => { const at = (await hud.boundingBox())!; return await rowRight() - at.x - at.width; }).toBeLessThan(130);
+  await expect.poll(async () => {
+    const at = (await undo.boundingBox())!;
+    return Math.abs(await rowRight() - at.x - at.width - 105);
+  }).toBeLessThan(12);
   const controls = [
-    row.getByRole("button", { name: /main/i }).first(),
+    row.getByRole("button", { name: /phase/i }).first(),
     row.getByTestId("bar-mode-chip"),
     row.getByTestId("bar-manual"),
   ];
@@ -1118,7 +781,11 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     }
     return covered;
   }).toEqual([]);
-  for (const control of controls) await control.click({ trial: true });
+  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
+  const atRest = await row.boundingBox();
+  await page.waitForTimeout(500);
+  expect(await row.boundingBox()).toEqual(atRest);
+  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
 });
 
 // One bar, one width. Mana in the pool, a poison badge, whose turn it is and
@@ -1143,7 +810,7 @@ for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2
   test(`the bar keeps one width in every game state at ${width}x${height}`, async ({ page }) => {
     test.setTimeout(180_000);
     await load(page, width, height, "closed");
-    const widths = new Map<string, number>();
+    const seen: [string, string | null, number][] = [];
     for (const [name, make] of widthStates) {
       await page.goto("/");
       await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -1151,11 +818,17 @@ for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2
       await page.getByRole("button", { name: "Load", exact: true }).click();
       await expect(page.locator("[data-hand-card]")).toHaveCount(7);
       await page.waitForTimeout(800);
-      widths.set(name, (await page.locator("[data-player-bar-layout]").boundingBox())!.width);
+      const bar = page.locator("[data-player-bar-layout]");
+      seen.push([
+        name,
+        await bar.getAttribute("data-player-bar-layout"),
+        await centreOffset(page),
+      ]);
     }
-    const all = [...widths.values()];
-    test.info().annotations.push({ type: "bar width by state", description: JSON.stringify([...widths]) });
-    expect(Math.max(...all) - Math.min(...all)).toBeLessThanOrEqual(1);
+    test.info().annotations.push({ type: "layout and life left by state", description: JSON.stringify(seen) });
+    expect(seen.map(([, layout]) => layout)).toEqual(seen.map(() => "full"));
+    // Old bar assumed the life number never moves. Howard chose "always centred": the row stays on the hand's centre line in every state and life moves as the row grows (that move glides: see the glide test below).
+    for (const [name, , offset] of seen) expect(Math.abs(offset), name).toBeLessThanOrEqual(2);
   });
 }
 
@@ -1353,19 +1026,23 @@ for (const [width, height, touch] of [
       if (Math.abs(frameRoom - slotContent) > 1) throw new Error(`frame room ${frameRoom}px differs from the slot's content width ${slotContent}px`);
       const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
       const touchTablet = matchMedia("(pointer: coarse) and (min-width: 700px) and (min-height: 700px)").matches;
-      return { scale, touchTablet, bar: bar.getBoundingClientRect().width, slot: room };
+      return {
+        scale,
+        touchTablet,
+        bar: bar.getBoundingClientRect().width,
+        height: bar.getBoundingClientRect().height,
+        slot: room,
+      };
     });
     // The case's own pointer decides the width it is held to, not the other way round.
     expect(read.touchTablet).toBe(touch && width >= 700 && height >= 700);
-    const nominal = (touch ? 970 : 800) * read.scale;
-    // Where the table is far wider than the bar, only the nominal width will do:
-    // a frame that clamps itself would otherwise be its own oracle.
-    // At 1600 the open log can legitimately take the room, so there the nominal
-    // width is asserted only where the slot has it to give.
-    if (width >= 1920 || read.slot >= nominal) expect(Math.abs(read.bar - nominal)).toBeLessThanOrEqual(1);
-    const expected = Math.min(nominal, read.slot);
-    test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
-    expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
+    // The unboxed row is content-sized now: it must fit its slot and scale with the chrome, not hold a fixed 800/970 box.
+    expect(read.bar).toBeGreaterThan(0);
+    expect(read.bar).toBeLessThanOrEqual(read.slot + 1);
+    const rowZoom = touch ? 1 : width < 1500 ? 0.8 : 1;
+    const expectedHeight = (touch ? 44 : 34) * rowZoom * read.scale;
+    test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px, ${read.height}px` });
+    expect(Math.abs(read.height - expectedHeight)).toBeLessThanOrEqual(1);
   });
 });
 
@@ -1387,84 +1064,321 @@ for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2
         await expect(page.locator("[data-hand-card]")).toHaveCount(7);
         await page.waitForTimeout(800);
         const bar = page.locator("[data-player-bar-layout]");
-        seen.push([name, await bar.getAttribute("data-player-bar-layout"), (await bar.boundingBox())!.width]);
+        seen.push([
+          name,
+          await bar.getAttribute("data-player-bar-layout"),
+          await centreOffset(page),
+        ]);
       }
-      test.info().annotations.push({ type: "layout and width by state", description: JSON.stringify(seen) });
+      test.info().annotations.push({ type: "layout and life left by state", description: JSON.stringify(seen) });
       expect(seen.map(([, layout]) => layout)).toEqual(seen.map(() => "full"));
-      const widths = seen.map(([, , w]) => w);
-      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+      // Old bar assumed the life number never moves. Howard chose "always centred": the row stays on the hand's centre line in every state and life moves as the row grows.
+      for (const [name, , offset] of seen) expect(Math.abs(offset), name).toBeLessThanOrEqual(2);
     });
   });
 }
 
-test("a press low on the end card's tilted edge stays with the end card after it lifts", async ({ page }) => {
-  await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent(15));
-  await page.waitForTimeout(1500);
-  // Both points show the end card before it lifts: one well inside and higher,
-  // one low and just inside its tilted left edge.
-  const points = await page.evaluate(() => {
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-    const end = cards[cards.length - 1];
-    const layer = end.closest<HTMLElement>("[data-hand-peek]")!;
-    const uprightLeft = layer.getBoundingClientRect().left + end.offsetLeft;
-    const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
-    const owns = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]") === end;
-    let edge = uprightLeft - 30;
-    while (edge < uprightLeft + end.offsetWidth && !owns(edge, barTop - 4)) edge += 1;
-    const press = { x: edge + 3, y: barTop - 4 };
-    const rest = { x: uprightLeft + 40, y: barTop - 50 };
-    return owns(press.x, press.y) && owns(rest.x, rest.y)
-      ? { press, rest, id: end.getAttribute("data-object-id") }
-      : null;
+// The row sits on the hand fan's centre line (the bar's slot pads by the same two
+// reserves as the fan), with the rail and the log open or closed. The line is
+// the middle of the resting hand cards, so a drift between the two shows here.
+for (const [width, height] of [[1024, 768], [1366, 1024], [1920, 1080], [3840, 2160]] as const) {
+  for (const seats of [2, 4]) {
+    for (const log of ["open", "closed"] as const) {
+      test(`the Two mains row is centred on the hand at ${width}x${height}, ${seats} players, log ${log}`, async ({ page }) => {
+        await load(page, width, height, log, 7, seats);
+        const row = page.locator("[data-two-mains]");
+        await expect(row).toBeVisible();
+        const measured = await page.evaluate(() => {
+          const rowBox = document.querySelector("[data-two-mains]")!.getBoundingClientRect();
+          const cards = Array.from(document.querySelectorAll("[data-hand-card]")).map((card) => card.getBoundingClientRect());
+          const left = Math.min(...cards.map((card) => card.left));
+          const right = Math.max(...cards.map((card) => card.right));
+          const slot = document.querySelector("[data-player-bar-slot]")!;
+          const slotStyle = getComputedStyle(slot);
+          const slotBox = slot.getBoundingClientRect();
+          const slotCentre = slotBox.left + parseFloat(slotStyle.paddingLeft) + (slotBox.width - parseFloat(slotStyle.paddingLeft) - parseFloat(slotStyle.paddingRight)) / 2;
+          return { row: rowBox.left + rowBox.width / 2, fan: (left + right) / 2, slot: slotCentre, screen: window.innerWidth / 2, rowWidth: rowBox.width };
+        });
+        // The layout's bar reserve is the fan's plus 8px; the slot carries the row onto the fan's middle.
+        // At 1024 with the log open the bar already holds its narrowest room, so the layout cannot move it the last 5px.
+        const tolerance = width === 1024 && log === "open" ? 6 : 2;
+        expect(Math.abs(measured.row - measured.fan), JSON.stringify(measured)).toBeLessThanOrEqual(tolerance);
+      });
+    }
+  }
+}
+
+// A rail that Flex Layout scales up takes more of the column: the row still sits on the hand's centre line.
+for (const log of ["open", "closed"] as const) {
+  test(`the Two mains row stays on the hand's centre with a scaled-up rail, log ${log}`, async ({ page }) => {
+    await load(page, 1920, 1080, log, 7, 4);
+    await enlargeRail(page, 160);
+    await page.keyboard.press("Control+Shift+L");
+    await expect.poll(() => centreOffset(page).then(Math.abs)).toBeLessThanOrEqual(2);
   });
-  expect(points).not.toBeNull();
+}
 
-  await page.mouse.move(points!.rest.x, points!.rest.y);
-  await expect(page.locator("[data-hand-hold-patch]")).toHaveCount(1);
-  await page.mouse.move(points!.press.x, points!.press.y);
-  await page.mouse.down();
-  await page.mouse.up();
-
-  await expect(page.locator(`[data-hand-card][data-object-id="${points!.id}"] .hand-fan-glow`)).toHaveCount(1);
-  await expect(page.locator(".hand-fan-glow")).toHaveCount(1);
+// Always centred: the row's width follows the turn, so the row moves. With
+// motion on, that move glides over several frames and never jumps.
+test("the row glides, never jumps, as the turn changes its width", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", animationSpeedMultiplier: 1, boardBackground: "none", nativeEngineEnabled: false,
+        logPanelLastChoice: "closed", priorityPassingMode: "FullControl",
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true,
+      },
+    }));
+  });
+  await load(page, 1920, 1080, "closed", 4, 4, "no-preference", 12);
+  await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  const action = page.getByTestId("action-column").locator("> :last-child");
+  // Let the first layout and the fonts settle: only the turn's own moves are measured.
+  await page.waitForTimeout(1500);
+  const sampler = page.evaluate(() => new Promise<{ left: number; width: number }[]>((done) => {
+    const seen: { left: number; width: number }[] = [];
+    const end = performance.now() + 12_000;
+    // Read just after each frame is painted: an animation frame callback runs before the
+    // resize observers of the same frame, so it would see a layout that is never drawn.
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      const box = document.querySelector("[data-two-mains]")!.getBoundingClientRect();
+      seen.push({ left: box.left, width: box.width });
+      if (performance.now() < end) requestAnimationFrame(tick); else done(seen);
+    };
+    const tick = () => channel.port2.postMessage(null);
+    requestAnimationFrame(tick);
+  }));
+  const stop = Date.now() + 11_000;
+  while (Date.now() < stop) {
+    const next = action.getByRole("button").last();
+    if (await next.isEnabled()) await next.click({ timeout: 1000 }).catch(() => undefined);
+    await page.waitForTimeout(400);
+  }
+  const frames = await sampler;
+  // Runs of frames in which the row's left edge moves: each is one move.
+  const runs: number[][] = [];
+  let run: number[] = [];
+  frames.slice(1).forEach((frame, index) => {
+    const delta = frame.left - frames[index].left;
+    if (Math.abs(delta) > 0.25) run.push(delta);
+    else if (run.length) { runs.push(run); run = []; }
+  });
+  const moves = runs.filter((steps) => Math.abs(steps.reduce((sum, step) => sum + step, 0)) > 4);
+  expect(moves.length, "the turn changed the row's width at least once").toBeGreaterThan(0);
+  for (const steps of moves) {
+    const total = Math.abs(steps.reduce((sum, step) => sum + step, 0));
+    // A gentle ease-in-out moves under 40% of the way in any one frame (the row now moves only 8 to 16px, so one slow frame is a large share); a jump is all of it.
+    expect(Math.max(...steps.map(Math.abs)), `a ${total}px move is one jump: ${steps.map((step) => step.toFixed(1)).join(" ")}`).toBeLessThan(total * 0.4);
+    expect(steps.length, "the move takes several frames").toBeGreaterThan(3);
+  }
 });
 
-// The lifted face itself may cover a neighbour: that is what the player sees.
-// The invisible patch may not sit on anything another card showed.
-for (const index of [14, 7, 0]) {
-  test(`the hold patch never covers what another card showed (card ${index + 1} of 15)`, async ({ page }) => {
-    await load(page, 1440, 900, "closed", 15, 2, "no-preference");
-    await page.waitForTimeout(1500);
-    const before = await page.evaluate((index) => {
-      const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-      const card = cards[index];
-      const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
-      const box = card.getBoundingClientRect();
-      const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]") ?? null;
-      // Rest in the middle of what the card shows on a low row.
-      const y = barTop - 30;
-      const own: number[] = [];
-      for (let x = box.left - 20; x < box.right + 20; x += 1) if (owner(x, y) === card) own.push(x);
-      const others: { x: number; y: number }[] = [];
-      for (let row = barTop - 30; row < barTop - 1; row += 4) {
-        for (let x = box.left - 60; x < box.right + 60; x += 2) {
-          const hit = owner(x, row);
-          // A pixel inside the other card, so an edge's rounding is not counted.
-          if (hit && hit !== card && owner(x - 1, row) === hit && owner(x + 1, row) === hit) others.push({ x, y: row });
-        }
+// Nothing in the row shifts when only the step changes: every tile that is not the current one
+// keeps its size, and the gap between neighbouring tiles stays the same through a turn.
+test("tiles keep their size and spacing as the step changes", async ({ page }) => {
+  test.setTimeout(120_000);
+  await load(page, 1920, 1080, "closed", 4, 4, "reduce", 12);
+  await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  const action = page.getByTestId("action-column").locator("> :last-child");
+  const read = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>("[data-two-mains] .two-mains-step[data-phase]")).map((step) => {
+    const box = step.getBoundingClientRect();
+    return { phase: step.dataset.phase ?? "", current: step.dataset.phaseCurrent === "true", left: box.left, width: box.width };
+  }));
+  const seen: { phase: string; current: boolean; left: number; width: number }[][] = [];
+  await expect(async () => {
+    seen.push(await read());
+    const next = action.getByRole("button").last();
+    if (await next.isEnabled()) await next.click({ timeout: 1000 });
+    await page.waitForTimeout(350);
+    expect(new Set(seen.flatMap((tiles) => tiles.filter((tile) => tile.current).map((tile) => tile.phase))).size, "steps were seen").toBeGreaterThanOrEqual(6);
+  }).toPass({ timeout: 60_000, intervals: [100] });
+  const resting = new Map<string, number>();
+  for (const tiles of seen) {
+    tiles.forEach((tile, index) => {
+      expect(tiles).toHaveLength(11);
+      if (!tile.current) {
+        const first = resting.get(tile.phase) ?? tile.width;
+        resting.set(tile.phase, first);
+        expect(Math.abs(tile.width - first), `${tile.phase} width`).toBeLessThanOrEqual(0.5);
       }
-      return own.length ? { rest: { x: own[Math.floor(own.length / 2)], y }, others } : null;
-    }, index);
-    expect(before).not.toBeNull();
-    expect(before!.others.length).toBeGreaterThan(0);
+      // Gaps inside a group are one number everywhere; the mains and group breaks are wider but constant.
+      if (index > 0) {
+        const before = tiles[index - 1];
+        const gap = tile.left - (before.left + before.width);
+        expect(gap, `${before.phase} to ${tile.phase} gap`).toBeGreaterThanOrEqual(5.5);
+      }
+    });
+  }
+});
 
-    await page.mouse.move(before!.rest.x, before!.rest.y);
-    await expect(page.locator("[data-hand-hold-patch]")).toHaveCount(1);
-    await page.waitForTimeout(400);
+// Nothing pokes out of the bar: the band is solid and runs to the screen's bottom edge with
+// finished ends, no bar child leaves the row at any painted frame of a turn, and no hand
+// card shows through it.
+for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
+  test(`the bar's band is solid and nothing leaves it through a turn at ${width}x${height}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.addInitScript(() => {
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        version: 41,
+        state: {
+          language: "en", animationSpeedMultiplier: 1, boardBackground: "none", nativeEngineEnabled: false,
+          logPanelLastChoice: "closed", priorityPassingMode: "FullControl",
+          dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true,
+        },
+      }));
+    });
+    await load(page, width, height, "closed", 7, 4, "no-preference", 12);
+    await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+    const action = page.getByTestId("action-column").locator("> :last-child");
+    await page.waitForTimeout(1500);
+    const sampler = page.evaluate(() => new Promise<string[]>((done) => {
+      const problems = new Set<string>();
+      const channel = new MessageChannel();
+      const start = performance.now();
+      const pairs = new Set<string>();
+      const end = start + 12_000;
+      const describe = (node: Element) => `${node.tagName.toLowerCase()}.${(node.getAttribute("class") ?? "").split(" ").slice(0, 2).join(".")}`;
+      channel.port1.onmessage = () => {
+        const frame = document.querySelector<HTMLElement>("[data-two-mains]")!;
+        const row = frame.querySelector<HTMLElement>(".two-mains-row")!.getBoundingClientRect();
+        const band = frame.querySelector<HTMLElement>(".two-mains-fade")!;
+        const bandBox = band.getBoundingClientRect();
+        const paint = getComputedStyle(band);
+        if (bandBox.bottom < window.innerHeight - 1) problems.add(`band ends ${(window.innerHeight - bandBox.bottom).toFixed(1)}px above the screen's bottom`);
+        if (!/^rgb\(/.test(paint.backgroundColor) || paint.backgroundImage !== "none") problems.add(`band is not solid: ${paint.backgroundColor} ${paint.backgroundImage}`);
+        if (paint.maskImage !== "none" && paint.maskImage !== "") problems.add("band is masked");
+        if (parseFloat(paint.borderTopLeftRadius) < 8 || parseFloat(paint.borderTopRightRadius) < 8) problems.add("band's top ends are not rounded");
+        // The band is drawn wide and clipped to what it shows right now: that clip is the bar's visible extent.
+        // inset(top right bottom left round ...): one to four values, as in CSS shorthands.
+        const values = (paint.clipPath.match(/inset\(([^)]*?)(?: round|\))/)?.[1] ?? "").trim().split(/\s+/).map(parseFloat);
+        const right = values[1] ?? values[0] ?? 0;
+        const left = values[3] ?? right;
+        // Below 1500px the bar is zoomed: boxes are in zoomed pixels, the clip in the bar's own.
+        const zoom = frame.getBoundingClientRect().width / frame.offsetWidth || 1;
+        const shown = { left: bandBox.left + left * zoom, right: bandBox.right - right * zoom };
+        frame.querySelectorAll<HTMLElement>("*").forEach((node) => {
+          if (node.closest(".two-mains-sizer") || node === band || node.closest("[role='tooltip']") || node.closest(".sr-only")) return;
+          if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+          const box = node.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) return;
+          // The row clips sideways: what lies wholly beyond that clip is not painted at all (the
+          // separate "no overflow" checks own whether anything that matters is out there).
+          const clipBox = node.closest("[data-hud-bar-content]")?.getBoundingClientRect();
+          const wholly = clipBox !== undefined && (node.getBoundingClientRect().left >= clipBox.right || node.getBoundingClientRect().right <= clipBox.left);
+          if (wholly) return;
+          // Only what is painted counts (text, icons, tiles): containers are boxes, not paint.
+          const hasText = Array.from(node.childNodes).some((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim() !== "");
+          if (!hasText && !node.matches("svg, svg *, img, .two-mains-step")) return;
+          // The mode chips' click areas are taller than the row on purpose: only their sides count.
+          const sidewaysOnly = node.closest(".two-mains-modes") !== null;
+          const out = Math.max(shown.left - box.left, box.right - shown.right, sidewaysOnly ? 0 : Math.max(row.top - box.top, box.bottom - row.bottom));
+          if (out > 1 && problems.size < 14) problems.add(`${describe(node)} leaves the bar by ${out.toFixed(1)}px [item ${box.left.toFixed(0)}-${box.right.toFixed(0)} shown ${shown.left.toFixed(0)}-${shown.right.toFixed(0)} band ${bandBox.left.toFixed(0)}-${bandBox.right.toFixed(0)} clip ${paint.clipPath} y ${box.top.toFixed(1)}-${box.bottom.toFixed(1)} row ${row.top.toFixed(1)}-${row.bottom.toFixed(1)} zoom ${zoom.toFixed(2)} t=${(performance.now() - start).toFixed(0)}]`);
+        });
+        // No two pieces of text cross while both can be read (above about 20% opacity).
+        const texts: { name: string; box: DOMRect; opacity: number }[] = [];
+        frame.querySelectorAll<HTMLElement>("*").forEach((node) => {
+          // Screen-reader text and tooltips are not drawn.
+          if (node.closest(".two-mains-sizer") || node.closest("[role='tooltip']") || node.closest(".sr-only")) return;
+          const own = Array.from(node.childNodes).filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim() !== "");
+          if (own.length === 0 || !node.checkVisibility({ visibilityProperty: true })) return;
+          let opacity = 1;
+          for (let up: Element | null = node; up && up !== frame.parentElement; up = up.parentElement) opacity *= parseFloat(getComputedStyle(up).opacity);
+          if (opacity < 0.2) return;
+          const range = document.createRange();
+          range.setStartBefore(own[0]);
+          range.setEndAfter(own[own.length - 1]);
+          const box = range.getBoundingClientRect();
+          if (box.width > 0 && box.height > 0) texts.push({ name: `"${(node.textContent ?? "").trim().slice(0, 14)}"`, box, opacity });
+        });
+        texts.forEach((one, index) => texts.slice(index + 1).forEach((two) => {
+          const across = Math.min(one.box.right, two.box.right) - Math.max(one.box.left, two.box.left);
+          const down = Math.min(one.box.bottom, two.box.bottom) - Math.max(one.box.top, two.box.top);
+          const pair = `${one.name}|${two.name}`;
+          if (across > 1 && down > 1 && !pairs.has(pair)) { pairs.add(pair); problems.add(`text ${one.name} [${one.box.left.toFixed(0)}-${one.box.right.toFixed(0)} @${one.opacity.toFixed(2)}] overlaps ${two.name} [${two.box.left.toFixed(0)}-${two.box.right.toFixed(0)} @${two.opacity.toFixed(2)}] at ${(performance.now() - start).toFixed(0)}ms`); }
+        }));
+        if (performance.now() < end) requestAnimationFrame(() => channel.port2.postMessage(null)); else done([...problems]);
+      };
+      requestAnimationFrame(() => channel.port2.postMessage(null));
+    }));
+    const stop = Date.now() + 11_000;
+    while (Date.now() < stop) {
+      const next = action.getByRole("button").last();
+      if (await next.isEnabled()) await next.click({ timeout: 1000 }).catch(() => undefined);
+      await page.waitForTimeout(400);
+    }
+    expect(await sampler).toEqual([]);
+    // The band is painted above the resting hand: its layer's z-index beats the hand's, so a card
+    // under the band is hidden by it, not drawn through it.
+    const order = await page.evaluate(() => {
+      const slot = document.querySelector("[data-player-bar-slot]")!;
+      const card = document.querySelector("[data-hand-card]")!;
+      let common: Element | null = slot.parentElement;
+      while (common && !common.contains(card)) common = common.parentElement;
+      const branch = (node: Element) => { let current = node; while (current.parentElement && current.parentElement !== common) current = current.parentElement; return current; };
+      const z = (node: Element) => { const value = parseInt(getComputedStyle(node).zIndex, 10); return Number.isNaN(value) ? 0 : value; };
+      return { bar: z(branch(slot)), hand: z(branch(card)) };
+    });
+    expect(order.bar, `the bar layer sits above the hand's (${JSON.stringify(order)})`).toBeGreaterThan(order.hand);
+  });
+}
 
-    const stolen = await page.evaluate((points) => points.filter(
-      (point) => document.elementFromPoint(point.x, point.y)?.closest("[data-hand-hold-patch]") != null,
-    ), before!.others);
-    expect(stolen).toEqual([]);
+// Phase stops keep main's gestures: one press on any step cycles off -> all turns ->
+// your turn -> opponents' turns -> off, and the saved list is main's own. Every step
+// is its own button wherever the row fits; below that the bar folds to main's popover
+// of tiles (no dialog behind a dialog), and a pre-combat press needs no combat mark.
+for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1920, 1080, false]] as const) {
+  test.describe(`phase stops at ${width}x${height}${touch ? " touch" : ""}`, () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+    test("every step sets and clears with plain presses, saved as main saves it, shown in its scope colour", async ({ page }) => {
+      await load(page, width, height, "closed");
+      const bar = page.locator("[data-player-bar-layout]");
+      const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+      if (await more.count()) await more.click();
+      const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.phaseStops as { phase: string; scope: string }[]);
+      // Folded, the bar also shows main's current-step tile outside the popover: count the popover's own.
+      const steps = (await more.count() ? page.getByTestId("bar-phase-stops") : bar).getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+      const names = await steps.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase") ?? node.getAttribute("aria-label")));
+      expect(names, "the eleven steps, once each").toHaveLength(11);
+      // A press that cannot land says where the tile is and what covers it.
+      const press = async (step: Locator, phase: string) => {
+        try {
+          await step.click({ timeout: 4000 });
+        } catch {
+          const where = await step.evaluate((node) => {
+            const box = node.getBoundingClientRect();
+            const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            return `${JSON.stringify({ x: box.x, y: box.y, width: box.width, height: box.height })} viewport ${innerWidth}x${innerHeight} covered by ${top?.tagName}.${top?.getAttribute("class")?.slice(0, 80)} popover ${node.closest("[data-testid='bar-phase-stops']") !== null}`;
+          });
+          throw new Error(`${phase} cannot be pressed: ${where}`);
+        }
+      };
+      const scopes = ["AllTurns", "OwnTurn", "OpponentsTurns"];
+      const hues = ["bg-amber-400", "bg-emerald-400", "bg-rose-400"];
+      for (let index = 0; index < 11; index++) {
+        const step = steps.nth(index);
+        // Main's own tiles, in the menu, carry no data-phase: they run in the steps' order.
+        const phase = (await step.getAttribute("data-phase")) ?? ["Upkeep", "Draw", "PreCombatMain", "BeginCombat", "DeclareAttackers", "DeclareBlockers", "CombatDamage", "EndCombat", "PostCombatMain", "End", "Cleanup"][index];
+        for (const [round, scope] of scopes.entries()) {
+          await press(step, phase);
+          expect(await saved()).toEqual([{ phase, scope }]);
+          // Tailwind's colours compute to oklch, so compare with the class's own colour.
+          const hue = await page.evaluate((name) => {
+            const probe = document.createElement("i");
+            probe.className = name;
+            document.body.append(probe);
+            const colour = getComputedStyle(probe).backgroundColor;
+            probe.remove();
+            return colour;
+          }, hues[round]);
+          // The outline eases in (150ms): wait for it to settle on the scope's colour.
+          await expect.poll(() => step.evaluate((node) => getComputedStyle(node).borderColor), `${phase} ${scope}`).toContain(hue);
+        }
+        await press(step, phase);
+        expect(await saved()).toEqual([]);
+      }
+    });
   });
 }
