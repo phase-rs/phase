@@ -1973,41 +1973,65 @@ pub(super) fn prior_graveyard_arrival(
     state: &GameState,
     def: &TriggerDefinition,
     source: &TriggerSourceContext,
-    events: &[GameEvent],
+    admitted: &[GameEvent],
+    event_batch: &[GameEvent],
 ) -> bool {
     if def.constraint.is_none() || firing_constraint(def).is_some() {
         return false;
     }
     let (origin, constraint, filter) =
         grouped_graveyard_card_arrival(def).expect("first-event arrival");
-    let Some(first) = events
+    let Some((first_event, first)) = admitted
         .iter()
         .filter_map(|event| match event {
             GameEvent::ZoneChanged { record, .. }
                 if record.recorded_turn_number == state.turn_number =>
             {
-                Some(record.turn_zone_change_index)
+                Some((event, record.as_ref()))
             }
             _ => None,
         })
-        .min()
+        .min_by_key(|(_, record)| record.turn_zone_change_index)
     else {
         return false;
     };
-    state.zone_changes_this_turn.iter().take(first).any(|row| {
-        row.to_zone == Zone::Graveyard
-            && zone_change_clause_matches(
-                &origin,
-                def.destination.as_ref(),
-                constraint,
-                Some(filter),
-                &row.from_zone,
-                &row.to_zone,
-                row,
-                source,
-                state,
-            )
-    })
+
+    // CR 700.1 + CR 603.2c: a suppressed co-departure is part of this event,
+    // even though it contributes no subject. One delivery can span several events.
+    let same_event = |row: &crate::types::game_state::ZoneChangeRecord| {
+        !first.co_departed.is_empty()
+            && event_batch.iter().any(|candidate| {
+                matches!(candidate, GameEvent::ZoneChanged { record, .. }
+                    if record.recorded_turn_number == row.recorded_turn_number
+                        && record.turn_zone_change_index == row.turn_zone_change_index
+                        && record.object_id == row.object_id)
+                    && super::triggers::zone_changes_are_same_departure_batch(first_event, candidate)
+            })
+            // CR 400.7: the same pair of cards can leave together again after returning.
+            && !state.zone_changes_this_turn.iter()
+                .take(first.turn_zone_change_index)
+                .skip(row.turn_zone_change_index + 1)
+                .any(|between| between.object_id == first.object_id || between.object_id == row.object_id)
+    };
+    state
+        .zone_changes_this_turn
+        .iter()
+        .take(first.turn_zone_change_index)
+        .any(|row| {
+            row.to_zone == Zone::Graveyard
+                && zone_change_clause_matches(
+                    &origin,
+                    def.destination.as_ref(),
+                    constraint,
+                    Some(filter),
+                    &row.from_zone,
+                    &row.to_zone,
+                    row,
+                    source,
+                    state,
+                )
+                && !same_event(row)
+        })
 }
 
 // CR 603.6: ZoneChange triggers when an object enters or leaves a zone.

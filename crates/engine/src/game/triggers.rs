@@ -5113,6 +5113,7 @@ fn collect_matching_triggers_inner(
                     trig_def,
                     &match_context,
                     &trigger_events,
+                    event_batch,
                 ) {
                     continue;
                 }
@@ -9119,6 +9120,7 @@ fn collect_latched_batched_zone_triggers(
             &latched.definition,
             source_context,
             &trigger_events,
+            all_events,
         ) {
             continue;
         }
@@ -12543,10 +12545,8 @@ pub(crate) fn normalize_ability_identity(ability: &mut ResolvedAbility) {
 /// same producers in ALL detector modes: `zones::mark_simultaneous_departures`
 /// over `zones::departed_subset` at the four batch-departure sites in `sba`, and
 /// the SBA-batch stamp `zones::stamp_simultaneous_from_slice`.
-/// Reachable in ALL modes; single caller (`trigger_events_match_for_ordering`'s
-/// batch branch), retained because the OFF-path departure-batch auto-resolve is
-/// live.
-fn zone_changes_are_same_departure_batch(a: &GameEvent, b: &GameEvent) -> bool {
+/// Trigger ordering and first-event graveyard history both use these stamps.
+pub(super) fn zone_changes_are_same_departure_batch(a: &GameEvent, b: &GameEvent) -> bool {
     let (
         GameEvent::ZoneChanged {
             object_id: a_id,

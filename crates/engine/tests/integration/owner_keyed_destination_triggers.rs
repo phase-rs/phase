@@ -4975,6 +4975,63 @@ fn assert_graveyard_history_required(state: &GameState, first: ObjectId, recover
 }
 
 #[test]
+fn sensation_first_land_event_includes_simultaneous_suppressed_departures() {
+    use engine::types::events::GameEvent;
+
+    let db = shared_card_db().expect("integration card database");
+    for names in [["Forest", "Dryad Arbor"], ["Dryad Arbor", "Forest"]] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sensation = scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
+        let hushbringer = scenario.add_real_card(P0, "Hushbringer", Zone::Battlefield, db);
+        let [first, second] =
+            names.map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
+        let forest = if names[0] == "Forest" { first } else { second };
+        let spell = scenario.add_real_card(P0, "Armageddon", Zone::Hand, db);
+        let mut runner = scenario.build();
+        add_mana(&mut runner, P0, ManaType::White, 4);
+        runner.cast(spell).commit();
+        runner.act(GameAction::PassPriority).unwrap();
+        let result = runner.act(GameAction::PassPriority).unwrap();
+
+        // CR 701.8a + CR 700.1: both lands were destroyed in the same event.
+        let departures: Vec<_> = result
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::ZoneChanged {
+                    from: Some(Zone::Battlefield),
+                    to: Zone::Graveyard,
+                    record,
+                    ..
+                } => Some((record.object_id, record.co_departed.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(departures, [(first, vec![second]), (second, vec![first])]);
+        assert!(runner.state().battlefield.contains(&hushbringer));
+        for land in [first, second] {
+            assert!(runner.state().graveyard_of(P0).contains(&land));
+        }
+
+        // CR 603.2c + CR 700.4: Dryad Arbor's death cannot cause a trigger.
+        // The Forest still belongs to the first land event of the turn.
+        assert_eq!(trigger_instances(runner.state()), 1, "{names:?}");
+        let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(GameEvent::ZoneChanged { object_id, .. }),
+            subject_match_count: Some(1),
+            ..
+        } = &runner.state().stack[0].kind
+        else {
+            panic!("expected exactly one admitted land for {names:?}");
+        };
+        assert_eq!(*object_id, forest);
+        resolve_infestation_trigger(&mut runner, sensation);
+        assert_insects(&runner, 1);
+    }
+}
+
+#[test]
 fn sensation_counts_lands_before_it_entered_this_turn() {
     let db = shared_card_db().expect("integration card database");
     for (destroy, owner, recover, wipe) in [
