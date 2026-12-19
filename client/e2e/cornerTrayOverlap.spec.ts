@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type Locator } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
+import { openOnlineFixture } from "./onlineGameFixture";
 
 interface SavedCard {
   id: number;
@@ -82,31 +83,55 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
   };
 }
 
+/** Five different spells on the stack, Sorin's emblem and one row of commander damage in the
+ *  viewer's command zone: a full dock beside a full stack. */
+function withFullStack(state: ReturnType<typeof boardState>) {
+  const objects = { ...state.objects } as Record<string, SavedCard & { id: number; zone: string; owner: number }>;
+  let next = state.next_object_id;
+  const bear = Object.values(objects).find((object) => object.zone === "Battlefield" && object.owner === 0)!;
+  const sorinCard = Object.values(objects).find((object) => object.name === "Sorin, Lord of Innistrad")!;
+  const stack = CREATURE_NAMES.map((name) => {
+    const id = next++;
+    objects[id] = { ...bear, id, zone: "Stack", name, base_name: name, owner: 0, controller: 0 } as never;
+    return { id, source_id: id, controller: 0, kind: { type: "Spell", data: { card_id: id } } };
+  });
+  const emblem = next++;
+  objects[emblem] = { ...sorinCard, id: emblem, zone: "Command", owner: 0, controller: 0, is_emblem: true,
+    card_types: { supertypes: [], core_types: [], subtypes: [] } } as never;
+  const opposing = Object.values(objects).find((object) => object.zone === "Command" && object.owner === 1)!;
+  return {
+    ...state, objects, next_object_id: next, stack,
+    command_zone: [...state.command_zone, emblem],
+    commander_damage: [{ player: 0, commander: opposing.id, damage: 3 }],
+  };
+}
+
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone, railOffset }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
         boardBackground: "none", battlefieldCardDisplay: display, cardSize: "medium",
-        commandZoneDisplay: "inline", collapseSupport, multiplayerBoardLayout: layout,
+        commandZoneDisplay: commandZone, collapseSupport, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
-        ...(railScale === 1 && !supportLeft ? {} : { flexLayout: {
-          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
+        ...(railScale === 1 && !supportLeft && !railOffset ? {} : { flexLayout: {
+          activePreset: "custom", widgets: railOffset ? { actionRail: railOffset } : {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded)));
+  const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded);
+  await page.getByRole("textbox").fill(JSON.stringify(fullStack ? withFullStack(state) : state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -139,6 +164,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     }];
   });
   const cards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]", [0.2, 0.5, 0.8]);
+  // The commander in the rail's home is one of the rail's own parts, so the rail is not measured against it.
+  const boardCards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]:not([data-commander-home] *)", [0.2, 0.5, 0.8]);
   const hand = visible("[data-flex-zone='playerHandRow'] [data-hand-card]");
   const trays = visible(tray);
   const phaseButtons = visible(`${tray} button`);
@@ -166,9 +193,10 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     actionHandOverlaps: overlaps(controls, hand),
     // The viewer's plate and phase chips float over the rows.
     plateOverlaps: overlaps(visible("[data-player-hud-anchor] :is(button, [data-hud-plate])"), cards),
-    // Everything the rail draws, not just its buttons: status line, hand badge and panel.
+    // Everything the rail draws, not just its buttons: status line, hand badge, panel and the commander's home.
     railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
-      "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
+      "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator], " +
+      "[data-commander-home] [data-command-dock]"), boardCards),
   };
 }, traySelector));
 
@@ -214,7 +242,7 @@ for (const [width, height, display = "full_card"] of [
       test(`${seats} seats: corner controls clear battlefield and commander cards`, async ({ page }, testInfo) => {
         await loadBoard(page, seats, display);
         const ownArea = page.getByTestId("player-area-0");
-        await expect(ownArea.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
+        await expect(page.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
         await expect(ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(2);
         const tray = page.locator(traySelector);
         const phaseChip = page.getByRole("button", { name: /open phase stop settings/i });
@@ -424,7 +452,7 @@ test("the commander and a collapsed support tile are cleared like any card", asy
   await expect.poll(() => page.evaluate(() => {
     const parts = Array.from(document.querySelectorAll("[data-mobile-action-right] button, .corner-action-panel, [data-testid='turn-status-line']"),
       (part) => part.getBoundingClientRect()).filter((part) => part.width);
-    return Array.from(document.querySelectorAll("[data-rail-yield] :is([data-zone-summary], [data-command-dock] [data-object-id])"), (tile) => tile.getBoundingClientRect())
+    return Array.from(document.querySelectorAll("[data-rail-yield] :is([data-zone-summary], [data-command-dock] [data-object-id]:not([data-commander-home] *))"), (tile) => tile.getBoundingClientRect())
       .filter((tile) => parts.some((part) => tile.left < part.right && tile.right > part.left && tile.top < part.bottom && tile.bottom > part.top)).length;
   })).toBe(0);
 });
@@ -439,7 +467,7 @@ const plateClearance = (page: Page) => page.evaluate(() => {
     };
     return {
       offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
-      onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]"),
+      onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]:not([data-commander-home] *)"),
       onHand: on("[data-hand-card]"),
     };
 });
@@ -511,7 +539,8 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
       notSmaller: before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
         card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5)),
     };
-  }).toMatchObject({ ...expectedClearance, phaseStops: 0, notSmaller: true });
+    // Docked and enlarged: nothing the rail draws, the commander's home included, is over a card.
+  }).toMatchObject({ ...expectedClearance, phaseStops: 0, notSmaller: true, railOverlaps: [] });
   await checkScaledDock();
 
   await page.keyboard.press("Control+Shift+L");
@@ -618,37 +647,53 @@ test.describe("action rail tooltips", () => {
 });
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
-  // The resting hand's band keeps the rail clear of the viewer's rows on a tall screen, so the room is only owed where the rail
-  // still reaches them: judge each size by whether it does, and require that some size here exercises the padding.
-  let exercised = false;
-  for (const [width, height] of [[1366, 768], [1280, 600]] as const) {
-    await page.setViewportSize({ width, height });
-    await loadBoard(page, 2, "art_crop", { supportLeft: true });
-    await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
-    await page.keyboard.press("Control+Shift+L");
-    const splitter = page.locator("[data-flex-splitter='lands-support']");
-    const drag = async (x: number) => {
-      const box = (await splitter.boundingBox())!;
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
-      await page.mouse.up();
-    };
-    const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
-    // Whether the rail still needs room at this size is the layout's call (the hand's band keeps it clear of the rows on a tall
-    // screen); what must hold everywhere is that nothing overlaps, the room is given back at the left edge, and it returns.
-    let first: boolean | null = null;
-    for (const x of [1360, 200, 1360]) {
-      await drag(x);
-      await page.waitForTimeout(800);
-      const padded = (await room()) !== "";
-      if (x === 200) expect(padded, `no room owed with the divider at ${x} at ${width}x${height}`).toBe(false);
-      else if (first === null) { first = padded; if (padded) exercised = true; }
-      else expect(padded, `the room returns with the divider back at ${x} at ${width}x${height}`).toBe(first);
-      await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x} at ${width}x${height}`).toEqual([]);
-    }
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { supportLeft: true });
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  await page.keyboard.press("Control+Shift+L");
+  const splitter = page.locator("[data-flex-splitter='lands-support']");
+  const drag = async (x: number) => {
+    const box = (await splitter.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  // The row's room for the rail, on whichever side it was made.
+  const room = () => page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!;
+    return row.style.paddingLeft || row.style.paddingRight;
+  });
+  // The support column's share of the row, read apart from the room.
+  const supportShare = () => page.evaluate(() => {
+    const lands = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='lands-col']")!.getBoundingClientRect().width;
+    const support = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='support-col']")!.getBoundingClientRect().width;
+    return support / (lands + support);
+  });
+  // With the rail in its corner the row's cards end above it, so nothing needs room. Bring the rail up level with the row,
+  // over the support cards as they sit with the divider far left. The room then goes on the row's left, away from the
+  // command dock at its right end. With the divider far right those support cards are at the row's far end and the lands
+  // at its start, both clear of the rail: the room must be given back.
+  await drag(200);
+  await expect.poll(supportShare, "divider at 200: split").toBeGreaterThan(0.5);
+  const firstSupport = (await page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]").first().boundingBox())!;
+  const row = (await page.locator("[data-rail-yield]:has([data-debug-label='Middle Row'])").boundingBox())!;
+  const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const from = (await panel.boundingBox())!;
+  // Where the panel must go for the rail's left edge to sit just inside the first support card.
+  const panelX = firstSupport.x + 20 + (from.x - rail.x) + from.width / 2;
+  await page.mouse.move(from.x + from.width / 2, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(panelX, row.y + row.height / 2 - from.height / 2 + 12, { steps: 12 });
+  await page.mouse.up();
+  for (const [x, padded] of [[200, true], [1360, false], [200, true]] as const) {
+    await drag(x);
+    // The split moves first: dragging right narrows the support column, dragging left widens it.
+    await expect.poll(supportShare, `divider at ${x}: split`)[x > 683 ? "toBeLessThan" : "toBeGreaterThan"](0.5);
+    await expect.poll(async () => (await room()) !== "", `divider at ${x}: room for the rail`).toBe(padded);
+    await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
   }
-  expect(exercised, "some size has the rail reach the row, so the padding is exercised").toBe(true);
 });
 
 test("a rail dragged to the left half is cleared there, and a card to its right keeps its place", async ({ page }) => {
@@ -714,6 +759,32 @@ test("a pile's expand badge is cleared when the rail covers only the badge", asy
   await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
 });
 
+// The slim-bar hand strip overlaps the bottom of the viewer's lowest row. That row draws main's badge above the card,
+// clear of the hand strip, so the strip never covers the control that expands the pile.
+for (const hasTouch of [false, true] as const) {
+  test.describe(`viewer's lowest land pile, ${hasTouch ? "touch" : "mouse"}`, () => {
+    test.use({ hasTouch });
+    for (const [width, height] of [[1024, 768], [1366, 768], [1920, 1080]] as const) {
+      test(`${width}x${height}: the land pile's count takes the tap and expands its group`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, 2, "art_crop", { piles: true });
+        const lands = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col']");
+        const badge = lands.getByRole("button", { name: /^Expand .* group$/ }).first();
+        await expect(badge).toBeVisible({ timeout: 30_000 });
+        await expect.poll(() => badge.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }), "the hand strip does not intercept the badge's centre").toBe(true);
+        const box = (await badge.boundingBox())!;
+        const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (hasTouch) await page.touchscreen.tap(centre.x, centre.y);
+        else await page.mouse.click(centre.x, centre.y);
+        await expect(lands.getByRole("button", { name: /^Collapse .* group$/ })).toBeVisible();
+      });
+    }
+  });
+}
+
 /** A touch at each offset from each card's centre reaches that card and no other. */
 async function expectOwnTaps(page: Page, cards: Locator, offsets: [number, number][]) {
   // Once the cards have finished sliding.
@@ -766,4 +837,631 @@ test("a melded creature's extra width is counted in the one-line size beside the
   expect(await row.evaluate((r) => [getComputedStyle(r).overflowY, r.getBoundingClientRect().height <= r.parentElement!.getBoundingClientRect().height + 0.5])).toEqual(["auto", true]);
   await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
   await context.close();
+});
+
+// Howard, 2026-12-18: the commander's home is above the action buttons, part of the button column, never in the board's row. Approved frames: audit/series/commander-home/r2/c-narrow (prototype dcf628b304).
+/** Main's own board cards before Undo, by object id (width x height, e19c9d1f6e): the commander's home never shrinks one. */
+const MAIN_OWN_CARDS: Record<string, Record<string, [number, number]>> = {
+  "mouse 1024x768 2p log closed": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1024x768 2p log open": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1024x768 4p log closed": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1024x768 4p log open": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "mouse 1121x768 2p log closed": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1121x768 2p log open": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1121x768 4p log closed": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1121x768 4p log open": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "mouse 1366x768 2p log closed": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1366x768 2p log open": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1366x768 4p log closed": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1366x768 4p log open": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "mouse 1920x1080 2p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 1920x1080 2p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 1920x1080 4p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 1920x1080 4p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "mouse 2560x1440 2p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 2560x1440 2p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 2560x1440 4p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 2560x1440 4p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "mouse 3840x2160 2p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "mouse 3840x2160 2p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "mouse 3840x2160 4p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "mouse 3840x2160 4p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 1024x768 2p log closed": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1024x768 2p log open": {"1":[151.2,113.4],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1024x768 4p log closed": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1024x768 4p log open": {"1":[125,93.7],"2":[84.2,71.5],"3":[94.4,80.3],"4":[94.4,80.3]},
+  "touch 1121x768 2p log closed": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1121x768 2p log open": {"1":[146.4,109.8],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1121x768 4p log closed": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1121x768 4p log open": {"1":[120.2,90.1],"2":[87.7,74.5],"3":[98.4,83.6],"4":[98.4,83.6]},
+  "touch 1366x768 2p log closed": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1366x768 2p log open": {"1":[136.6,102.5],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1366x768 4p log closed": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1366x768 4p log open": {"1":[110.4,82.8],"2":[94.7,80.5],"3":[106.3,90.3],"4":[106.3,90.3]},
+  "touch 1920x1080 2p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 1920x1080 2p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 1920x1080 4p log closed": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 1920x1080 4p log open": {"1":[200,150],"2":[131.2,111.5],"3":[147.2,125.1],"4":[147.2,125.1]},
+  "touch 2560x1440 2p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 2560x1440 2p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 2560x1440 4p log closed": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 2560x1440 4p log open": {"1":[266.7,200],"2":[174.9,148.6],"3":[196.2,166.8],"4":[196.2,166.8]},
+  "touch 3840x2160 2p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 3840x2160 2p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 3840x2160 4p log closed": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+  "touch 3840x2160 4p log open": {"1":[400,300],"2":[262.3,222.9],"3":[294.3,250.1],"4":[294.3,250.1]},
+};
+
+interface HomeState {
+  card: { x: number; y: number; width: number; height: number; left: number; top: number; right: number; bottom: number };
+  inHome: boolean;
+  rail: { left: number; right: number };
+  statusTop: number | null;
+  tab: { left: number; top: number; right: number; bottom: number } | null;
+  overlaps: string[];
+  gaps: number[];
+  own: Record<string, number[]>;
+}
+
+/** The commander's place in the rail's home and what of the board lies over it, in plain numbers. */
+async function readHome(page: Page): Promise<HomeState> {
+  return page.evaluate(() => {
+    const rectOf = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const cardEl = document.querySelector("[data-command-dock='player'] [data-object-id]");
+    const railEl = document.querySelector("[data-flex-zone='actionRail']");
+    const cardBox = cardEl ? rectOf(cardEl) : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const railBox = railEl ? rectOf(railEl) : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const card = {
+      x: cardBox.left, y: cardBox.top, width: cardBox.width, height: cardBox.height,
+      left: cardBox.left, top: cardBox.top, right: cardBox.right, bottom: cardBox.bottom,
+    };
+    const inHome = cardEl?.closest("[data-commander-home]") != null;
+
+    const statusEl = Array.from(document.querySelectorAll("[data-flex-zone='actionRail'] [data-testid='turn-status-line']"))
+      .find((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    const statusTop = statusEl ? statusEl.getBoundingClientRect().top : null;
+
+    const tabEl = document.querySelector(".commander-rail-tab");
+    const tabBox = tabEl ? rectOf(tabEl) : null;
+    const tab = tabBox && tabBox.width > 0 && tabBox.height > 0
+      ? { left: tabBox.left, top: tabBox.top, right: tabBox.right, bottom: tabBox.bottom }
+      : null;
+
+    const labelOf = (el: Element) => {
+      const testid = el.getAttribute("data-testid");
+      const aria = el.getAttribute("aria-label");
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+      return [
+        el.tagName.toLowerCase(),
+        testid ? `[data-testid=${testid}]` : "",
+        aria ? `[aria-label=${aria}]` : "",
+        text ? `"${text}"` : "",
+      ].join("");
+    };
+
+    const overlapSelector = [
+      "[data-testid='turn-status-line']",
+      "[data-undo-button]",
+      "[data-undo-reserve]",
+      "[data-hand-card]",
+      "[data-permanent-card]",
+      "[data-zone-summary]",
+      "[data-player-hud-anchor] *",
+      "[data-stack-dock] *",
+      "[data-flex-zone='actionRail'] button",
+      "[data-testid='action-rail-status-row'] > *",
+      "[role='region'][aria-label='Game log panel']",
+    ].join(", ");
+    const overlaps = Array.from(document.querySelectorAll(overlapSelector))
+      .filter((el) => !el.closest("[data-command-dock='player']"))
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 0)) return false;
+        const ix = Math.min(r.right, card.right) - Math.max(r.left, card.left);
+        const iy = Math.min(r.bottom, card.bottom) - Math.max(r.top, card.top);
+        return ix > 0.5 && iy > 0.5;
+      })
+      .map(labelOf);
+
+    const gaps: number[] = [];
+    if (tab) {
+      const { left: tabLeft, top: tabTop, bottom: tabBottom } = tab;
+      for (const el of Array.from(document.querySelectorAll("[data-rail-yield] :is([data-permanent-card], [data-zone-summary])"))) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.top < tabBottom && r.bottom > tabTop && r.left < tabLeft) {
+          gaps.push(tabLeft - r.right);
+        }
+      }
+    }
+
+    const own = Object.fromEntries(Array.from(document.querySelectorAll<HTMLElement>("[data-rail-yield] [data-permanent-card]"))
+      .map((el) => [el.dataset.permanentCard ?? "", el.getBoundingClientRect()] as const)
+      .filter(([, r]) => r.width > 0 && r.height > 0)
+      .map(([id, r]) => [id, [Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10]]));
+
+    return { card, inHome, rail: { left: railBox.left, right: railBox.right }, statusTop, tab, overlaps, gaps, own };
+  });
+}
+
+function checkHome(state: HomeState, label: string, key: string) {
+  const where = `${key} ${label}`;
+  expect(state.inHome, `${where}: commander card is inside [data-commander-home]`).toBe(true);
+  expect(state.tab, `${where}: commander outline (.commander-rail-tab) is drawn`).not.toBeNull();
+  expect(state.statusTop, `${where}: rail status line is drawn`).not.toBeNull();
+  const { card, rail, tab } = state;
+  expect(card.bottom, `${where}: commander above the status line and buttons (card bottom <= status top + 0.5)`).toBeLessThanOrEqual((state.statusTop ?? 0) + 0.5);
+  expect(card.left, `${where}: commander inside the button column (left)`).toBeGreaterThanOrEqual(rail.left - 0.5);
+  expect(card.right, `${where}: commander inside the button column (right)`).toBeLessThanOrEqual(rail.right + 0.5);
+  expect(tab!.left, `${where}: outline encloses the commander (left)`).toBeLessThanOrEqual(card.left + 0.5);
+  expect(tab!.top, `${where}: outline encloses the commander (top)`).toBeLessThanOrEqual(card.top + 0.5);
+  expect(tab!.right, `${where}: outline encloses the commander (right)`).toBeGreaterThanOrEqual(card.right - 0.5);
+  expect(state.overlaps, `${where}: commander overlaps nothing`).toEqual([]);
+  for (const gap of state.gaps) {
+    expect(gap, `${where}: own board card left of the outline keeps 16px clearance`).toBeGreaterThanOrEqual(16);
+  }
+  const expected = MAIN_OWN_CARDS[key];
+  if (expected) {
+    // Each card against its own size on main, so one card shrinking fails even if another grows.
+    expect(Object.keys(state.own).sort(), `${where}: own board cards`).toEqual(Object.keys(expected).sort());
+    for (const [id, [wantWidth, wantHeight]] of Object.entries(expected)) {
+      const [width, height] = state.own[id] ?? [0, 0];
+      // Never smaller than main's (a card may grow into the cell the commander left).
+      expect(width, `${where}: own board card ${id} width`).toBeGreaterThanOrEqual(wantWidth - 0.5);
+      expect(height, `${where}: own board card ${id} height`).toBeGreaterThanOrEqual(wantHeight - 0.5);
+    }
+  }
+}
+
+/** Every visible part of the commander in the home (cost pips, tax, name, the Commander tag):
+ *  on screen and unclipped, inside the outline, clear of every other control and card, and the
+ *  tag clear of the pips. Lists what fails. */
+async function commanderPartsClear(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const dock = document.querySelector("[data-commander-home] [data-command-dock]");
+    const tab = document.querySelector(".commander-rail-tab")?.getBoundingClientRect();
+    if (!dock || !tab) return ["no commander home"];
+    const shown = (el: Element) => {
+      const b = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+      return b.width > 0 && b.height > 0 && cs.visibility !== "hidden" && cs.opacity !== "0";
+    };
+    const parts = Array.from(dock.querySelectorAll("*")).filter((el) => shown(el) && (el.children.length === 0 || el.tagName === "svg") && !el.parentElement?.closest("svg"));
+    const pips = parts.filter((el) => el.closest("[data-commander-cost-above]") && !el.closest("[data-commander-cast-frame]"));
+    const tag = Array.from(dock.querySelectorAll("[data-commander-cast-frame] .game-scaled-chrome")).find((el) => /Commander|Signature/.test(el.textContent ?? ""));
+    const others = Array.from(document.querySelectorAll("[data-permanent-card], [data-hand-card], [data-testid='turn-status-line'], [data-mobile-action-right] button, [data-undo-button], [data-flex-zone='playerHud']"))
+      .filter((el) => !dock.contains(el) && !el.contains(dock) && shown(el));
+    const label = (el: Element) => `${el.tagName.toLowerCase()}${el.textContent?.trim() ? ` '${el.textContent.trim().slice(0, 12)}'` : ""}`;
+    const meets = (a: DOMRect, b: DOMRect) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    const problems: string[] = [];
+    for (const part of parts) {
+      const b = part.getBoundingClientRect();
+      if (b.left < -0.5 || b.top < -0.5 || b.right > innerWidth + 0.5 || b.bottom > innerHeight + 0.5) problems.push(`${label(part)} off screen`);
+      for (let a = part.parentElement; a && a !== document.body; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (!/(hidden|clip|auto|scroll)/.test(cs.overflowX + cs.overflowY) || a.closest("[data-commander-cast-frame]")) continue;
+        const c = a.getBoundingClientRect();
+        if (b.left < c.left - 0.5 || b.top < c.top - 0.5 || b.right > c.right + 0.5 || b.bottom > c.bottom + 0.5) problems.push(`${label(part)} clipped`);
+      }
+      if (b.left < tab.left - 0.5 || b.right > tab.right + 0.5 || b.top < tab.top - 0.5) problems.push(`${label(part)} outside the outline`);
+      for (const other of others) if (meets(b, other.getBoundingClientRect())) problems.push(`${label(part)} over ${label(other)}`);
+    }
+    if (tag) for (const pip of pips) if (meets(tag.getBoundingClientRect(), pip.getBoundingClientRect())) problems.push("Commander tag over a pip");
+    return [...new Set(problems)];
+  });
+}
+
+for (const touch of [false, true]) test.describe(`commander home (${touch ? "touch" : "mouse"})`, () => {
+  test.use({ hasTouch: touch });
+  for (const [width, height] of [[1024, 768], [1121, 768], [1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const)
+  for (const seats of [2, 4] as const) for (const logOpen of [false, true] as const)
+  test(`${width}x${height} ${seats} seats log ${logOpen ? "open" : "closed"}: the commander sits above the buttons in its outline, clear of everything, and stays put when Undo appears`, async ({ page }) => {
+    const key = `${touch ? "touch" : "mouse"} ${width}x${height} ${seats}p log ${logOpen ? "open" : "closed"}`;
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, seats, "art_crop");
+    if (logOpen) await openLog(page);
+    const commander = page.locator("[data-command-dock='player'] [data-object-id]").first();
+    await expect(commander).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => {
+      const layout = await geometry(page);
+      const home = await readHome(page);
+      return { railOverlaps: layout.railOverlaps, inHome: home.inHome, outlined: home.tab !== null, overlaps: home.overlaps };
+    }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
+    const before = await readHome(page);
+    checkHome(before, "before Undo", key);
+    await expect.poll(() => commanderPartsClear(page), `${key} before Undo: every commander part on screen, in its outline, clear`).toEqual([]);
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+    await expect(page.locator("[data-undo-button]")).toBeVisible();
+    await expect.poll(async () => {
+      const layout = await geometry(page);
+      const home = await readHome(page);
+      return { railOverlaps: layout.railOverlaps, inHome: home.inHome, outlined: home.tab !== null, overlaps: home.overlaps };
+    }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
+    const after = await readHome(page);
+    checkHome(after, "with Undo", key);
+    await expect.poll(() => commanderPartsClear(page), `${key} with Undo: every commander part on screen, in its outline, clear`).toEqual([]);
+    // Undo floats over the board: it covers no card, on the board, in a command cell or in the hand.
+    // Points across Undo are read through every layer, so a turned hand card counts by its own shape.
+    await expect.poll(() => page.evaluate(() => {
+      const undo = document.querySelector("[data-undo-button]")!.getBoundingClientRect();
+      const covered = new Set<string>();
+      for (let i = 0; i <= 12; i++) for (let j = 0; j <= 6; j++) {
+        const x = undo.left + 1 + (undo.width - 2) * i / 12;
+        const y = undo.top + 1 + (undo.height - 2) * j / 6;
+        for (const hit of document.elementsFromPoint(x, y)) {
+          const card = hit.closest("[data-permanent-card], [data-command-dock] [data-object-id], [data-hand-card]");
+          if (card) covered.add(`${card.hasAttribute("data-hand-card") ? "hand" : "board"} card ${card.getAttribute("data-object-id")}`);
+        }
+      }
+      return [...covered];
+    }), `${key}: Undo covers no card`).toEqual([]);
+    for (const field of ["x", "y", "width", "height"] as const) {
+      expect(Math.abs(after.card[field] - before.card[field]), `${key} with Undo: commander ${field} moved`).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
+test("while the layout is edited, nothing in the commander's home takes the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  const commander = page.locator("[data-commander-home] [data-object-id]").first();
+  await expect(commander).toBeVisible({ timeout: 30_000 });
+  const taking = () => page.locator("[data-commander-home] *").evaluateAll((parts) =>
+    parts.filter((part) => getComputedStyle(part).pointerEvents !== "none").length);
+  expect(await taking()).toBeGreaterThan(0);
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
+  // Not even its buttons, which the rail otherwise turns back on.
+  await expect.poll(taking).toBe(0);
+});
+
+// The stack keeps main's room beside the commander's home: it clears the status line, the buttons
+// and Undo, and floats over the commander as it does on main.
+for (const [width, height] of [[1366, 768], [1024, 768]] as const)
+test(`at ${width}x${height} a full stack beside a full dock shows all five spells, the next one and the stack's controls in reach`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  await loadBoard(page, 2, "art_crop", { fullStack: true });
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(5, { timeout: 30_000 });
+  // The dock is full before the stack is looked at: the commander, the emblem and the damage row
+  // each have a box on screen (the stack floats over some of them, so this is their size and place,
+  // not what is on top). A row that stopped showing would make the checks below easier.
+  await expect.poll(() => page.evaluate(() => {
+    const home = document.querySelector("[data-commander-home]");
+    const onScreen = (selector: string) => Array.from(home?.querySelectorAll(selector) ?? []).some((part) => {
+      const b = part.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth;
+    });
+    return {
+      commander: onScreen("[data-command-dock='player'] button[data-object-id]:not([data-testid='emblem-card'])"),
+      emblem: onScreen("[data-testid='emblem-card']"),
+      damage: onScreen("[data-testid='commander-damage-0']"),
+    };
+  })).toEqual({ commander: true, emblem: true, damage: true });
+  const read = () => page.evaluate((names) => {
+    const shown = (el: Element) => {
+      const b = el.getBoundingClientRect();
+      const x = b.left + Math.min(24, b.width / 2), y = b.top + Math.min(12, b.height / 2);
+      return b.width > 0 && y > 0 && y < innerHeight && el.contains(document.elementFromPoint(x, y));
+    };
+    const entries = Array.from(document.querySelectorAll("[data-stack-entry]"));
+    const named = names.filter((name) => entries.some((entry) => entry.textContent?.includes(name.slice(0, 8)) && shown(entry)));
+    const panel = document.querySelector("[data-testid='stack-panel']");
+    const controls = panel ? Array.from(panel.querySelectorAll("button")).filter((button) => button.getBoundingClientRect().width > 0) : [];
+    const reachable = (button: Element) => {
+      const b = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+    };
+    return { named: named.length, next: entries.length > 0 && shown(entries[entries.length - 1]), controls: controls.length > 0 && controls.every(reachable) };
+  }, CREATURE_NAMES);
+  await expect.poll(read).toEqual({ named: 5, next: true, controls: true });
+});
+
+test("keyboard focus stays on the same commander when the window crosses 1024px", async ({ page }) => {
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  // The commander card is itself the button.
+  const focusable = "[data-command-dock='player'] button[data-object-id]";
+  await expect(page.locator(focusable).first()).toBeVisible({ timeout: 30_000 });
+  const focused = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      object: active?.closest("[data-command-dock='player'] [data-object-id]")?.getAttribute("data-object-id") ?? null,
+      inRail: !!active?.closest("[data-commander-home]"),
+    };
+  });
+  await page.locator(focusable).first().focus();
+  const start = await focused();
+  expect(start).toMatchObject({ inRail: true });
+  expect(start.object).not.toBeNull();
+  await page.setViewportSize({ width: 1023, height: 768 });
+  await expect.poll(focused).toEqual({ object: start.object, inRail: false });
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await expect.poll(focused).toEqual({ object: start.object, inRail: true });
+});
+
+test("with the compact command display, focus on the commander in its open panel follows it across 1024px", async ({ page }) => {
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await loadBoard(page, 2, "art_crop", { commandZone: "compact" });
+  const dock = page.locator("[data-commander-home] [data-command-dock='player']");
+  await expect(dock).toBeVisible({ timeout: 30_000 });
+  await dock.getByRole("button").first().click();
+  const panelCard = page.locator("[data-command-panel='player'] button[data-object-id]").first();
+  await expect(panelCard).toBeVisible();
+  await panelCard.focus();
+  // Where focus is: the player's compact dock or its panel (the dock's button stands for the commander), and in which place.
+  const focused = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      onDock: !!active?.closest("[data-command-dock='player'], [data-command-panel='player']"),
+      inRail: !!active?.closest("[data-commander-home]"),
+    };
+  });
+  expect(await focused()).toEqual({ onDock: true, inRail: false });
+  await page.setViewportSize({ width: 1023, height: 768 });
+  await expect.poll(focused).toEqual({ onDock: true, inRail: false });
+  // Going back up starts from a focused card in an open panel here too, not from wherever the first trip left it.
+  const board = page.locator("[data-command-dock='player']");
+  if (!(await panelCard.isVisible())) await board.getByRole("button").first().click();
+  await expect(panelCard).toBeVisible();
+  await panelCard.focus();
+  expect(await focused()).toEqual({ onDock: true, inRail: false });
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await expect.poll(focused).toEqual({ onDock: true, inRail: true });
+});
+
+test("with the compact command display, an open panel closes when the layout is edited", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { commandZone: "compact" });
+  const dock = page.locator("[data-commander-home] [data-command-dock='player']");
+  await expect(dock).toBeVisible({ timeout: 30_000 });
+  // The panel is drawn outside the page's root, so the home's own rule does not reach it.
+  const panelCards = () => page.evaluate(() => {
+    const home = document.querySelector("[data-commander-home]");
+    return Array.from(document.body.children)
+      .filter((child) => !child.contains(home))
+      .flatMap((child) => Array.from(child.querySelectorAll("[data-object-id]")))
+      .filter((card) => getComputedStyle(card).pointerEvents !== "none" && card.getBoundingClientRect().width > 0).length;
+  });
+  await dock.getByRole("button").first().click();
+  await expect.poll(panelCards).toBeGreaterThan(0);
+  // The pointer rests in the panel, on its card, as the editor opens.
+  const inPanel = await page.evaluate(() => {
+    const home = document.querySelector("[data-commander-home]");
+    const card = Array.from(document.body.children).filter((child) => !child.contains(home))
+      .flatMap((child) => Array.from(child.querySelectorAll("[data-object-id]")))[0]!.getBoundingClientRect();
+    return { x: card.left + card.width / 2, y: card.top + card.height / 2 };
+  });
+  await page.mouse.move(inPanel.x, inPanel.y, { steps: 4 });
+  await page.waitForTimeout(300);
+  expect(await panelCards()).toBeGreaterThan(0);
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
+  await expect.poll(panelCards).toBe(0);
+  // Hovering or clicking it again opens nothing while editing.
+  await dock.hover({ force: true });
+  await page.waitForTimeout(300);
+  expect(await panelCards()).toBe(0);
+});
+
+// A saved rail position is fitted to the board, whatever the log leaves of it: with the log open
+// the commander in the rail's home stays on screen and takes the pointer at both horizontal limits,
+// for a position saved in an earlier session as well as for a fresh drag.
+for (const [side, dx] of [["right", 4000], ["left", -4000]] as const)
+  test(`with the log open, a rail saved far to the ${side} still shows a commander that takes the pointer`, async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await loadBoard(page, 2, "art_crop", { railOffset: { dx, dy: 0 } });
+    await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+    await openLog(page);
+    const reachable = () => page.evaluate(() => {
+      const card = document.querySelector("[data-commander-home] [data-command-dock='player'] button[data-object-id]");
+      const log = document.querySelector("[aria-label='Game log panel']")?.getBoundingClientRect();
+      if (!card) return { found: false };
+      const b = card.getBoundingClientRect();
+      const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return {
+        found: true,
+        onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight,
+        clearOfLog: !log || b.right <= log.left + 0.5 || b.left >= log.right - 0.5,
+        takesPointer: card.contains(top),
+      };
+    });
+    await expect.poll(reachable).toEqual({ found: true, onScreen: true, clearOfLog: true, takesPointer: true });
+  });
+
+test("with the log open, dragging the rail to either edge keeps the commander on screen and takes the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+  await openLog(page);
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  const commander = page.locator("[data-commander-home] [data-command-dock='player'] button[data-object-id]").first();
+  const drag = async (dx: number) => {
+    const box = (await rail.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height - 6 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + dx, at.y, { steps: 12 });
+    await page.mouse.up();
+  };
+  for (const dx of [1500, -3000]) {
+    // Dragged in the layout editor, then looked at in play: while editing, the home takes no pointer.
+    await page.keyboard.press("Control+Shift+L");
+    await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
+    await drag(dx);
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-flex-splitter="top"]')).toHaveCount(0);
+    // A drop past the edge is saved at the edge: the saved offset is the one shown, not the raw drop.
+    const offsets = await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+        { state?: { flexLayout?: { widgets?: { actionRail?: { dx: number; dy: number } } } } } | null;
+      const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+      return { saved: saved?.state?.flexLayout?.widgets?.actionRail?.dx ?? null, shown: new DOMMatrix(getComputedStyle(rail).transform).e };
+    });
+    expect(offsets.saved, `saved after a drag of ${dx}`).not.toBeNull();
+    expect(Math.abs(offsets.saved! - offsets.shown), `saved ${offsets.saved}, shown ${offsets.shown}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(offsets.saved!), "the drop went past the edge, so the saved offset is not the raw drag").toBeLessThan(Math.abs(dx) - 100);
+    await expect.poll(() => commander.evaluate((card) => {
+      const log = document.querySelector("[aria-label='Game log panel']")?.getBoundingClientRect();
+      const b = card.getBoundingClientRect();
+      const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return b.left >= 0 && b.right <= innerWidth && (!log || b.right <= log.left + 0.5 || b.left >= log.right - 0.5) && card.contains(top);
+    }), `dragged by ${dx}`).toBe(true);
+  }
+});
+
+// The commander's home grows with the rail, so it is part of what limits an enlargement beside the
+// player's own cards. A permanent is put where only the home (the tallest part of the rail) would
+// reach it at that scale, and the status line and the panel, which are lower, would not until later:
+// an enlarged rail stops there. Without the home in the limit it would grow on to its other limit.
+test("on the narrow rail, the commander's home is what stops an enlargement beside a permanent", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 768 });
+  await loadBoard(page, 2, "art_crop", { railScale: 2 });
+  await expect(page.locator("[data-commander-home] [data-command-dock='player']")).toBeVisible({ timeout: 30_000 });
+  const paintedScale = () => page.evaluate(() => {
+    const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+    return Math.round((rail.getBoundingClientRect().width / rail.offsetWidth) * 100) / 100;
+  });
+  // The enlargement is limited at all: 2x was asked for. The permanent then holds it to half way between 1x and that limit.
+  await expect.poll(paintedScale).toBeLessThan(2);
+  const limit = await paintedScale();
+  expect(limit).toBeGreaterThan(1.1);
+  const target = Math.round(((1 + limit) / 2) * 100) / 100;
+  await page.evaluate((target) => {
+    const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+    const box = rail.getBoundingClientRect();
+    const scale = box.width / rail.offsetWidth;
+    const home = document.querySelector("[data-commander-home] > *")!.getBoundingClientRect();
+    const reach = (box.bottom - home.top) / scale;
+    const card = document.createElement("div");
+    card.setAttribute("data-permanent-card", "probe");
+    card.setAttribute("data-probe-surface", "");
+    Object.assign(card.style, { position: "fixed", width: "40px", height: "40px", pointerEvents: "none", opacity: "0" });
+    document.querySelector("[data-testid='player-area-0']")!.append(card);
+    // Its bottom edge is level with where the home meets it at `target`; its right edge is near the rail's.
+    const wantBottom = box.bottom - target * reach;
+    const wantRight = box.right - 8;
+    card.style.left = `${wantRight - 40}px`;
+    card.style.top = `${wantBottom - 40}px`;
+    const got = card.getBoundingClientRect();
+    card.style.left = `${wantRight - 40 - (got.right - wantRight)}px`;
+    card.style.top = `${wantBottom - 40 - (got.bottom - wantBottom)}px`;
+  }, target);
+  await expect.poll(paintedScale).toBeLessThanOrEqual(target + 0.02);
+  expect(await paintedScale()).toBeGreaterThanOrEqual(target - 0.03);
+});
+
+// A reconnect makes the board out of date: the commander in the rail's home takes no input while the
+// banner is up (hover, tap, keyboard), a drag already under way sends nothing on release, and all of
+// it works again once the game is back. Modelled on the real reconnect in attackTargetPicker.spec.ts.
+test("the commander in the rail's home takes no input during a reconnect and casts again after it", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const state = boardState(2);
+  const commanderId = Number(Object.values(state.objects as Record<string, SavedCard & { id: number }>)
+    .find((object) => object.zone === "Command" && (object as unknown as { owner: number }).owner === 0)!.id);
+  const cast = { type: "CastSpell", data: { object_id: commanderId, card_id: commanderId, targets: [] } } as never;
+  let release!: () => void;
+  const back = new Promise<void>((resolve) => { release = resolve; });
+  const { sockets, actions } = await openOnlineFixture(page, state as never, {
+    database, playerCount: 2, yourPlayer: 0, resume: back,
+    legalActions: [cast], legalActionsByObject: { [commanderId]: [cast] },
+    preferences: { commandZoneDisplay: "inline", multiplayerBoardLayout: "focused" },
+  });
+  const card = page.locator("[data-commander-home] [data-command-dock='player'] button[data-object-id]").first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  const preview = page.locator("[data-card-preview]");
+  const centre = async () => { const b = (await card.boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const casts = () => actions.filter(({ action }) => action.type === "CastSpell").length;
+  // Each gesture, with what it should do: a hover or a tap shows the card, and the card takes keyboard focus.
+  const gestures = async (works: boolean) => {
+    const seen: Record<string, boolean> = {};
+    // The pointer moves off the card, and a press lands away from it: a tap's preview stays until a press elsewhere.
+    const settle = async () => {
+      await page.mouse.move(6, 6);
+      await page.mouse.move(2, 2);
+      await page.evaluate(() => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 2, clientY: 2 })));
+      await page.keyboard.press("Escape");
+      await expect(preview).toHaveCount(0);
+    };
+    // A preview comes and goes within moments: look for it while it lasts.
+    const quiet = async () => {
+      for (let sample = 0; sample < 12; sample++) {
+        if ((await preview.count()) > 0) return true;
+        await page.waitForTimeout(25);
+      }
+      return false;
+    };
+    let at = await centre();
+    await page.mouse.move(at.x, at.y);
+    seen.hover = await quiet();
+    await settle();
+    // A real touchscreen tap: a touch enter opens no hover preview, so only the card's click can show it.
+    at = await centre();
+    await page.touchscreen.tap(Math.round(at.x), Math.round(at.y));
+    seen.tap = await quiet();
+    await settle();
+    // The keyboard reaches the card only while the home is live: an inert home takes no focus.
+    // Real Tab presses walk the page's whole focus order once, until the card takes focus or the walk comes round again.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      (window as unknown as { tabWalk: WeakSet<Element> }).tabWalk = new WeakSet();
+    });
+    let step = "new";
+    for (let press = 0; press < 400 && step === "new"; press++) {
+      await page.keyboard.press("Tab");
+      step = await card.evaluate((el) => {
+        const at = document.activeElement;
+        if (at === el) return "card";
+        const walk = (window as unknown as { tabWalk: WeakSet<Element> }).tabWalk;
+        if (!at || at === document.body) return walk.has(document.body) ? "round" : (walk.add(document.body), "new");
+        return walk.has(at) ? "round" : (walk.add(at), "new");
+      });
+    }
+    seen.keyboard = step === "card";
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await settle();
+    expect(seen, works ? "after the reconnect" : "during the reconnect").toEqual({ hover: works, tap: works, keyboard: works });
+  };
+  await gestures(true);
+
+  // A drag begun before the banner: lifted, then the connection drops, then released.
+  let at = await centre();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  // Premise: the card is in the hand of the pointer.
+  await expect(page.locator("[data-command-card-carried]")).toHaveCount(1);
+  await sockets[0].close();
+  const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
+  await expect(reconnecting).toBeVisible();
+  // The banner cancels the drag under way: the card goes home while the button is still held.
+  await expect(page.locator("[data-command-card-carried]")).toHaveCount(0);
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(casts(), "a drag started before the banner sends nothing on release").toBe(0);
+
+  // A fresh drag during the banner does not start either.
+  at = await centre();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  // Nothing is lifted while the button is held: a card that lifted and then refused to drop would show here.
+  for (let sample = 0; sample < 12; sample++) {
+    expect(await page.locator("[data-command-card-carried]").count(), "no card lifts during the reconnect").toBe(0);
+    await page.waitForTimeout(25);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(casts()).toBe(0);
+  await gestures(false);
+
+  release();
+  await expect(reconnecting).toBeHidden();
+  await gestures(true);
+  at = await centre();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(casts).toBe(1);
 });

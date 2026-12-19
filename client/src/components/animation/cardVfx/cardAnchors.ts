@@ -19,6 +19,8 @@ import {
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../../../utils/visibleRect.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
@@ -48,16 +50,24 @@ export type Aim =
  *  pips cover under 0.01. */
 export const FACE_IMAGE_MIN_AREA_FRACTION = 0.25;
 
-/** The 2D linear part of a node's own transforms: its `rotate` and `scale`
- *  properties, applied after its `transform` (CSS Transforms 2), or `null`
- *  when it has none. A 3D `rotate` (an axis and an angle) is left out. */
-function nodeLinear(style: CSSStyleDeclaration): DOMMatrixReadOnly | null {
+/** The 2D linear part of a node's own zoom and transforms: its `zoom`, then
+ *  its `rotate` and `scale` properties, applied after its `transform` (CSS
+ *  Transforms 2), or `null` when it has none. A 3D `rotate` (an axis and an angle) is left out. */
+function nodeLinear(style: CSSStyleDeclaration): Pick<DOMMatrixReadOnly, "a" | "b" | "c" | "d"> | null {
   const { transform } = style;
   const rotate = style.getPropertyValue("rotate");
   const scale = style.getPropertyValue("scale");
   const has = (value: string) => value !== "" && value !== "none";
-  if (!has(transform) && !has(rotate) && !has(scale)) return null;
-  let m = new DOMMatrix();
+  const zoomText = style.getPropertyValue("zoom");
+  const zoom = parseFloat(zoomText) / (zoomText.endsWith("%") ? 100 : 1) || 1;
+  if (!has(transform) && !has(rotate) && !has(scale)) {
+    return zoom === 1 ? null : { a: zoom, b: 0, c: 0, d: zoom };
+  }
+  if (!has(rotate) && !has(scale) && transform.startsWith("matrix(")) {
+    const [a, b, c, d] = transform.slice(7, -1).split(",").map(Number);
+    return { a: a * zoom, b: b * zoom, c: c * zoom, d: d * zoom };
+  }
+  let m = new DOMMatrix().scale(zoom);
   if (has(rotate) && /^-?[\d.]+deg$/.test(rotate)) m = m.rotate(parseFloat(rotate));
   if (has(scale)) {
     const [sx, sy = sx] = scale.split(" ").map(Number);
@@ -89,7 +99,6 @@ export function measureSurface(
   let b = 0;
   let c = 0;
   let d = 1;
-  let zoom = 1;
   let opacity = 1;
   let selfStyle: CSSStyleDeclaration | null = null;
   for (let node: Element | null = el; node; node = node.parentElement) {
@@ -97,10 +106,6 @@ export function measureSurface(
     if (!selfStyle) selfStyle = style;
     // An empty value is the initial value (1), as an empty transform is `none`.
     opacity *= style.opacity === "" ? 1 : Number(style.opacity);
-    // CSS zoom changes the layout's viewport scale, not its transform matrix.
-    const cssZoom = style.getPropertyValue("zoom");
-    const factor = parseFloat(cssZoom);
-    if (factor > 0) zoom *= cssZoom.endsWith("%") ? factor / 100 : factor;
     const m = nodeLinear(style);
     if (!m) continue;
     [a, b, c, d] = [m.a * a + m.c * b, m.b * a + m.d * b, m.a * c + m.c * d, m.b * c + m.d * d];
@@ -133,12 +138,19 @@ export function measureSurface(
       }
     }
   }
+  // Some surfaces expose a viewport box before layout metrics are available.
+  // Recover their untransformed dimensions from that box when the axes permit it.
+  const determinant = Math.abs(a) * Math.abs(d) - Math.abs(b) * Math.abs(c);
+  if ((!layoutW || !layoutH) && Math.abs(determinant) > 1e-6) {
+    layoutW ||= Math.max(0, (rect.width * Math.abs(d) - rect.height * Math.abs(c)) / determinant);
+    layoutH ||= Math.max(0, (rect.height * Math.abs(a) - rect.width * Math.abs(b)) / determinant);
+  }
   return {
     pose: {
       x: rect.left + rect.width / 2 - origin.left,
       y: rect.top + rect.height / 2 - origin.top,
-      w: layoutW * zoom * Math.hypot(a, b),
-      h: layoutH * zoom * Math.hypot(c, d),
+      w: layoutW * Math.hypot(a, b),
+      h: layoutH * Math.hypot(c, d),
       angleDeg: (Math.atan2(b, a) * 180) / Math.PI,
     },
     opacity,
@@ -147,6 +159,20 @@ export function measureSurface(
 
 export function measureCardPose(el: HTMLElement, origin: DOMRectReadOnly): CardPose {
   return measureSurface(el, origin).pose;
+}
+
+/** A viewport displacement in the axes CSS translate uses on `el`.
+ * Translate precedes the element's own transform, so invert only ancestors. */
+export function viewportVector(el: HTMLElement, x: number, y: number) {
+  let a = 1, b = 0, c = 0, d = 1;
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const m = nodeLinear(getComputedStyle(node));
+    if (m) [a, b, c, d] = [m.a * a + m.c * b, m.b * a + m.d * b, m.a * c + m.c * d, m.b * c + m.d * d];
+  }
+  const determinant = a * d - b * c;
+  return determinant === 0
+    ? { x: 0, y: 0 }
+    : { x: (d * x - c * y) / determinant, y: (a * y - b * x) / determinant };
 }
 
 /** Whether `el` shows its face: it holds at least one face `<img>` (one whose
@@ -279,14 +305,32 @@ export function permanentSurface(id: ObjectId): HTMLElement | null {
   return firstRenderedOf(permanentSelectors(id));
 }
 
-/** A collapsed battlefield zone, never another zone's pile or a card to veil. */
+/** The button standing for the creatures of a pile that have no card of their own. */
+export function creaturePileButton(id: ObjectId): HTMLElement | null {
+  return firstRendered(`[data-creature-pile-launcher][data-grouped-ids~="${id}"]`);
+}
+
+/** A collapsed battlefield zone or a creature pile's button, never another zone's pile or a card to veil. */
 export function battlefieldSummary(id: ObjectId): HTMLElement | null {
-  return firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
+  return creaturePileButton(id) ?? firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
 }
 
 /** Player `id`'s HUD, where damage to them lands. */
 export function playerHudSurface(id: PlayerId): HTMLElement | null {
   return firstRendered(`[data-player-hud="${id}"]`);
+}
+
+/** Where an attack on player `id` lands: their life total, else the plate of a
+ *  seat that shows none. The viewer's plate is the whole bottom bar, whose middle
+ *  is the phase button. */
+export function playerStruckSurface(id: PlayerId): HTMLElement | null {
+  return firstRenderedOf(playerStruckSelectors(id));
+}
+
+/** The part of that surface that shows. A seat scrolled out of the split band is hit at the band's edge, where its arrow ends. */
+export function playerStruckRect(id: PlayerId): DOMRect | null {
+  const struck = playerStruckSurface(id);
+  return struck && visibleRect(struck);
 }
 
 /** Object `id`'s ghost under the permanent holding it in exile, veil-aware. */
