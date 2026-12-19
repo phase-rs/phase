@@ -42,19 +42,54 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
 }));
 
 const hostAd = vi.hoisted(() => ({ ctor: vi.fn(), dispose: vi.fn(async () => {}) }));
-vi.mock("../../adapter/draftPodHostAdapter", async (importOriginal) => ({
-  preflightDraftPodHostRecovery: (await importOriginal<typeof import("../../adapter/draftPodHostAdapter")>()).preflightDraftPodHostRecovery,
-  DraftPodHostAdapter: vi.fn().mockImplementation(function () {
+vi.mock("../../adapter/draftPodHostAdapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../adapter/draftPodHostAdapter")>();
+  return {
+    preflightDraftPodHostRecovery: actual.preflightDraftPodHostRecovery,
+    UnreadableSavedDraftError: actual.UnreadableSavedDraftError,
+    DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     hostAd.ctor();
     return {
       onEvent: () => () => {},
-      initialize: vi.fn(async () => {}),
+      initialize: vi.fn(async (
+        config: { preferredRoomCode?: string },
+        installation: {
+          enter(): Promise<() => void>;
+          isPreparingCurrent(): boolean;
+          prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+            locator: import("../../services/draftPersistence").DraftHostLocatorPublication | null;
+            commit(): () => void;
+          };
+          isPublishedCurrent(locator: import("../../services/draftPersistence").DraftHostLocatorPublication | null): boolean;
+        },
+      ) => {
+        const { publishDraftHostLocator, restoreDraftHostLocator } = await import("../../services/draftPersistence");
+        const release = await installation.enter();
+        try {
+          if (!installation.isPreparingCurrent()) throw new Error("superseded");
+          const prepared = installation.prepare({
+            roomCode: config.preferredRoomCode ?? "HOSTD",
+            status: "lobby",
+            view: null,
+            workspaceState: null,
+          });
+          if (prepared.locator) publishDraftHostLocator(prepared.locator);
+          if (!installation.isPublishedCurrent(prepared.locator)) {
+            if (prepared.locator) restoreDraftHostLocator(prepared.locator);
+            throw new Error("superseded");
+          }
+          prepared.commit()();
+        } finally {
+          release();
+        }
+      }),
       dispose: hostAd.dispose,
       status: "lobby",
       roomCode: "HOSTD",
     };
   }),
-}));
+  };
+});
 
 const persist = vi.hoisted(() => ({
   inspectActiveDraftGuest: vi.fn(),

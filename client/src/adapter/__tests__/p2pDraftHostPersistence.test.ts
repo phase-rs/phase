@@ -1,42 +1,66 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { clearDraftHostSession, saveDraftHostSession } = vi.hoisted(() => ({
+const {
+  clearDraftHostSession,
+  clearOwnedDraftHostSession,
+  releaseDraftHostSession,
+  saveDraftHostSession,
+  saveOwnedDraftHostSession,
+} = vi.hoisted(() => ({
   clearDraftHostSession: vi.fn(async () => {}),
+  clearOwnedDraftHostSession: vi.fn(async () => {}),
+  releaseDraftHostSession: vi.fn(() => true),
   saveDraftHostSession: vi.fn<(id: string, session: unknown) => Promise<void>>(async () => {}),
+  saveOwnedDraftHostSession: vi.fn<(owner: unknown, session: unknown) => Promise<void>>(async () => {}),
 }));
 
 vi.mock("../draft-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../draft-adapter")>();
+  const DraftAdapterMock = Object.assign(
+    vi.fn().mockImplementation(function () {
+      return {};
+    }),
+    {
+      forLease: vi.fn((_lease: unknown, binding: unknown) => binding),
+    },
+  );
   return {
     ...actual,
     // draft-core's workspace operations: contract-faithful fakes.
     ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
-    DraftAdapter: vi.fn().mockImplementation(function () {
-      return {};
-    }),
+    DraftAdapter: DraftAdapterMock,
   };
 });
 
 vi.mock("../../services/draftPersistence", () => ({
   clearDraftHostSession,
+  clearOwnedDraftHostSession,
+  releaseDraftHostSession,
   saveDraftHostSession,
+  saveOwnedDraftHostSession,
 }));
 
-import { P2PDraftHost } from "../p2p-draft-host";
-import type { DraftPlayerView } from "../draft-adapter";
+import { P2PDraftHost, type DraftHostEvent } from "../p2p-draft-host";
+import type {
+  DraftEngineOperationLease,
+  DraftEngineSessionOwner,
+  DraftPlayerView,
+} from "../draft-adapter";
 import {
   DRAFT_PROTOCOL_VERSION, DraftPauseReason, decodeDraftWireMessage, encodeDraftWireMessage,
   type DraftMatchBinding, type DraftP2PMessage,
 } from "../../network/draftProtocol";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
-import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import type { DraftHostSessionOwner, PersistedDraftHostSession } from "../../services/draftPersistence";
+import { draftIntergameDigest, type DraftIntergameCommand } from "../../services/intergameCommandLedger";
+import { draftProcedureFixture } from "./draftProcedureFixture";
 
 type PersistenceHost = {
   adapter: { exportSession: () => Promise<string> };
   draftStarted: boolean;
   persistQueue: Promise<void>;
-  persistSession: () => void;
+  persistSessionStrict: () => Promise<void>;
 };
 
 type AdmissionHost = PersistenceHost & {
@@ -448,7 +472,7 @@ describe("P2PDraftHost persistence disposal", () => {
     stalePrivate.adapter.exportSession = vi.fn(() => new Promise<string>((resolve) => {
       resolveStaleExport = resolve;
     }));
-    stalePrivate.persistSession();
+    void stalePrivate.persistSessionStrict().catch(() => {});
     await Promise.resolve();
     expect(stalePrivate.adapter.exportSession).toHaveBeenCalledOnce();
 
@@ -459,7 +483,7 @@ describe("P2PDraftHost persistence disposal", () => {
     const current = recoveredHost("Current host");
     const currentPrivate = current as unknown as PersistenceHost;
     currentPrivate.draftStarted = false;
-    currentPrivate.persistSession();
+    void currentPrivate.persistSessionStrict().catch(() => {});
     await currentPrivate.persistQueue;
 
     expect(saveDraftHostSession).toHaveBeenCalledTimes(1);
@@ -489,8 +513,9 @@ describe("P2PDraftHost persistence disposal", () => {
     privateHost.guestSessions.set(1, failedSession);
     privateHost.guestSessions.set(2, liveSession);
     privateHost.hostPeer.destroy = vi.fn();
-    privateHost.hostConnectionUnsub = vi.fn();
-    privateHost.persistSession();
+    const hostConnectionUnsub = vi.fn();
+    privateHost.hostConnectionUnsub = hostConnectionUnsub;
+    void privateHost.persistSessionStrict().catch(() => {});
     await privateHost.persistQueue;
     expect(saveDraftHostSession).toHaveBeenCalledWith("shared-recovery", expect.any(Object));
 
@@ -509,7 +534,8 @@ describe("P2PDraftHost persistence disposal", () => {
       expect(liveSession.send).toHaveBeenCalledBefore(clearDraftHostSession);
       expect(clearDraftHostSession).toHaveBeenCalledBefore(dispose);
       expect(dispose).toHaveBeenCalledOnce();
-      expect(privateHost.hostConnectionUnsub).toHaveBeenCalledOnce();
+      expect(hostConnectionUnsub).toHaveBeenCalledOnce();
+      expect(privateHost.hostConnectionUnsub).toBeNull();
       expect(failedSession.close).toHaveBeenCalledOnce();
       expect(liveSession.close).toHaveBeenCalledOnce();
       expect(privateHost.guestSessions.size).toBe(0);
@@ -1463,7 +1489,7 @@ describe("P2PDraftHost persistence disposal", () => {
       seatNames: Map<number, string>;
       expiredDisconnectedSeats: Set<number>;
       persistQueue: Promise<void>;
-      persistSession: () => void;
+      persistSessionStrict: () => Promise<void>;
       handleGuestMessage: (seat: number, message: unknown, session: unknown) => Promise<void>;
     };
     const session = { onDisconnect: vi.fn(() => vi.fn()), send: vi.fn(async () => {}), close: vi.fn() };
@@ -1485,7 +1511,7 @@ describe("P2PDraftHost persistence disposal", () => {
       expiredDisconnectedSeats: [1],
     }));
 
-    privateHost.persistSession();
+    void privateHost.persistSessionStrict().catch(() => {});
     await privateHost.persistQueue;
 
     // The failed leave was compensated, so the next durable snapshot must be
@@ -1569,6 +1595,15 @@ describe("P2PDraftHost persistence disposal", () => {
       type: "error",
       message: "leave rollback connectivity failed: reconnect rejected",
     });
+    await expect(host.getHostView()).rejects.toThrow("Leave engine compensation failed");
+    await expect(
+      (host as unknown as {
+        awaitAdmittedHostView: (fn: () => Promise<unknown>) => Promise<unknown>;
+      }).awaitAdmittedHostView(() => Promise.resolve({ status: "Drafting" })),
+    ).rejects.toThrow("Leave engine compensation failed");
+    await expect(
+      (host as unknown as { persistSessionStrict: () => Promise<void> }).persistSessionStrict(),
+    ).rejects.toThrow("Leave engine compensation failed");
   });
 
   it("does not extend a reconnect deadline across repeated reconnect drops", async () => {
@@ -1697,7 +1732,7 @@ describe("P2PDraftHost persistence disposal", () => {
     // `initialize()` queues this lobby save before accepting connections.
     // It must remain a pre-admission snapshot even if the join reaches the
     // queue before its earlier write gets CPU time.
-    privateHost.persistSession();
+    void privateHost.persistSessionStrict().catch(() => {});
     const session = {
       onMessage: vi.fn(),
       onDisconnect: vi.fn(() => vi.fn()),
@@ -1949,5 +1984,2183 @@ describe("P2PDraftHost persistence disposal", () => {
     expect(session.onMessage).not.toHaveBeenCalled();
     expect(session.send).not.toHaveBeenCalled();
     expect(rollbackSnapshot).toMatchObject({ seatTokens: {}, seatNames: { 0: "Host" } });
+  });
+
+  it("awaits the first durable write before resolving initialize or subscribing guests", async () => {
+    const onGuestConnected = vi.fn(() => vi.fn());
+    const host = new P2PDraftHost(
+      { id: "host-init" } as never,
+      onGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Casual",
+      undefined,
+      "shared-recovery",
+      "ABCDE",
+    );
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+
+    let saveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { saveEntered = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        saveEntered();
+        releaseSave = resolve;
+      }),
+    );
+
+    let initialized = false;
+    const init = host.initialize().then(() => { initialized = true; });
+    await entered;
+    await Promise.resolve();
+    expect(initialized).toBe(false);
+    expect(onGuestConnected).not.toHaveBeenCalled();
+
+    releaseSave();
+    await init;
+    expect(initialized).toBe(true);
+    expect(onGuestConnected).toHaveBeenCalledOnce();
+    await host.dispose();
+
+    const ephemeralOnGuestConnected = vi.fn(() => vi.fn());
+    const ephemeral = new P2PDraftHost(
+      { id: "ephemeral-init" } as never,
+      ephemeralOnGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Casual",
+    );
+    (ephemeral as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    saveDraftHostSession.mockClear();
+    await ephemeral.initialize();
+    expect(saveDraftHostSession).not.toHaveBeenCalled();
+    expect(ephemeralOnGuestConnected).toHaveBeenCalledOnce();
+    await ephemeral.dispose();
+  });
+
+  it("rejects initialize when the first durable write fails without subscribing guests", async () => {
+    const onGuestConnected = vi.fn(() => vi.fn());
+    const host = new P2PDraftHost(
+      { id: "host-init-fail" } as never,
+      onGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Casual",
+      undefined,
+      "shared-recovery",
+      "ABCDE",
+    );
+    (host as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      saveDraftHostSession.mockRejectedValueOnce(new Error("idb write failed"));
+      await expect(host.initialize()).rejects.toThrow("idb write failed");
+      expect(onGuestConnected).not.toHaveBeenCalled();
+      await host.dispose();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fences initialize when closed before, during procedure lookup, or during a held first write", async () => {
+    const makeInitHost = () => {
+      const onGuestConnected = vi.fn(() => vi.fn());
+      const host = new P2PDraftHost(
+        { id: "host-closed-init" } as never,
+        onGuestConnected,
+        { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+        "Premier",
+        8,
+        "Host",
+        "Swiss",
+        "Casual",
+        undefined,
+        "shared-recovery",
+        "ABCDE",
+      );
+      const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+      adapter.draftProcedure = vi.fn(async () => ({
+        packs_per_player: 3,
+        cards_per_pick: 1,
+        distribution: "PickAndPass",
+        min_deck_size: 40,
+        match_config: { match_type: "Bo1" },
+      }));
+      return { host, onGuestConnected, adapter };
+    };
+
+    // Closed before initialize()
+    const before = makeInitHost();
+    await before.host.dispose();
+    await expect(before.host.initialize()).rejects.toThrow("Draft host is closed");
+    expect(before.onGuestConnected).not.toHaveBeenCalled();
+
+    // Closed during ensureProcedure()
+    const duringProcedure = makeInitHost();
+    let releaseProcedure!: () => void;
+    let procedureEntered!: () => void;
+    const procGate = new Promise<void>((resolve) => { procedureEntered = resolve; });
+    duringProcedure.adapter.draftProcedure = vi.fn(
+      () => new Promise((resolve) => {
+        procedureEntered();
+        releaseProcedure = () => resolve({
+          packs_per_player: 3,
+          cards_per_pick: 1,
+          distribution: "PickAndPass",
+          min_deck_size: 40,
+          match_config: { match_type: "Bo1" },
+        });
+      }),
+    );
+    const procInit = duringProcedure.host.initialize();
+    await procGate;
+    await duringProcedure.host.dispose();
+    releaseProcedure();
+    await expect(procInit).rejects.toThrow("Draft host is closed");
+    expect(duringProcedure.onGuestConnected).not.toHaveBeenCalled();
+
+    // Closed during held first write when write resolves
+    const duringResolve = makeInitHost();
+    let saveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { saveEntered = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        saveEntered();
+        releaseSave = resolve;
+      }),
+    );
+    const resolveInit = duringResolve.host.initialize();
+    await entered;
+    let disposalSettled = false;
+    const disposal = duringResolve.host.dispose().then(() => { disposalSettled = true; });
+    await Promise.resolve();
+    expect(disposalSettled).toBe(false);
+    releaseSave();
+    await expect(resolveInit).rejects.toThrow("Draft host is closed");
+    await disposal;
+    expect(disposalSettled).toBe(true);
+    expect(duringResolve.onGuestConnected).not.toHaveBeenCalled();
+
+    // Closed during held first write when write rejects
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const duringReject = makeInitHost();
+      let rejectEntered!: () => void;
+      const enteredReject = new Promise<void>((resolve) => { rejectEntered = resolve; });
+      let rejectSave!: (error: Error) => void;
+      saveDraftHostSession.mockImplementationOnce(
+        () => new Promise<void>((_resolve, reject) => {
+          rejectEntered();
+          rejectSave = reject;
+        }),
+      );
+      const rejectInit = duringReject.host.initialize();
+      await enteredReject;
+      let rejectDisposalSettled = false;
+      const rejectDisposal = duringReject.host.dispose().then(() => { rejectDisposalSettled = true; });
+      await Promise.resolve();
+      expect(rejectDisposalSettled).toBe(false);
+      rejectSave(new Error("idb disk full"));
+      await expect(rejectInit).rejects.toThrow("idb disk full");
+      await expect(rejectDisposal).resolves.toBeUndefined();
+      expect(duringReject.onGuestConnected).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fences authoritative mutations at both entry and queued continuation once disposed", async () => {
+    // Entry guard after dispose
+    const closedHost = recoveredHost("Closed");
+    const closedAdapter = (closedHost as unknown as { adapter: Record<string, unknown> }).adapter;
+    const closedCreate = vi.fn(async () => {});
+    closedAdapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    closedAdapter.createMultiplayerDraft = closedCreate;
+    closedAdapter.getViewForSeat = vi.fn(async () => ({
+      status: "Drafting",
+      pick_number: 1,
+      seats: [
+        { seat_index: 0, is_bot: false, display_name: "Closed", picks: [] },
+        { seat_index: 1, is_bot: true, display_name: "Bot 1", picks: [] },
+      ],
+      current_pack: [],
+      pairings: [],
+      current_round: 1,
+    }));
+    closedAdapter.exportSession = vi.fn(async () => '{"status":"Drafting"}');
+    await closedHost.dispose();
+    await expect(closedHost.startDraft()).rejects.toThrow("Draft host is closed");
+    expect(closedCreate).not.toHaveBeenCalled();
+
+    // Queued continuation guard behind an in-flight mutation
+    const host = recoveredHost("Queued");
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { firstEntered = resolve; });
+    let releaseFirst!: () => void;
+    const draftingView = {
+      status: "Drafting",
+      pick_number: 1,
+      seats: [
+        { seat_index: 0, is_bot: false, display_name: "Queued", picks: [] },
+        { seat_index: 1, is_bot: true, display_name: "Bot 1", picks: [] },
+      ],
+      current_pack: [],
+      pairings: [],
+      current_round: 1,
+    } as unknown as DraftPlayerView;
+    adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    adapter.createMultiplayerDraft = vi.fn(
+      () => new Promise<void>((resolve) => {
+        firstEntered();
+        releaseFirst = resolve;
+      }),
+    );
+    adapter.getViewForSeat = vi.fn(async () => draftingView);
+    adapter.exportSession = vi.fn(async () => '{"status":"Drafting"}');
+    const submitPickForSeat = vi.fn(async () => draftingView);
+    adapter.submitPickForSeat = submitPickForSeat;
+
+    const firstMutation = host.startDraft();
+    await entered;
+    expect((host as unknown as { pendingMutations: number }).pendingMutations).toBe(1);
+
+    const queuedSecond = host.submitHostPick(["card-1"]);
+    const disposal = host.dispose();
+    releaseFirst();
+
+    await firstMutation;
+    await expect(queuedSecond).rejects.toThrow("Draft host is closed");
+    expect(submitPickForSeat).not.toHaveBeenCalled();
+    await disposal;
+  });
+
+  it("memoizes concurrent dispose and terminateDraft drains and allows terminateDraft retry on rejection", async () => {
+    // Concurrent dispose() returns exact same promise
+    const disposeHost = recoveredHost("DisposeMemo");
+    let saveEntered!: () => void;
+    const enteredSave = new Promise<void>((resolve) => { saveEntered = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        saveEntered();
+        releaseSave = resolve;
+      }),
+    );
+    void (disposeHost as unknown as PersistenceHost).persistSessionStrict().catch(() => {});
+    await enteredSave;
+
+    const d1 = disposeHost.dispose();
+    const d2 = disposeHost.dispose();
+    expect(d1).toBe(d2);
+    let dSettled = false;
+    const trackedD = d1.then(() => { dSettled = true; });
+    await Promise.resolve();
+    expect(dSettled).toBe(false);
+    releaseSave();
+    await Promise.all([trackedD, d2]);
+    expect(dSettled).toBe(true);
+
+    // Concurrent terminateDraft() returns exact same promise and clears once
+    const termHost = recoveredHost("TerminateMemo");
+    (termHost as unknown as { hostPeer: { destroy: ReturnType<typeof vi.fn> } }).hostPeer.destroy = vi.fn();
+    let clearEntered!: () => void;
+    const enteredClear = new Promise<void>((resolve) => { clearEntered = resolve; });
+    let releaseClear!: () => void;
+    clearDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        clearEntered();
+        releaseClear = resolve;
+      }),
+    );
+    const t1 = termHost.terminateDraft();
+    const t2 = termHost.terminateDraft();
+    expect(t1).toBe(t2);
+    await enteredClear;
+    releaseClear();
+    await Promise.all([t1, t2]);
+    expect(clearDraftHostSession).toHaveBeenCalledTimes(1);
+
+    // Rejecting terminateDraft() resets terminalSettlement so a later call retries cleanly
+    clearDraftHostSession.mockClear();
+    const retryHost = recoveredHost("TerminateRetry");
+    (retryHost as unknown as { hostPeer: { destroy: ReturnType<typeof vi.fn> } }).hostPeer.destroy = vi.fn();
+    let failClearEntered!: () => void;
+    const enteredFailClear = new Promise<void>((resolve) => { failClearEntered = resolve; });
+    let rejectClear!: (error: Error) => void;
+    clearDraftHostSession
+      .mockImplementationOnce(
+        () => new Promise<void>((_resolve, reject) => {
+          failClearEntered();
+          rejectClear = reject;
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const r1 = retryHost.terminateDraft();
+    const r2 = retryHost.terminateDraft();
+    expect(r1).toBe(r2);
+    await enteredFailClear;
+    rejectClear(new Error("clear blocked"));
+    await expect(r1).rejects.toThrow("clear blocked");
+    await expect(r2).rejects.toThrow("clear blocked");
+
+    const r3 = retryHost.terminateDraft();
+    expect(r3).not.toBe(r1);
+    await expect(r3).resolves.toBeUndefined();
+    expect(clearDraftHostSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("prevents a quiesced or disposed predecessor's running action and pause-resume continuation from arming timers, prevents land-suggestion reservation leaks during quiesce, and closes buffered connections", async () => {
+    vi.useFakeTimers();
+    try {
+      const makeDeferred = <T = void>() => {
+        let resolve!: (value: T) => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      };
+
+      const draftingView = (pickNumber = 1) => ({
+        status: "Drafting",
+        kind: "Premier",
+        pick_number: pickNumber,
+        current_pack_number: 1,
+        pack_count: 3,
+        cards_per_pack: 15,
+        pick_steps_per_pack: 15,
+        pass_direction: "Left",
+        current_pack: [{ instance_id: "c1", name: "Island" }],
+        pool: [],
+        pool_groups: {
+          color_groups: [],
+          type_groups: [],
+          cmc_groups: [],
+          rarity_groups: [],
+          type_filter_options: [],
+          color_filter_options: [],
+          color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+          workspace_capabilities: { rarity_group_order: null },
+          workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+        },
+        seats: [
+          { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        ],
+        pairings: [],
+        standings: [],
+        current_round: 0,
+        next_pairing_round: 1,
+        tournament_format: "Swiss",
+        pod_policy: "Competitive",
+        match_config: { match_type: "Bo1" },
+      }) as unknown as DraftPlayerView;
+
+      type TimerTestHost = {
+        adapter: {
+          createMultiplayerDraft: ReturnType<typeof vi.fn>;
+          getViewForSeat: ReturnType<typeof vi.fn>;
+          exportSession: ReturnType<typeof vi.fn>;
+          draftProcedure: ReturnType<typeof vi.fn>;
+          submitPickForSeat: ReturnType<typeof vi.fn>;
+          setSeatConnected: ReturnType<typeof vi.fn>;
+          suggestLandsForSeat: ReturnType<typeof vi.fn>;
+        };
+        draftStarted: boolean;
+        paused: boolean;
+        manualPause: boolean;
+        timerInterval: ReturnType<typeof setInterval> | null;
+        timerGeneration: number;
+        autoPickAllPending: ReturnType<typeof vi.fn>;
+        autoSubmitSideboards: ReturnType<typeof vi.fn>;
+        autoChoosePlayDraw: ReturnType<typeof vi.fn>;
+        expireReconnectGrace: ReturnType<typeof vi.fn>;
+        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+        onPickTimerTick: (generation?: number) => void;
+        startSideboardTimer: (matchId: string, durationOverride?: number) => void;
+        startPlayDrawTimer: (matchId: string, durationOverride?: number) => void;
+        reconcileEffectivePause: () => void;
+        handleGuestSessionMessage: (seat: number, msg: DraftP2PMessage, session: DraftPeerSession) => void;
+        handleGuestDisconnect: (seat: number) => void;
+        handleNewConnection: (conn: { close: () => void }) => void;
+        guestSessions: Map<number, DraftPeerSession>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        perSeatWorkspaceSnapshots: Map<number, unknown>;
+        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+        guestLandSuggestionReservations: Map<number, unknown>;
+      };
+
+      const makeCompetitiveHost = () => {
+        const host = new P2PDraftHost(
+          { id: "host-peer", destroy: vi.fn() } as never,
+          () => () => {},
+          { type: "Set", data: { set_pool_json: "{}" } },
+          "Premier",
+          2,
+          "Host",
+          "Swiss",
+          "Competitive",
+          5_000,
+          "timer-fence-pod",
+          "ABCDE",
+        );
+        const priv = host as unknown as TimerTestHost;
+        priv.adapter = {
+          createMultiplayerDraft: vi.fn(async () => draftingView(1)),
+          getViewForSeat: vi.fn(async () => draftingView(1)),
+          exportSession: vi.fn(async () => "{\"status\":\"Drafting\"}"),
+          draftProcedure: vi.fn(async () => ({
+            pod_size: 2,
+            human_seats: 2,
+            min_pod_size: 2,
+            max_pod_size: 8,
+            allowed_pod_sizes: [2, 4, 8],
+            packs_per_player: 3,
+            cards_per_pick: 1,
+            pick_selection_mode: "Direct",
+            distribution: "PickAndPass",
+            allowed_set_layouts: ["UniformByRound"],
+            min_deck_size: 40,
+            cube_min_deck_size: 40,
+            commanders_required: 0,
+            post_draft_play: "TournamentPairings",
+            launch_capability: "None",
+            match_config: { match_type: "Bo1" },
+          })),
+          submitPickForSeat: vi.fn(async () => draftingView(2)),
+          setSeatConnected: vi.fn(async () => draftingView(1)),
+          suggestLandsForSeat: vi.fn(async () => ({ Island: 17 })),
+        };
+        return { host, priv };
+      };
+
+      // Positive control: live Competitive host arms pick timer and fires autoPickAllPending at expiry
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        priv.startPickTimer(1, 2_000);
+        expect(priv.timerInterval).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(autoPickCalls).toHaveBeenCalledOnce();
+        await host.dispose();
+      }
+
+      // (a) In-flight startDraft completing during quiesceInstallation drains and leaves zero live interval
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        const gate = makeDeferred<DraftPlayerView>();
+        priv.adapter.createMultiplayerDraft.mockImplementationOnce(() => gate.promise);
+
+        const starting = host.startDraft();
+        await Promise.resolve();
+        const quiescing = host.quiesceInstallation();
+        let quiesceSettled = false;
+        void quiescing.then(() => { quiesceSettled = true; });
+        await Promise.resolve();
+        expect(quiesceSettled).toBe(false);
+
+        gate.resolve(draftingView(1));
+        await Promise.all([starting, quiescing]);
+        expect(quiesceSettled).toBe(true);
+        expect(priv.timerInterval).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+        await host.dispose();
+      }
+
+      // (b) In-flight reconcileEffectivePause async getViewForSeat(0) resolving during quiesce is drained and arms zero timer
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        priv.draftStarted = true;
+        priv.paused = true;
+        priv.manualPause = false;
+        const viewGate = makeDeferred<DraftPlayerView>();
+        priv.adapter.getViewForSeat.mockImplementationOnce(() => viewGate.promise);
+
+        priv.reconcileEffectivePause();
+        const quiescing = host.quiesceInstallation();
+        let quiesceSettled = false;
+        void quiescing.then(() => { quiesceSettled = true; });
+        await Promise.resolve();
+        expect(quiesceSettled).toBe(false);
+
+        viewGate.resolve(draftingView(1));
+        await quiescing;
+        expect(quiesceSettled).toBe(true);
+        expect(priv.timerInterval).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+        await host.dispose();
+      }
+
+      // (c) Sideboard, play/draw, and reconnect grace during quiesce arm zero timer,
+      // (e) stale generation callback ignored, (f) draft_suggest_lands during quiesce does not wedge seat,
+      // (h) resumeInstallation re-arms preserved timers and replays deferred disconnects
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        const autoSideboard = vi.fn(async () => {});
+        const autoPlayDraw = vi.fn(async () => {});
+        const expireGrace = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        priv.autoSubmitSideboards = autoSideboard;
+        priv.autoChoosePlayDraw = autoPlayDraw;
+        priv.expireReconnectGrace = expireGrace;
+        priv.draftStarted = true;
+
+        const guestSession = {
+          send: vi.fn(async () => {}),
+          close: vi.fn(),
+        } as unknown as DraftPeerSession;
+        priv.guestSessions.set(1, guestSession);
+        priv.seatTokens.set(1, "tok-1");
+        priv.seatNames.set(1, "Guest");
+
+        priv.startPickTimer(1, 3_000);
+        const staleGen = priv.timerGeneration;
+        await host.quiesceInstallation();
+        expect(priv.timerInterval).toBeNull();
+
+        // Stale generation tick ignored even if invoked directly
+        priv.onPickTimerTick(staleGen);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+
+        // Sideboard and play/draw timers during quiesced update logical fields without arming setInterval
+        priv.startSideboardTimer("m1", 2_000);
+        expect(priv.timerInterval).toBeNull();
+        priv.startPlayDrawTimer("m1", 2_000);
+        expect(priv.timerInterval).toBeNull();
+
+        // Guest disconnect during quiesced is deferred, not armed
+        priv.handleGuestDisconnect(1);
+        expect(priv.disconnectedSeats.size).toBe(0);
+
+        // Guest draft_suggest_lands during quiesced is ignored and does NOT leak a reservation
+        priv.handleGuestSessionMessage(
+          1,
+          { type: "draft_suggest_lands", requestId: "req-quiesced" },
+          guestSession,
+        );
+        expect(priv.guestLandSuggestionReservations.size).toBe(0);
+
+        // Advance timers far past all durations while quiesced: zero expiry fires
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+        expect(autoSideboard).not.toHaveBeenCalled();
+        expect(autoPlayDraw).not.toHaveBeenCalled();
+        expect(expireGrace).not.toHaveBeenCalled();
+
+        // Restore a clean pick timer remaining window, resumeInstallation re-arms timer and replays deferred disconnect
+        priv.startPickTimer(1, 3_000);
+        host.resumeInstallation(null, null);
+        // Replayed disconnect pauses the pod (freezing timer) and schedules reconnect grace
+        expect(priv.disconnectedSeats.has(1)).toBe(true);
+        expect(priv.disconnectedSeats.get(1)?.timer).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(expireGrace).toHaveBeenCalledWith(1);
+
+        // Seat 1 reconnects and draft_suggest_lands works cleanly (no wedged reservation)
+        priv.guestSessions.set(1, guestSession);
+        priv.perSeatWorkspaceSnapshots.set(1, {
+          schemaVersion: 1,
+          placements: { c1: { zone: "deck", row: 0, column: 0, order: 0 } },
+          virtualBasics: [],
+        });
+        priv.adapter.getViewForSeat.mockResolvedValueOnce({
+          ...draftingView(1),
+          status: "Deckbuilding",
+          pool: [{ instance_id: "c1", name: "Opt", type_line: "Instant" }],
+        });
+        priv.handleGuestSessionMessage(
+          1,
+          { type: "draft_suggest_lands", requestId: "req-live" },
+          guestSession,
+        );
+        await vi.waitFor(() => {
+          expect(guestSession.send).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "draft_suggest_lands_result", requestId: "req-live" }),
+          );
+        });
+        await host.dispose();
+      }
+
+      // (d) dispose() while action is in-flight prevents post-dispose startPickTimer from arming a zombie interval
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        const gate = makeDeferred<DraftPlayerView>();
+        priv.adapter.createMultiplayerDraft.mockImplementationOnce(() => gate.promise);
+
+        const starting = host.startDraft();
+        await Promise.resolve();
+        const disposing = host.dispose();
+        gate.resolve(draftingView(1));
+        await Promise.allSettled([starting, disposing]);
+
+        priv.startPickTimer(1, 2_000);
+        expect(priv.timerInterval).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+      }
+
+      // (g) Buffered preparedConnections are closed on retireInstallation() and on dispose()
+      {
+        const { host: hostA, priv: privA } = makeCompetitiveHost();
+        await hostA.quiesceInstallation();
+        const connRetire = { close: vi.fn() };
+        privA.handleNewConnection(connRetire);
+        expect(connRetire.close).not.toHaveBeenCalled();
+        hostA.retireInstallation();
+        expect(connRetire.close).toHaveBeenCalledOnce();
+        await hostA.dispose();
+
+        const { host: hostB, priv: privB } = makeCompetitiveHost();
+        await hostB.quiesceInstallation();
+        const connDispose = { close: vi.fn() };
+        privB.handleNewConnection(connDispose);
+        expect(connDispose.close).not.toHaveBeenCalled();
+        await hostB.dispose();
+        expect(connDispose.close).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function makePersistentPodHost(options: {
+    podSize?: number;
+    podPolicy?: "Competitive" | "Casual";
+    kind?: "Premier" | "Traditional" | "CommanderDraft" | "Winston";
+    persistenceId?: string;
+    gracePeriodMs?: number;
+  } = {}) {
+    const kind = options.kind ?? "Premier";
+    const podSize = options.podSize ?? 2;
+    const podPolicy = options.podPolicy ?? "Competitive";
+    const persistenceId = options.persistenceId ?? "pending-result-pod";
+    return new P2PDraftHost(
+      { id: "host-peer" } as never,
+      () => () => {},
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      kind,
+      podSize,
+      "Host",
+      "Swiss",
+      podPolicy,
+      options.gracePeriodMs ?? 60_000,
+      persistenceId,
+      "ABCDE",
+    );
+  }
+
+  function simpleDraftingView(overrides: Record<string, unknown> = {}): DraftPlayerView {
+    return {
+      status: "Drafting",
+      kind: "Premier",
+      launch_capability: "None",
+      distribution: "PickAndPass",
+      commanders_required: 0,
+      current_pack: [{ instance_id: "c1", name: "Opt" }],
+      required_pick_count: 1,
+      draft_effects: [],
+      pool: [],
+      pool_groups: {
+        color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+        type_filter_options: [], color_filter_options: [],
+        color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+        workspace_capabilities: { rarity_group_order: null },
+        workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+      },
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+      ],
+      current_pack_number: 1,
+      pick_number: 1,
+      pass_direction: "Left",
+      cards_per_pack: 15,
+      pack_count: 3,
+      min_deck_size: 40,
+      addable_cards: [],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      tournament_format: "Swiss",
+      pod_policy: "Competitive",
+      pairings: [],
+      match_config: { match_type: "Bo1" },
+      ...overrides,
+    } as unknown as DraftPlayerView;
+  }
+
+  it("keeps a pick dirty when export fails and commits it on retry without re-reducing", async () => {
+    const host = makePersistentPodHost({ podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+    };
+    const submitPickForSeat = vi.fn(async () => simpleDraftingView({ pick_number: 2 }));
+    const exportSession = vi.fn()
+      .mockRejectedValueOnce(new Error("export failed"))
+      .mockRejectedValueOnce(new Error("export still failed"))
+      .mockResolvedValueOnce('{"pick":1}');
+    priv.draftStarted = true;
+    priv.adapter = {
+      submitPickForSeat,
+      getViewForSeat: vi.fn(async () => simpleDraftingView({ pick_number: 2 })),
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession,
+    };
+
+    const events = vi.fn();
+    host.onEvent(events);
+
+    await expect(host.submitHostPick(["c1"])).rejects.toThrow("export failed");
+    expect(submitPickForSeat).toHaveBeenCalledOnce();
+    expect(saveDraftHostSession).not.toHaveBeenCalled();
+    expect(() => host.isStarted).toThrow("awaiting durability");
+    expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "pickReceived" }));
+
+    // A second pick while export still fails must not invoke submitPickForSeat again.
+    await expect(host.submitHostPick(["c2"])).rejects.toThrow("export still failed");
+    expect(submitPickForSeat).toHaveBeenCalledOnce();
+
+    // Once export succeeds, getHostView() flushes the pending pick without re-reducing.
+    const view = await host.getHostView();
+    expect(view.pick_number).toBe(2);
+    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+    expect(saveDraftHostSession).toHaveBeenCalledWith("pending-result-pod", expect.objectContaining({
+      draftSessionJson: '{"pick":1}',
+    }));
+    expect(submitPickForSeat).toHaveBeenCalledOnce();
+    expect(host.isStarted).toBe(true);
+
+    // Non-persistent sibling remains unaffected.
+    const nonPersistent = ephemeralHost("Local");
+    const ep = nonPersistent as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+    };
+    ep.draftStarted = true;
+    ep.adapter = {
+      submitPickForSeat: vi.fn(async () => simpleDraftingView()),
+      getViewForSeat: vi.fn(async () => simpleDraftingView()),
+      allPicksSubmitted: vi.fn(async () => false),
+    };
+    await nonPersistent.submitHostPick(["c1"]);
+    expect(nonPersistent.isStarted).toBe(true);
+    await host.dispose();
+    await nonPersistent.dispose();
+  });
+
+  it("replays an exact captured pick snapshot without re-exporting after a failed save", async () => {
+    const host = makePersistentPodHost({ podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+    };
+    const submitPickForSeat = vi.fn(async () => simpleDraftingView({ pick_number: 2 }));
+    const exportSession = vi.fn(async () => '{"captured":"exact-pick"}');
+    priv.draftStarted = true;
+    priv.adapter = {
+      submitPickForSeat,
+      getViewForSeat: vi.fn(async () => simpleDraftingView({ pick_number: 2 })),
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession,
+    };
+    const events = vi.fn();
+    host.onEvent(events);
+
+    saveDraftHostSession
+      .mockRejectedValueOnce(new Error("IDB busy"))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(host.submitHostPick(["c1"])).rejects.toThrow("IDB busy");
+    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+    const firstSnapshot = saveDraftHostSession.mock.calls[0]?.[1];
+    expect(() => host.isPaused).toThrow("awaiting durability");
+    expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "viewUpdated" }));
+
+    await host.getHostView();
+    expect(exportSession).toHaveBeenCalledOnce();
+    expect(submitPickForSeat).toHaveBeenCalledOnce();
+    expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+    expect(saveDraftHostSession).toHaveBeenNthCalledWith(2, "pending-result-pod", firstSnapshot);
+    expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "viewUpdated" }));
+    expect(host.isPaused).toBe(false);
+
+    // Hostile sibling: a failed lobby save also stays captured and commits on retry.
+    saveDraftHostSession.mockClear();
+    const lobbyHost = makePersistentPodHost({ persistenceId: "lobby-captured-pod" });
+    const lobbyPriv = lobbyHost as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+    };
+    lobbyPriv.adapter = {
+      draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 2, human_seats: 2 })),
+    };
+    saveDraftHostSession
+      .mockRejectedValueOnce(new Error("lobby write failed"))
+      .mockResolvedValueOnce(undefined);
+    await expect(lobbyHost.initialize()).rejects.toThrow("lobby write failed");
+    const lobbySnapshot = saveDraftHostSession.mock.calls[0]?.[1];
+    expect(() => lobbyHost.isStarted).toThrow("awaiting durability");
+    await lobbyHost.getHostView();
+    expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+    expect(saveDraftHostSession).toHaveBeenNthCalledWith(2, "lobby-captured-pod", lobbySnapshot);
+    expect(lobbyHost.isStarted).toBe(false);
+
+    await host.dispose();
+    await lobbyHost.dispose();
+  });
+
+  it("blocks reads and further saves when session-ended leave engine compensation fails and flushes prior picks before leave", async () => {
+    const host = makePersistentPodHost({ podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      guestSessions: Map<number, unknown>;
+      seatTokens: Map<number, string>;
+      seatNames: Map<number, string>;
+      handleGuestMessage: (seat: number, msg: unknown, session: unknown) => Promise<void>;
+      persistSessionStrict: () => Promise<void>;
+    };
+    let disconnect!: () => void;
+    const session = {
+      onDisconnect: vi.fn((cb: () => void) => {
+        disconnect = cb;
+        return vi.fn();
+      }),
+      send: vi.fn(async () => {}),
+      close: vi.fn(),
+    };
+    priv.draftStarted = true;
+    priv.guestSessions.set(1, session);
+    priv.seatTokens.set(1, "leave-token");
+    priv.seatNames.set(1, "Guest");
+    let stateJson = '{"pick":0}';
+    priv.adapter = {
+      submitPickForSeat: vi.fn(async () => {
+        stateJson = '{"pick":1}';
+        return simpleDraftingView();
+      }),
+      getViewForSeat: vi.fn(async () => simpleDraftingView()),
+      allPicksSubmitted: vi.fn(async () => false),
+      setSeatConnected: vi.fn()
+        .mockResolvedValueOnce(simpleDraftingView())
+        .mockRejectedValueOnce(new Error("session-ended engine rollback failed")),
+      exportSession: vi.fn(async () => stateJson),
+    };
+
+    // First create an unrelated failed pick save, then invoke leave: leave must
+    // flush the prior pick BEFORE mutating, never discarding the prior pick.
+    saveDraftHostSession
+      .mockRejectedValueOnce(new Error("pick save failed"))
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => {
+        disconnect();
+        return Promise.reject(new Error("leave save failed"));
+      });
+
+    await expect(host.submitHostPick(["c1"])).rejects.toThrow("pick save failed");
+    await expect(priv.handleGuestMessage(1, {
+      type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: "leave-token",
+    }, session)).rejects.toThrow("leave save failed");
+
+    // Prior pick was flushed on call 2; leave save attempted on call 3; no call 4 after failed rollback.
+    expect(saveDraftHostSession).toHaveBeenCalledTimes(3);
+    expect(saveDraftHostSession).toHaveBeenNthCalledWith(2, "pending-result-pod", expect.objectContaining({
+      draftSessionJson: '{"pick":1}',
+      seatTokens: { 1: "leave-token" },
+    }));
+    await expect(host.getHostView()).rejects.toThrow("Leave engine compensation failed");
+    await expect(priv.persistSessionStrict()).rejects.toThrow("Leave engine compensation failed");
+    await host.dispose();
+  });
+
+  it("saves disconnected recovery after a failed reconnect save instead of replaying its connected snapshot", async () => {
+    const host = makePersistentPodHost({ podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      seatTokens: Map<number, string>;
+      seatNames: Map<number, string>;
+      disconnectedSeats: Map<number, { deadlineAt: number; timer: null }>;
+      handleReconnect: (session: unknown, token: string) => Promise<void>;
+    };
+    let connected = false;
+    priv.draftStarted = true;
+    priv.seatTokens.set(1, "guest-token");
+    priv.seatNames.set(1, "Guest");
+    priv.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
+    priv.adapter = {
+      setSeatConnected: vi.fn(async (_seat: number, next: boolean) => {
+        connected = next;
+        return simpleDraftingView();
+      }),
+      exportSession: vi.fn(async () => JSON.stringify({ connected })),
+      getViewForSeat: vi.fn(async () => simpleDraftingView()),
+    };
+    const session = {
+      onDisconnect: vi.fn(() => vi.fn()),
+      onMessage: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      close: vi.fn(),
+    };
+    saveDraftHostSession
+      .mockRejectedValueOnce(new Error("IDB unavailable"))
+      .mockResolvedValueOnce(undefined);
+
+    await priv.handleReconnect(session, "guest-token");
+
+    expect(priv.adapter.setSeatConnected).toHaveBeenNthCalledWith(1, 1, true);
+    expect(priv.adapter.setSeatConnected).toHaveBeenNthCalledWith(2, 1, false);
+    expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+    expect(saveDraftHostSession.mock.calls[0]?.[1]).toMatchObject({ draftSessionJson: '{"connected":true}' });
+    expect(saveDraftHostSession.mock.calls[1]?.[1]).toMatchObject({ draftSessionJson: '{"connected":false}' });
+    expect(session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_reconnect_ack" }));
+    expect(session.close).toHaveBeenCalledWith("Reconnect failed");
+    await host.dispose();
+  });
+
+  it("blocks reads and further saves when reconnect engine compensation fails", async () => {
+    const host = makePersistentPodHost({ podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      seatTokens: Map<number, string>;
+      seatNames: Map<number, string>;
+      disconnectedSeats: Map<number, { deadlineAt: number; timer: null }>;
+      handleReconnect: (session: unknown, token: string) => Promise<void>;
+      persistSessionStrict: () => Promise<void>;
+    };
+    priv.draftStarted = true;
+    priv.seatTokens.set(1, "guest-token");
+    priv.seatNames.set(1, "Guest");
+    priv.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
+    priv.adapter = {
+      setSeatConnected: vi.fn()
+        .mockResolvedValueOnce(simpleDraftingView())
+        .mockRejectedValueOnce(new Error("engine disconnect rollback failed")),
+      exportSession: vi.fn(async () => '{"connected":true}'),
+      getViewForSeat: vi.fn(async () => simpleDraftingView()),
+    };
+    const session = {
+      onDisconnect: vi.fn(() => vi.fn()),
+      onMessage: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      close: vi.fn(),
+    };
+    saveDraftHostSession.mockRejectedValueOnce(new Error("IDB unavailable"));
+
+    await priv.handleReconnect(session, "guest-token");
+
+    // No recovery save over diverged engine state.
+    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+    expect(session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_reconnect_ack" }));
+    await expect(host.getHostView()).rejects.toThrow("Reconnect engine compensation failed");
+    await expect(priv.persistSessionStrict()).rejects.toThrow("Reconnect engine compensation failed");
+    await host.dispose();
+  });
+
+  it("keeps a failed disconnected-admission rollback pending until flushed before the next admission", async () => {
+    const host = makePersistentPodHost({ podSize: 3, podPolicy: "Casual" });
+    const priv = host as unknown as Omit<AdmissionHost, "adapter"> & {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+    };
+    priv.adapter = {
+      draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 3 })),
+    };
+    await host.initialize();
+    saveDraftHostSession.mockClear();
+
+    let disconnectAlice!: () => void;
+    const aliceSession = {
+      onDisconnect: vi.fn((cb: () => void) => {
+        disconnectAlice = cb;
+        return vi.fn();
+      }),
+      onMessage: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      close: vi.fn(),
+    };
+    const bobSession = {
+      onDisconnect: vi.fn(() => vi.fn()),
+      onMessage: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      close: vi.fn(),
+    };
+
+    // Alice's admission write succeeds while Alice disconnects mid-save; then
+    // rollbackDisconnectedAdmission's removal save fails and stays pending.
+    saveDraftHostSession
+      .mockImplementationOnce(async () => { disconnectAlice(); })
+      .mockRejectedValueOnce(new Error("rollback write failed"))
+      .mockRejectedValueOnce(new Error("storage still down"))
+      .mockResolvedValue(undefined);
+
+    await priv.handleNewGuest(aliceSession, "Alice");
+    expect(priv.seatTokens.size).toBe(0);
+    expect(() => host.isFull).toThrow("awaiting durability");
+
+    // While storage is still down, Bob's admission fails at pre-flush without allocating a seat.
+    await expect(priv.handleNewGuest(bobSession, "Bob")).rejects.toThrow("storage still down");
+    expect(priv.seatTokens.size).toBe(0);
+
+    // Once storage recovers, Bob's admission flushes Alice's removal snapshot BEFORE admitting Bob.
+    await priv.handleNewGuest(bobSession, "Bob");
+    expect(saveDraftHostSession).toHaveBeenCalledTimes(5);
+    expect(saveDraftHostSession.mock.calls[3]?.[1]).toMatchObject({ seatTokens: {} });
+    expect(saveDraftHostSession.mock.calls[4]?.[1]).toMatchObject({
+      seatNames: expect.objectContaining({ 1: "Bob" }),
+    });
+    expect(bobSession.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_welcome", seatIndex: 1 }));
+    await host.dispose();
+  });
+
+  it("commits start and initial bot picks as one durable transaction", async () => {
+    const host = makePersistentPodHost({ podSize: 3, podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+    };
+    const botPicked: number[] = [];
+    const botDraftingView = (seat: number): DraftPlayerView => simpleDraftingView({
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Bot 1", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 2, display_name: "Bot 2", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+      ],
+      current_pack: [{ instance_id: `card-${seat}`, name: "Opt" }],
+    });
+    const submitPickForSeat = vi.fn(async (seat: number) => {
+      botPicked.push(seat);
+      return botDraftingView(seat);
+    });
+    priv.adapter = {
+      draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 1 })),
+      loadCardDatabase: vi.fn(async () => 0),
+      createMultiplayerDraft: vi.fn(async () => botDraftingView(0)),
+      getViewForSeat: vi.fn(async (seat: number) => botDraftingView(seat)),
+      submitPickForSeat,
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession: vi.fn(async () => JSON.stringify({ botPicked })),
+    };
+
+    await host.initialize();
+    saveDraftHostSession.mockClear();
+
+    await host.startDraft(true);
+
+    expect(botPicked).toEqual([1, 2]);
+    expect(submitPickForSeat).toHaveBeenCalledTimes(2);
+    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+    expect(saveDraftHostSession).toHaveBeenCalledWith("pending-result-pod", expect.objectContaining({
+      draftStarted: true,
+      draftSessionJson: JSON.stringify({ botPicked: [1, 2] }),
+    }));
+    await host.dispose();
+  });
+
+  it("settles each later pick before running the next independent bot pick reducer", async () => {
+    const host = makePersistentPodHost({ podSize: 3, podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+    };
+    const order: string[] = [];
+    const viewFor = (seat: number): DraftPlayerView => simpleDraftingView({
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Bot 1", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 2, display_name: "Bot 2", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+      ],
+      current_pack: [{ instance_id: `card-${seat}`, name: "Opt" }],
+    });
+    const submitPickForSeat = vi.fn(async (seat: number) => {
+      order.push(`reduce:${seat}`);
+      return viewFor(seat);
+    });
+    const submitPickWithDraftEffectForSeat = vi.fn(async (seat: number) => {
+      order.push(`effect-reduce:${seat}`);
+      return viewFor(seat);
+    });
+    priv.draftStarted = true;
+    priv.adapter = {
+      getViewForSeat: vi.fn(async (seat: number) => viewFor(seat)),
+      submitPickForSeat,
+      submitPickWithDraftEffectForSeat,
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession: vi.fn(async () => JSON.stringify({ order })),
+    };
+
+    // Seat 0 commits, bot 1 fails its save -> bot 2 must NEVER run its reducer.
+    saveDraftHostSession
+      .mockImplementationOnce(async () => { order.push("save:0"); })
+      .mockImplementationOnce(async () => {
+        order.push("save-fail:1");
+        throw new Error("bot 1 save failed");
+      })
+      .mockImplementationOnce(async () => {
+        order.push("save-still-fail:1");
+        throw new Error("bot 1 save still failed");
+      })
+      .mockImplementation(async () => { order.push("save:ok"); });
+
+    await expect(host.submitHostPick(["c0"])).rejects.toThrow("bot 1 save failed");
+    expect(order).toEqual(["reduce:0", "save:0", "reduce:1", "save-fail:1"]);
+    expect(submitPickForSeat).toHaveBeenCalledTimes(2);
+
+    // An independent pick invoked while bot 1's result is still uncommitted
+    // must settle bot 1 via beforeIndependentReducer() before reducing bot 2.
+    const resolveBotPicks = Reflect.get(host, "resolveBotPicks") as (
+      options: { emit: boolean; persist: boolean },
+    ) => Promise<void>;
+    await expect(resolveBotPicks.call(host, { emit: true, persist: true }))
+      .rejects.toThrow("bot 1 save still failed");
+    expect(submitPickForSeat).toHaveBeenCalledTimes(2);
+
+    // Draft-effect pick (Cogwork Librarian) settles the failed bot 1 snapshot first.
+    await host.submitHostPickWithDraftEffect("cogwork-1", ["c0", "c1"]);
+    expect(submitPickWithDraftEffectForSeat).toHaveBeenCalledOnce();
+    expect(order[5]).toBe("save:ok");
+    expect(order[6]).toBe("effect-reduce:0");
+    await host.dispose();
+  });
+
+  it.each([
+    "draft_pick",
+    "draft_pick_with_draft_effect",
+    "draft_pile_decision",
+    "draft_submit_deck",
+  ] as const)("does not deliver a saved %s acknowledgement to a replacement session", async (commandType) => {
+    const host = makePersistentPodHost({
+      kind: commandType === "draft_pile_decision" ? "Winston" : "Premier",
+      podPolicy: "Casual",
+    });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+      handleGuestSessionMessage: (seat: number, msg: unknown, session: unknown) => void;
+      mutationQueue: Promise<void>;
+    };
+    priv.draftStarted = true;
+    const baseView = simpleDraftingView({
+      status: commandType === "draft_submit_deck" ? "Deckbuilding" : "Drafting",
+    });
+    priv.adapter = {
+      submitPickForSeat: vi.fn(async () => baseView),
+      submitPickWithDraftEffectForSeat: vi.fn(async () => baseView),
+      submitSharedStackDecisionForSeat: vi.fn(async () => baseView),
+      submitDeckForSeat: vi.fn(async () => baseView),
+      getViewForSeat: vi.fn(async () => baseView),
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession: vi.fn(async () => "{}"),
+    };
+
+    const makeMsg = (id: string): DraftP2PMessage => {
+      switch (commandType) {
+        case "draft_pick":
+          return { type: "draft_pick", cardInstanceIds: ["c1"] };
+        case "draft_pick_with_draft_effect":
+          return { type: "draft_pick_with_draft_effect", effectCardInstanceId: "cogwork", cardInstanceIds: ["c1", "c2"] };
+        case "draft_pile_decision":
+          return { type: "draft_pile_decision", pile: 0, decision: "Take" };
+        case "draft_submit_deck":
+          return { type: "draft_submit_deck", submissionId: id, mainDeck: ["Island"], commanders: [] };
+      }
+    };
+    const expectedAckType = commandType === "draft_submit_deck"
+      ? "draft_deck_submit_ack"
+      : "draft_pick_ack";
+
+    // Positive control: same session DOES receive the acknowledgement.
+    const sameSession = { send: vi.fn(async () => {}), close: vi.fn() };
+    priv.guestSessions.set(1, sameSession);
+    priv.handleGuestSessionMessage(1, makeMsg("same-sub"), sameSession);
+    await priv.mutationQueue;
+    expect(sameSession.send).toHaveBeenCalledWith(expect.objectContaining({ type: expectedAckType }));
+
+    // Replacement during in-flight save: replacementSession must NOT receive the ack.
+    const oldSession = { send: vi.fn(async () => {}), close: vi.fn() };
+    const replacementSession = { send: vi.fn(async () => {}), close: vi.fn() };
+    priv.guestSessions.set(1, oldSession);
+
+    let markSaving!: () => void;
+    const saving = new Promise<void>((resolve) => { markSaving = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      markSaving();
+      releaseSave = resolve;
+    }));
+
+    priv.handleGuestSessionMessage(1, makeMsg("replaced-sub"), oldSession);
+    await saving;
+    priv.guestSessions.set(1, replacementSession);
+    releaseSave();
+    await priv.mutationQueue;
+
+    expect(saveDraftHostSession).toHaveBeenCalled();
+    expect(replacementSession.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: expectedAckType }),
+    );
+    expect(oldSession.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: expectedAckType }),
+    );
+    await host.dispose();
+  });
+
+  it("refuses synchronous and Commander reads while a persistent host result is dirty or blocked", async () => {
+    const host = makePersistentPodHost({ kind: "CommanderDraft", podPolicy: "Casual" });
+    const priv = host as unknown as {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      guestSessions: Map<number, unknown>;
+      seatTokens: Map<number, string>;
+      seatNames: Map<number, string>;
+      perSeatWorkspaceSnapshots: Map<number, unknown>;
+      handleGuestMessage: (seat: number, msg: unknown, session: unknown) => Promise<void>;
+    };
+    priv.draftStarted = true;
+    const workspace = {
+      schemaVersion: 1,
+      placements: { c1: { zone: "deck", row: 0, column: 0, order: 0 } },
+      virtualBasics: [],
+    };
+    priv.perSeatWorkspaceSnapshots.set(0, workspace);
+    const commanderView = simpleDraftingView({
+      status: "Complete",
+      kind: "CommanderDraft",
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: true, pick_status: "NotDrafting", active_pack_count: 0, drafted_card_count: 60, face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Bot", is_bot: true, connected: true, has_submitted_deck: true, pick_status: "NotDrafting", active_pack_count: 0, drafted_card_count: 60, face_up_draft_cards: [] },
+      ],
+    });
+    const sessionJson = JSON.stringify({
+      pools: [[{ name: "Island" }], [{ name: "Forest" }]],
+      submitted_decks: {
+        0: { seat: 0, main_deck: ["Island"], commanders: ["Sol Ring"] },
+        1: { seat: 1, main_deck: ["Forest"], commanders: ["Sol Ring"] },
+      },
+    });
+    priv.adapter = {
+      submitPickForSeat: vi.fn(async () => simpleDraftingView()),
+      getViewForSeat: vi.fn(async () => simpleDraftingView()),
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession: vi.fn(async () => sessionJson),
+      getBotDeck: vi.fn(async () => ({ main_deck: ["Forest"], lands: {}, commander: ["Sol Ring"] })),
+      boosterPackPoolForGame: vi.fn(async () => ["TST"]),
+      setSeatConnected: vi.fn()
+        .mockResolvedValueOnce(simpleDraftingView())
+        .mockRejectedValueOnce(new Error("engine rollback failed")),
+    };
+
+    // Dirty state with storage rejecting: all 5 sync getters + Commander reads & launches refuse.
+    saveDraftHostSession.mockRejectedValue(new Error("disk offline"));
+    await expect(host.submitHostPick(["c1"])).rejects.toThrow("disk offline");
+
+    expect(() => host.isFull).toThrow("awaiting durability");
+    expect(() => host.isStarted).toThrow("awaiting durability");
+    expect(() => host.isPaused).toThrow("awaiting durability");
+    expect(() => host.activeTimerContext).toThrow("awaiting durability");
+    expect(() => host.getHostWorkspaceState()).toThrow("awaiting durability");
+    await expect(host.commanderSeatDecks(commanderView, 0)).rejects.toThrow("disk offline");
+    await expect(host.podCommanderDeckPayload(commanderView, 0)).rejects.toThrow("disk offline");
+    await expect(host.boosterPackPoolForGame()).rejects.toThrow("disk offline");
+    const dummyDecks = {
+      hostDeck: { main_deck: ["Island"], sideboard: [], commander: ["Sol Ring"] },
+      liveSeatDecks: [{ seat: 0, deck: { main_deck: ["Island"], sideboard: [], commander: ["Sol Ring"] } }],
+      engineSeatDecks: [],
+    };
+    await expect(
+      host.sendCommanderLaunches(
+        commanderView, "g1", "ABCDE", dummyDecks, vi.fn(async () => {}), new AbortController().signal,
+      ),
+    ).rejects.toThrow("awaiting durability");
+
+    // Reach-guard once flushed clean: all getters, defensive clone, and Commander methods succeed.
+    saveDraftHostSession.mockResolvedValue(undefined);
+    await host.getHostView();
+    expect(host.isStarted).toBe(true);
+    expect(host.isPaused).toBe(false);
+    expect(host.isFull).toBe(false);
+    expect(host.activeTimerContext).toBeNull();
+    const cloned = host.getHostWorkspaceState() as { placements: Record<string, unknown> };
+    cloned.placements.c1 = { zone: "sideboard", row: 9, column: 9, order: 9 };
+    expect((host.getHostWorkspaceState() as { placements: Record<string, { zone: string }> }).placements.c1.zone)
+      .toBe("deck");
+    const decks = await host.commanderSeatDecks(commanderView, 0);
+    expect(decks.hostDeck.main_deck).toEqual(["Island"]);
+    const payload = await host.podCommanderDeckPayload(commanderView, 0);
+    expect(payload.booster_pack_pool).toEqual(["TST"]);
+    await expect(host.boosterPackPoolForGame()).resolves.toEqual(["TST"]);
+    await expect(
+      host.sendCommanderLaunches(
+        commanderView, "g1", "ABCDE", decks, vi.fn(async () => {}), new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
+
+    // Blocked state refuses all synchronous getters and Commander methods.
+    const guestSession = { onDisconnect: vi.fn(() => vi.fn()), send: vi.fn(async () => {}), close: vi.fn() };
+    priv.guestSessions.set(1, guestSession);
+    priv.seatTokens.set(1, "tok-1");
+    priv.seatNames.set(1, "Guest");
+    saveDraftHostSession.mockRejectedValueOnce(new Error("leave write failed"));
+    await expect(priv.handleGuestMessage(1, {
+      type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: "tok-1",
+    }, guestSession)).rejects.toThrow("leave write failed");
+
+    expect(() => host.isStarted).toThrow("Leave engine compensation failed");
+    expect(() => host.getHostWorkspaceState()).toThrow("Leave engine compensation failed");
+    await expect(host.commanderSeatDecks(commanderView, 0)).rejects.toThrow("Leave engine compensation failed");
+    await expect(
+      host.sendCommanderLaunches(
+        commanderView, "g1", "ABCDE", decks, vi.fn(async () => {}), new AbortController().signal,
+      ),
+    ).rejects.toThrow("Leave engine compensation failed");
+    await host.dispose();
+  });
+
+  it("stops a timer auto-pick sweep at its first failed save and resumes the next seat after exact retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive" });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+        mutationQueue: Promise<void>;
+        timerContext: string | null;
+      };
+      const reduced: number[] = [];
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async (seat: number) => simpleDraftingView({
+          status: reduced.length >= 2 ? "Deckbuilding" : "Drafting",
+          current_pack: reduced.includes(seat) ? null : [{ instance_id: `c-${seat}`, name: "Opt" }],
+        })),
+        submitPickForSeat: vi.fn(async (seat: number) => {
+          reduced.push(seat);
+          return simpleDraftingView();
+        }),
+        allPicksSubmitted: vi.fn(async () => reduced.length >= 2),
+        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
+      };
+
+      saveDraftHostSession
+        .mockRejectedValueOnce(new Error("seat 0 save failed"))
+        .mockResolvedValue(undefined);
+
+      priv.startPickTimer(0, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+
+      // Seat 0 reduced and failed its save: seat 1 must NOT reduce, pickReceived NOT emitted, timer stays armed.
+      expect(reduced).toEqual([0]);
+      expect(saveDraftHostSession).toHaveBeenCalledOnce();
+      expect(saveDraftHostSession.mock.calls[0]?.[1]).toMatchObject({
+        draftSessionJson: '{"reduced":[0]}',
+      });
+      expect(events.filter((t) => t === "pickReceived")).toHaveLength(0);
+      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
+      expect(priv.timerContext).toBe("pick");
+
+      // Next tick while dirty is a no-op (no second timerExpired, no extra save).
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      expect(reduced).toEqual([0]);
+      expect(saveDraftHostSession).toHaveBeenCalledOnce();
+      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
+
+      // Flush seat 0's exact snapshot via getHostView(), then next tick picks seat 1 only.
+      await host.getHostView();
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(saveDraftHostSession.mock.calls[1]?.[1]).toMatchObject({
+        draftSessionJson: '{"reduced":[0]}',
+      });
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      expect(reduced).toEqual([0, 1]);
+      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
+      expect(host.activeTimerContext).toBeNull();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes a timed round when the final seat's failed save is retried", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 1, podPolicy: "Competitive" });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+        mutationQueue: Promise<void>;
+        timerContext: string | null;
+      };
+      const reduced: number[] = [];
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView({
+          status: reduced.length >= 1 ? "Deckbuilding" : "Drafting",
+          seats: [
+            { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: reduced.length, face_up_draft_cards: [] },
+          ],
+          current_pack: reduced.length >= 1 ? null : [{ instance_id: "c-0", name: "Opt" }],
+        })),
+        submitPickForSeat: vi.fn(async (seat: number) => {
+          reduced.push(seat);
+          return simpleDraftingView({ status: "Deckbuilding" });
+        }),
+        allPicksSubmitted: vi.fn(async () => reduced.length >= 1),
+        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
+      };
+
+      saveDraftHostSession
+        .mockRejectedValueOnce(new Error("final seat save failed"))
+        .mockResolvedValue(undefined);
+
+      priv.startPickTimer(0, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+
+      expect(reduced).toEqual([0]);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(0);
+      expect(events.filter((t) => t === "draftComplete")).toHaveLength(0);
+      expect(priv.timerContext).toBe("pick");
+
+      await host.getHostView();
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+
+      expect(reduced).toEqual([0]);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(1);
+      expect(events.filter((t) => t === "draftComplete")).toHaveLength(1);
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(host.activeTimerContext).toBeNull();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("persists a disconnect that arrived during a sustained storage outage once the prior pick flushes", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive", gracePeriodMs: 60_000 });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+        handleGuestDisconnect: (seat: number) => void;
+        mutationQueue: Promise<void>;
+      };
+      priv.draftStarted = true;
+      const guestSession = { send: vi.fn(async () => {}) };
+      priv.guestSessions.set(1, guestSession);
+      priv.seatTokens.set(1, "guest-token");
+      priv.seatNames.set(1, "Guest");
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.adapter = {
+        submitPickForSeat: vi.fn(async () => simpleDraftingView()),
+        setSeatConnected: vi.fn(async () => simpleDraftingView()),
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        allPicksSubmitted: vi.fn(async () => false),
+        exportSession: vi.fn(async () => '{"state":"ok"}'),
+      };
+
+      // Sustained storage outage while pick fails and seat 1 disconnects.
+      saveDraftHostSession.mockRejectedValue(new Error("storage outage"));
+      await expect(host.submitHostPick(["c1"])).rejects.toThrow("storage outage");
+
+      const t0 = Date.now();
+      priv.handleGuestDisconnect(1);
+      expect(priv.disconnectedSeats.get(1)).toEqual({ deadlineAt: t0 + 60_000, timer: null });
+      expect(priv.adapter.setSeatConnected).not.toHaveBeenCalled();
+
+      // Advancing 10 s while dirty neither fires grace nor drops the disconnect.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(priv.adapter.setSeatConnected).not.toHaveBeenCalled();
+      expect(events).not.toContain("seatDisconnected");
+
+      // Storage recovers: getHostView() flushes the pick AND drains the pending disconnect.
+      saveDraftHostSession.mockResolvedValue(undefined);
+      await host.getHostView();
+
+      expect(priv.adapter.setSeatConnected).toHaveBeenCalledExactlyOnceWith(1, false);
+      expect(host.isPaused).toBe(true);
+      expect(events).toContain("seatDisconnected");
+      expect(events).toContain("draftPaused");
+      expect(priv.disconnectedSeats.get(1)?.deadlineAt).toBe(t0 + 60_000);
+      expect(priv.disconnectedSeats.get(1)?.timer).not.toBeNull();
+      const lastSaved = saveDraftHostSession.mock.calls[saveDraftHostSession.mock.calls.length - 1]?.[1] as {
+        reconnectDeadlines?: Record<number, number>;
+      };
+      expect(lastSaved.reconnectDeadlines?.[1]).toBe(t0 + 60_000);
+
+      // Lobby disconnect guard (!draftStarted) commits without calling setSeatConnected.
+      const lobbyHost = makePersistentPodHost({ persistenceId: "lobby-disconnect-pod", podSize: 2 });
+      const lobbyPriv = lobbyHost as unknown as typeof priv;
+      lobbyPriv.adapter = {
+        draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 2, human_seats: 2 })),
+        setSeatConnected: vi.fn(async () => simpleDraftingView()),
+      };
+      await lobbyHost.initialize();
+      lobbyPriv.guestSessions.set(1, { send: vi.fn(async () => {}) });
+      lobbyPriv.seatTokens.set(1, "lobby-token");
+      lobbyPriv.seatNames.set(1, "LobbyGuest");
+      const lobbyEvents: string[] = [];
+      lobbyHost.onEvent((event) => { lobbyEvents.push(event.type); });
+      lobbyPriv.handleGuestDisconnect(1);
+      await lobbyPriv.mutationQueue;
+      expect(lobbyPriv.adapter.setSeatConnected).not.toHaveBeenCalled();
+      expect(lobbyEvents).toContain("seatDisconnected");
+
+      await host.dispose();
+      await lobbyHost.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets pending disconnect inFlight when a queued disconnect fails behind an active multi-persist mutation", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 3, podPolicy: "Competitive", gracePeriodMs: 60_000 });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        handleGuestDisconnect: (seat: number) => void;
+        mutationQueue: Promise<void>;
+      };
+      priv.draftStarted = true;
+      priv.guestSessions.set(1, { send: vi.fn(async () => {}) });
+      priv.seatTokens.set(1, "guest-1");
+      priv.seatNames.set(1, "Guest 1");
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+
+      const multiView = (seat: number): DraftPlayerView => simpleDraftingView({
+        seats: [
+          { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 1, display_name: "Guest 1", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 2, display_name: "Bot 2", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        ],
+        current_pack: [{ instance_id: `card-${seat}`, name: "Opt" }],
+      });
+      priv.adapter = {
+        getViewForSeat: vi.fn(async (seat: number) => multiView(seat)),
+        submitPickForSeat: vi.fn(async (seat: number) => multiView(seat)),
+        setSeatConnected: vi.fn(async () => multiView(0)),
+        allPicksSubmitted: vi.fn(async () => false),
+        exportSession: vi.fn(async () => '{"multi":"ok"}'),
+      };
+
+      let markSave1!: () => void;
+      const save1Entered = new Promise<void>((resolve) => { markSave1 = resolve; });
+      let releaseSave1!: () => void;
+      saveDraftHostSession
+        .mockImplementationOnce(() => new Promise<void>((resolve) => {
+          markSave1();
+          releaseSave1 = resolve;
+        }))
+        .mockRejectedValue(new Error("outage on save 2"));
+
+      const picking = host.submitHostPick(["card-0"]);
+      await save1Entered;
+
+      // Seat 1 disconnects while save 1 is in flight.
+      priv.handleGuestDisconnect(1);
+      // Releasing save 1 drains publishDisconnectedSeat onto mutationQueue,
+      // then bot 2's save fails so the queued disconnect rejects in pre-flush
+      // before running its operation().
+      releaseSave1();
+      await expect(picking).rejects.toThrow("outage on save 2");
+      await priv.mutationQueue;
+      expect(priv.adapter.setSeatConnected).not.toHaveBeenCalled();
+
+      // Once storage recovers, entry.inFlight was reset so getHostView() commits
+      // both bot 2's pick and seat 1's disconnect cleanly.
+      saveDraftHostSession.mockResolvedValue(undefined);
+      await host.getHostView();
+
+      expect(priv.adapter.setSeatConnected).toHaveBeenCalledExactlyOnceWith(1, false);
+      expect(host.isPaused).toBe(true);
+      expect(events).toContain("seatDisconnected");
+      expect(events).toContain("draftPaused");
+      const lastSaved = saveDraftHostSession.mock.calls[saveDraftHostSession.mock.calls.length - 1]?.[1] as {
+        reconnectDeadlines?: Record<number, number>;
+      };
+      expect(lastSaved.reconnectDeadlines?.[1]).toBeTypeOf("number");
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("expires a dirty disconnect at its original deadline after the failed pick save recovers", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive", gracePeriodMs: 60_000 });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+        expiredDisconnectedSeats: Set<number>;
+        handleGuestDisconnect: (seat: number) => void;
+        handleReconnect: (session: unknown, token: string) => Promise<void>;
+        mutationQueue: Promise<void>;
+      };
+      priv.draftStarted = true;
+      priv.guestSessions.set(1, { send: vi.fn(async () => {}) });
+      priv.seatTokens.set(1, "guest-token");
+      priv.seatNames.set(1, "Guest");
+      priv.adapter = {
+        submitPickForSeat: vi.fn(async () => simpleDraftingView()),
+        setSeatConnected: vi.fn(async () => simpleDraftingView()),
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        allPicksSubmitted: vi.fn(async () => false),
+        exportSession: vi.fn(async () => '{"expired":"ok"}'),
+      };
+
+      saveDraftHostSession.mockRejectedValue(new Error("IDB down"));
+      await expect(host.submitHostPick(["c1"])).rejects.toThrow("IDB down");
+
+      priv.handleGuestDisconnect(1);
+      await vi.advanceTimersByTimeAsync(60_001);
+      // Grace must NOT have fired while the prior pick result was still dirty.
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
+      expect(priv.disconnectedSeats.get(1)?.timer).toBeNull();
+
+      // Storage recovers: handleReconnect flushes and MUST reject with NoReconnectWindow.
+      saveDraftHostSession.mockResolvedValue(undefined);
+      const reconnectSession = {
+        onDisconnect: vi.fn(() => vi.fn()),
+        onMessage: vi.fn(() => vi.fn()),
+        send: vi.fn(async () => {}),
+        close: vi.fn(),
+      };
+      await priv.handleReconnect(reconnectSession, "guest-token");
+      expect(reconnectSession.send).toHaveBeenCalledWith(expect.objectContaining({
+        type: "draft_reconnect_rejected",
+        kind: "NoReconnectWindow",
+      }));
+      expect(priv.adapter.setSeatConnected).not.toHaveBeenCalledWith(1, true);
+
+      // Armed 0 ms timer expires immediately and moves seat 1 to expiredDisconnectedSeats.
+      await vi.advanceTimersByTimeAsync(0);
+      await priv.mutationQueue;
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(true);
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores an old grace callback after the same seat gets a new grace record", async () => {
+    const callbacks: Array<() => void> = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((cb: () => void) => {
+      callbacks.push(cb);
+      return callbacks.length as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(() => {});
+    try {
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive" });
+      const priv = host as unknown as {
+        scheduleReconnectGrace: (seat: number, deadlineAt: number) => void;
+        expireReconnectGrace: ReturnType<typeof vi.fn>;
+        mutationQueue: Promise<void>;
+      };
+      priv.expireReconnectGrace = vi.fn(async () => {});
+
+      priv.scheduleReconnectGrace(1, Date.now() + 10_000);
+      priv.scheduleReconnectGrace(1, Date.now() + 20_000);
+      expect(callbacks).toHaveLength(2);
+
+      // Stale first callback must be ignored because the grace object was replaced.
+      callbacks[0]();
+      await priv.mutationQueue;
+      expect(priv.expireReconnectGrace).not.toHaveBeenCalled();
+
+      // Current second callback expires seat 1 cleanly.
+      callbacks[1]();
+      await priv.mutationQueue;
+      expect(priv.expireReconnectGrace).toHaveBeenCalledExactlyOnceWith(1);
+      await host.dispose();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("recovers sideboard and play-draw authorization save failures without minting duplicate commands", async () => {
+    vi.useFakeTimers();
+    try {
+      // (a) Sideboard authorization save failure recovery.
+      const host = makePersistentPodHost({ kind: "Traditional", podSize: 2, podPolicy: "Competitive" });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        bo3State: Map<string, unknown>;
+        launchDigests: Map<string, Map<number, string>>;
+        matchLaunches: Map<string, Map<number, unknown>>;
+        matchDecks: Map<string, Map<number, { main_deck: string[]; sideboard: string[]; commander: string[] }>>;
+        guestSessions: Map<number, { send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>;
+        intergameCommands: { snapshot: () => DraftIntergameCommand[] };
+        startSideboardTimer: (matchId: string, durationOverride?: number) => void;
+        startPlayDrawTimer: (matchId: string, durationOverride?: number) => void;
+        mutationQueue: Promise<void>;
+        timerContext: string | null;
+      };
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView({ status: "MatchInProgress" })),
+        exportSession: vi.fn(async () => '{"bo3":"state"}'),
+      };
+      const seat1Sent: DraftP2PMessage[] = [];
+      const hostEvents: DraftHostEvent[] = [];
+      host.onEvent((event) => { hostEvents.push(event); });
+      priv.guestSessions.set(1, {
+        send: vi.fn((msg: DraftP2PMessage) => { seat1Sent.push(msg); }),
+        close: vi.fn(),
+      });
+
+      const launch0 = { matchId: "bo3-1", seat: 0 };
+      const launch1 = { matchId: "bo3-1", seat: 1 };
+      const digest0 = draftIntergameDigest(launch0);
+      const digest1 = draftIntergameDigest(launch1);
+      priv.bo3State.set("bo3-1", {
+        seatA: 0, seatB: 1, submittedA: false, submittedB: false,
+        loserSeat: 1, gameNumber: 2, score: { p0_wins: 1, p1_wins: 0, draws: 0 },
+        decks: [
+          { seat: 0, main: [], sideboard: [] },
+          { seat: 1, main: [], sideboard: [] },
+        ],
+      });
+      priv.launchDigests.set("bo3-1", new Map([[0, digest0], [1, digest1]]));
+      priv.matchLaunches.set("bo3-1", new Map([[0, launch0], [1, launch1]]));
+      priv.matchDecks.set("bo3-1", new Map([
+        [0, { main_deck: [], sideboard: [], commander: [] }],
+        [1, { main_deck: [], sideboard: [], commander: [] }],
+      ]));
+
+      const sideboardCmd = (seat: number, launch: unknown, digest: string): DraftIntergameCommand => ({
+        commandId: `sb-${seat}`,
+        matchId: "bo3-1",
+        gameNumber: 2,
+        seat,
+        payload: { type: "SubmitSideboard", main: [], sideboard: [] },
+        launchPayload: launch,
+        launchDigest: digest,
+        payloadDigest: draftIntergameDigest({ type: "SubmitSideboard", main: [], sideboard: [] }),
+        status: "Pending",
+      });
+
+      priv.startSideboardTimer("bo3-1", 1_000);
+      // Save 1 (hold seat 0) succeeds, save 2 (hold seat 1) succeeds, save 3 (authorize sb-0) FAILS!
+      saveDraftHostSession
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("sideboard auth save failed"))
+        .mockResolvedValue(undefined);
+
+      host.submitAuthorized(0, sideboardCmd(0, launch0, digest0));
+      host.submitAuthorized(1, sideboardCmd(1, launch1, digest1));
+      await priv.mutationQueue;
+
+      // Timer stayed armed, neither command delivered yet, bo3BothSideboardsSubmitted not emitted.
+      expect(priv.timerContext).toBe("sideboard");
+      expect(hostEvents.filter((e) => e.type === "bo3AuthorizedCommand")).toHaveLength(0);
+      expect(seat1Sent.filter((m) => m.type === "draft_bo3_intergame_authorized")).toHaveLength(0);
+      expect(hostEvents.filter((e) => e.type === "bo3BothSideboardsSubmitted")).toHaveLength(0);
+
+      // Flush captured sb-0 snapshot, then let sideboard timer tick recover both without duplicate IDs.
+      await host.getHostView();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+
+      const sbCommands = priv.intergameCommands.snapshot().filter((c) => c.payload.type === "SubmitSideboard");
+      expect(sbCommands.map((c) => c.commandId)).toEqual(["sb-0", "sb-1"]);
+      expect(hostEvents.filter((e) => e.type === "bo3AuthorizedCommand")).toHaveLength(1);
+      expect(seat1Sent.filter((m) => m.type === "draft_bo3_intergame_authorized")).toHaveLength(1);
+      expect(hostEvents.filter((e) => e.type === "bo3BothSideboardsSubmitted")).toHaveLength(1);
+      expect(host.activeTimerContext).toBeNull();
+
+      // (b) Play-draw authorization save failure recovery.
+      seat1Sent.length = 0;
+      priv.startPlayDrawTimer("bo3-1", 1_000);
+      // Save 1 (authorize default ChoosePlayDraw) FAILS!
+      saveDraftHostSession
+        .mockRejectedValueOnce(new Error("playdraw auth save failed"))
+        .mockResolvedValue(undefined);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+
+      const playDrawAfterFail = priv.intergameCommands.snapshot().filter((c) => c.payload.type === "ChoosePlayDraw");
+      expect(playDrawAfterFail).toHaveLength(1);
+      const originalPlayDrawId = playDrawAfterFail[0]!.commandId;
+      expect(priv.timerContext).toBe("playdraw");
+      expect(seat1Sent.filter((m) => m.type === "draft_bo3_intergame_authorized")).toHaveLength(0);
+
+      await host.getHostView();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+
+      const playDrawAfterRecover = priv.intergameCommands.snapshot().filter((c) => c.payload.type === "ChoosePlayDraw");
+      expect(playDrawAfterRecover).toHaveLength(1);
+      expect(playDrawAfterRecover[0]!.commandId).toBe(originalPlayDrawId);
+      expect(seat1Sent.filter((m) => m.type === "draft_bo3_intergame_authorized")).toHaveLength(1);
+      expect(host.activeTimerContext).toBeNull();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes a pending owned pick cleanly after quiesceInstallation, failed captureInstallation, and resumeInstallation", async () => {
+    const host = makePersistentPodHost({ podPolicy: "Casual" });
+    const priv = host as unknown as {
+      boundAdapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      installedViaTransaction: boolean;
+    };
+    const submitPickForSeat = vi.fn(async () => simpleDraftingView({ pick_number: 2 }));
+    const exportSession = vi.fn(async () => '{"owned":"resumed-pick"}');
+    const rebind = vi.fn();
+    Object.assign(priv.boundAdapter, {
+      submitPickForSeat,
+      getViewForSeat: vi.fn(async () => simpleDraftingView({ pick_number: 2 })),
+      allPicksSubmitted: vi.fn(async () => false),
+      exportSession,
+      rebind,
+    });
+    priv.draftStarted = true;
+    priv.installedViaTransaction = true;
+
+    const owner = { persistenceId: "pending-result-pod" } as unknown as DraftHostSessionOwner;
+    const otherOwner = { persistenceId: "pending-result-pod" } as unknown as DraftHostSessionOwner;
+    const engineOwner = { id: "engine-owner-1" } as unknown as DraftEngineSessionOwner;
+    const lease = {
+      currentOwner: () => engineOwner,
+    } as unknown as DraftEngineOperationLease;
+    host.activateInstallation(owner);
+
+    saveOwnedDraftHostSession
+      .mockRejectedValueOnce(new Error("IDB down"))
+      .mockRejectedValueOnce(new Error("IDB still down"))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(host.submitHostPick(["c1"])).rejects.toThrow("IDB down");
+    expect(saveOwnedDraftHostSession).toHaveBeenCalledOnce();
+    const firstSnapshot = saveOwnedDraftHostSession.mock.calls[0]?.[1];
+
+    await host.quiesceInstallation();
+    await expect(host.captureInstallation(lease)).rejects.toThrow("IDB still down");
+    expect(saveOwnedDraftHostSession).toHaveBeenCalledTimes(2);
+    expect(saveOwnedDraftHostSession).toHaveBeenNthCalledWith(2, owner, firstSnapshot);
+
+    host.resumeInstallation(host.installedStorageOwner, lease.currentOwner());
+    expect(host.installedStorageOwner).toBe(owner);
+    expect(rebind).toHaveBeenCalledWith(engineOwner);
+
+    const view = await host.getHostView();
+    expect(view.pick_number).toBe(2);
+    expect(saveOwnedDraftHostSession).toHaveBeenCalledTimes(3);
+    expect(saveOwnedDraftHostSession).toHaveBeenNthCalledWith(3, owner, firstSnapshot);
+    expect(exportSession).toHaveBeenCalledOnce();
+    expect(submitPickForSeat).toHaveBeenCalledOnce();
+    expect(host.isStarted).toBe(true);
+
+    // Negative control: resuming with a distinct storage owner must still reject stale pending state.
+    saveOwnedDraftHostSession.mockRejectedValueOnce(new Error("IDB down again"));
+    await expect(host.submitHostPick(["c2"])).rejects.toThrow("IDB down again");
+    await host.quiesceInstallation();
+    host.resumeInstallation(otherOwner, lease.currentOwner());
+    await expect(host.getHostView()).rejects.toThrow("Stale draft host installation");
+
+    await host.dispose();
+  });
+
+  it("expires an already-armed reconnect deadline that fires during a healthy in-flight save", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive", gracePeriodMs: 60_000 });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+        expiredDisconnectedSeats: Set<number>;
+        handleGuestDisconnect: (seat: number) => void;
+        mutationQueue: Promise<void>;
+      };
+      priv.draftStarted = true;
+      priv.guestSessions.set(1, { send: vi.fn(async () => {}) });
+      priv.seatTokens.set(1, "guest-token");
+      priv.seatNames.set(1, "Guest");
+      priv.adapter = {
+        setSeatConnected: vi.fn(async () => simpleDraftingView()),
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        exportSession: vi.fn(async () => '{"inflight":"ok"}'),
+      };
+      const events: DraftHostEvent[] = [];
+      host.onEvent((event) => events.push(event));
+
+      saveDraftHostSession.mockResolvedValue(undefined);
+      priv.handleGuestDisconnect(1);
+      await priv.mutationQueue;
+      expect(priv.disconnectedSeats.get(1)?.timer).not.toBeNull();
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50_000);
+
+      let finishWorkspaceSave!: () => void;
+      saveDraftHostSession.mockImplementationOnce(
+        () => new Promise<void>((resolve) => { finishWorkspaceSave = resolve; }),
+      );
+      const workspaceSave = host.updateHostWorkspace({
+        schemaVersion: 1,
+        placements: {},
+        virtualBasics: [],
+      });
+      await vi.waitFor(() => expect(saveDraftHostSession).toHaveBeenCalledTimes(2));
+
+      // Reconnect grace timeout fires while the healthy workspace save is in flight.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
+
+      finishWorkspaceSave();
+      await workspaceSave;
+
+      await vi.advanceTimersByTimeAsync(0);
+      await priv.mutationQueue;
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(true);
+      expect(events).toContainEqual({
+        type: "seatKicked",
+        seatIndex: 1,
+        reason: DraftPauseReason.DisconnectGraceExpired,
+      });
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("expires an already-armed reconnect deadline that fires during a failed save after recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive", gracePeriodMs: 60_000 });
+      const priv = host as unknown as {
+        adapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+        expiredDisconnectedSeats: Set<number>;
+        handleGuestDisconnect: (seat: number) => void;
+        mutationQueue: Promise<void>;
+      };
+      priv.draftStarted = true;
+      priv.guestSessions.set(1, { send: vi.fn(async () => {}) });
+      priv.seatTokens.set(1, "guest-token");
+      priv.seatNames.set(1, "Guest");
+      priv.adapter = {
+        setSeatConnected: vi.fn(async () => simpleDraftingView()),
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        exportSession: vi.fn(async () => '{"dirty-grace":"ok"}'),
+      };
+      const events: DraftHostEvent[] = [];
+      host.onEvent((event) => events.push(event));
+
+      saveDraftHostSession.mockResolvedValue(undefined);
+      priv.handleGuestDisconnect(1);
+      await priv.mutationQueue;
+      expect(priv.disconnectedSeats.get(1)?.timer).not.toBeNull();
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50_000);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("IDB busy"));
+      await expect(host.updateHostWorkspace({
+        schemaVersion: 1,
+        placements: {},
+        virtualBasics: [],
+      })).rejects.toThrow("IDB busy");
+
+      // Reconnect grace timeout fires while the failed workspace save is still pending.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
+
+      saveDraftHostSession.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await host.getHostView();
+
+      await vi.advanceTimersByTimeAsync(0);
+      await priv.mutationQueue;
+      expect(priv.expiredDisconnectedSeats.has(1)).toBe(true);
+      expect(events).toContainEqual({
+        type: "seatKicked",
+        seatIndex: 1,
+        reason: DraftPauseReason.DisconnectGraceExpired,
+      });
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-arms a suspended pick timer once a resumed dirty installation flushes clean", async () => {
+    vi.useFakeTimers();
+    try {
+      const reducedSeats: number[] = [];
+      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive" });
+      const priv = host as unknown as {
+        boundAdapter: Record<string, ReturnType<typeof vi.fn>>;
+        draftStarted: boolean;
+        timerContext: string | null;
+        timerInterval: ReturnType<typeof setInterval> | null;
+        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+        mutationQueue: Promise<void>;
+      };
+      const engineOwner = { id: "engine-owner-timer" } as unknown as DraftEngineSessionOwner;
+      const lease = {
+        currentOwner: () => engineOwner,
+      } as unknown as DraftEngineOperationLease;
+      const submitPickForSeat = vi.fn(async (seat: number) => {
+        reducedSeats.push(seat);
+        return simpleDraftingView({
+          pick_number: 1,
+          seats: [
+            { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: reducedSeats.includes(0) ? "Submitted" : "Pending", active_pack_count: 1, drafted_card_count: reducedSeats.includes(0) ? 1 : 0, face_up_draft_cards: [] },
+            { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: reducedSeats.includes(1) ? "Submitted" : "Pending", active_pack_count: 1, drafted_card_count: reducedSeats.includes(1) ? 1 : 0, face_up_draft_cards: [] },
+          ],
+        });
+      });
+      Object.assign(priv.boundAdapter, {
+        submitPickForSeat,
+        getViewForSeat: vi.fn(async () => simpleDraftingView({
+          pick_number: 1,
+          seats: [
+            { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: reducedSeats.includes(0) ? "Submitted" : "Pending", active_pack_count: 1, drafted_card_count: reducedSeats.includes(0) ? 1 : 0, face_up_draft_cards: [] },
+            { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: reducedSeats.includes(1) ? "Submitted" : "Pending", active_pack_count: 1, drafted_card_count: reducedSeats.includes(1) ? 1 : 0, face_up_draft_cards: [] },
+          ],
+        })),
+        allPicksSubmitted: vi.fn(async () => false),
+        exportSession: vi.fn(async () => '{"timer":"resumed"}'),
+        rebind: vi.fn(),
+      });
+      priv.draftStarted = true;
+      const events: DraftHostEvent[] = [];
+      host.onEvent((event) => events.push(event));
+
+      priv.startPickTimer(1, 5_000);
+      expect(priv.timerContext).toBe("pick");
+      expect(priv.timerInterval).not.toBeNull();
+
+      saveDraftHostSession
+        .mockRejectedValueOnce(new Error("IDB down"))
+        .mockRejectedValueOnce(new Error("IDB still down"))
+        .mockResolvedValue(undefined);
+
+      await expect(host.submitHostPick(["c1"])).rejects.toThrow("IDB down");
+      await host.quiesceInstallation();
+      expect(priv.timerInterval).toBeNull();
+      expect(priv.timerContext).toBe("pick");
+
+      await expect(host.captureInstallation(lease)).rejects.toThrow("IDB still down");
+      host.resumeInstallation(host.installedStorageOwner, lease.currentOwner());
+      // Still dirty: timer must remain suspended until the pending pick commits.
+      expect(priv.timerInterval).toBeNull();
+      expect(priv.timerContext).toBe("pick");
+
+      await host.getHostView();
+      expect(priv.timerContext).toBe("pick");
+      expect(priv.timerInterval).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      await priv.mutationQueue;
+      expect(events).toContainEqual(expect.objectContaining({ type: "timerTick" }));
+      expect(events).toContainEqual({ type: "timerExpired" });
+      expect(reducedSeats).toEqual([0, 1]);
+      expect(priv.timerInterval).toBeNull();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

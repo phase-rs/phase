@@ -1,3 +1,5 @@
+import "fake-indexeddb/auto";
+import { clear as idbClear, set as idbSet } from "idb-keyval";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
@@ -35,24 +37,83 @@ const mocks = vi.hoisted(() => ({
   }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: mocks.recoveryHostRoom,
 }));
 
-vi.mock("../../adapter/p2p-draft-host", () => ({
-  P2PDraftHost: class {
-    readonly dispose = vi.fn(async () => {});
-    readonly onEvent = vi.fn(() => vi.fn());
+vi.mock("../../adapter/p2p-draft-host", async () => {
+  const persistence = await import("../../services/draftPersistence");
+  return {
+    P2PDraftHost: class {
+      private persistenceId?: string;
+      private storageOwner: import("../../services/draftPersistence").DraftHostSessionOwner | null = null;
+      private retired = false;
+      private blocked = false;
+      readonly dispose = vi.fn(async () => {
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      });
+      readonly onEvent = vi.fn(() => vi.fn());
 
-    constructor() { mocks.recoveryHosts.push(this); }
+      constructor(...args: unknown[]) {
+        this.persistenceId = args[9] as string | undefined;
+        mocks.recoveryHosts.push(this);
+      }
 
-    async initialize() { await mocks.recoveryInitialize(this); }
-    async restoreFromPersisted() { return null; }
-    getHostWorkspaceState() { return null; }
-    async terminateDraft() { await this.dispose(); }
-  },
-}));
+      get installedStorageOwner() { return this.storageOwner; }
+      get storageId() { return this.persistenceId ?? null; }
+      get canResumeInstallation() { return !this.retired && !this.blocked; }
+
+      async prepareProcedure() {}
+      async quiesceInstallation() {}
+      async captureInstallation() {}
+      async prepareInstallation(_lease: unknown, _transfer: unknown, session: unknown) {
+        if (session) {
+          await this.restoreFromPersisted();
+        }
+        await this.initialize();
+        return null;
+      }
+      activateInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      publishInstallation() {}
+      resumeInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      retireInstallation() {
+        this.retired = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      blockInstallation() {
+        this.blocked = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      async initialize() { await mocks.recoveryInitialize(this); }
+      async restoreFromPersisted() { return null; }
+      getHostWorkspaceState() { return null; }
+      async terminateDraft() {
+        if (this.storageOwner) {
+          await persistence.clearOwnedDraftHostSession(this.storageOwner);
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+        await this.dispose();
+      }
+    },
+  };
+});
 
 // The engine's per-kind procedure. `pod_size` is deliberately NOT 4 so a client
 // literal cannot coincide with the adopted value.
@@ -69,7 +130,8 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../../services/draftPersistence", () => ({
+vi.mock("../../services/draftPersistence", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/draftPersistence")>()),
   loadActiveDraftPod: mocks.loadActiveDraftPod,
   inspectActiveDraftPod: mocks.inspectActiveDraftPod,
   clearActiveDraftPodIfCurrent: mocks.clearActiveDraftPodIfCurrent,
@@ -387,6 +449,9 @@ describe("DraftPodPage ?kind= mode entry", () => {
     });
     const ownerA = session("owner-a", "AAAAA");
     const ownerB = session("owner-b", "BBBBB");
+    const { getDraftStore } = await import("../../services/draftPersistence");
+    await idbClear(getDraftStore());
+    await idbSet(`phase-draft-host:${ownerB.persistenceId}`, ownerB, getDraftStore());
     const resultA = hostResult(ownerA.roomCode);
     mocks.loadDraftHostSession.mockResolvedValueOnce({ type: "absent" });
     mocks.recoveryHostRoom.mockResolvedValueOnce(resultA);
@@ -516,9 +581,10 @@ describe("DraftPodPage ?kind= mode entry", () => {
     assertAOwns();
     finishB();
     await waitFor(() => expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe(ownerB.persistenceId));
-    expect(hostA.dispose).toHaveBeenCalledOnce();
+    await waitFor(() => expect(hostA.dispose).toHaveBeenCalledOnce());
     expect(resultA.destroy).toHaveBeenCalledOnce();
     rendered.unmount();
+    await idbClear(getDraftStore());
   });
 
   describe("host recovery while the setup screen mounts", () => {
@@ -573,9 +639,12 @@ describe("DraftPodPage ?kind= mode entry", () => {
       return () => {};
     }
 
-    beforeEach(() => {
+    beforeEach(async () => {
       mounts.count = 0;
       nav.current = null;
+      const { getDraftStore } = await import("../../services/draftPersistence");
+      await idbClear(getDraftStore());
+      await idbSet(`phase-draft-host:${savedPod.persistenceId}`, savedPod, getDraftStore());
       mocks.inspectActiveDraftPod.mockReturnValue({
         type: "present",
         meta: {

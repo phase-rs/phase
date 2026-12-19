@@ -17,11 +17,22 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import type * as DraftWasm from "@wasm/draft";
 
 import { DraftPodHostAdapter } from "../draftPodHostAdapter";
-import type { DraftPodHostEvent } from "../draftPodHostAdapter";
+import type { DraftPodHostEvent, DraftPodHostInstallation } from "../draftPodHostAdapter";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 
 /** True when some overload of `F` accepts the card data as a string. */
 type AcceptsString<F> = F extends (cardData: string) => unknown ? true : false;
+
+function makeTestInstallation(): DraftPodHostInstallation {
+  return {
+    predecessor: null,
+    isPreparingCurrent: () => true,
+    enter: async () => () => {},
+    prepare: () => ({ locator: null, commit: () => () => {} }),
+    isPublishedCurrent: () => true,
+    block: () => {},
+  };
+}
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
@@ -35,6 +46,15 @@ vi.mock("../draft-adapter", () => ({
       loadCardDatabase: mockLoadCardDatabase,
     };
   }),
+  withDraftEngineOperation: vi.fn(async <T,>(run: (lease: unknown) => Promise<T> | T): Promise<T> => run({
+    currentOwner: () => null,
+    beginInstallation: () => ({
+      assertReady: () => {},
+      commit: () => {},
+      restore: () => null,
+      block: () => {},
+    }),
+  })),
 }));
 
 vi.mock("../../network/connection", () => ({
@@ -49,12 +69,38 @@ vi.mock("../../network/connection", () => ({
 
 vi.mock("../../services/draftPersistence", () => ({
   loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
+  reserveDraftHostSession: vi.fn((id: string) => ({ id })),
+  prepareDraftHostSessionTransfer: vi.fn(async () => ({
+    checkpoint: () => ({ type: "absent" }),
+    save: vi.fn(async () => {}),
+    assertReady: () => {},
+    commit: () => ({}),
+    prepareRollback: async () => ({ commit: () => null, block: () => {} }),
+  })),
+  releaseDraftHostSession: vi.fn(),
+  publishDraftHostLocator: vi.fn(),
+  restoreDraftHostLocator: vi.fn(),
 }));
 
 vi.mock("../p2p-draft-host", () => ({
   P2PDraftHost: vi.fn().mockImplementation(function () {
     return {
       onEvent: vi.fn(() => vi.fn()),
+      prepareProcedure: vi.fn(async () => {}),
+      quiesceInstallation: vi.fn(async () => {}),
+      captureInstallation: vi.fn(async () => {}),
+      prepareInstallation: vi.fn(async () => {
+        await mockHostInitialize();
+        return null;
+      }),
+      activateInstallation: vi.fn(),
+      publishInstallation: vi.fn(),
+      resumeInstallation: vi.fn(),
+      retireInstallation: vi.fn(),
+      blockInstallation: vi.fn(),
+      installedStorageOwner: null,
+      storageId: null,
+      canResumeInstallation: true,
       initialize: mockHostInitialize,
       updateHostWorkspace: mockHostUpdateWorkspace,
       getHostWorkspaceState: vi.fn(() => null),
@@ -114,7 +160,7 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     expect(globalThis.fetch).toHaveBeenCalledOnce();
     expect(mockLoadCardDatabase).toHaveBeenCalledOnce();
@@ -158,7 +204,7 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     await adapter.updateWorkspace(state);
 
@@ -178,7 +224,7 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(mockLoadCardDatabase).not.toHaveBeenCalled();

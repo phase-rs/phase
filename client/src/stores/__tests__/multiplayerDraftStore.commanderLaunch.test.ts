@@ -119,12 +119,43 @@ const podCommanderDeckPayload = vi.fn(async (view: DraftPlayerView) => ({
   booster_pack_pool: await boosterPackPoolForGame(),
 }));
 
+async function runCommanderMockHostInstallation(
+  config: { preferredRoomCode?: string },
+  installation: {
+    enter(): Promise<() => void>;
+    isPreparingCurrent(): boolean;
+    prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+      locator: null;
+      commit(): () => void;
+    };
+    isPublishedCurrent(locator: null): boolean;
+  },
+  roomCode = "ABCDE",
+): Promise<void> {
+  const release = await installation.enter();
+  try {
+    if (!installation.isPreparingCurrent()) throw new Error("superseded");
+    const prepared = installation.prepare({
+      roomCode: config.preferredRoomCode ?? roomCode,
+      status: "lobby",
+      view: null,
+      workspaceState: null,
+    });
+    if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+    prepared.commit()();
+  } finally {
+    release();
+  }
+}
+
 const mockHostAdapter = {
   onEvent: vi.fn((handler: (event: unknown) => void) => {
     capturedHostEventHandler = handler;
     return vi.fn();
   }),
-  initialize: vi.fn(async () => {}),
+  initialize: vi.fn(async (config, installation) => {
+    await runCommanderMockHostInstallation(config, installation, "ABCDE");
+  }),
   dispose: vi.fn(async () => {}),
   commanderSeatDecks,
   boosterPackPoolForGame,
@@ -145,6 +176,7 @@ const mockHostAdapter = {
 const mockHostAdapterQueue: Array<ReturnType<typeof freshHostAdapter>> = [];
 
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   // `function`, not an arrow: `hostDraft` calls `new DraftPodHostAdapter()`.
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return mockHostAdapterQueue.shift() ?? mockHostAdapter;
@@ -651,7 +683,9 @@ function freshHostAdapter(
       capturedHostEventHandler = handler;
       return vi.fn();
     }),
-    initialize: vi.fn(async () => {}),
+    initialize: vi.fn(async (config, installation) => {
+      await runCommanderMockHostInstallation(config, installation, "ABCDE");
+    }),
     dispose: vi.fn(overrides.dispose ?? (async (_options: { preserveSession: boolean }) => {})),
     commanderSeatDecks,
     boosterPackPoolForGame,
@@ -2279,7 +2313,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       expect(signal?.aborted).toBe(true);
     });
 
-    it("a Launch pressed while a resumed pod's open fails online ends with it", async () => {
+    it("a Launch pressed while a resumed pod's open fails online opens no room", async () => {
       let fail!: () => void;
       const pod = freshHostAdapter();
       const view = commanderView(2);
@@ -2297,13 +2331,14 @@ describe("multiplayerDraftStore Commander launch", () => {
       await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().view).not.toBeNull());
       const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
       try {
-        await vi.waitFor(() => expect(transport.hostRoomSignals).toHaveLength(1));
+        await launching;
+        expect(transport.hostRoomSignals).toHaveLength(0);
         fail();
-        await opening;
-        expect((transport.hostRoomSignals[0] as AbortSignal).aborted).toBe(true);
+        await expect(opening).resolves.toMatchObject({ status: "failed" });
+        await useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+        expect(transport.hostRoomSignals).toHaveLength(0);
       } finally {
         useMultiplayerDraftStore.getState().reset();
-        await launching;
       }
     });
 
@@ -2889,19 +2924,22 @@ describe("multiplayerDraftStore Commander launch", () => {
       await replacing;
     });
 
-    it.each(["online", "offline"] as const)("a start pressed while a resumed pod's open fails %s ends with it", async (connectivity) => {
+    it.each(["online", "offline"] as const)("a start pressed while a resumed pod's open fails %s opens no room", async (connectivity) => {
       let fail!: () => void;
+      let initEntered = false;
       const pod = freshHostAdapter();
       pod.initialize.mockImplementationOnce(async () => {
+        initEntered = true;
         capturedHostEventHandler!({ type: "matchStart", launch });
         await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("persist failed")); });
       });
       mockHostAdapterQueue.push(pod);
       useGameStore.setState({ gameId: null });
       const opening = installCompletedPod(commanderView(2));
-      await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().matchPairing).not.toBeNull());
+      await vi.waitFor(() => expect(initEntered).toBe(true));
+      // Provisional host events stay buffered until commit, so matchStart is never published.
+      expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
       const started = useMultiplayerDraftStore.getState().startMatch();
-      await vi.waitFor(() => expect(transport.instances).toHaveLength(1));
       useConnectivityStore.setState({ forcedOffline: connectivity === "offline" });
       fail();
       await opening;
@@ -2910,24 +2948,25 @@ describe("multiplayerDraftStore Commander launch", () => {
       expect(useGameStore.getState().gameId).not.toBe("draft-match-m1");
       expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
       expect(settled).toBe("resolved:null");
-      expect((transport.hostRoomSignals[0] as AbortSignal).aborted).toBe(true);
+      expect(transport.hostRoomSignals).toHaveLength(0);
     });
 
     it("a start pressed after a resumed pod's open fails online opens no room", async () => {
       let fail!: () => void;
+      let initEntered = false;
       const pod = freshHostAdapter();
       pod.initialize.mockImplementationOnce(async () => {
+        initEntered = true;
         capturedHostEventHandler!({ type: "matchStart", launch });
         await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("persist failed")); });
       });
       mockHostAdapterQueue.push(pod);
       useGameStore.setState({ gameId: null });
       const opening = installCompletedPod(commanderView(2));
-      await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().matchPairing).not.toBeNull());
+      await vi.waitFor(() => expect(initEntered).toBe(true));
       fail();
       await opening;
-      // Reach: the pairing is still on the store and nothing is in flight, so only the pod guard can refuse the press.
-      expect(useMultiplayerDraftStore.getState().matchPairing?.matchId).toBe("m1");
+      expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
       const started = useMultiplayerDraftStore.getState().startMatch();
       await new Promise((resolve) => setTimeout(resolve, 20));
       for (const instance of transport.instances) instance.finish();

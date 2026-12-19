@@ -1,3 +1,5 @@
+import "fake-indexeddb/auto";
+import { clear as idbClear, set as idbSet } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +59,8 @@ const mocks = vi.hoisted(() => ({
   recoveryHosts: [] as Array<{ dispose: ReturnType<typeof vi.fn> }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/draftPersistence")>()),
   clearActiveDraftPod: mocks.clearActiveDraftPod,
@@ -79,20 +83,70 @@ vi.mock("../../network/connection", async (importOriginal) => ({
   hostRoom: mocks.recoveryHostRoom,
 }));
 
-vi.mock("../../adapter/p2p-draft-host", () => ({
-  P2PDraftHost: class {
-    readonly dispose = vi.fn(async () => {});
+vi.mock("../../adapter/p2p-draft-host", async () => {
+  const persistence = await import("../../services/draftPersistence");
+  return {
+    P2PDraftHost: class {
+      private persistenceId?: string;
+      private storageOwner: import("../../services/draftPersistence").DraftHostSessionOwner | null = null;
+      private retired = false;
+      private blocked = false;
+      readonly dispose = vi.fn(async () => {
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      });
+      readonly terminateDraft = vi.fn(async () => {
+        if (this.storageOwner) {
+          await persistence.clearOwnedDraftHostSession(this.storageOwner);
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+        await this.dispose();
+      });
 
-    constructor() {
-      mocks.recoveryHosts.push(this);
-    }
+      constructor(...args: unknown[]) {
+        this.persistenceId = args[9] as string | undefined;
+        mocks.recoveryHosts.push(this);
+      }
 
-    onEvent() { return vi.fn(); }
-    async initialize() {}
-    async restoreFromPersisted() { return null; }
-    getHostWorkspaceState() { return null; }
-  },
-}));
+      get installedStorageOwner() { return this.storageOwner; }
+      get storageId() { return this.persistenceId ?? null; }
+      get canResumeInstallation() { return !this.retired && !this.blocked; }
+
+      onEvent() { return vi.fn(); }
+      async prepareProcedure() {}
+      async quiesceInstallation() {}
+      async captureInstallation() {}
+      async prepareInstallation() { return null; }
+      activateInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      publishInstallation() {}
+      resumeInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      retireInstallation() {
+        this.retired = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      blockInstallation() {
+        this.blocked = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      async initialize() {}
+      async restoreFromPersisted() { return null; }
+      getHostWorkspaceState() { return null; }
+    },
+  };
+});
 
 vi.mock("../../services/brokerClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/brokerClient")>()),
@@ -1737,6 +1791,9 @@ describe("draftPodStore", () => {
       });
       expect(hostA?.dispose).not.toHaveBeenCalled();
 
+      const { getDraftStore } = await import("../../services/draftPersistence");
+      await idbClear(getDraftStore());
+      await idbSet(`phase-draft-host:${ownerB.persistenceId}`, ownerB, getDraftStore());
       mocks.recoveryHostRoom.mockResolvedValueOnce(hostResult(ownerB.roomCode));
       await expect(useDraftPodStore.getState().resumeHostedPod({ routeToken: 703 })).resolves.toBe("resumed");
       expect(lifecycle.getState()).toMatchObject({
@@ -1745,6 +1802,7 @@ describe("draftPodStore", () => {
       });
       await vi.waitFor(() => expect(hostA?.dispose).toHaveBeenCalledOnce());
       await lifecycle.getState().leave(true);
+      await idbClear(getDraftStore());
     });
   });
 

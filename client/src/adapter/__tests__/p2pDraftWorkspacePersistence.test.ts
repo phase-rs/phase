@@ -151,7 +151,6 @@ type PrivateHost = {
   perSeatWorkspaceSnapshots: Map<number, DraftWorkspaceState>;
   mutationQueue: Promise<void>;
   persistQueue: Promise<void>;
-  persistSession: () => void;
   persistSessionStrict: () => Promise<void>;
   runDetachedMutation: (label: string, operation: () => Promise<unknown>) => void;
   handleGuestSessionMessage: (seat: number, message: DraftP2PMessage, session: SessionStub) => void;
@@ -161,7 +160,7 @@ type PrivateHost = {
   handleNewGuest: (session: SessionStub, displayName: string) => Promise<void>;
   handleReconnect: (session: SessionStub, token: string) => Promise<void>;
   seatTokens: Map<number, string>;
-  disconnectedSeats: Map<number, { disconnectedAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+  disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
   draftStarted: boolean;
   guestSessions: Map<number, SessionStub>;
 };
@@ -643,7 +642,7 @@ describe("P2P draft workspace persistence", () => {
     const privateHost = host as unknown as PrivateHost;
     const importedView = deferred<DraftPlayerView>();
     privateHost.adapter = { importSession: vi.fn(() => importedView.promise), getViewForSeat: vi.fn() };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
     const recordedSortLayouts = { deck: { sort: "color", columnCount: 2, columns: { colorless: 1 } } } as const;
     const restore = host.restoreFromPersisted(persisted({
@@ -662,7 +661,7 @@ describe("P2P draft workspace persistence", () => {
     });
     expect(host.getHostWorkspaceState()?.recordedSortLayouts).toEqual(recordedSortLayouts);
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("repairs a retained Pool grant without moving its same-name physical copy", async () => {
@@ -676,7 +675,7 @@ describe("P2P draft workspace persistence", () => {
       grantable_commander_fillers: [{ card_name: piper, max_copies: 2 }],
     };
     privateHost.adapter = { importSession: vi.fn(async () => imported), getViewForSeat: vi.fn() };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
     const drafted = { zone: "sideboard", row: 1, column: 3, order: 7 } as const;
     const kept = { zone: "deck", row: 0, column: 0, order: 0 } as const;
@@ -685,7 +684,7 @@ describe("P2P draft workspace persistence", () => {
       drafted, displaced: { ...drafted, order: 8 }, kept,
     }, [{ instanceId: "displaced", name: piper }, { instanceId: "kept", name: piper }]) }));
     expect(host.getHostWorkspaceState()).toEqual(workspace({ drafted, kept }, [{ instanceId: "kept", name: piper }]));
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("leaves unchanged and missing seat-zero restores unpersisted", async () => {
@@ -700,11 +699,11 @@ describe("P2P draft workspace persistence", () => {
         importSession: vi.fn(async () => view(...("0" in snapshots ? ["kept"] : []))),
         getViewForSeat: vi.fn(),
       };
-      privateHost.persistSession = vi.fn();
+      privateHost.persistSessionStrict = vi.fn(async () => {});
       privateHost.recoverSettlementOutbox = vi.fn(async () => {});
 
       await host.restoreFromPersisted(persisted(snapshots));
-      expect(privateHost.persistSession).not.toHaveBeenCalled();
+      expect(privateHost.persistSessionStrict).not.toHaveBeenCalled();
       expect(host.getHostWorkspaceState()).toEqual("0" in snapshots ? snapshots[0] : null);
     }
   });
@@ -716,7 +715,7 @@ describe("P2P draft workspace persistence", () => {
       importSession: vi.fn(async () => view()),
       getViewForSeat: vi.fn(),
     };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
 
     await host.restoreFromPersisted(persisted({
@@ -726,7 +725,7 @@ describe("P2P draft workspace persistence", () => {
 
     expect(host.getHostWorkspaceState()).toBeNull();
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("persists the complete per-seat snapshot map", async () => {
@@ -777,7 +776,7 @@ describe("P2P draft workspace persistence", () => {
     const lookups: number[] = [];
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     privateHost.perSeatWorkspaceSnapshots = new Map([
       [0, workspace({ host: { zone: "deck", row: 0, column: 0, order: 0 } })],
       [1, workspace({ own: { zone: "deck", row: 0, column: 0, order: 0 } })],
@@ -904,7 +903,7 @@ describe("P2P draft workspace persistence", () => {
     expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(3);
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     const acknowledgement = deferred<DraftP2PMessage>();
     const session: SessionStub = {
       send: vi.fn(async (message) => {
@@ -942,7 +941,7 @@ describe("P2P draft workspace persistence", () => {
     const acknowledgement = deferred<DraftP2PMessage>();
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     privateHost.perSeatWorkspaceSnapshots = new Map([
       [1, workspace({ bad: { zone: "deck", row: 2, column: 0, order: 0 } })],
       [2, workspace()],

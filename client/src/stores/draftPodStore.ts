@@ -17,7 +17,7 @@
 import { create } from "zustand";
 import i18n, { type ParseKeys, type TFunction } from "i18next";
 
-import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
+import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type DraftSelectionPolicy, type MultiplayerDraftSettings, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
 import type { CreateDraftSettings } from "../adapter/server-draft-adapter";
 import { CUSTOM_CUBE_SET_CODE } from "../adapter/draftKinds";
 import type { DraftPackChoice } from "./draftStore";
@@ -314,6 +314,8 @@ export interface PodConfig {
   podSize: number;
   tournamentFormat: TournamentFormat;
   podPolicy: PodPolicy;
+  reviewSeconds?: number;
+  selectionPolicy?: DraftSelectionPolicy;
 }
 
 type ProcedureCacheKey = Pick<PodConfig, "kind" | "tournamentFormat">;
@@ -550,12 +552,22 @@ type RecoveredPodSetup = Pick<
 >;
 
 function recoveredPodSetup(persisted: PersistedDraftHostSession): RecoveredPodSetup {
+  const savedSettings = persisted.draftSettings === undefined
+    ? undefined
+    : structuredClone(persisted.draftSettings);
+  const restoredSettings = savedSettings === undefined
+    ? {}
+    : {
+        ...(savedSettings.review_seconds === undefined ? {} : { reviewSeconds: savedSettings.review_seconds }),
+        ...(savedSettings.selection_policy === undefined ? {} : { selectionPolicy: savedSettings.selection_policy }),
+      };
   if (persisted.poolInput.type === "Cube") {
     return {
       config: {
         packs: [], setCode: CUSTOM_CUBE_SET_CODE, setName: persisted.poolInput.data.cube_name,
         kind: persisted.kind, podSize: persisted.podSize,
         tournamentFormat: persisted.tournamentFormat, podPolicy: persisted.podPolicy,
+        ...restoredSettings,
       },
       hostDisplayName: persisted.hostDisplayName,
       poolMode: "cube",
@@ -576,6 +588,7 @@ function recoveredPodSetup(persisted: PersistedDraftHostSession): RecoveredPodSe
       setName: packs.length > 0 ? distinctJoined(packs.map((pack) => pack.name), " · ") : "Draft Pod",
       kind: persisted.kind, podSize: persisted.podSize,
       tournamentFormat: persisted.tournamentFormat, podPolicy: persisted.podPolicy,
+      ...restoredSettings,
     },
     hostDisplayName: persisted.hostDisplayName,
     poolMode: "set",
@@ -1068,6 +1081,13 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       }
       let { config, poolMode, setDraftMode } = get();
       const { hostDisplayName, cubeForm, listing } = get();
+      const draftSettings: MultiplayerDraftSettings | undefined =
+        config.selectionPolicy !== undefined || config.reviewSeconds !== undefined
+          ? structuredClone({
+              ...(config.selectionPolicy === undefined ? {} : { selection_policy: config.selectionPolicy }),
+              ...(config.reviewSeconds === undefined ? {} : { review_seconds: config.reviewSeconds }),
+            })
+          : undefined;
 
       if (!hostDisplayName.trim()) {
         set({ configError: POD_SETUP_DISPLAY_NAME_ERROR });
@@ -1216,6 +1236,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
             hostDisplayName: hostDisplayName.trim(),
             tournamentFormat: config.tournamentFormat,
             podPolicy: config.podPolicy,
+            ...(draftSettings === undefined ? {} : { draftSettings }),
             persistenceId,
             backupEndpoint: configuredBackupEndpoint(),
           };
@@ -1273,6 +1294,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           hostDisplayName: hostDisplayName.trim(),
           tournamentFormat: config.tournamentFormat,
           podPolicy: config.podPolicy,
+          ...(draftSettings === undefined ? {} : { draftSettings }),
           persistenceId,
           backupEndpoint: configuredBackupEndpoint(),
         };
@@ -1524,6 +1546,9 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           return "offline";
         }
 
+        const savedSettings = persisted.draftSettings === undefined
+          ? undefined
+          : structuredClone(persisted.draftSettings);
         const hostConfig: DraftPodHostConfig = {
           poolInput: persisted.poolInput,
           kind: persisted.kind,
@@ -1531,6 +1556,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           hostDisplayName: persisted.hostDisplayName,
           tournamentFormat: persisted.tournamentFormat,
           podPolicy: persisted.podPolicy,
+          ...(savedSettings === undefined ? {} : { draftSettings: savedSettings }),
           persistenceId: persisted.persistenceId,
           preferredRoomCode: persisted.roomCode || undefined,
           backupEndpoint: configuredBackupEndpoint(),

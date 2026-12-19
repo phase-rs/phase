@@ -18,6 +18,8 @@ const probe = vi.hoisted(() => ({
   controller: { start: vi.fn(), stop: vi.fn(), dispose: vi.fn() },
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: vi.fn(async (_signal?: AbortSignal, options?: { preferredRoomCode?: string }) => ({
@@ -47,6 +49,9 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   // draft-core's workspace operations: contract-faithful fakes.
   ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
+    static forLease(_lease: unknown, binding: unknown) {
+      return binding;
+    }
     async loadCardDatabase() {}
     async draftProcedure() {
       return {

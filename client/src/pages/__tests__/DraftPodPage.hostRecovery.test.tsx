@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: mocks.hostRoom,
@@ -57,24 +59,81 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
   }),
 }));
 
-vi.mock("../../adapter/p2p-draft-host", () => ({
-  P2PDraftHost: class {
-    readonly dispose = vi.fn(async () => {});
-    readonly startDraft = vi.fn(async () => {});
-    readonly onEvent = vi.fn(() => vi.fn());
+vi.mock("../../adapter/p2p-draft-host", async () => {
+  const persistence = await import("../../services/draftPersistence");
+  return {
+    P2PDraftHost: class {
+      private persistenceId?: string;
+      private storageOwner: import("../../services/draftPersistence").DraftHostSessionOwner | null = null;
+      private retired = false;
+      private blocked = false;
+      readonly dispose = vi.fn(async () => {
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      });
+      readonly startDraft = vi.fn(async () => {});
+      readonly onEvent = vi.fn(() => vi.fn());
 
-    constructor() { mocks.hosts.push(this); }
+      constructor(...args: unknown[]) {
+        this.persistenceId = args[9] as string | undefined;
+        mocks.hosts.push(this);
+      }
 
-    async initialize() {}
-    async restoreFromPersisted() {
-      // draft-wasm's import throws its refusal text as a string.
-      if (mocks.restoreRefusal !== null) throw mocks.restoreRefusal;
-      return null;
-    }
-    getHostWorkspaceState() { return null; }
-    async terminateDraft() { await this.dispose(); }
-  },
-}));
+      get installedStorageOwner() { return this.storageOwner; }
+      get storageId() { return this.persistenceId ?? null; }
+      get canResumeInstallation() { return !this.retired && !this.blocked; }
+
+      async prepareProcedure() {}
+      async quiesceInstallation() {}
+      async captureInstallation() {}
+      async prepareInstallation(_lease: unknown, _transfer: unknown, session: PersistedDraftHostSession | null) {
+        if (session) {
+          await this.restoreFromPersisted();
+        }
+        await this.initialize();
+        return null;
+      }
+      activateInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      publishInstallation() {}
+      resumeInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      retireInstallation() {
+        this.retired = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      blockInstallation() {
+        this.blocked = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      async initialize() {}
+      async restoreFromPersisted() {
+        // draft-wasm's import throws its refusal text as a string.
+        if (mocks.restoreRefusal !== null) throw mocks.restoreRefusal;
+        return null;
+      }
+      getHostWorkspaceState() { return null; }
+      async terminateDraft() {
+        if (this.storageOwner) {
+          await persistence.clearOwnedDraftHostSession(this.storageOwner);
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+        await this.dispose();
+      }
+    },
+  };
+});
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),

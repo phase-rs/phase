@@ -64,10 +64,37 @@ vi.mock("../../network/connection", async (importOriginal) => ({
   })),
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn(function () {
     return {
       onEvent: (handler: (event: unknown) => void) => { draftMatch.podEvents = handler; return () => {}; },
-      initialize: async () => {},
+      initialize: async (
+        config: { preferredRoomCode?: string },
+        installation: {
+          enter(): Promise<() => void>;
+          isPreparingCurrent(): boolean;
+          prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+            locator: null;
+            commit(): () => void;
+          };
+          isPublishedCurrent(locator: null): boolean;
+        },
+      ) => {
+        const release = await installation.enter();
+        try {
+          if (!installation.isPreparingCurrent()) throw new Error("superseded");
+          const prepared = installation.prepare({
+            roomCode: config.preferredRoomCode ?? "MATCH",
+            status: "lobby",
+            view: null,
+            workspaceState: null,
+          });
+          if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+          prepared.commit()();
+        } finally {
+          release();
+        }
+      },
       dispose: async () => {},
       updateWorkspace: async () => {},
       roomCode: null,

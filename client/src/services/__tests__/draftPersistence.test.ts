@@ -8,6 +8,7 @@ const mockStore = new Map<string, unknown>();
 const idb = vi.hoisted(() => ({
   get: vi.fn<(key: string) => Promise<unknown>>(),
   set: vi.fn<(key: string, value: unknown) => Promise<void>>(),
+  del: vi.fn<(key: string) => Promise<void>>(),
 }));
 // draft-core's workspace operations cannot load under vitest; contract-faithful
 // fakes stand in for them (and for the preparation that loads them).
@@ -19,28 +20,35 @@ vi.mock("idb-keyval", () => ({
   createStore: vi.fn(() => "mock-store"),
   get: idb.get,
   set: idb.set,
-  del: vi.fn((key: string) => {
-    mockStore.delete(key);
-    return Promise.resolve();
-  }),
+  del: idb.del,
 }));
 
 import {
+  captureDraftHostLocator,
   clearActiveDraftPod,
   clearActiveDraftPodFor,
   clearActiveDraftPodIfCurrent,
   clearDraftHostSession,
+  clearOwnedDraftHostSession,
   loadActiveDraftPod,
   inspectActiveDraftPod,
   loadDraftHostSession,
   loadDraftIntergameCommands,
   loadDraftSettlementOutbox,
+  prepareDraftHostLocator,
+  prepareDraftHostSessionTransfer,
+  publishDraftHostLocator,
+  releaseDraftHostSession,
+  reserveDraftHostSession,
+  restoreDraftHostLocator,
   saveActiveDraftPod,
   saveDraftHostSession,
+  saveOwnedDraftHostSession,
   persistedDraftHostSessionState,
   saveDraftIntergameCommands,
   saveDraftSettlementOutbox,
 } from "../draftPersistence";
+import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import { draftIntergameDigest } from "../intergameCommandLedger";
 import type { DraftHostSessionLoadResult, PersistedDraftHostSession } from "../draftPersistence";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
@@ -104,6 +112,11 @@ describe("draftPersistence", () => {
       mockStore.set(key, value);
       return Promise.resolve();
     });
+    idb.del.mockReset();
+    idb.del.mockImplementation((key) => {
+      mockStore.delete(key);
+      return Promise.resolve();
+    });
   });
 
   describe("host session", () => {
@@ -137,6 +150,10 @@ describe("draftPersistence", () => {
       // @ts-expect-error a loaded saved host carries its parsed session alone
       const loaded: DraftHostSessionLoadResult = { type: "admitted", session: testSession, raw: testSession };
       expect(loaded.type).toBe("admitted");
+
+      // @ts-expect-error the saved-host loader carries no compatibility outcome
+      const incompatible: DraftHostSessionLoadResult = { type: "incompatible", error: new Error("x") };
+      expect(incompatible.type).toBe("incompatible");
     });
 
     it("retains validated absolute reconnect deadlines", async () => {
@@ -1013,6 +1030,597 @@ describe("draftPersistence", () => {
         expect(localStorage.getItem("phase-active-draft-pod")).toBe(raw);
       },
     );
+
+    it("publishes, guards, and restores exact host locator receipts including write-then-throw", () => {
+      const makeMeta = (id: string, roomCode: string) => ({
+        id,
+        roomCode,
+        kind: "Premier" as const,
+        podSize: 8,
+        hostDisplayName: "Alice",
+        tournamentFormat: "Swiss" as const,
+        podPolicy: "Competitive" as const,
+        phase: "drafting" as const,
+        pickCount: 2,
+        updatedAt: Date.now(),
+      });
+
+      // Normal publish writes exact next value and readback matches
+      expect(captureDraftHostLocator()).toBeNull();
+      const firstPub = prepareDraftHostLocator(captureDraftHostLocator(), makeMeta("pod-1", "AAAAA"));
+      publishDraftHostLocator(firstPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(firstPub.next);
+
+      // Concurrent overwrite before publish throws without writing
+      const prev = captureDraftHostLocator();
+      const secondPub = prepareDraftHostLocator(prev, makeMeta("pod-2", "BBBBB"));
+      const concurrent = JSON.stringify(makeMeta("pod-other", "CCCCC"));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, concurrent);
+      expect(() => publishDraftHostLocator(secondPub)).toThrow("Draft host locator changed");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(concurrent);
+
+      // Restore after third-party overwrite preserves third-party value
+      const thirdPartyPub = prepareDraftHostLocator(concurrent, makeMeta("pod-3", "DDDDD"));
+      publishDraftHostLocator(thirdPartyPub);
+      const newerThirdParty = JSON.stringify(makeMeta("pod-newer", "EEEEE"));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, newerThirdParty);
+      restoreDraftHostLocator(thirdPartyPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(newerThirdParty);
+
+      // Write-then-throw on setItem restores prior string value
+      const priorString = captureDraftHostLocator();
+      expect(priorString).toBe(newerThirdParty);
+      const writeThrowPub = prepareDraftHostLocator(priorString, makeMeta("pod-4", "FFFFF"));
+      const origSetItem = localStorage.setItem.bind(localStorage);
+      const setItemSpy = vi.spyOn(localStorage, "setItem").mockImplementationOnce((key: string, value: string) => {
+        origSetItem(key, value);
+        throw new Error("quota after write");
+      });
+      expect(() => publishDraftHostLocator(writeThrowPub)).toThrow("quota after write");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(writeThrowPub.next);
+      setItemSpy.mockRestore();
+      restoreDraftHostLocator(writeThrowPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(priorString);
+
+      // Write-then-throw when previous === null removes the key on restore
+      localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+      const nullPrevPub = prepareDraftHostLocator(null, makeMeta("pod-5", "GGGGG"));
+      const nullSpy = vi.spyOn(localStorage, "setItem").mockImplementationOnce((key: string, value: string) => {
+        origSetItem(key, value);
+        throw new Error("quota after initial write");
+      });
+      expect(() => publishDraftHostLocator(nullPrevPub)).toThrow("quota after initial write");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(nullPrevPub.next);
+      nullSpy.mockRestore();
+      restoreDraftHostLocator(nullPrevPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+
+      // Readback mismatch during restore throws compensation failure
+      const mismatchPub = prepareDraftHostLocator(priorString, makeMeta("pod-6", "HHHHH"));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, priorString!);
+      publishDraftHostLocator(mismatchPub);
+      const noopRestore = vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {});
+      expect(() => restoreDraftHostLocator(mismatchPub)).toThrow(
+        "Draft host locator compensation failed",
+      );
+      noopRestore.mockRestore();
+    });
+  });
+
+  describe("host storage lane and transfer authority", () => {
+    function deferred<T = void>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    function sessionFor(id: string, overrides: Partial<PersistedDraftHostSession> = {}): PersistedDraftHostSession {
+      return {
+        persistenceId: id,
+        roomCode: "ABCDE",
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Alice",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        seatTokens: { 0: "host-token", 1: "guest-1-token" },
+        seatNames: { 0: "Alice", 1: "Before" },
+        kickedTokens: [],
+        draftStarted: true,
+        draftCode: "draft-12345678",
+        draftSessionJson: '{"status":"Drafting"}',
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        ...overrides,
+      };
+    }
+
+    it.each(["legacy", "owned"] as const)(
+      "detaches queued %s host snapshots at issue time including nested seats and workspace",
+      async (mode) => {
+        const id = `detach-${mode}`;
+        const key = `phase-draft-host:${id}`;
+        let owner = null as Awaited<ReturnType<typeof prepareDraftHostSessionTransfer>> extends { commit(): infer O } ? O | null : never;
+        if (mode === "owned") {
+          const res = reserveDraftHostSession(id);
+          const transfer = await prepareDraftHostSessionTransfer(res, null);
+          owner = transfer.commit();
+          await expect(
+            saveOwnedDraftHostSession(owner, sessionFor(`${id}-mismatch`)),
+          ).rejects.toThrow("does not match its storage owner");
+        }
+
+        const firstEntered = deferred();
+        const releaseFirst = deferred();
+        idb.set.mockImplementationOnce(async (k, v) => {
+          firstEntered.resolve();
+          await releaseFirst.promise;
+          mockStore.set(k, v);
+        });
+
+        const firstSnapshot = sessionFor(id, { hostDisplayName: "First" });
+        const laterSnapshot = sessionFor(id, {
+          seatNames: { 0: "Alice", 1: "Before" },
+          perSeatWorkspaceSnapshots: { 1: validWorkspace() },
+        });
+
+        const firstWrite = mode === "owned"
+          ? saveOwnedDraftHostSession(owner!, firstSnapshot)
+          : saveDraftHostSession(id, firstSnapshot);
+        await firstEntered.promise;
+
+        const secondWrite = mode === "owned"
+          ? saveOwnedDraftHostSession(owner!, laterSnapshot)
+          : saveDraftHostSession(id, laterSnapshot);
+
+        laterSnapshot.seatNames[1] = "After";
+        laterSnapshot.perSeatWorkspaceSnapshots![1]!.placements["card-1"]!.zone = "sideboard";
+
+        releaseFirst.resolve();
+        await Promise.all([firstWrite, secondWrite]);
+
+        expect(mockStore.get(key)).toMatchObject({
+          seatNames: { 1: "Before" },
+          perSeatWorkspaceSnapshots: {
+            1: { placements: { "card-1": { zone: "deck" } } },
+          },
+        });
+
+        if (owner) expect(releaseDraftHostSession(owner)).toBe(true);
+      },
+    );
+
+    it.each(["save", "clear"] as const)(
+      "serializes a same-key %s behind a held save while allowing independent keys to progress",
+      async (nextOp) => {
+        const id = `order-after-save-${nextOp}`;
+        const key = `phase-draft-host:${id}`;
+        const independentId = `${id}-independent`;
+        const independentKey = `phase-draft-host:${independentId}`;
+        const firstEntered = deferred();
+        const releaseFirst = deferred();
+
+        idb.set.mockImplementation(async (k, v) => {
+          if (k === key && idb.set.mock.calls.filter(([calledKey]) => calledKey === key).length === 1) {
+            firstEntered.resolve();
+            await releaseFirst.promise;
+          }
+          mockStore.set(k, v);
+        });
+
+        const first = saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "First" }));
+        await firstEntered.promise;
+
+        const second = nextOp === "save"
+          ? saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "Second" }))
+          : clearDraftHostSession(id);
+
+        await saveDraftHostSession(independentId, sessionFor(independentId, { hostDisplayName: "Other" }));
+        expect(mockStore.get(independentKey)).toMatchObject({ hostDisplayName: "Other" });
+        expect(idb.set.mock.calls.filter(([calledKey]) => calledKey === key)).toHaveLength(1);
+        expect(idb.del).not.toHaveBeenCalled();
+
+        releaseFirst.resolve();
+        await Promise.all([first, second]);
+
+        if (nextOp === "save") {
+          expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "Second" });
+        } else {
+          expect(idb.del).toHaveBeenCalledTimes(1);
+          expect(mockStore.get(key)).toBeUndefined();
+        }
+      },
+    );
+
+    it.each([false, true] as const)(
+      "serializes a same-key save behind a held clear (del fails=%s) without stalling independent keys",
+      async (fail) => {
+        const id = `order-after-clear-${String(fail)}`;
+        const key = `phase-draft-host:${id}`;
+        const independentId = `${id}-independent`;
+        const clearEntered = deferred();
+        const releaseClear = deferred();
+
+        idb.del.mockImplementationOnce(async (k) => {
+          clearEntered.resolve();
+          await releaseClear.promise;
+          if (fail) throw new Error("delete failed");
+          mockStore.delete(k);
+        });
+
+        const clearing = clearDraftHostSession(id);
+        await clearEntered.promise;
+
+        const saving = saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "AfterClear" }));
+        await saveDraftHostSession(independentId, sessionFor(independentId));
+        expect(idb.set.mock.calls.some(([calledKey]) => calledKey === key)).toBe(false);
+
+        releaseClear.resolve();
+        await Promise.all([clearing, saving]);
+
+        expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "AfterClear" });
+      },
+    );
+
+    it("propagates a save failure without wedging later writes on the same key", async () => {
+      const id = "recover-after-save-failure";
+      const key = `phase-draft-host:${id}`;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        idb.set.mockRejectedValueOnce(new Error("quota exceeded"));
+
+        await expect(saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "Failed" }))).rejects.toThrow(
+          "quota exceeded",
+        );
+        await saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "Recovered" }));
+        expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "Recovered" });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("keeps reservations non-exclusive, drains issued writes on transfer preparation, and fences stale owners", async () => {
+      const id = "transfer-fence";
+      const key = `phase-draft-host:${id}`;
+      const otherId = `${id}-other`;
+
+      const resA = reserveDraftHostSession(id);
+      const transferA = await prepareDraftHostSessionTransfer(resA, null);
+      const ownerA = transferA.commit();
+
+      const resB = reserveDraftHostSession(id);
+      const resWrong = reserveDraftHostSession(id);
+      await saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "A-after-reserve" }));
+      expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "A-after-reserve" });
+
+      const aWriteEntered = deferred();
+      const releaseAWrite = deferred();
+      idb.set.mockImplementationOnce(async (k, v) => {
+        aWriteEntered.resolve();
+        await releaseAWrite.promise;
+        mockStore.set(k, v);
+      });
+
+      const issuedAWrite = saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "A-issued" }));
+      await aWriteEntered.promise;
+
+      let prepared = false;
+      const preparingB = prepareDraftHostSessionTransfer(resB, ownerA).then((t) => {
+        prepared = true;
+        return t;
+      });
+      const wrongExpected = prepareDraftHostSessionTransfer(resWrong, null);
+      const staleSave = saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "A-stale" }));
+      const staleClear = clearOwnedDraftHostSession(ownerA);
+
+      await saveDraftHostSession(otherId, sessionFor(otherId, { hostDisplayName: "Independent" }));
+      expect(mockStore.get(`phase-draft-host:${otherId}`)).toMatchObject({ hostDisplayName: "Independent" });
+      expect(prepared).toBe(false);
+
+      releaseAWrite.resolve();
+      await issuedAWrite;
+      const transferB = await preparingB;
+      expect(prepared).toBe(true);
+      expect(transferB.checkpoint()).toMatchObject({
+        type: "admitted",
+        session: { hostDisplayName: "A-issued" },
+      });
+
+      let legacyCompleted = false;
+      const queuedLegacy = saveDraftHostSession(id, sessionFor(id, { hostDisplayName: "LegacyAfterB" })).then(() => {
+        legacyCompleted = true;
+      });
+      await transferB.save(sessionFor(id, { hostDisplayName: "B-committed" }));
+      expect(legacyCompleted).toBe(false);
+
+      const ownerB = transferB.commit();
+
+      await expect(wrongExpected).rejects.toThrow("Stale");
+      await expect(staleSave).rejects.toThrow("Stale");
+      await expect(staleClear).rejects.toThrow("Stale");
+      await queuedLegacy;
+      expect(legacyCompleted).toBe(true);
+      expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "LegacyAfterB" });
+
+      await saveOwnedDraftHostSession(ownerB, sessionFor(id, { hostDisplayName: "B-live" }));
+      expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "B-live" });
+      await expect(saveOwnedDraftHostSession(ownerA, sessionFor(id))).rejects.toThrow("Stale");
+
+      expect(releaseDraftHostSession(resWrong)).toBe(true);
+      expect(releaseDraftHostSession(ownerB)).toBe(true);
+    });
+
+    it("drains an issued clear before transfer preparation even after the prior owner releases", async () => {
+      const id = "transfer-after-issued-clear";
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+      await saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "Initial" }));
+
+      const clearEntered = deferred();
+      const releaseClear = deferred();
+      idb.del.mockImplementationOnce(async (k) => {
+        clearEntered.resolve();
+        await releaseClear.promise;
+        mockStore.delete(k);
+      });
+
+      const issuedClear = clearOwnedDraftHostSession(ownerA);
+      await clearEntered.promise;
+      expect(releaseDraftHostSession(ownerA)).toBe(true);
+
+      const resB = reserveDraftHostSession(id);
+      let prepared = false;
+      const preparingB = prepareDraftHostSessionTransfer(resB, null).then((t) => {
+        prepared = true;
+        return t;
+      });
+      const queuedStaleClear = clearOwnedDraftHostSession(ownerA);
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(prepared).toBe(false);
+
+      releaseClear.resolve();
+      await issuedClear;
+      const transferB = await preparingB;
+      expect(transferB.checkpoint()).toEqual({ type: "absent" });
+
+      const ownerB = transferB.commit();
+      await expect(queuedStaleClear).rejects.toThrow("Stale");
+      expect(releaseDraftHostSession(ownerB)).toBe(true);
+    });
+
+    it("releases the lane and preserves the installed owner and reservation when checkpoint read fails", async () => {
+      const id = "failed-checkpoint-read";
+      const key = `phase-draft-host:${id}`;
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+      await saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "A0" }));
+
+      const resB = reserveDraftHostSession(id);
+      const checkpointReadEntered = deferred();
+      const rejectCheckpointRead = deferred();
+      const failure = new Error("idb read error");
+      idb.get.mockImplementationOnce(async () => {
+        checkpointReadEntered.resolve();
+        await rejectCheckpointRead.promise;
+        throw failure;
+      });
+
+      const setCallsBefore = idb.set.mock.calls.length;
+      const delCallsBefore = idb.del.mock.calls.length;
+      const preparation = prepareDraftHostSessionTransfer(resB, ownerA);
+      await checkpointReadEntered.promise;
+
+      const observedAWrite = saveOwnedDraftHostSession(
+        ownerA,
+        sessionFor(id, { hostDisplayName: "A1" }),
+      ).then(() => "saved");
+
+      rejectCheckpointRead.resolve();
+      await expect(preparation).rejects.toBe(failure);
+      expect(await observedAWrite).toBe("saved");
+      expect(idb.set.mock.calls.length).toBe(setCallsBefore + 1);
+      expect(idb.del.mock.calls.length).toBe(delCallsBefore);
+      expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "A1" });
+
+      const transferC = await prepareDraftHostSessionTransfer(resB, ownerA);
+      expect(transferC.checkpoint()).toMatchObject({
+        type: "admitted",
+        session: { hostDisplayName: "A1" },
+      });
+      const ownerC = transferC.commit();
+      expect(releaseDraftHostSession(ownerC)).toBe(true);
+    });
+
+    it("enforces releaseDraftHostSession guards for active transfers, stale handles, and in-flight writes", async () => {
+      const id = "release-guards";
+      const resA = reserveDraftHostSession(id);
+      const transferA = await prepareDraftHostSessionTransfer(resA, null);
+      expect(releaseDraftHostSession(resA)).toBe(false);
+      const ownerA = transferA.commit();
+      expect(releaseDraftHostSession(resA)).toBe(false);
+
+      const idleRes = reserveDraftHostSession(id);
+      expect(releaseDraftHostSession(idleRes)).toBe(true);
+      expect(releaseDraftHostSession(idleRes)).toBe(false);
+
+      const resB = reserveDraftHostSession(id);
+      const transferB = await prepareDraftHostSessionTransfer(resB, ownerA);
+      expect(releaseDraftHostSession(resB)).toBe(false);
+      expect(releaseDraftHostSession(ownerA)).toBe(false);
+      const ownerB = transferB.commit();
+      expect(releaseDraftHostSession(ownerA)).toBe(false);
+
+      const writeEntered = deferred();
+      const releaseWrite = deferred();
+      idb.set.mockImplementationOnce(async (k, v) => {
+        writeEntered.resolve();
+        await releaseWrite.promise;
+        mockStore.set(k, v);
+      });
+
+      const inFlight = saveOwnedDraftHostSession(ownerB, sessionFor(id, { hostDisplayName: "InFlight" }));
+      await writeEntered.promise;
+      expect(releaseDraftHostSession(ownerB)).toBe(true);
+      expect(releaseDraftHostSession(ownerB)).toBe(false);
+
+      const resC = reserveDraftHostSession(id);
+      let prepared = false;
+      const preparingC = prepareDraftHostSessionTransfer(resC, null).then((t) => {
+        prepared = true;
+        return t;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(prepared).toBe(false);
+
+      releaseWrite.resolve();
+      await inFlight;
+      const transferC = await preparingC;
+      expect(prepared).toBe(true);
+      const ownerC = transferC.commit();
+      expect(releaseDraftHostSession(ownerC)).toBe(true);
+    });
+
+    it.each([false, true] as const)(
+      "rolls back transfer writes to the exact prior state and mints a fresh predecessor owner (hasPredecessor=%s)",
+      async (hasPredecessor) => {
+        const id = `rollback-predecessor-${String(hasPredecessor)}`;
+        const key = `phase-draft-host:${id}`;
+        const independentId = `${id}-independent`;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        try {
+          let ownerA = null as Awaited<ReturnType<typeof prepareDraftHostSessionTransfer>> extends { commit(): infer O } ? O | null : never;
+          const initialSnapshot = sessionFor(id, { hostDisplayName: "PriorOwner" });
+          if (hasPredecessor) {
+            const resA = reserveDraftHostSession(id);
+            ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+            await saveOwnedDraftHostSession(ownerA, initialSnapshot);
+          }
+
+          const resB = reserveDraftHostSession(id);
+          const transferB = await prepareDraftHostSessionTransfer(resB, ownerA);
+          const checkpointView = transferB.checkpoint();
+          if (hasPredecessor) {
+            expect(checkpointView).toMatchObject({ type: "admitted", session: { hostDisplayName: "PriorOwner" } });
+            if (checkpointView.type === "admitted") checkpointView.session.hostDisplayName = "Mutated";
+          } else {
+            expect(checkpointView).toEqual({ type: "absent" });
+          }
+
+          idb.set.mockRejectedValueOnce(new Error("transient write failure"));
+          await expect(transferB.save(sessionFor(id, { hostDisplayName: "Failed" }))).rejects.toThrow(
+            "transient write failure",
+          );
+          expect(() => transferB.commit()).toThrow("not settled");
+
+          const saveEntered = deferred();
+          const releaseSave = deferred();
+          idb.set.mockImplementationOnce(async (k, v) => {
+            saveEntered.resolve();
+            await releaseSave.promise;
+            mockStore.set(k, v);
+          });
+
+          const pendingSave = transferB.save(sessionFor(id, { hostDisplayName: "Candidate" }));
+          await saveEntered.promise;
+          expect(() => transferB.commit()).toThrow("not settled");
+
+          const rollingBack = transferB.rollback();
+          await expect(transferB.clear()).rejects.toThrow("Stale");
+          await saveDraftHostSession(independentId, sessionFor(independentId));
+          expect(mockStore.get(`phase-draft-host:${independentId}`)).toBeDefined();
+
+          releaseSave.resolve();
+          await pendingSave;
+          const restored = await rollingBack;
+
+          if (hasPredecessor) {
+            expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "PriorOwner" });
+            expect(restored).not.toBeNull();
+            expect(restored).not.toBe(ownerA);
+            await expect(saveOwnedDraftHostSession(ownerA!, sessionFor(id))).rejects.toThrow("Stale");
+            await saveOwnedDraftHostSession(restored!, sessionFor(id, { hostDisplayName: "RestoredOwner" }));
+            expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "RestoredOwner" });
+            expect(releaseDraftHostSession(restored!)).toBe(true);
+          } else {
+            expect(mockStore.get(key)).toBeUndefined();
+            expect(restored).toBeNull();
+          }
+        } finally {
+          warn.mockRestore();
+        }
+      },
+    );
+
+    it("blocks the lane without hanging queued callers when rollback restoration fails", async () => {
+      const id = "rollback-restore-failure";
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+      await saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "Initial" }));
+
+      const resB = reserveDraftHostSession(id);
+      const transferB = await prepareDraftHostSessionTransfer(resB, ownerA);
+      await transferB.save(sessionFor(id, { hostDisplayName: "Candidate" }));
+
+      const resC = reserveDraftHostSession(id);
+      const queuedTransfer = prepareDraftHostSessionTransfer(resC, ownerA);
+      const queuedSave = saveOwnedDraftHostSession(ownerA, sessionFor(id, { hostDisplayName: "Queued" }));
+
+      const restoreError = new Error("restore write failed");
+      idb.set.mockRejectedValueOnce(restoreError);
+      await expect(transferB.prepareRollback()).rejects.toBe(restoreError);
+
+      await expect(queuedTransfer).rejects.toThrow("Blocked");
+      await expect(queuedSave).rejects.toThrow("Blocked");
+      expect(releaseDraftHostSession(resC)).toBe(true);
+    });
+
+    it("latches rollback.block(error) so later block calls keep the first error and commit rethrows it", async () => {
+      const id = "rollback-latch-block";
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+      const resB = reserveDraftHostSession(id);
+      const transferB = await prepareDraftHostSessionTransfer(resB, ownerA);
+      const rollback = await transferB.prepareRollback();
+
+      const firstError = new Error("engine resume failed");
+      const secondError = new Error("later noise");
+      rollback.block(firstError);
+      rollback.block(secondError);
+
+      expect(() => rollback.commit()).toThrow(firstError);
+
+      const resC = reserveDraftHostSession(id);
+      await expect(prepareDraftHostSessionTransfer(resC, ownerA)).rejects.toThrow("Blocked");
+      expect(releaseDraftHostSession(resC)).toBe(true);
+    });
+
+    it("latches rollback.commit() so repeat commit returns the same owner and later block is a no-op", async () => {
+      const id = "rollback-latch-commit";
+      const key = `phase-draft-host:${id}`;
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+      const resB = reserveDraftHostSession(id);
+      const transferB = await prepareDraftHostSessionTransfer(resB, ownerA);
+      const rollback = await transferB.prepareRollback();
+
+      const firstCommit = rollback.commit();
+      const secondCommit = rollback.commit();
+      expect(firstCommit).not.toBeNull();
+      expect(secondCommit).toBe(firstCommit);
+
+      rollback.block(new Error("late block"));
+
+      await saveOwnedDraftHostSession(firstCommit!, sessionFor(id, { hostDisplayName: "StillWritable" }));
+      expect(mockStore.get(key)).toMatchObject({ hostDisplayName: "StillWritable" });
+      expect(releaseDraftHostSession(firstCommit!)).toBe(true);
+    });
   });
 
   describe("validateWorkspaceState", () => {
@@ -1161,5 +1769,190 @@ describe("draftPersistence", () => {
 
     await expect(loadDraftSettlementOutbox({ ...binding, revision: 1, lease: "lease-2" })).resolves.toBeNull();
     await expect(loadDraftSettlementOutbox(binding)).resolves.toMatchObject({ receiptId: "receipt-1" });
+  });
+
+  describe("multiplayer draftSettings persistence and status-only classification", () => {
+    function makeSettingsHostSession(
+      id: string,
+      overrides: Partial<PersistedDraftHostSession> = {},
+    ): PersistedDraftHostSession {
+      return {
+        persistenceId: id,
+        roomCode: "ABCDE",
+        kind: "Premier",
+        podSize: 4,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        seatTokens: { 0: "host-token" },
+        seatNames: { 0: "Host" },
+        kickedTokens: [],
+        draftStarted: true,
+        draftCode: "draft-settings",
+        draftSessionJson: '{"status":"Drafting"}',
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        ...overrides,
+      };
+    }
+
+    it("round-trips valid draftSettings and keeps FIFO snapshot classification status-only", async () => {
+      const validCases: Array<PersistedDraftHostSession["draftSettings"]> = [
+        undefined,
+        {},
+        { review_seconds: 0 },
+        { selection_policy: { burns_per_pick: 0, discard_threshold: 0 }, review_seconds: 0 },
+        { selection_policy: { burns_per_pick: 2, discard_threshold: 3 }, review_seconds: 86_400 },
+      ];
+
+      for (const [index, draftSettings] of validCases.entries()) {
+        const id = `valid-settings-${index}`;
+        const session = makeSettingsHostSession(
+          id,
+          draftSettings === undefined ? {} : { draftSettings },
+        );
+        await saveDraftHostSession(id, session);
+        const loaded = await loadDraftHostSession(id);
+        expect(loaded).toEqual({
+          type: "admitted",
+          session: { ...session, perSeatWorkspaceSnapshots: {} },
+        });
+      }
+
+      // Storage reads draftSessionJson only for its own-property status, so a FIFO snapshot still admits here.
+      const fifoSave = savedSession("fifo_drafting");
+      const fifoRecord = makeSettingsHostSession("fifo-status-only", {
+        draftSessionJson: fifoSave.text,
+        draftSettings: { selection_policy: { burns_per_pick: 1, discard_threshold: 0 }, review_seconds: 30 },
+      });
+      await saveDraftHostSession("fifo-status-only", fifoRecord);
+      await expect(loadDraftHostSession("fifo-status-only")).resolves.toEqual({
+        type: "admitted",
+        session: { ...fifoRecord, perSeatWorkspaceSnapshots: {} },
+      });
+    });
+
+    it("rejects malformed draftSettings without overwriting stored bytes", async () => {
+      const customProto = Object.create({ review_seconds: 0 });
+      const symbolSettings: Record<PropertyKey, unknown> = { review_seconds: 0 };
+      symbolSettings[Symbol("extra")] = true;
+      const hiddenSettings: Record<string, unknown> = { review_seconds: 0 };
+      Object.defineProperty(hiddenSettings, "hidden", { value: 1, enumerable: false });
+
+      const malformedCases: Array<[string, unknown]> = [
+        ["null", null],
+        ["array", []],
+        ["number", 1],
+        ["unknown top-level key", { runtime: "quick" }],
+        ["negative review_seconds", { review_seconds: -1 }],
+        ["fractional review_seconds", { review_seconds: 0.5 }],
+        ["overflow review_seconds", { review_seconds: 86_401 }],
+        ["empty selection_policy", { selection_policy: {} }],
+        ["array selection_policy", { selection_policy: [0, 0] }],
+        ["missing discard_threshold", { selection_policy: { burns_per_pick: 0 } }],
+        ["burns_per_pick overflow", { selection_policy: { burns_per_pick: 256, discard_threshold: 0 } }],
+        ["extra selection_policy key", { selection_policy: { burns_per_pick: 0, discard_threshold: 0, extra: true } }],
+        ["custom prototype", customProto],
+        ["symbol key", symbolSettings],
+        ["non-enumerable key", hiddenSettings],
+      ];
+
+      for (const [index, badSettings] of malformedCases.entries()) {
+        const id = `bad-settings-${index}`;
+        const key = `phase-draft-host:${id}`;
+        const record = { ...makeSettingsHostSession(id), draftSettings: badSettings[1] };
+        mockStore.set(key, record);
+
+        expect(await loadDraftHostSession(id)).toEqual({ type: "invalid" });
+        expect(mockStore.get(key)).toBe(record);
+      }
+    });
+
+    it("rejects Object.prototype status keys in persistedDraftHostSessionState", () => {
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("proto-toString", { draftSessionJson: '{"status":"toString"}' }),
+        ),
+      ).toBe("invalid");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("proto-constructor", { draftSessionJson: '{"status":"constructor"}' }),
+        ),
+      ).toBe("invalid");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("live-drafting", { draftSessionJson: '{"status":"Drafting"}' }),
+        ),
+      ).toBe("live");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("live-review", { draftSessionJson: '{"status":"Review"}' }),
+        ),
+      ).toBe("live");
+      expect(
+        persistedDraftHostSessionState(
+          makeSettingsHostSession("terminal-complete", { draftSessionJson: '{"status":"Complete"}' }),
+        ),
+      ).toBe("terminal");
+    });
+
+    it("isolates draftSettings clones during held writes and refuses stale owner overwrites", async () => {
+      const id = "settings-isolation";
+      const key = `phase-draft-host:${id}`;
+      let releaseSet!: () => void;
+      const setStarted = new Promise<void>((resolveStarted) => {
+        idb.set.mockImplementationOnce((storeKey, value) => {
+          resolveStarted();
+          return new Promise<void>((resolveSet) => {
+            releaseSet = () => {
+              mockStore.set(storeKey, value);
+              resolveSet();
+            };
+          });
+        });
+      });
+
+      const mutableSettings = {
+        selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+        review_seconds: 0,
+      };
+      const snapshot = makeSettingsHostSession(id, { draftSettings: mutableSettings });
+      const resA = reserveDraftHostSession(id);
+      const ownerA = (await prepareDraftHostSessionTransfer(resA, null)).commit();
+
+      const pendingSave = saveOwnedDraftHostSession(ownerA, snapshot);
+      await setStarted;
+      mutableSettings.selection_policy.burns_per_pick = 7;
+      mutableSettings.review_seconds = 9;
+      releaseSet();
+      await pendingSave;
+
+      expect((mockStore.get(key) as PersistedDraftHostSession).draftSettings).toEqual({
+        selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
+        review_seconds: 0,
+      });
+
+      // Successor transfer commits new settings; stale ownerA cannot overwrite them.
+      const resB = reserveDraftHostSession(id);
+      const ownerB = (await prepareDraftHostSessionTransfer(resB, ownerA)).commit();
+      await saveOwnedDraftHostSession(
+        ownerB,
+        makeSettingsHostSession(id, {
+          draftSettings: { selection_policy: { burns_per_pick: 1, discard_threshold: 2 }, review_seconds: 45 },
+        }),
+      );
+      await expect(
+        saveOwnedDraftHostSession(
+          ownerA,
+          makeSettingsHostSession(id, {
+            draftSettings: { selection_policy: { burns_per_pick: 9, discard_threshold: 9 }, review_seconds: 99 },
+          }),
+        ),
+      ).rejects.toThrow();
+
+      expect((mockStore.get(key) as PersistedDraftHostSession).draftSettings).toEqual({
+        selection_policy: { burns_per_pick: 1, discard_threshold: 2 },
+        review_seconds: 45,
+      });
+    });
   });
 });

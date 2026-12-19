@@ -23,10 +23,37 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return {
       onEvent: vi.fn((handler: (event: unknown) => void) => { mocks.eventHandler = handler; return vi.fn(); }),
-      initialize: vi.fn(async () => {}),
+      initialize: vi.fn(async (
+        config: { preferredRoomCode?: string },
+        installation: {
+          enter(): Promise<() => void>;
+          isPreparingCurrent(): boolean;
+          prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+            locator: null;
+            commit(): () => void;
+          };
+          isPublishedCurrent(locator: null): boolean;
+        },
+      ) => {
+        const release = await installation.enter();
+        try {
+          if (!installation.isPreparingCurrent()) throw new Error("superseded");
+          const prepared = installation.prepare({
+            roomCode: config.preferredRoomCode ?? "",
+            status: "lobby",
+            view: null,
+            workspaceState: null,
+          });
+          if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+          prepared.commit()();
+        } finally {
+          release();
+        }
+      }),
       submitDeck: mocks.submitDeck,
       updateWorkspace: mocks.updateWorkspace,
       submitAuthorized: mocks.submitAuthorized,
