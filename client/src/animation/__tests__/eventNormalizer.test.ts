@@ -209,10 +209,11 @@ describe("normalizeEvents", () => {
       normalizeEvents(events, options).flatMap(({ effects }) => effects).filter(({ drawFlight }) => drawFlight);
 
     it("flies one card per count into the drawer's hand, the cards the hand gained (Divination)", () => {
+      // The spell goes to the graveyard last (CR 608.2n), after both counts.
       const divination: GameEvent[] = [
+        counted,
+        counted,
         { type: "ZoneChanged", data: { object_id: 90, from: "Stack", to: "Graveyard" } },
-        counted,
-        counted,
       ];
       const drawn = flights(divination, snapshots([], [301, 302]));
       expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([301, 302]);
@@ -227,11 +228,14 @@ describe("normalizeEvents", () => {
     });
 
     it("skips a card another move put in the hand and flies the one the count adds", () => {
-      const bounceAndDraw: GameEvent[] = [
-        { type: "ZoneChanged", data: { object_id: 501, from: "Battlefield", to: "Hand" } },
+      // Season of Weaving's order (CR 608.2c): draw a card, then return each
+      // nonland permanent. The returned card (501) lands last in the hand, so
+      // only the exclusion of visible moves picks the drawn one (502).
+      const drawThenBounce: GameEvent[] = [
         counted,
+        { type: "ZoneChanged", data: { object_id: 501, from: "Battlefield", to: "Hand" } },
       ];
-      const drawn = flights(bounceAndDraw, snapshots([], [501, 502]));
+      const drawn = flights(drawThenBounce, snapshots([], [502, 501]));
       expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([502]);
     });
 
