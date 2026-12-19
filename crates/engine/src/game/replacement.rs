@@ -2601,8 +2601,22 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
         ProposedEvent::Destroy { object_id, .. }
         | ProposedEvent::Tap { object_id, .. }
         | ProposedEvent::Untap { object_id, .. }
-        | ProposedEvent::TurnFaceUp { object_id, .. }
-        | ProposedEvent::Explore { object_id, .. } => permanent_survives(*object_id),
+        | ProposedEvent::TurnFaceUp { object_id, .. } => permanent_survives(*object_id),
+        // CR 701.44c + CR 800.4a: a departed explorer still explores, so
+        // survival is its last controller's presence, as for connive
+        // (CR 701.50b); a current explorer must still be on the battlefield.
+        ProposedEvent::Explore { explorer, .. } => {
+            if super::effects::explore::explorer_departed(state, *explorer) {
+                super::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .is_some_and(alive)
+            } else {
+                permanent_survives(explorer.object_id)
+            }
+        }
         // CR 701.50b: a connive whose permanent has already left still resolves
         // from that object's last known information, so survival is judged on
         // the captured subject's controller, not on a live battlefield object.
@@ -6112,14 +6126,22 @@ fn explore_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState)
 /// explore/action links address the exploring object.
 fn stamp_explore_chain(
     ability: &mut ResolvedAbility,
-    explorer: ObjectId,
+    explorer: ObjectIncarnationRef,
     applied: &HashSet<AppliedReplacementKey>,
 ) {
     ability.replacement_applied = applied.clone();
     if !matches!(&ability.effect, Effect::Scry { .. })
         && !super::ability_utils::node_has_stack_target_declaration(ability)
     {
-        ability.set_unpinned_targets(vec![TargetRef::Object(explorer)]);
+        ability.set_unpinned_targets(vec![TargetRef::Object(explorer.object_id)]);
+        // CR 701.44c + CR 400.7: the explorer is a resolution-produced
+        // population, so its exact incarnation travels in the keyed-pin
+        // authority (`target_incarnations`, the shape
+        // `effects::carry_departed_event_explorer_pin` writes). The nested
+        // explore binds this pin, so an explorer that left the battlefield
+        // still explores through its last known information instead of a
+        // later object at the same id.
+        ability.target_incarnations = vec![explorer];
     }
     for (_, child) in ability.child_links_mut() {
         stamp_explore_chain(child, explorer, applied);
@@ -6132,19 +6154,19 @@ fn explore_applier(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> ApplyResult {
-    let ProposedEvent::Explore { object_id, applied } = event else {
+    let ProposedEvent::Explore { explorer, applied } = event else {
         return ApplyResult::Modified(event);
     };
 
     let Some(source) = state.objects.get(&rid.source) else {
-        return ApplyResult::Modified(ProposedEvent::Explore { object_id, applied });
+        return ApplyResult::Modified(ProposedEvent::Explore { explorer, applied });
     };
     let Some(execute) = source
         .replacement_definitions
         .get_by_rid(rid)
         .and_then(|def| def.execute.clone())
     else {
-        return ApplyResult::Modified(ProposedEvent::Explore { object_id, applied });
+        return ApplyResult::Modified(ProposedEvent::Explore { explorer, applied });
     };
 
     let controller = source.controller;
@@ -6162,7 +6184,7 @@ fn explore_applier(
     // explore excludes THIS replacement (no self-loop) while other doublers still
     // apply (CR 616.1f).
     let mut chain = build_resolved_from_def(&execute, rid.source, controller);
-    stamp_explore_chain(&mut chain, object_id, &applied);
+    stamp_explore_chain(&mut chain, explorer, &applied);
     let _ = crate::game::effects::resolve_ability_chain(state, &chain, events, 1);
 
     ApplyResult::Prevented
@@ -11770,8 +11792,9 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 }
 
 /// CR 400.7 + CR 614.1d: determine whether a replacement's `valid_card`
-/// predicate matches the event subject. Connive carries its own exact snapshot;
-/// all other events retain their established live or entry-snapshot paths.
+/// predicate matches the event subject. Connive and a departed Explore carry an
+/// exact snapshot; all other events retain their established live or
+/// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
@@ -11811,6 +11834,18 @@ fn replacement_valid_card_matches(
     let ctx = &repl_def.valid_card_context(state, source_id, controller);
     if let ProposedEvent::Connive { subject, .. } = event {
         return matches_target_filter_on_event_snapshot(state, subject, filter, ctx);
+    }
+    // CR 701.44c + CR 614.1a: a departed explorer is matched by its last known
+    // information, never by a new object at the same id; with no departure
+    // record there is nothing to match, so the replacement fails closed.
+    if let ProposedEvent::Explore { explorer, .. } = event {
+        if super::effects::explore::explorer_departed(state, *explorer) {
+            return state
+                .capture_departed_event_object_snapshot(*explorer)
+                .is_some_and(|snapshot| {
+                    matches_target_filter_on_event_snapshot(state, &snapshot, filter, ctx)
+                });
+        }
     }
     if repl_def.event == ReplacementEvent::ChangeZone
         || (matches!(
@@ -27547,7 +27582,7 @@ mod tests {
             ),
             (
                 ProposedEvent::Explore {
-                    object_id: ObjectId(1),
+                    explorer: ObjectIncarnationRef::of(ObjectId(1), 0),
                     applied: HashSet::new(),
                 },
                 vec![ReplacementEvent::Explore],
@@ -39503,6 +39538,76 @@ mod tests {
             count, 8,
             "Three doublers should multiply: 1 * 2 * 2 * 2 = 8"
         );
+    }
+
+    /// CR 701.44c + CR 400.7 + CR 614.5: `stamp_explore_chain` pins every
+    /// explore link of a parsed explore replacement's execute chain to the
+    /// exploring incarnation (beside its unpinned target), so a nested explore
+    /// binds that exact incarnation even after the explorer left the
+    /// battlefield. Twists and Turns' scry prelude stays unstamped.
+    #[test]
+    fn stamp_explore_chain_pins_explorer_on_explore_links() {
+        use crate::parser::oracle_replacement::parse_replacement_line;
+
+        fn walk(ability: &ResolvedAbility, out: &mut Vec<ResolvedAbility>) {
+            out.push(ability.clone());
+            for (_, child) in ability.child_links() {
+                walk(child, out);
+            }
+        }
+
+        let explorer = ObjectIncarnationRef::of(ObjectId(7), 3);
+        for (text, name, explores, scries) in [
+            (
+                "If a creature you control would explore, instead it explores, then it explores again.",
+                "Topography Tracker",
+                2,
+                0,
+            ),
+            (
+                "If a creature you control would explore, instead you scry 1, then that creature explores.",
+                "Twists and Turns",
+                1,
+                1,
+            ),
+        ] {
+            let definition = parse_replacement_line(text, name).expect("replacement parses");
+            let execute = definition.execute.as_deref().expect("an execute chain");
+            let mut chain = build_resolved_from_def(execute, ObjectId(50), PlayerId(0));
+            stamp_explore_chain(&mut chain, explorer, &HashSet::new());
+
+            let mut links = Vec::new();
+            walk(&chain, &mut links);
+            let explore_links: Vec<_> = links
+                .iter()
+                .filter(|link| matches!(link.effect, Effect::Explore))
+                .collect();
+            assert_eq!(explore_links.len(), explores, "{name}: explore links");
+            for link in explore_links {
+                assert_eq!(
+                    link.targets,
+                    vec![TargetRef::Object(explorer.object_id)],
+                    "{name}: an explore link targets the explorer"
+                );
+                assert_eq!(
+                    link.target_incarnations,
+                    vec![explorer],
+                    "{name}: an explore link pins the exploring incarnation"
+                );
+            }
+            let scry_links: Vec<_> = links
+                .iter()
+                .filter(|link| matches!(link.effect, Effect::Scry { .. }))
+                .collect();
+            assert_eq!(scry_links.len(), scries, "{name}: scry links");
+            for link in scry_links {
+                assert!(
+                    link.target_incarnations.is_empty()
+                        && !link.targets.contains(&TargetRef::Object(explorer.object_id)),
+                    "{name}: the scry prelude is not stamped"
+                );
+            }
+        }
     }
 
     /// CR 616.1: Elspeth, Storm Slayer's token doubler and Divine Visitation's

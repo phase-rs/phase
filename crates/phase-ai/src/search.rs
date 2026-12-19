@@ -20506,6 +20506,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -20784,6 +20785,7 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {

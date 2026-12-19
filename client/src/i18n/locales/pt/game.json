@@ -253,15 +253,13 @@
     "endContinuousEffect": "Encerrar o efeito de {{source}} —",
     "resolve": "Resolver",
     "resolveTooltip": "Passe a prioridade para que o item do topo da pilha possa resolver se todos os jogadores também passarem. Atalho: Espaço.",
-    "resolveAll": "Resolver Tudo",
+    "resolveAll": "Resolver tudo",
     "resolveAllTooltip": "Continue passando a prioridade enquanto a pilha resolve. Uma escolha obrigatória ou parada pode interrompê-la.",
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
-    "pass": "Passar turno",
-    "stopPassing": "Parar de passar",
-    "passHint": "Passar prioridade",
-    "spaceKey": "Espaço",
-    "passToEndTooltip": "Passe automaticamente até a etapa final, a menos que uma escolha, parada ou o Controle Total interrompa. Atalho: Enter.",
-    "autoPassing": "Passando Automaticamente até a Etapa Final...",
+    "endTurn": "Encerrar turno",
+    "stopPassing": "Não passar",
+    "passToEndTooltip": "Continue passando a prioridade até este turno terminar, a menos que uma escolha, uma parada ou o Controle Total interrompa. Quando outro jogador conjura uma mágica ou ativa uma habilidade que não seja de mana, você recebe a prioridade; em Menos paradas, só se puder responder. Atalho: Enter.",
+    "passing": "Passando…",
     "resolvingStack": "Resolvendo a Pilha..."
   },
   "cardReport": {
@@ -2878,7 +2876,21 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Passar prioridade",
-    "toNextTurn": "Próximo turno"
+    "toNextTurn": "Ir ao próximo turno",
+    "goTo": {
+      "Untap": "Ir ao desvirar",
+      "Upkeep": "Ir à manutenção",
+      "Draw": "Ir à compra",
+      "PreCombatMain": "Ir à principal 1",
+      "BeginCombat": "Ir ao combate",
+      "DeclareAttackers": "Ir aos atacantes",
+      "DeclareBlockers": "Ir aos bloqueadores",
+      "CombatDamage": "Ir ao dano",
+      "EndCombat": "Ir ao fim do combate",
+      "PostCombatMain": "Ir à principal 2",
+      "End": "Ir à etapa final",
+      "Cleanup": "Ir à limpeza"
+    }
   },
   "outsideGame": {
     "fromExile": "Do exílio",
