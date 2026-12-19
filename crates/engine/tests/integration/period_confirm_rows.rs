@@ -17286,14 +17286,19 @@ fn a_syr_konrad_liliana_take_stops_before_the_repetition_milling_a_creature_card
 /// A take of `count` from `runner`'s offer: the board after it and the repetitions it committed.
 fn committed_take(runner: &GameRunner, count: u32) -> (GameState, u32) {
     let mut taken = GameRunner::from_state(runner.state().clone());
-    let committed = (take(&mut taken, count).iter())
+    let committed = last_repetition(&take(&mut taken, count));
+    (taken.state().clone(), committed)
+}
+
+/// The last repetition `events` committed, 0 for none.
+fn last_repetition(events: &[GameEvent]) -> u32 {
+    (events.iter())
         .filter_map(|event| match event {
             GameEvent::ShortcutRepetition { repetition, .. } => Some(*repetition),
             _ => None,
         })
         .max()
-        .unwrap_or(0);
-    (taken.state().clone(), committed)
+        .unwrap_or(0)
 }
 
 /// The published per-repetition counter delta of `runner`'s offer.
@@ -18539,9 +18544,10 @@ fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_i
 /// graveyard, Syr Konrad deals 1 damage to each opponent.") under P1 deals P0 1 when Gravecrawler
 /// dies and 1 for each creature card Liliana mills, which the counted offer charges at up to 2 a
 /// repetition. The Grizzly Bears milled in repetition 3 costs P0 1 within that charge, so a take of
-/// 6 commits 6 and P0 goes 19 to 12; over all Swamps to 13. With Konrad under P0 too, the Bears'
-/// damage to P1 is outside the charge, which bounds the proposer's life only, so the counted take
-/// commits none.
+/// 6 commits 6 and P0 goes 19 to 12; over all Swamps to 13, where the same proposal with its
+/// charge lowered to 1 commits none, the first repetition's −1 being outside its stated −3..−2.
+/// With Konrad under P0 too, the Bears' damage to P1 is outside the charge, which bounds the
+/// proposer's life only, so the counted take commits none.
 #[test]
 fn an_opposing_konrads_hidden_damage_is_within_a_counted_takes_charge() {
     let Some(db) = shared_card_db() else { return };
@@ -18589,6 +18595,34 @@ fn an_opposing_konrads_hidden_damage_is_within_a_counted_takes_charge() {
                     .iter()
                     .all(|bear| state.objects[bear].zone == Zone::Graveyard),
                 "{leg}: the Bears milled"
+            );
+        }
+        if p0.is_empty() && library.is_empty() {
+            let mut lowered = GameRunner::from_state(runner.state().clone());
+            act_events(
+                &mut lowered,
+                GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(6),
+                    template: None,
+                },
+            );
+            let WaitingFor::RespondToShortcut { proposal, .. } =
+                &mut lowered.state_mut().waiting_for
+            else {
+                panic!("{leg}: no response window");
+            };
+            let period = &mut proposal.per_cycle.as_mut().expect("stated").period;
+            assert_eq!(
+                (period.delta.life.get(&P0), period.hidden_charge),
+                (Some(&-3), 2),
+                "{leg}: Gravecrawler's death and two hidden mills"
+            );
+            period.hidden_charge = 1;
+            let taken = last_repetition(&accept(&mut lowered));
+            assert_eq!(
+                (taken, lives(lowered.state())),
+                (0, offered_at.to_vec()),
+                "{leg}: lowered charge"
             );
         }
     }
