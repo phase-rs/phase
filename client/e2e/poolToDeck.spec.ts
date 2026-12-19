@@ -441,6 +441,23 @@ test.describe("Sealed tablet Stacks", () => {
     const box = await remove.boundingBox();
     expect(box?.width).toBeGreaterThanOrEqual(44);
     expect(box?.height).toBeGreaterThanOrEqual(44);
+    // Every edge of the target takes the pointer, including where the
+    // centred mana-value badge overlaps it. The points sit at each edge's
+    // midpoint, clear of the rounded corners.
+    const edgesHit = await remove.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      const midX = rect.left + rect.width / 2;
+      const midY = rect.top + rect.height / 2;
+      const points = [
+        [rect.left + 2, midY],
+        [rect.right - 2, midY],
+        [midX, rect.top + 2],
+        [midX, rect.bottom - 2],
+        [midX, midY],
+      ];
+      return points.every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
+    });
+    expect(edgesHit).toBe(true);
     await remove.tap();
     await expect(columns).toHaveCount(19);
   });
