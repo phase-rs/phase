@@ -692,8 +692,8 @@ fn shoreline_looter_stale_census_row_is_retired() {
 /// creature, draw a card, then discard a card." The parse is a `CounterAdded`
 /// trigger on itself, filtered to +1/+1 counters, that draws and then
 /// discards. Runtime evidence (Adapt, two counters in one event, separate
-/// placements, counters on another creature, entering with a counter per
-/// CR 122.6) lives in `benthic_biomancer_counter_loot.rs`.
+/// placements, a -1/-1 counter, counters on another creature, entering with a
+/// counter per CR 122.6) lives in `benthic_biomancer_counter_loot.rs`.
 #[test]
 fn benthic_biomancer_stale_census_row_is_retired() {
     const KEY: &str = "benthic biomancer";
