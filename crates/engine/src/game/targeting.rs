@@ -4263,6 +4263,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -4285,6 +4286,8 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: the undone cast names no trigger-event subject object.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -6757,6 +6760,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -9164,6 +9168,7 @@ mod tests {
             ),
         ] {
             let record = ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(1),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -9217,6 +9222,7 @@ mod tests {
         let suture_priest_id = ObjectId(100);
         let entering_creature_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             controller: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),

@@ -3,6 +3,9 @@ import { libraryBack, objectBack, type BackPresentation } from "../../../service
 import { batchDelayMs } from "../../../animation/batchTiming.ts";
 import { resolvingEntry } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
+import { isCardDrawMove } from "../../../animation/cardDrawFlights.ts";
+import type { DrawPresentation } from "../../../animation/presenters/types.ts";
+import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import {
   type AnimationImageSnapshot,
   visibleAnimationImageSnapshot,
@@ -145,9 +148,10 @@ export interface CardFlightSpec {
   owningStepMs: number;
   /** The snapshot the owning step animates (`QueuedStep.snapshotSeq`). */
   snapshotSeq: number;
-  /** How long after it is presented this flight leaves: draws in one step
-   *  leave one after another, all inside the step's first half. */
+  /** How long after presentation this flight leaves. Draws stagger per owner. */
   delayMs: number;
+  /** Measured before commit; the layer re-aims at the actual slot afterwards. */
+  draw?: DrawPresentation;
   /** A countered spell's wash before it leaves; `null` for any other flight. */
   wash: WashSpec | null;
   /** The front that sets the card off when it reaches it, after `delayMs`;
@@ -166,6 +170,7 @@ export interface CardFlightSpecContext {
   snapshotSeq: number;
   /** Every event in the owning step, in order. */
   stepEvents: readonly AnimationEvent[];
+  draw?: DrawPresentation;
 }
 
 /** The gap between consecutive flights of one zone change in a step, before pace. */
@@ -246,11 +251,7 @@ function batchIndex(event: AnimationEvent, stepEvents: readonly AnimationEvent[]
   return { index: Math.max(batch.indexOf(event), 0), size: batch.length };
 }
 
-/** When a flight leaves after its step starts. Flights of one batch in a step
- *  (a multi-card draw) leave one after another: the nth leaves n gaps in, and
- *  the gaps shrink so the last still leaves within the step's first half. The
- *  whole batch counts, including any past `FLIGHT_BATCH_MAX` that present
- *  Classic, so both presenters place their cards in the same order. */
+/** Non-draw batches compress their stagger into the step's first half. */
 function delayFor({ index, size }: { index: number; size: number }, pace: number, owningStepMs: number) {
   return batchDelayMs(FLIGHT_STAGGER_MS, { index, size, stepMs: owningStepMs }, pace);
 }
@@ -283,16 +284,20 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   if (pace <= 0) return null;
   const routed = routedObjectFor(event, pre, post);
   if (!routed) return null;
-  const batch = batchIndex(event, stepEvents);
-  if (batch.index >= FLIGHT_BATCH_MAX) return null;
+  const drawEvent = context.draw !== undefined && isCardDrawMove(event);
+  const drawTiming = drawEvent ? context.draw?.timing : undefined;
+  const batch = drawTiming ? null : batchIndex(event, stepEvents);
+  if ((drawTiming?.slotIndex ?? batch?.index ?? 0) >= FLIGHT_BATCH_MAX || drawTiming?.pace === 0) return null;
   const { objectId } = routed;
   const endObject = post?.objects[objectId];
   const endFace = visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
-  const startFace = routed.sourceId === objectId ? visibleAnimationImageSnapshot(pre?.objects[objectId]) : endFace;
+  const startFace = drawEvent && !endFace
+    ? null
+    : routed.sourceId === objectId ? visibleAnimationImageSnapshot(pre?.objects[objectId]) : endFace;
   const { from, to } = routed.route;
   const libraryPile = event.type === "ZoneChanged"
-    ? event.data.record?.library_pile_seat
+    ? event.data.record?.library_pile_seat ?? (drawEvent ? resolvePileSeat(pre, "library", routed.route.ownerId) : undefined)
     : post?.derived?.stack_library_pile_seats?.[objectId];
   const prePileBack = libraryBack(pre, libraryPile);
   const postPileBack = libraryBack(post, libraryPile);
@@ -312,12 +317,13 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     startBack,
     endBack,
     endColors: endFace && endObject ? endObject.color : null,
-    pace,
+    pace: pace * (drawTiming?.pace ?? 1),
     owningStepMs,
     snapshotSeq,
+    ...(context.draw && { draw: context.draw }),
     // A swept card leaves when the front reaches it, not in its batch's turn.
     ...(counteredLeave(objectId, routed.route, context) ?? {
-      delayMs: sweep ? 0 : delayFor(batch, pace, owningStepMs),
+      delayMs: drawTiming ? drawTiming.delayMs * pace : sweep || !batch ? 0 : delayFor(batch, pace, owningStepMs),
       wash: null,
     }),
     sweep,

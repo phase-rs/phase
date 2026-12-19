@@ -51,10 +51,10 @@ mod prelude {
         AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, ActivationRestriction,
         AttachmentKind, BasicLandType, CardPlayMode, ChosenSubtypeKind, ColorChangeMode,
         CombatRelation, CombatRelationSubject, Comparator, ContinuousModification, ControllerRef,
-        CostCategory, CountScope, FilterProp, ObjectScope, ParsedCondition, PlayerFilter,
-        PlayerRelation, PtStat, PtValueScope, QuantityExpr, QuantityRef, RoundingMode,
-        SharedQuality, SharedQualityRelation, StaticCondition, StaticDefinition, TargetFilter,
-        TypeFilter, TypedFilter,
+        CostCategory, CountScope, DamageAssignmentBasis, FilterProp, ObjectScope, ParsedCondition,
+        PlayerFilter, PlayerRelation, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+        RoundingMode, SharedQuality, SharedQualityRelation, StaticCondition, StaticDefinition,
+        TargetFilter, TypeFilter, TypedFilter,
     };
     pub(super) use crate::types::card_type::{
         noncreature_subtype_set, CoreType, SubtypeSet, Supertype,
@@ -120,6 +120,7 @@ pub(crate) use restriction::is_control_players_during_own_library_search;
 pub(crate) use restriction::is_graveyard_cast_permission_lead;
 pub(crate) use restriction::parse_legend_rule_exemption;
 pub(crate) use restriction::try_parse_exclusive_own_cast_permission;
+pub(crate) use restriction::try_parse_parenthesized_own_cast_zone_rule;
 
 mod support {
     pub(super) use super::anthem::{
