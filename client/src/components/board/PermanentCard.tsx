@@ -902,7 +902,10 @@ export const PermanentCard = memo(function PermanentCard({
   const instantMoves = useContext(InstantMovesContext);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
-    const moves = instantMoves ? { layout: { duration: 0 } } : {};
+    // Reduced motion and game speed zero move a card to its new place at once,
+    // as instant moves do: its layout animation would otherwise run inside a
+    // stepping pile and feed back into the pile's measured attack room.
+    const moves = instantMoves || reduceMotion || !(attackPace > 0) ? { layout: { duration: 0 } } : {};
     if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring, ...moves };
     // Declarative rotation/opacity keep the spring; only y and scale run
     // lunge keyframes. Tap edges own rotation through the imperative tween.
@@ -914,7 +917,7 @@ export const PermanentCard = memo(function PermanentCard({
       delay: -lunge.elapsedMs / 1000,
     };
     return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes, ...moves };
-  }, [lunge, instantMoves]);
+  }, [lunge, instantMoves, reduceMotion, attackPace]);
   useEffect(() => {
     if (!activeTapTurn || !cardRef.current) return;
     const { sequence, from, tapped: turningTapped, angle, pace } = activeTapTurn;
