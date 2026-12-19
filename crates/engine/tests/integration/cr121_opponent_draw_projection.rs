@@ -3,6 +3,7 @@
 
 use engine::game::filter_events_for_viewer;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
@@ -14,7 +15,8 @@ const DIVINATION_ORACLE: &str = "Draw two cards.";
 /// opponent learns that two draws happened and nothing about the cards, while
 /// the caster keeps both full draw events. The projection depends on each
 /// Library → Hand move arriving in the same batch as its draw, in that order,
-/// so this test uses the events the engine produced rather than a hand-built list.
+/// so this test filters the events of the one action that resolved the spell, as
+/// the server does, rather than a hand-built list or the whole cast's events.
 #[test]
 fn divination_draws_reach_the_opponent_as_counts_and_the_caster_in_full() {
     let mut scenario = GameScenario::new();
@@ -26,21 +28,31 @@ fn divination_draws_reach_the_opponent_as_counts_and_the_caster_in_full() {
     scenario.with_library_top(P0, &["First", "Second", "Third"]);
     let mut runner = scenario.build();
 
-    let outcome = runner.cast(spell).commit().resolve();
-    outcome.assert_hand_drawn(P0, 2);
+    let mut cast = runner.cast(spell).commit();
+    let resolution = (0..2)
+        .map(|_| {
+            cast.act(GameAction::PassPriority)
+                .expect("passing priority is accepted")
+                .events
+        })
+        .find(|events| {
+            events
+                .iter()
+                .any(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        })
+        .expect("both players passing resolves Divination and draws");
 
-    let raw_draws: Vec<_> = outcome
-        .events()
+    let raw_draws: Vec<_> = resolution
         .iter()
         .filter(|event| matches!(event, GameEvent::CardDrawn { .. }))
         .collect();
     assert_eq!(
         raw_draws.len(),
         2,
-        "the engine emits one CardDrawn per card drawn"
+        "the resolving action emits one CardDrawn per card drawn"
     );
 
-    let caster_view = filter_events_for_viewer(outcome.events(), outcome.state(), P0);
+    let caster_view = filter_events_for_viewer(&resolution, cast.state(), P0);
     let caster_draws: Vec<_> = caster_view
         .iter()
         .filter(|event| matches!(event, GameEvent::CardDrawn { player_id, .. } if *player_id == P0))
@@ -56,7 +68,7 @@ fn divination_draws_reach_the_opponent_as_counts_and_the_caster_in_full() {
         "the drawer is not sent the count-only projection"
     );
 
-    let opponent_view = filter_events_for_viewer(outcome.events(), outcome.state(), P1);
+    let opponent_view = filter_events_for_viewer(&resolution, cast.state(), P1);
     let opponent_counts: Vec<_> = opponent_view
         .iter()
         .filter(|event| matches!(event, GameEvent::CardsDrawn { .. }))
