@@ -5180,6 +5180,33 @@ mod tests {
         assert_eq!(display.player, Some(PlayerId(1)));
     }
 
+    /// CR 402.3 + CR 400.2: the opponent-facing projection of a draw is
+    /// `CardsDrawn { count: 1 }`, and a trigger-context display must never
+    /// invent a label for it (Brainstorm: "Draw three cards, then put two cards
+    /// from your hand on top of your library in any order."; each card is a
+    /// separate draw, CR 121.2). Pinning `None` keeps a draw-caused trigger from
+    /// showing an opponent anything about the draw. This tests the display
+    /// function directly: it needs no optional-effect prompt, which the CR 603.5
+    /// prompt census counts.
+    #[test]
+    fn a_projected_opponent_draw_has_no_trigger_context_display() {
+        let state = GameState::new_two_player(42);
+        let projected = GameEvent::CardsDrawn {
+            player_id: PlayerId(1),
+            count: 1,
+        };
+        let recorded = GameEvent::CardDrawn {
+            player_id: PlayerId(1),
+            object_id: ObjectId(99),
+            nth_in_turn: 1,
+            nth_in_step: 1,
+        };
+        assert!(
+            trigger_event_display_with_record(&state, &projected, &recorded).is_none(),
+            "a projected draw must have no trigger-context display"
+        );
+    }
+
     /// CR 701.17a: after the mill re-key, a `TriggerMode::Milled*` trigger's
     /// event slot holds only `Milled`, so `trigger_event_display` must answer for
     /// it or the stack tooltip disappears (`trigger_event_display` ends in
