@@ -1474,7 +1474,10 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
-  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
+  // The leaders' row: the nearest ancestor holding both frames (in the rail's home each frame has
+  // its cost above it in a wrapper of its own).
+  const frames = page.locator('[data-commander-cast-frame="900"]')
+    .locator("xpath=ancestor::*[count(.//*[@data-commander-cast-frame]) >= 2][1]").locator("[data-commander-cast-frame]");
   const first = frames.first().locator("[data-command-card]");
   await first.hover();
   const from = (await first.boundingBox())!;
@@ -4515,6 +4518,30 @@ for (const { width, height, touch } of [
         half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
       expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
+      // The viewer's commander home stays out of the opponent's half; where its cost above the card
+      // would raise it there, the cost sits on the card's top area, inside the card and the outline.
+      const home = await page.evaluate(() => {
+        const rect = (el: Element | null) => el?.getBoundingClientRect() ?? null;
+        const outline = rect(document.querySelector(".commander-rail-tab"));
+        const half = rect(document.querySelector('[data-play-surface="1"]'))!;
+        const onCard = Array.from(document.querySelectorAll("[data-commander-home] [data-commander-cost-on-card] > .game-scaled-chrome"));
+        const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+          && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+        return {
+          shown: !!outline,
+          clearOfHalf: !outline || outline.left >= half.right || outline.right <= half.left || outline.top >= half.bottom - 0.5,
+          onCard: onCard.length,
+          pipsInside: onCard.every((pips) => {
+            const card = pips.closest("[data-commander-cast-frame]")!.getBoundingClientRect();
+            return inside(pips.getBoundingClientRect(), card) && !!outline && inside(pips.getBoundingClientRect(), outline);
+          }),
+        };
+      });
+      expect(home.clearOfHalf, "the commander's home stays out of the opponent's half").toBe(true);
+      if (home.shown && height <= 520) {
+        expect(home.onCard, "on a short screen the cost sits on the card").toBeGreaterThan(0);
+        expect(home.pipsInside, "the cost on the card stays inside the card and its outline").toBe(true);
+      }
       if (width < 1280) {
         // The seat tabs give up the dock's width, so the badges are no wider than the card needs
         // (4.75rem, 76px here, when the card is narrower than that).

@@ -82,8 +82,31 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
   };
 }
 
+/** Five different spells on the stack, Sorin's emblem and one row of commander damage in the
+ *  viewer's command zone: a full dock beside a full stack. */
+function withFullStack(state: ReturnType<typeof boardState>) {
+  const objects = { ...state.objects } as Record<string, SavedCard & { id: number; zone: string; owner: number }>;
+  let next = state.next_object_id;
+  const bear = Object.values(objects).find((object) => object.zone === "Battlefield" && object.owner === 0)!;
+  const sorinCard = Object.values(objects).find((object) => object.name === "Sorin, Lord of Innistrad")!;
+  const stack = CREATURE_NAMES.map((name) => {
+    const id = next++;
+    objects[id] = { ...bear, id, zone: "Stack", name, base_name: name, owner: 0, controller: 0 } as never;
+    return { id, source_id: id, controller: 0, kind: { type: "Spell", data: { card_id: id } } };
+  });
+  const emblem = next++;
+  objects[emblem] = { ...sorinCard, id: emblem, zone: "Command", owner: 0, controller: 0, is_emblem: true,
+    card_types: { supertypes: [], core_types: [], subtypes: [] } } as never;
+  const opposing = Object.values(objects).find((object) => object.zone === "Command" && object.owner === 1)!;
+  return {
+    ...state, objects, next_object_id: next, stack,
+    command_zone: [...state.command_zone, emblem],
+    commander_damage: [{ player: 0, commander: opposing.id, damage: 3 }],
+  };
+}
+
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline" } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -106,7 +129,8 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded)));
+  const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded);
+  await page.getByRole("textbox").fill(JSON.stringify(fullStack ? withFullStack(state) : state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -514,7 +538,8 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
       notSmaller: before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
         card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5)),
     };
-  }).toMatchObject({ ...expectedClearance, phaseStops: 0, notSmaller: true });
+    // Docked and enlarged: nothing the rail draws, the commander's home included, is over a card.
+  }).toMatchObject({ ...expectedClearance, phaseStops: 0, notSmaller: true, railOverlaps: [] });
   await checkScaledDock();
 
   await page.keyboard.press("Control+Shift+L");
@@ -934,6 +959,43 @@ function checkHome(state: HomeState, label: string, key: string) {
   }
 }
 
+/** Every visible part of the commander in the home (cost pips, tax, name, the Commander tag):
+ *  on screen and unclipped, inside the outline, clear of every other control and card, and the
+ *  tag clear of the pips. Lists what fails. */
+async function commanderPartsClear(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const dock = document.querySelector("[data-commander-home] [data-command-dock]");
+    const tab = document.querySelector(".commander-rail-tab")?.getBoundingClientRect();
+    if (!dock || !tab) return ["no commander home"];
+    const shown = (el: Element) => {
+      const b = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+      return b.width > 0 && b.height > 0 && cs.visibility !== "hidden" && cs.opacity !== "0";
+    };
+    const parts = Array.from(dock.querySelectorAll("*")).filter((el) => shown(el) && (el.children.length === 0 || el.tagName === "svg") && !el.parentElement?.closest("svg"));
+    const pips = parts.filter((el) => el.closest("[data-commander-cost-above]") && !el.closest("[data-commander-cast-frame]"));
+    const tag = Array.from(dock.querySelectorAll("[data-commander-cast-frame] .game-scaled-chrome")).find((el) => /Commander|Signature/.test(el.textContent ?? ""));
+    const others = Array.from(document.querySelectorAll("[data-permanent-card], [data-hand-card], [data-testid='turn-status-line'], [data-mobile-action-right] button, [data-undo-button], [data-flex-zone='playerHud']"))
+      .filter((el) => !dock.contains(el) && !el.contains(dock) && shown(el));
+    const label = (el: Element) => `${el.tagName.toLowerCase()}${el.textContent?.trim() ? ` '${el.textContent.trim().slice(0, 12)}'` : ""}`;
+    const meets = (a: DOMRect, b: DOMRect) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    const problems: string[] = [];
+    for (const part of parts) {
+      const b = part.getBoundingClientRect();
+      if (b.left < -0.5 || b.top < -0.5 || b.right > innerWidth + 0.5 || b.bottom > innerHeight + 0.5) problems.push(`${label(part)} off screen`);
+      for (let a = part.parentElement; a && a !== document.body; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (!/(hidden|clip|auto|scroll)/.test(cs.overflowX + cs.overflowY) || a.closest("[data-commander-cast-frame]")) continue;
+        const c = a.getBoundingClientRect();
+        if (b.left < c.left - 0.5 || b.top < c.top - 0.5 || b.right > c.right + 0.5 || b.bottom > c.bottom + 0.5) problems.push(`${label(part)} clipped`);
+      }
+      if (b.left < tab.left - 0.5 || b.right > tab.right + 0.5 || b.top < tab.top - 0.5) problems.push(`${label(part)} outside the outline`);
+      for (const other of others) if (meets(b, other.getBoundingClientRect())) problems.push(`${label(part)} over ${label(other)}`);
+    }
+    if (tag) for (const pip of pips) if (meets(tag.getBoundingClientRect(), pip.getBoundingClientRect())) problems.push("Commander tag over a pip");
+    return [...new Set(problems)];
+  });
+}
+
 for (const touch of [false, true]) test.describe(`commander home (${touch ? "touch" : "mouse"})`, () => {
   test.use({ hasTouch: touch });
   for (const [width, height] of [[1024, 768], [1121, 768], [1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const)
@@ -952,6 +1014,7 @@ for (const touch of [false, true]) test.describe(`commander home (${touch ? "tou
     }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
     const before = await readHome(page);
     checkHome(before, "before Undo", key);
+    await expect.poll(() => commanderPartsClear(page), `${key} before Undo: every commander part on screen, in its outline, clear`).toEqual([]);
     await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     await expect.poll(async () => {
@@ -961,6 +1024,7 @@ for (const touch of [false, true]) test.describe(`commander home (${touch ? "tou
     }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
     const after = await readHome(page);
     checkHome(after, "with Undo", key);
+    await expect.poll(() => commanderPartsClear(page), `${key} with Undo: every commander part on screen, in its outline, clear`).toEqual([]);
     // Undo floats over the board: it covers no card, on the board, in a command cell or in the hand.
     // Points across Undo are read through every layer, so a turned hand card counts by its own shape.
     await expect.poll(() => page.evaluate(() => {
@@ -996,6 +1060,32 @@ test("while the layout is edited, nothing in the commander's home takes the poin
   await expect.poll(taking).toBe(0);
 });
 
+// The stack keeps main's room beside the commander's home: it clears the status line, the buttons
+// and Undo, and floats over the commander as it does on main.
+for (const [width, height] of [[1366, 768], [1024, 768]] as const)
+test(`at ${width}x${height} a full stack beside a full dock shows all five spells, the next one and the stack's controls in reach`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  await loadBoard(page, 2, "art_crop", { fullStack: true });
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(5, { timeout: 30_000 });
+  const read = () => page.evaluate((names) => {
+    const shown = (el: Element) => {
+      const b = el.getBoundingClientRect();
+      const x = b.left + Math.min(24, b.width / 2), y = b.top + Math.min(12, b.height / 2);
+      return b.width > 0 && y > 0 && y < innerHeight && el.contains(document.elementFromPoint(x, y));
+    };
+    const entries = Array.from(document.querySelectorAll("[data-stack-entry]"));
+    const named = names.filter((name) => entries.some((entry) => entry.textContent?.includes(name.slice(0, 8)) && shown(entry)));
+    const panel = document.querySelector("[data-testid='stack-panel']");
+    const controls = panel ? Array.from(panel.querySelectorAll("button")).filter((button) => button.getBoundingClientRect().width > 0) : [];
+    const reachable = (button: Element) => {
+      const b = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+    };
+    return { named: named.length, next: entries.length > 0 && shown(entries[entries.length - 1]), controls: controls.length > 0 && controls.every(reachable) };
+  }, CREATURE_NAMES);
+  await expect.poll(read).toEqual({ named: 5, next: true, controls: true });
+});
+
 test("keyboard focus stays on the same commander when the window crosses 1024px", async ({ page }) => {
   await page.setViewportSize({ width: 1025, height: 768 });
   await loadBoard(page, 2, "art_crop");
@@ -1017,6 +1107,30 @@ test("keyboard focus stays on the same commander when the window crosses 1024px"
   await expect.poll(focused).toEqual({ object: start.object, inRail: false });
   await page.setViewportSize({ width: 1025, height: 768 });
   await expect.poll(focused).toEqual({ object: start.object, inRail: true });
+});
+
+test("with the compact command display, focus on the commander in its open panel follows it across 1024px", async ({ page }) => {
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await loadBoard(page, 2, "art_crop", { commandZone: "compact" });
+  const dock = page.locator("[data-commander-home] [data-command-dock='player']");
+  await expect(dock).toBeVisible({ timeout: 30_000 });
+  await dock.getByRole("button").first().click();
+  const panelCard = page.locator("[data-command-panel='player'] button[data-object-id]").first();
+  await expect(panelCard).toBeVisible();
+  await panelCard.focus();
+  // Where focus is: the player's compact dock or its panel (the dock's button stands for the commander), and in which place.
+  const focused = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      onDock: !!active?.closest("[data-command-dock='player'], [data-command-panel='player']"),
+      inRail: !!active?.closest("[data-commander-home]"),
+    };
+  });
+  expect(await focused()).toEqual({ onDock: true, inRail: false });
+  await page.setViewportSize({ width: 1023, height: 768 });
+  await expect.poll(focused).toEqual({ onDock: true, inRail: false });
+  await page.setViewportSize({ width: 1025, height: 768 });
+  await expect.poll(focused).toEqual({ onDock: true, inRail: true });
 });
 
 test("with the compact command display, an open panel closes when the layout is edited", async ({ page }) => {

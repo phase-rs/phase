@@ -2419,7 +2419,7 @@ function GamePageContent({
             inert={isReconnecting}
             className={`pointer-events-none flex w-full justify-end empty:hidden ${flexEditMode ? "[&_*]:!pointer-events-none" : "[&>*]:[pointer-events:var(--tap-through-events,auto)]"}`}
           >
-            <CommandDock playerId={perspectivePlayerId} isMirrored={false} inactive={flexEditMode || isReconnecting} />
+            <CommandDock playerId={perspectivePlayerId} isMirrored={false} inactive={flexEditMode || isReconnecting} railHome />
           </div>
         )}
         {!isSpectatorMode && (

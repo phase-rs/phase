@@ -36,7 +36,10 @@ function useFocusFollowsDock(root: React.RefObject<HTMLElement | null>) {
     return () => {
       const dock = last.current;
       const active = document.activeElement;
-      if (!dock || !(active instanceof HTMLElement) || !dock.contains(active)) return;
+      if (!dock || !(active instanceof HTMLElement)) return;
+      // The compact panel is drawn in document.body, outside the dock it belongs to.
+      const panel = active.closest(`[data-command-panel='${dock.getAttribute("data-command-dock")}']`);
+      if (!dock.contains(active) && !panel) return;
       const card = active.closest("[data-object-id]");
       const id = card?.getAttribute("data-object-id");
       const role = dock.getAttribute("data-command-dock");
@@ -67,6 +70,8 @@ interface CommandDockProps {
   /** While set (the layout is being edited, or the game is reconnecting), the
    *  compact panel closes and does not open. */
   inactive?: boolean;
+  /** The rail's commander home (see CommanderCardZone `railHome`). */
+  railHome?: boolean;
 }
 
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
@@ -94,7 +99,7 @@ const POPOVER_SCALE = 1;
  *  - **compact**: a collapsed pile (commander thumbnail + emblem/damage badges)
  *    that expands to a popover on hover/click.
  */
-export function CommandDock({ playerId, isMirrored, splitOverview = false, underPiles = false, inactive = false }: CommandDockProps) {
+export function CommandDock({ playerId, isMirrored, splitOverview = false, underPiles = false, inactive = false, railHome = false }: CommandDockProps) {
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
@@ -142,9 +147,9 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
   // never both, so the interactive commander card is never duplicated. The
   // popover always renders at full fidelity (it's the expanded, readable view),
   // so only the inline body inherits the split-pane compaction.
-  const fullContent = (split: boolean, fitCard = false) => (
+  const fullContent = (split: boolean, fitCard = false, rail = false) => (
     <div className={split ? "flex flex-col items-end gap-0.5" : "flex flex-col items-end gap-1"}>
-      <CommanderCardZone playerId={playerId} splitOverview={split} fitCard={fitCard} />
+      <CommanderCardZone playerId={playerId} splitOverview={split} fitCard={fitCard} railHome={rail} inactive={inactive} />
       <ConspiracyCardZone playerId={playerId} splitOverview={split} />
       <BossCardZone playerId={playerId} splitOverview={split} />
       <CommandZone playerId={playerId} />
@@ -161,7 +166,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >
-        {fullContent(splitOverview, underPiles)}
+        {fullContent(splitOverview, underPiles, railHome)}
       </div>
     );
   }
@@ -373,6 +378,7 @@ function CompactCommandDock({
       {open && !inactive && popoverPos && createPortal(
         <div
           ref={popoverRef}
+          data-command-panel={dockRole}
           className="fixed z-50 rounded-lg border border-white/15 bg-black/85 p-2 shadow-xl backdrop-blur-md"
           onMouseEnter={openDock}
           onMouseLeave={scheduleCloseDock}

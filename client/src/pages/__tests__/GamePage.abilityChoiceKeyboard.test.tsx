@@ -104,20 +104,13 @@ vi.mock("../../components/hud/HUD", () => ({
   HUD: () => null,
 }));
 
-// The board is replaced by the two real command-zone controls the keyboard and
-// activation tests drive: the commander button and the emblem chip.
-vi.mock("../../components/board/GameBoard", async () => {
-  const { CommanderCardZone } = await import("../../components/zone/CommanderCardZone");
-  const { CommandZone } = await import("../../components/zone/CommandZone");
-  return {
-    GameBoard: () => (
-      <>
-        <CommanderCardZone playerId={0} />
-        <CommandZone playerId={0} />
-      </>
-    ),
-  };
-});
+// The board draws nothing here. At this desktop size the real board leaves the
+// viewer's command zone to the rail's commander home, and GamePage draws that home
+// with the real CommandDock: the commander button and the emblem chip the keyboard
+// and activation tests drive.
+vi.mock("../../components/board/GameBoard", () => ({
+  GameBoard: () => null,
+}));
 
 // Art resolution is a leaf beside the keyboard path; no network in these tests.
 vi.mock("../../hooks/useCardImage.ts", () => ({

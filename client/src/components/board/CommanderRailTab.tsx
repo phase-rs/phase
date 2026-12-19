@@ -44,7 +44,13 @@ export function CommanderRailTab() {
       const pad = Math.max(0, Math.min(PAD_PX, (d.left - nearest) / scale - GAP_PX));
       const left = (d.left - w.left) / scale - pad;
       const right = (p.right - w.left) / scale;
-      const top = (d.top - w.top) / scale - PAD_PX;
+      // Nor does it reach into an opponent's half above it (short screens): its top padding
+      // narrows to where that half ends.
+      const floor = Math.max(-Infinity, ...Array.from(document.querySelectorAll("[data-play-surface]"),
+        (surface) => surface.getBoundingClientRect(),
+      ).filter((r) => r.height && r.bottom <= d.top + 0.5 && r.left < p.right && r.right > d.left - pad).map((r) => r.bottom));
+      const padTop = Math.max(0, Math.min(PAD_PX, (d.top - floor) / scale));
+      const top = (d.top - w.top) / scale - padTop;
       const seamTop = (p.top - w.top) / scale;
       const next = { left, top, width: right - left, height: seamTop - top + 1, seamTop };
       setBox((prev) => (prev && Object.keys(next).every((k) =>
@@ -61,10 +67,21 @@ export function CommanderRailTab() {
     };
     const changed = new MutationObserver(observeParts);
     changed.observe(widget, { childList: true, subtree: true });
+    // A card can move without resizing anything: the layout editor moves and realigns columns
+    // (a flex zone's style or class), and the middle row's columns change places. The rail
+    // spacing (useRailFootprintReserve) listens to the same signals.
+    const moved = new MutationObserver((records) => {
+      if (records.some((record) => record.type === "attributes"
+        ? (record.target as Element).matches("[data-flex-zone]")
+        : (record.target as Element).matches("[data-debug-label='Middle Row']"))) schedule();
+    });
+    const board = document.querySelector("[data-rail-yield]")?.closest("[data-game-board-column]") ?? document.body;
+    moved.observe(board, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
     observeParts();
     return () => {
       resized.disconnect();
       changed.disconnect();
+      moved.disconnect();
       cancelAnimationFrame(frame);
     };
   }, []);
