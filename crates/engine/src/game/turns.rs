@@ -4757,6 +4757,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
         | StaticMode::LegendRuleDoesntApply
+        | StaticMode::ZeroLoyaltyGraveyardExemption
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }

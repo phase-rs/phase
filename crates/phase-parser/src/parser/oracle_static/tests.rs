@@ -15653,6 +15653,41 @@ fn static_legend_rule_global_exemption() {
 }
 
 #[test]
+fn static_zero_loyalty_graveyard_exemption_sanctum_lurker() {
+    // CR 704.5i: Sanctum Lurker — "Planeswalkers you control aren't put into
+    // their owners' graveyards for having 0 loyalty."
+    let text =
+        "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
+    let def = parse_static_line(text).unwrap();
+    assert_eq!(def.mode, StaticMode::ZeroLoyaltyGraveyardExemption);
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(def.description.as_deref(), Some(text));
+}
+
+#[test]
+fn static_zero_loyalty_graveyard_exemption_rejects_other_subjects_and_predicates() {
+    // The predicate is specific to planeswalkers and the zero-loyalty SBA: a
+    // different subject or predicate must not be lowered to the same mode.
+    for text in [
+        "Creatures you control aren't put into their owners' graveyards for having 0 loyalty.",
+        "Planeswalkers you control aren't put into their owners' graveyards.",
+        "Planeswalkers your opponents control aren't put into their owners' graveyards for having 0 loyalty.",
+        "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty unless you control a Jace planeswalker.",
+    ] {
+        assert!(
+            parse_static_line(text)
+                .is_none_or(|def| def.mode != StaticMode::ZeroLoyaltyGraveyardExemption),
+            "{text:?} must not lower to ZeroLoyaltyGraveyardExemption"
+        );
+    }
+}
+
+#[test]
 fn static_legend_rule_permanents_you_control() {
     // CR 704.5j: Sakashima of a Thousand Faces / Mirror Box — controller scope.
     let def =

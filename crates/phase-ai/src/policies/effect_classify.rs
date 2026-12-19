@@ -2750,6 +2750,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
         | StaticMode::LegendRuleDoesntApply
+        | StaticMode::ZeroLoyaltyGraveyardExemption
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
