@@ -634,11 +634,12 @@ describe("choice presentation", () => {
       expect(container.querySelector("details")).toBeNull();
       assertEnglish();
       fireEvent.click(screen.getByRole("button", { name: "Draw a card" }));
-      expect(dispatch).toHaveBeenCalledWith({ type: "DecideOptionalEffect", data: { accept: true } });
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "DecideOptionalEffect", data: { accept: true } });
+      assertEnglish();
+      fireEvent.click(screen.getByRole("button", { name: "Don't draw" }));
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "DecideOptionalEffect", data: { accept: false } });
       rerender(prompt({ ...presentation, rules_text: undefined }));
       expect(container.querySelector("mark")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Don't draw" }));
-      expect(dispatch).toHaveBeenCalledWith({ type: "DecideOptionalEffect", data: { accept: false } });
     } finally {
       localized.mockReturnValue(null);
     }

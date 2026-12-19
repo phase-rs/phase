@@ -45218,8 +45218,10 @@ fn printed_draw_rejects_fan_out_even_without_the_constraint() {
 
 #[test]
 fn printed_draw_requires_aligned_lowercase_offsets() {
-    // Mutate Bident's printed trigger with reminders. K loses two bytes before
-    // the comma and each İ gains one after it, hiding the shift in total length.
+    // Synthetic: no printed card was found with this shift, so this edits the
+    // trigger line of Bident, the nearest printed card. K loses two bytes before
+    // the comma, and each İ between the comma and the draw clause gains one,
+    // hiding the shift in total length.
     let first = BIDENT_TEXT.lines().next().unwrap();
     let shifted = first.replace(", you", " (K), (İİ) you");
     assert_eq!(shifted.len(), shifted.to_lowercase().len());

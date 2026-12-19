@@ -4512,22 +4512,43 @@ mod codec_bridge_tests {
             assert!(!json.contains("printed_clause"));
 
             let viewer = viewer.map(PlayerId);
-            let envelope =
-                engine::game::derived_views::ClientGameStateRef::wrap(runner.state(), viewer);
-            let wire = serde_json::to_value(envelope).unwrap();
-            assert!(!wire.to_string().contains("printed_clause"));
-            let derived = &wire["derived"];
+            let mut envelopes =
+                vec![
+                    serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+                        runner.state(),
+                        viewer,
+                    ))
+                    .unwrap(),
+                ];
+            // The helpers behind `get_game_state` and `get_viewer_snapshot_js`.
             if viewer == Some(P0) {
-                assert_eq!(
-                    derived["choice_presentation"]["rules_text"],
-                    serde_json::json!({
-                        "before": "Whenever a creature you control deals combat damage to a player, ",
-                        "highlighted": "you may draw a card.",
-                        "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able."
-                    })
-                );
-            } else {
-                assert!(derived.get("choice_presentation").is_none(), "{viewer:?}");
+                envelopes
+                    .push(serde_json::to_value(local_seat_client_state(runner.state())).unwrap());
+            }
+            if let Some(seat @ (P0 | P1)) = viewer {
+                let filtered = filter_state_for_viewer(runner.state(), seat);
+                let snapshot =
+                    serde_json::to_value(viewer_snapshot(runner.state(), &filtered, seat)).unwrap();
+                assert!(!snapshot.to_string().contains("printed_clause"));
+                envelopes.push(snapshot["state"].clone());
+            }
+            for wire in envelopes {
+                assert!(!wire.to_string().contains("printed_clause"));
+                if viewer == Some(P0) {
+                    assert_eq!(
+                        wire["derived"]["choice_presentation"]["rules_text"],
+                        serde_json::json!({
+                            "before": "Whenever a creature you control deals combat damage to a player, ",
+                            "highlighted": "you may draw a card.",
+                            "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able."
+                        })
+                    );
+                } else {
+                    assert!(
+                        wire.pointer("/derived/choice_presentation").is_none(),
+                        "{viewer:?}"
+                    );
+                }
             }
         }
         let top = runner.state().library_of(PlayerId(0))[0];
