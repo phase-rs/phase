@@ -14,6 +14,7 @@ import { cancelPresentationTails, discardPresentationTail, presentationCancelEpo
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../../stores/uiStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import type { AnimationImageSnapshot } from "../../ResolvedAnimationImage.tsx";
@@ -2072,6 +2073,54 @@ describe("CardVfxLayer exile dissolve", () => {
     }
   });
 
+  it.each(["face loads", "deadline passes"] as const)(
+    "settles Final Judgment's quiet dissolve immediately when speed turns zero while its face is pending (%s)",
+    async (outcome) => {
+      const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+      const { present } = await readyLayer();
+      const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+      if (!scene) throw new Error("no scene");
+      const startDissolve = vi.spyOn(scene, "startDissolve");
+
+      canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+      const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+      addFace(old);
+      const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+      const before = elves.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+      const after: GameObject = { ...before, zone: "Exile" };
+      const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+      const onQuietRemovalLanded = vi.fn();
+      const removal = cardVfxSpecFor(exile, {
+        pre: buildGameState({ objects: buildObjectMap(before) }),
+        post: buildGameState({ objects: buildObjectMap(after) }),
+        stepEvents: [exile],
+        pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+        onQuietRemovalLanded,
+      });
+      expect(removal).toMatchObject({ kind: "dissolve", removal: expect.anything() });
+      const classic = present(removal!);
+      expect(faceLoader("Llanowar Elves")).not.toBeNull();
+      expect(onQuietRemovalLanded).not.toHaveBeenCalled();
+
+      const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+      try {
+        usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+        act(() => cancelPresentationTails());
+        expect(onQuietRemovalLanded).toHaveBeenCalledTimes(1);
+
+        if (outcome === "face loads") await loadFace("Llanowar Elves");
+        else await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+        await frames(2);
+
+        expect(startDissolve).not.toHaveBeenCalled();
+        expect(classic).not.toHaveBeenCalled();
+        expect(onQuietRemovalLanded).toHaveBeenCalledTimes(1);
+      } finally {
+        usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+      }
+    },
+  );
+
   it("declines a quiet dissolve when its seat's scrollport clips the card", async () => {
     const { present } = await readyLayer();
     canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
@@ -3004,6 +3053,81 @@ it.each(["abandoned", "refused"] as const)("releases a landed graveyard flight w
     useAnimationStore.setState({ abandonedSnapshotSeq: previous });
   }
 });
+
+it("presents a quiet removal from the open mobile drawer hand as Classic, never as a WebGL flight", async () => {
+  const { present } = await readyLayer();
+  canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+  const drawer = document.createElement("div");
+  drawer.setAttribute("data-draw-drawer-hand", "1");
+  Object.defineProperty(drawer, "offsetWidth", { configurable: true, value: 400 });
+  Object.defineProperty(drawer, "offsetHeight", { configurable: true, value: 300 });
+  drawer.getBoundingClientRect = () => new DOMRect(0, 400, 400, 300);
+  const card = document.createElement("div");
+  card.setAttribute("data-draw-hand-card", String(X));
+  card.setAttribute("data-object-id", String(X));
+  Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_W });
+  Object.defineProperty(card, "offsetHeight", { configurable: true, value: CARD_H });
+  card.getBoundingClientRect = () => new DOMRect(40, 440, CARD_W, CARD_H);
+  drawer.append(card);
+  document.body.append(drawer);
+  anchor({ "data-exile-pile": "1" }, 250, 600);
+  const onLanded = vi.fn();
+  const request: CardFlightSpec = {
+    ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: face(X) }),
+    removal: { onLanded, departingZone: "Hand" },
+  };
+  try {
+    useUiStore.setState({ mobileHandOpen: true });
+    const classic = present(request);
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(faceLoader("Llanowar Elves")).toBeNull();
+    await frames(2);
+    expect(flightRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+  } finally {
+    useUiStore.setState({ mobileHandOpen: false });
+  }
+});
+
+it.each(["face loads", "deadline passes"] as const)(
+  "settles a quiet flight's removal immediately when speed turns zero while its face is pending (%s)",
+  async (outcome) => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    handCard(X);
+    anchor({ "data-exile-pile": "1" }, 250, 600);
+    const onLanded = vi.fn();
+    const request: CardFlightSpec = {
+      ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: face(X) }),
+      removal: { onLanded, departingZone: "Hand" },
+    };
+    const classic = present(request);
+    expect(faceLoader("Llanowar Elves")).not.toBeNull();
+    expect(onLanded).not.toHaveBeenCalled();
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      act(() => cancelPresentationTails());
+      expect(onLanded).toHaveBeenCalledTimes(1);
+
+      if (outcome === "face loads") {
+        const loader = faceLoader("Llanowar Elves");
+        await act(async () => { if (loader) fireEvent.load(loader); });
+      } else {
+        await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+      }
+      await frames(2);
+
+      expect(classic).not.toHaveBeenCalled();
+      expect(flightRenders()).toHaveLength(0);
+      expect(veiled(X)).toBe(false);
+      expect(onLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  },
+);
 
 it("does not veil a back-only quiet flight if animation speed is now zero", async () => {
   const { present } = await readyLayer();

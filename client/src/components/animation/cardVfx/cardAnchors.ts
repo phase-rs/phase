@@ -353,6 +353,10 @@ const PROVISIONAL_SURFACES: Record<FlightDestination, (ownerId: PlayerId) => HTM
 /** Object `id`'s laid-out surface in `zone`: its veil-aware card, or the
  *  owner's pile standing in for it. */
 export function zoneSurface(zone: Zone, id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  if (zone === "Hand") {
+    const card = drawerHandCard(id, ownerId);
+    if (card) return card;
+  }
   return firstRenderedOf(ZONE_SURFACES[zone](id, ownerId));
 }
 
@@ -386,6 +390,12 @@ const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
 
+/** Whether `el` is a card in the mobile hand drawer, which paints above the
+ *  board's overlays. */
+export function isDrawerHandCard(el: HTMLElement): boolean {
+  return el.closest("[data-draw-drawer-hand]") !== null;
+}
+
 function mulliganPhase(post: GameState | null | undefined, ownerId: PlayerId) {
   const waiting = post?.waiting_for;
   if (waiting?.type !== "MulliganDecision") return undefined;
@@ -405,6 +415,13 @@ function drawerHand(ownerId: PlayerId): HTMLElement | null {
   return grid && onScreen(grid) ? grid : null;
 }
 
+function drawerHandCard(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const drawer = drawerHand(ownerId);
+  if (!drawer) return null;
+  const card = firstRendered(`${drawerHandSelector(ownerId)} [data-draw-hand-card="${id}"]`);
+  return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
+}
+
 function inDrawerViewport(card: HTMLElement, grid: HTMLElement): boolean {
   const box = card.getBoundingClientRect();
   const clip = grid.getBoundingClientRect();
@@ -415,11 +432,7 @@ export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | 
   const selector = `[data-draw-hand-card="${id}"]`;
   const review = firstRendered(`${reviewHandSelector(ownerId)} ${selector}`);
   if (review && onScreen(review)) return review;
-  const drawer = drawerHand(ownerId);
-  if (drawer) {
-    const card = firstRendered(`${drawerHandSelector(ownerId)} ${selector}`);
-    return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
-  }
+  if (drawerHand(ownerId)) return drawerHandCard(id, ownerId);
   const fan = firstRendered(`[data-draw-hand="${ownerId}"] ${selector}`);
   return fan && onScreen(fan) && !fan.closest("[data-hand-held-source]") ? fan : null;
 }

@@ -409,10 +409,14 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     let flew = 0;
     // Only a skipped quiet removal drops out of the wait; every other non-draw
     // effect keeps main's duration regardless of what presentEffect returned.
+    // The per-category maxima let the Director settle the step when either the
+    // quiet wave or the draw ends first.
     let waitMs = 0;
     let drawWaitMs = 0;
     let nonDrawWaitMs = 0;
-    let withoutQuietMs = 0;
+    let plainMs = 0;
+    let quietMs = 0;
+    let quietShown = false;
     let skippedRemoval = false;
     let quietCues = 0;
     let endedQuietCues = 0;
@@ -421,7 +425,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     const endQuietWaitIfDone = () => {
       if (presenting || quietWaitEnded || quietCues === 0 || endedQuietCues < quietCues) return;
       quietWaitEnded = true;
-      director.quietCuesEnded(activeStep, withoutQuietMs);
+      director.quietCuesEnded(activeStep);
     };
     const capturedContext = {
       ...context,
@@ -450,17 +454,20 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       } else if (effect.quietRemoval == null) {
         waitMs = Math.max(waitMs, effect.duration);
         nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
-        withoutQuietMs = Math.max(withoutQuietMs, effect.duration);
+        plainMs = Math.max(plainMs, effect.duration);
       } else if (shown) {
         waitMs = Math.max(waitMs, effect.duration);
         nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
+        quietMs = Math.max(quietMs, effect.duration);
+        quietShown = true;
       } else skippedRemoval = true;
     }
-    if (flew > 0) withoutQuietMs = Math.max(withoutQuietMs, drawWaitMs);
     director.presented(activeStep, {
       ...(offered === 0 ? {} : { drawsFlew: flew > 0, drawWaitMs: waitMs }),
       // Main's step length stands unless a quiet removal was skipped.
       ...(skippedRemoval ? { nonDrawWaitMs } : {}),
+      // Let the Director recompute the wait as the quiet wave and/or draw end.
+      ...(quietShown ? { cues: { plainMs, quietMs, drawMs: drawWaitMs } } : {}),
     });
     presenting = false;
     endQuietWaitIfDone();

@@ -26,11 +26,12 @@ export function quietRemovalPlacement(
   const pre = useGameStore.getState().gameState?.objects[object_id];
   const post = useAnimationStore.getState().animationNewState?.objects[object_id];
   const ownerId = post?.owner ?? pre?.owner;
-  const position = ownerId === undefined ? null
+  const placed = ownerId === undefined ? null
     : classic.quietRemovalPosition(object_id, fromZone, look, ownerId, event.data.record?.library_pile_seat);
   // A later hop of one batch starts from a zone the board never showed the card in.
-  if (!position || (pre && pre.zone !== fromZone)) return null;
-  return { pre, position };
+  if (!placed || (pre && pre.zone !== fromZone)) return null;
+  const { layer, ...position } = placed;
+  return { pre, position, layer };
 }
 
 export const presentZoneChanged: Choreography = (effect, context) => {
@@ -111,12 +112,13 @@ export const presentZoneChanged: Choreography = (effect, context) => {
       context.onQuietRemovalLanded?.();
       return;
     }
-    const { pre, position } = placement;
+    const { pre, position, layer } = placement;
     const post = useAnimationStore.getState().animationNewState?.objects[object_id];
     classic.spawnQuietRemoval({
       objectId: object_id,
       look,
       position,
+      ...(layer && { layer }),
       cardName: pre ? visiblePreEventSnapshot(object_id)?.cardName ?? null : null,
       timeScale,
       delayMs: Math.max(0, staggerMs * timeScale - (elapsedMs ?? 0)),
