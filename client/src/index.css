@@ -2717,9 +2717,9 @@ select.select-dark option {
   html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.28; }
   html[data-strip="1"] {
     --k: clamp(1, calc(100dvh / 768px), 2.2);
-    --player-bar-height: calc(34px * var(--k));
+    --player-bar-height: calc(40px * var(--k));
   }
-  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(34px * var(--k)); zoom: 1; }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(40px * var(--k)); zoom: 1; }
   html[data-strip="1"] [data-two-mains] [data-testid="priority-mode-chips"] { zoom: var(--k); }
   html[data-strip="1"] [data-glide="mana"], html[data-strip="1"] [data-plate-badges] { zoom: var(--k); }
   /* The table edge: a lit top line that fades at both ends, a soft turn-owner tint, rounded shoulders. */
@@ -2749,7 +2749,7 @@ select.select-dark option {
   /* Identity and life. */
   .two-mains-avatar {
     flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 50%;
-    width: calc(30px * var(--k)); height: calc(30px * var(--k)); border: calc(2px * var(--k)) solid var(--seat, #94a3b8);
+    width: calc(28px * var(--k)); height: calc(28px * var(--k)); border: calc(2px * var(--k)) solid var(--seat, #94a3b8);
     background: #0f172a; color: #fff; font-weight: 800; font-size: calc(14px * var(--k)); line-height: 1;
     box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), 0 0 calc(12px * var(--k)) -2px color-mix(in srgb, var(--seat, #94a3b8) 75%, transparent);
   }
@@ -2759,7 +2759,7 @@ select.select-dark option {
   html[data-strip="1"] [data-two-mains][data-turn-mine] .two-mains-life span { color: #ecfdf5; }
   /* Steps: every icon readable, the current step a pill, set stops outlined with a bar. */
   html[data-strip="1"] .two-mains-step {
-    height: calc(30px * var(--k)); min-width: calc(32px * var(--k)); padding: 0 calc(5px * var(--k)); border-radius: calc(8px * var(--k));
+    height: calc(32px * var(--k)); min-width: calc(32px * var(--k)); padding: 0 calc(5px * var(--k)); border-radius: calc(8px * var(--k));
     color: #d3dbe8; opacity: 1;
     transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms, min-width 240ms cubic-bezier(0.2, 0, 0, 1), padding 240ms;
   }
