@@ -23,6 +23,7 @@ import { toCardProps } from "../../../viewmodel/cardProps.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { ActionButton } from "../ActionButton.tsx";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
+import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { getGroupRenderMode, type BattlefieldRowType } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
@@ -1357,5 +1358,73 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
 
     expect(screen.getByRole("button", { name: "Choose Scute Swarm token" })).toBeInTheDocument();
+  });
+
+  it("shows two blocks into one collapsed pile as two arrows that land apart", () => {
+    const waitingFor = blockersPrompt({
+      block_requirements: {},
+      must_be_blocked_targets: {},
+      block_capacities: { 100: 1, 101: 2 },
+      block_draft_rooms: DEFAULT_ROOMS,
+    });
+    const { container } = renderBoard(waitingFor);
+
+    clickPermanent(container, 101);
+    fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
+    const plainGroup = () =>
+      groupWhere(
+        (label) =>
+          label.startsWith("You") && !label.includes("Blocked by") && !label.includes("Must be blocked"),
+      );
+    expect(within(plainGroup()).getByText("0 / 2")).toBeInTheDocument();
+    fireEvent.click(within(plainGroup()).getByRole("button", { name: "+1" }));
+    fireEvent.click(within(plainGroup()).getByRole("button", { name: "+1" }));
+
+    expect(useUiStore.getState().blockerAssignments.get(101)?.size).toBe(2);
+
+    const pileRect = new DOMRect(300, 120, 60, 84);
+    const blockerRect = new DOMRect(300, 320, 60, 84);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const objectId = this.dataset.objectId;
+      if (objectId != null) {
+        return PILE_IDS.includes(Number(objectId)) ? pileRect : blockerRect;
+      }
+      return originalRect.call(this);
+    });
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      rafCallbacks.push(callback);
+      return rafCallbacks.length;
+    });
+
+    try {
+      render(<BlockAssignmentLines />);
+      let timestamp = 0;
+      for (let frame = 0; frame < 40; frame++) {
+        const pending = rafCallbacks.splice(0);
+        if (pending.length === 0) break;
+        timestamp += 16;
+        act(() => {
+          for (const callback of pending) callback(timestamp);
+        });
+      }
+
+      const overlay = document.querySelector("[data-arrow-overlay]");
+      expect(overlay).not.toBeNull();
+      const arrows = overlay!.querySelectorAll("[data-arrow-key]");
+      expect(arrows).toHaveLength(2);
+
+      const ends = Array.from(arrows, (arrow) => {
+        const d = arrow.querySelector("[data-arrow-line]")?.getAttribute("d") ?? "";
+        const numbers = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+        expect(numbers.length).toBeGreaterThanOrEqual(2);
+        return { x: numbers[numbers.length - 2], y: numbers[numbers.length - 1] };
+      });
+      expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
+    } finally {
+      rafSpy.mockRestore();
+      rectSpy.mockRestore();
+    }
   });
 });
