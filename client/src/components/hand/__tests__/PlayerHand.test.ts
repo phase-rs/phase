@@ -25,6 +25,7 @@ import {
   slimHandCardRotation,
   slimHandCardTransition,
   slimHandCardY,
+  slimHandRestingPose,
   slimHandRestingY,
   slimHandTiltOverhang,
 } from "../handFanPresentation.ts";
@@ -138,6 +139,20 @@ describe("player hand fan presentation", () => {
       for (const sections of [2, 4]) {
         expect(handFanGeometry(cards, "--hand-card-w", 1, sections, true).overlap, `${sections} runs`).toBe(overlap);
       }
+    }
+  });
+
+  it("gives the hand and a draw's landing one resting pose that follows the peek", () => {
+    const fan = handFanGeometry(7, "--hand-card-w", 1, 1, true);
+    const width = 140;
+    for (let position = 0; position < 7; position++) {
+      const deep = slimHandRestingPose(fan, position, { drop: 90, width });
+      const shallow = slimHandRestingPose(fan, position, { drop: 120, width });
+      // The hand places each card at restingY + arc through slimHandCardY.
+      expect(deep.y).toBeCloseTo(slimHandRestingY(90, width, fan.rotation(position)) + deep.arcOffset);
+      // A lower peek (larger drop) moves every card down by exactly that much.
+      expect(shallow.y - deep.y).toBeCloseTo(30);
+      expect(deep.rotation).toBe(fan.rotation(position));
     }
   });
 
