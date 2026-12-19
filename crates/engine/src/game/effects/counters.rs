@@ -3931,6 +3931,40 @@ pub fn resolve_remove(
     let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
 
     let targets = counter_removal_targets(state, ability);
+
+    // CR 608.2d: A finite untyped single removal ("remove a counter from target
+    // permanent", Thrull Parasite) gives the controller the choice of which counter
+    // to remove when the target has multiple counter types. Route through the
+    // interactive path.
+    if counter_type.is_none()
+        && scope == CounterRemovalScope::Single
+        && raw_count > 0
+        && targets.len() == 1
+    {
+        let obj_id = targets[0];
+        let counter_kinds: Vec<_> = state
+            .objects
+            .get(&obj_id)
+            .map(|obj| {
+                obj.counters(Reader::Ability)
+                    .iter()
+                    .filter(|(_, &v)| v > 0)
+                    .map(|(ct, _)| ct.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if counter_kinds.len() > 1 {
+            return resolve_remove_interactive(
+                state,
+                ability,
+                scope,
+                None,
+                Some(raw_count as u32),
+                events,
+            );
+        }
+    }
+
     let mut remaining = VecDeque::new();
     for obj_id in targets {
         // Build the list of (counter_type, count) pairs to remove.
@@ -4290,6 +4324,26 @@ pub(crate) fn validate_and_queue_counter_removal(
         return Err(EffectError::InvalidParam(
             "counter removal request exceeds the most counters the effect may remove".into(),
         ));
+    }
+
+    // CR 608.2d: For a non-UpTo removal with a capped total (fixed or dynamic count),
+    // the player must choose exactly max_total counters (the effect's resolved count,
+    // capped at availability). They cannot choose fewer. Only UpTo counts and uncapped
+    // "remove any number" (max_total == None) allow choosing fewer.
+    let is_up_to = matches!(
+        &pending_effect.effect,
+        Effect::RemoveCounter {
+            count: QuantityExpr::UpTo { .. },
+            ..
+        }
+    );
+    if optionality == AnswerOptionality::Mandatory && !is_up_to && max_total.is_some() {
+        let required = max_total.unwrap();
+        if total != required {
+            return Err(EffectError::InvalidParam(
+                format!("counter removal must remove exactly {required} counter(s)").into(),
+            ));
+        }
     }
 
     // CR 118.12: The elected payment is independent of the settled counter total.

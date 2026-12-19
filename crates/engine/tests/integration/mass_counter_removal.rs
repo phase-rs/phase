@@ -15,17 +15,30 @@ use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
 use engine::game::coverage::card_face_gaps;
 use engine::game::game_object::{PhaseOutCause, PhaseStatus};
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::log::resolve_log_entries;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::filter_state_for_viewer;
+use engine::game::AnswerOptionality;
 use engine::parser::parse_oracle_text;
-use engine::types::ability::{AbilityKind, CounterTriggerFilter, Effect, TargetFilter};
+use engine::types::ability::{AbilityKind, CounterTriggerFilter, Effect, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::CastPaymentMode;
+use engine::types::game_state::{
+    CounterCostChoice, CounterRemovalBudget, CounterRemovalResponse, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    AmountAssignment, InteractionOpportunityResponse, InteractionPresentationSurface,
+    InteractionResponse, InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
+    InteractionSubmission, InteractionZoneCode,
+};
 use engine::types::log::{GameLogEntry, LogSegment};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -67,6 +80,38 @@ fn count_of(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
         .get(kind)
         .copied()
         .unwrap_or(0)
+}
+
+fn row(object_id: ObjectId, counter_type: CounterType, count: u32) -> CounterCostChoice {
+    CounterCostChoice {
+        object_id,
+        counter_type,
+        count,
+    }
+}
+
+fn answer(response: CounterRemovalResponse) -> GameAction {
+    GameAction::ChooseCountersToRemove { response }
+}
+
+fn remove(rows: Vec<CounterCostChoice>) -> GameAction {
+    answer(CounterRemovalResponse::Remove(rows))
+}
+
+fn removal_prompt(runner: &GameRunner) -> (&[CounterRemovalBudget], Option<u32>) {
+    let WaitingFor::RemoveCountersChoice {
+        player: P0,
+        available,
+        max_total,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0's distribution prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    (available, *max_total)
 }
 
 /// `(object, kind, count)` of every `CounterRemoved` event, in emission order.
@@ -394,10 +439,8 @@ fn heartmender_upkeep_removes_one_counter_from_each_of_your_creatures() {
 const THRULL_PARASITE: &str = "{T}, Pay 2 life: Remove a counter from target nonland permanent.";
 
 /// F2 (CR 608.2d): a finite untyped single removal ("Remove a counter from target
-/// nonland permanent", Thrull Parasite) removes exactly one counter, of one of
-/// the kinds present. Which kind is left to the counters' read order (the
-/// ordering rule itself is unit-tested beside `order_untyped_removal_kinds`),
-/// so this asserts only the invariants every run satisfies.
+/// nonland permanent", Thrull Parasite) gives the controller the choice of which
+/// counter to remove when the target has multiple counter types.
 #[test]
 fn thrull_parasite_finite_removal_removes_exactly_one_counter() {
     let mut scenario = GameScenario::new();
@@ -413,13 +456,56 @@ fn thrull_parasite_finite_removal_removes_exactly_one_counter() {
     assert_eq!(count_of(&runner, victim, &CounterType::Plus1Plus1), 1);
     assert_eq!(count_of(&runner, victim, &ice()), 1);
 
-    runner.activate(parasite, 0).target_object(victim).resolve();
+    // Activate Thrull Parasite (ability index 0 - the only activated ability).
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: parasite,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activation is offered");
+
+    // Handle target selection prompt.
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(victim)),
+            })
+            .expect("target is legal");
+    }
+
+    // Handle cost payment (tap + pay 2 life) - should auto-resolve with Auto payment mode.
+    // The activation goes on stack, then we pass priority to resolve it.
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    runner.act(GameAction::PassPriority).expect("pass priority");
+
+    // Now the ability resolves - should prompt for counter choice.
+    let (budgets, max_total) = removal_prompt(&runner);
+    assert_eq!(max_total, Some(1));
+    assert_eq!(budgets.len(), 1);
+    assert_eq!(budgets[0].object_id, victim);
+    assert_eq!(budgets[0].counters.len(), 2);
+    // The two counter kinds should be +1/+1 and ice.
+    let kinds: Vec<_> = budgets[0].counters.iter().map(|(k, _)| k.clone()).collect();
+    assert!(kinds.contains(&CounterType::Plus1Plus1));
+    assert!(kinds.contains(&ice()));
+
+    // Choose to remove the +1/+1 counter.
+    runner
+        .act(remove(vec![row(victim, CounterType::Plus1Plus1, 1)]))
+        .expect("choose to remove +1/+1 counter");
+
+    // Verify exactly one counter was removed (the +1/+1).
     let plus1 = count_of(&runner, victim, &CounterType::Plus1Plus1);
     let ice_left = count_of(&runner, victim, &ice());
     assert_eq!(plus1 + ice_left, 1, "exactly one counter is removed");
-    assert!(
-        (plus1, ice_left) == (1, 0) || (plus1, ice_left) == (0, 1),
-        "the survivor is one of the two kinds: +1/+1={plus1}, ice={ice_left}"
+    assert_eq!(
+        (plus1, ice_left),
+        (0, 1),
+        "the +1/+1 counter was removed, ice remains: +1/+1={plus1}, ice={ice_left}"
     );
 }
 
