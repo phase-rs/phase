@@ -108,7 +108,7 @@ async function load(
 /** Pass priority until the active seat has drawn for the turn, and return its flight and settled card. */
 async function drawForTurn(page: Page, handCard: string, count: number) {
   // An empty hand already matches on the menu: wait for the player's priority.
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
@@ -143,7 +143,7 @@ function expectSameSlot(parked: Box, slot: Box) {
 
 /** Pass priority until the active opponent has drawn for the turn: a face-down card flies to the slot their hand gives it. */
 async function opponentDrawForTurn(page: Page, handCard: string, count: number) {
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
@@ -214,7 +214,7 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, 1);
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await page.evaluate(() => {
     const seen = { flight: false };
     Object.assign(window, { opponentDraw: seen });
