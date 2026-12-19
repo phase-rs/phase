@@ -4421,6 +4421,89 @@ fn copied_crawling_infestation_rejects_the_legacy_unknown_trigger() {
 }
 
 #[test]
+fn copied_sensation_rejects_a_legacy_land_filter_after_the_first_arrival() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Opalescence", Zone::Battlefield, db);
+    let sensation = scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
+    let copy = scenario.add_real_card(P0, "Cackling Counterpart", Zone::Hand, db);
+    let [(first, rain), (second, next_rain)] = std::array::from_fn(|_| {
+        (
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db),
+            scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db),
+        )
+    });
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    add_mana(&mut runner, P0, ManaType::Red, 3);
+    cast_until_resolved(&mut runner, rain, &[first]);
+    assert!(runner.state().graveyard_of(P0).contains(&first));
+    resolve_infestation_trigger(&mut runner, sensation);
+    assert_insects(&runner, 1);
+
+    add_mana(&mut runner, P0, ManaType::Blue, 3);
+    cast_until_resolved(&mut runner, copy, &[sensation]);
+    let token = runner.state().last_created_token_ids[0];
+    let current = capture_graveyard_game(&mut runner);
+    let mut restored = restore_graveyard_game(current.clone());
+    // CR 707.2: the copy carries the printed trigger through restore.
+    let printed = &db.get_face_by_name("Crawling Sensation").unwrap().triggers[1];
+    let recipient = &restored.state().objects[&token];
+    assert!(recipient.is_token && restored.state().battlefield.contains(&token));
+    assert_eq!(recipient.controller, P0);
+    assert_eq!(&recipient.base_trigger_definitions[1], printed);
+    assert_eq!(&recipient.trigger_definitions[1].definition, printed);
+    // CR 603.2 + CR 603.2c: only the first land arrival this turn matches,
+    // even for the token that entered after it.
+    add_mana(&mut restored, P0, ManaType::Red, 3);
+    cast_until_resolved(&mut restored, next_rain, &[second]);
+    assert!(restored.state().graveyard_of(P0).contains(&second));
+    assert_settled(&restored);
+    let insects = restored
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &restored.state().objects[id])
+        .filter(|o| o.is_token && o.card_types.subtypes == ["Insect"])
+        .count();
+    assert_eq!(insects, 1);
+
+    // v0.119.0 stored Land and ownership but omitted Card on this trigger.
+    let printed = serde_json::to_value(printed).unwrap();
+    assert_eq!(
+        printed["constraint"],
+        serde_json::json!({"type":"OncePerTurn"})
+    );
+    assert_eq!(
+        printed["valid_card"]["type_filters"],
+        serde_json::json!(["Land", "Card"])
+    );
+    assert_eq!(
+        printed["valid_card"]["properties"],
+        serde_json::json!([{"type":"Owned","controller":"You"}])
+    );
+    for slot in [
+        "base_trigger_definitions/1",
+        "trigger_definitions/1/definition",
+    ] {
+        let mut legacy = current.clone();
+        let trigger = legacy
+            .pointer_mut(&format!("/state/objects/{}/{slot}", token.0))
+            .unwrap();
+        assert_eq!(*trigger, printed);
+        trigger["valid_card"]["type_filters"] = serde_json::json!(["Land"]);
+        assert_eq!(
+            legacy
+                .pointer(&format!("/state/objects/{}/{slot}", sensation.0))
+                .unwrap(),
+            &printed
+        );
+        assert_legacy_graveyard_limit_refused(legacy);
+    }
+}
+
+#[test]
 fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
     use engine::types::ability::{ContinuousModification, TriggerConstraint, TriggerPrintedOrigin};
     let db = shared_card_db().expect("integration card database");
