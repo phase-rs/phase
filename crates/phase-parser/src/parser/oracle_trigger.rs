@@ -14342,6 +14342,43 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
+/// CR 603.1 + CR 603.4: recheck the printed boundary before reminder removal.
+/// Only the leading intervening condition may separate the head from the body.
+pub(crate) fn printed_trigger_body(
+    line: &str,
+    card_name: &str,
+    trigger: &TriggerIr,
+) -> Option<String> {
+    // split_trigger slices the original at lowercase byte offsets. Width
+    // changes on opposite sides of the comma can cancel in the total length.
+    if !line.is_ascii()
+        && line
+            .chars()
+            .any(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8())
+    {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    let (head, effect) = split_trigger(TextPair::new(line, &lower));
+    if trigger.modifiers.intervening_if.is_none() {
+        return Some(effect);
+    }
+    if parse_if_keyword(&effect.to_lowercase()).is_err() {
+        return None;
+    }
+    let head = head.to_lowercase();
+    let extraction = extract_if_condition_with_card_name(
+        &effect,
+        card_name,
+        Some(&trigger.modifiers.trigger_subject),
+        trigger_head_dies_zone_change(&head),
+        trigger_head_enters_battlefield(&head),
+        attack_head_scope(&head).as_ref(),
+    );
+    (extraction.condition == trigger.modifiers.intervening_if && !extraction.leading_guard_refused)
+        .then_some(extraction.text)
+}
+
 fn split_trigger(tp: TextPair<'_>) -> (String, String) {
     if let Some(comma_pos) = find_effect_boundary(tp.lower) {
         let condition = tp.original[..comma_pos].trim().to_string();

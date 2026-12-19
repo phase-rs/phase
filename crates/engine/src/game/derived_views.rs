@@ -896,7 +896,7 @@ impl ChoiceRulesText {
     }
 }
 
-fn printed_shuffle_text(
+fn printed_choice_text(
     state: &GameState,
     source: &GameObject,
     ability: &crate::types::ability::ResolvedAbility,
@@ -1252,7 +1252,14 @@ fn choice_presentation(
             )
         });
     let default_answer = choice_default(&question, &outcomes);
-    let mut rules_text = None;
+    let rules_text = match (&state.waiting_for, frame, &question) {
+        (
+            WaitingFor::OptionalEffectChoice { .. },
+            Some(frame),
+            ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. },
+        ) => object.and_then(|visible| printed_choice_text(state, visible, &frame.ability)),
+        _ => None,
+    };
     let mut done_steps = Vec::new();
     let mut later_steps = Vec::new();
     if let (
@@ -1269,8 +1276,6 @@ fn choice_presentation(
                 });
             }
         }
-        rules_text =
-            object.and_then(|visible| printed_shuffle_text(state, visible, &frame.ability));
         later_steps.extend(direct_draw(state, &frame.ability, viewer));
     }
     Some(ChoicePresentation {
