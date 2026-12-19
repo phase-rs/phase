@@ -14,8 +14,7 @@ import {
 import { isOneOnOne } from "../../viewmodel/gameStateView.ts";
 import { blockedAttackers } from "../../viewmodel/combatView.ts";
 import type { Point, RectLike } from "../targeting/arcPath.ts";
-import { usePermanentCardObstacles } from "../../hooks/usePermanentCardObstacles.ts";
-import { useArrowBounds } from "../../hooks/useArrowBounds.ts";
+import { useArrowMeasurements } from "../../hooks/useSharedArrowMeasurements.tsx";
 import { useCachedArrowRoutes, type ArrowRouteRequest } from "../../hooks/useArrowRoutes.ts";
 import { screenScale } from "../../utils/screenScale.ts";
 import {
@@ -193,8 +192,7 @@ export function AttackTargetLines() {
     [arrows],
   );
   const growing = useArrowGrowth(svgRef, declarationKeys, motionScale);
-  const obstacles = usePermanentCardObstacles(arrowData.length > 0);
-  const bounds = useArrowBounds(arrowData.length > 0);
+  const { obstacles, bounds } = useArrowMeasurements(arrowData.length > 0);
   const scale = screenScale();
   const routeRequests = useMemo<ArrowRouteRequest[]>(
     () => arrowData.map((arrow) => ({

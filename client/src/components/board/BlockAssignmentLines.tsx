@@ -23,8 +23,7 @@ import {
   ARROW_TONE_COLORS,
   arrowIsDimmed,
 } from "../targeting/arrowVisuals.ts";
-import { usePermanentCardObstacles } from "../../hooks/usePermanentCardObstacles.ts";
-import { useArrowBounds } from "../../hooks/useArrowBounds.ts";
+import { useArrowMeasurements } from "../../hooks/useSharedArrowMeasurements.tsx";
 import { screenScale } from "../../utils/screenScale.ts";
 import type { BlockerAssignmentPair, ObjectId, PlayerId } from "../../adapter/types.ts";
 
@@ -112,8 +111,7 @@ export function BlockAssignmentLines() {
     [pairs],
   );
   const growing = useArrowGrowth(svgRef, declarationKeys, motionScale);
-  const obstacles = usePermanentCardObstacles(pairs.length > 0);
-  const bounds = useArrowBounds(pairs.length > 0);
+  const { obstacles, bounds } = useArrowMeasurements(pairs.length > 0);
   const routeRequests = useMemo<ArrowRouteRequest[]>(() => {
     const requests: ArrowRouteRequest[] = [];
     for (const [pairKey, pos] of positions) {
