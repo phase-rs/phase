@@ -35769,9 +35769,9 @@ pub fn record_captured_onsets(document: &mut serde_json::Value) {
 /// A test board with the same executable state in the payment recovery checkpoint.
 #[cfg(any(test, feature = "test-support"))]
 pub fn with_recovered_payment_board(mut state: GameState) -> GameState {
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: PlayerId(0),
-    };
+    });
     let checkpoint = state.clone();
     state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
         wire_version: 1,
