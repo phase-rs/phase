@@ -119,6 +119,7 @@ mod scroll_rack_linked_exile;
 mod scry_choice_not_clobbered_by_triggers;
 mod scry_substituted_draw_per_card_replacement;
 mod scry_surveil_empty_library;
+mod scythe_of_the_wretched_damage_history;
 mod scythecat_cub_second_resolution;
 mod search_choice_duplicate_ids;
 mod search_delivery_observer_dedup;

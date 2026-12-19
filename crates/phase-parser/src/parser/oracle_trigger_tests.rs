@@ -30763,6 +30763,76 @@ fn trigger_another_creature_damaged_by_spider_you_controlled_dies() {
 }
 
 #[test]
+fn trigger_dealt_damage_by_attached_host_dies() {
+    // Issue #10754 — CR 700.4 + CR 120.1 + CR 301.5a + CR 303.4b: "a creature
+    // dealt damage by equipped/enchanted creature this turn dies" is the same
+    // damage-history death trigger with the source's host as the damage source.
+    for (line, name) in [
+        (
+            "Whenever a creature dealt damage by equipped creature this turn dies, return that card to the battlefield under your control. Attach this Equipment to that creature.",
+            "Scythe of the Wretched",
+        ),
+        (
+            "Whenever a creature dealt damage by equipped creature this turn dies, you may exile that card. If you do, create a 2/2 black Zombie creature token.",
+            "Unscythe, Killer of Kings",
+        ),
+        (
+            "Whenever a creature dealt damage by enchanted creature this turn dies, put a +1/+1 counter on that creature.",
+            "Vampiric Embrace",
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::ChangesZone, "{name}");
+        assert_eq!(def.origin, Some(Zone::Battlefield), "{name}");
+        assert_eq!(def.destination, Some(Zone::Graveyard), "{name}");
+        assert_eq!(
+            def.valid_card,
+            Some(TargetFilter::Typed(TypedFilter::creature())),
+            "{name}"
+        );
+        assert_eq!(
+            def.condition,
+            Some(TriggerCondition::DealtDamageThisTurnBySource {
+                source: TargetFilter::AttachedTo
+            }),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn trigger_dealt_damage_this_turn_by_source_word_orders_agree() {
+    // CR 700.4 + CR 120.1: "dealt damage by X this turn" and "dealt damage this
+    // turn by X" name the same damage history, and "a creature" / "another
+    // creature" only differ in the `Another` qualifier.
+    let by_then_turn = parse_trigger_line(
+        "Whenever another creature dealt damage by a Spider you controlled this turn dies, you gain 1 life.",
+        "Test Card",
+    );
+    let turn_then_by = parse_trigger_line(
+        "Whenever another creature dealt damage this turn by a Spider you controlled dies, you gain 1 life.",
+        "Test Card",
+    );
+    assert_eq!(by_then_turn.condition, turn_then_by.condition);
+    assert_eq!(by_then_turn.valid_card, turn_then_by.valid_card);
+    assert_eq!(
+        turn_then_by.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::Another])
+        ))
+    );
+
+    let self_source = parse_trigger_line(
+        "When a creature dealt damage this turn by this creature dies, you gain 1 life.",
+        "Test Card",
+    );
+    assert_eq!(
+        self_source.condition,
+        Some(TriggerCondition::DealtDamageBySourceThisTurn)
+    );
+}
+
+#[test]
 fn trigger_dies_if_source_dealt_damage_intervening_if() {
     // CR 603.4 + CR 700.4 + CR 120.1: Hawkeye, Avenging Archer — the dies-trigger
     // intervening-if "if ~ dealt damage to it this turn" must hoist to the
