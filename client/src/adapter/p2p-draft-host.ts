@@ -724,6 +724,10 @@ export class P2PDraftHost {
   private ownedReducerCount = 0;
   private pickTimerExpired = false;
   private pickTimerSweepGeneration: number | null = null;
+  private durabilityRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private durabilityRetryInFlight = false;
+  private durabilityRetryStep = 0;
+  private pickStep: { key: string; drafting: boolean } | null = null;
   private bo3TimerSweepGeneration: number | null = null;
   private pendingSharedStackPostSave = false;
   private dispatchedIntergameCommands = new Set<string>();
@@ -883,6 +887,99 @@ export class P2PDraftHost {
         || this.lifecycle === "quiescing"
       )
     );
+  }
+
+  private static readonly DURABILITY_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+
+  private canRetryDurability(): boolean {
+    return (
+      !this.persistenceClosed
+      && (this.lifecycle === "standalone" || this.lifecycle === "installed")
+      && (this.resultState.kind === "dirty" || this.resultState.kind === "captured")
+    );
+  }
+
+  private requestDurabilityRetry(): void {
+    if (this.durabilityRetryTimer !== null || this.durabilityRetryInFlight) return;
+    if (!this.canRetryDurability()) return;
+    const delays = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS;
+    const delay = delays[Math.min(this.durabilityRetryStep, delays.length - 1)];
+    this.durabilityRetryStep++;
+    this.durabilityRetryTimer = setTimeout(() => {
+      this.durabilityRetryTimer = null;
+      void this.attemptDurabilityRetry();
+    }, delay);
+  }
+
+  private cancelDurabilityRetry(): void {
+    if (this.durabilityRetryTimer !== null) {
+      clearTimeout(this.durabilityRetryTimer);
+      this.durabilityRetryTimer = null;
+    }
+  }
+
+  private async attemptDurabilityRetry(): Promise<void> {
+    if (!this.canRetryDurability()) {
+      this.durabilityRetryStep = 0;
+      return;
+    }
+    this.durabilityRetryInFlight = true;
+    try {
+      await this.enqueueAuthoritativeMutation(async () => {
+        // A pick whose own save failed never reached the round-completion
+        // check; finish a round whose picks are all in once storage returns.
+        if (this.picksThisRound.size > 0 && this.canArmTimers()) {
+          await this.finishPickRoundIfReady();
+        }
+      });
+    } catch {
+      // The persist funnel already classified the failure.
+    } finally {
+      this.durabilityRetryInFlight = false;
+    }
+    if (this.resultState.kind === "clean" || this.resultState.kind === "blocked") {
+      this.durabilityRetryStep = 0;
+      return;
+    }
+    this.requestDurabilityRetry();
+  }
+
+  /**
+   * Reads a failed owner write. A lost owner race and a write against an
+   * already blocked storage lane can never succeed later, so they are
+   * "blocked"; every other failure may be a transient storage outage. The
+   * conflict class is recognised by its own name because a value import would
+   * break every suite that substitutes the persistence module.
+   */
+  private classifyOwnerWriteFailure(error: unknown): "blocked" | "transient" {
+    if (
+      error instanceof Error
+      && (error.name === "DraftHostRecordConflictError"
+        || error.message === "Blocked draft host storage authority")
+    ) {
+      return "blocked";
+    }
+    return "transient";
+  }
+
+  /** Blocks the host on a failure that can never heal; returns whether it did. */
+  private blockOnOwnerWriteFailure(error: unknown): boolean {
+    if (this.classifyOwnerWriteFailure(error) !== "blocked") return false;
+    if (this.resultState.kind !== "blocked") {
+      this.blockUncompensatedResult(error instanceof Error ? error.message : String(error));
+    }
+    return true;
+  }
+
+  private noteOwnerWriteFailure(error: unknown): void {
+    if (this.blockOnOwnerWriteFailure(error)) return;
+    this.requestDurabilityRetry();
+  }
+
+  private timerCallbackMayRun(): boolean {
+    if (this.canArmTimers()) return true;
+    if (this.pendingPersistRequests === 0) this.requestDurabilityRetry();
+    return false;
   }
 
   private canArmTimers(): boolean {
@@ -1142,7 +1239,12 @@ export class P2PDraftHost {
       await this.flushPendingResult({ broadcastOnRecovery: false });
       if (this.persistenceId) {
         const json = this.draftStarted ? await this.adapter.exportSession() : null;
-        await this.saveOwnedSnapshot(this.buildPersistedSnapshot(json));
+        try {
+          await this.saveOwnedSnapshot(this.buildPersistedSnapshot(json));
+        } catch (error) {
+          this.blockOnOwnerWriteFailure(error);
+          throw error;
+        }
       }
     } finally {
       this.adapter = previousAdapter;
@@ -1203,6 +1305,7 @@ export class P2PDraftHost {
       }
     }
     this.resumeInstallationTimers();
+    this.requestDurabilityRetry();
     this.subscribeGuests();
     if (!this.draftStarted) {
       this.syncLobbyToGuests();
@@ -1221,6 +1324,7 @@ export class P2PDraftHost {
     }
     this.lifecycle = this.installedViaTransaction ? "installed" : "standalone";
     this.resumeInstallationTimers();
+    this.requestDurabilityRetry();
     const disconnects = [...this.deferredDisconnects.entries()];
     this.deferredDisconnects.clear();
     for (const [seat, record] of disconnects) {
@@ -2082,6 +2186,7 @@ export class P2PDraftHost {
       this.draftStarted = true;
       this.activePodSize = seats.length;
       this.picksThisRound.clear();
+      this.pickStep = null;
 
       const startView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
       const startPresentation = draftViewPresentation(startView);
@@ -2097,6 +2202,7 @@ export class P2PDraftHost {
       this.draftStarted = false;
       this.activePodSize = previousPodSize;
       this.picksThisRound.clear();
+      this.pickStep = null;
       this.discardCompensatedResult();
       throw err;
     }
@@ -2329,7 +2435,7 @@ export class P2PDraftHost {
    *
    * A SIBLING of `applyPick`, not a reuse of it, and the differences are all
    * structural rather than stylistic:
-   *   * there is no round. `picksThisRound` / `allPicksSubmitted` /
+   *   * there is no round. `picksThisRound` / the pick-step comparison /
    *     `roundComplete` describe a pick-and-pass step in which every seat owes
    *     a pick simultaneously; under `SharedStackPiles` exactly one seat owes
    *     a decision and the turn passes on every applied decision.
@@ -2431,6 +2537,7 @@ export class P2PDraftHost {
         const predecessor = this.beforeIndependentReducer();
         if (predecessor) await predecessor;
       }
+      await this.seedPickStep();
       const view = await this.awaitEngineMutation(submitPick);
       this.picksThisRound.add(seat);
 
@@ -2473,9 +2580,37 @@ export class P2PDraftHost {
     }
   }
 
+  private pickStepOf(view: DraftPlayerView): { key: string; drafting: boolean } {
+    return {
+      key: `${view.status}:${view.current_pack_number}:${view.pick_number}`,
+      drafting: view.status === "Drafting",
+    };
+  }
+
+  private async seedPickStep(): Promise<void> {
+    if (this.pickStep !== null) return;
+    const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+    this.pickStep ??= this.pickStepOf(view);
+  }
+
   private async finishPickRoundIfReady(): Promise<boolean> {
-    const allPicked = await this.adapter.allPicksSubmitted();
-    if (!allPicked) return false;
+    const stepView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+    const step = this.pickStepOf(stepView);
+    if (this.pickStep === null) {
+      this.pickStep = step;
+      return false;
+    }
+    if (step.key === this.pickStep.key) return false;
+    this.pickStep = step;
+    if (step.drafting) {
+      this.picksThisRound.clear();
+      this.clearActiveTimer();
+      const presentation = draftViewPresentation(stepView);
+      if (presentation.podPhase === "drafting" && !presentation.isReadOnly) {
+        this.startPickTimer(stepView.pick_number);
+      }
+      return false;
+    }
     this.picksThisRound.clear();
     this.clearActiveTimer();
     this.emit({ type: "roundComplete" });
@@ -3040,7 +3175,7 @@ export class P2PDraftHost {
       }
       grace.timer = null;
       if (
-        !this.canArmTimers()
+        !this.timerCallbackMayRun()
         || !sameStorageBinding(this.storage, expiryStorage)
         || this.engineEpoch !== expiryEpoch
       ) {
@@ -3160,6 +3295,7 @@ export class P2PDraftHost {
   }
 
   private suspendInstallationTimers(): void {
+    this.cancelDurabilityRetry();
     if (this.timerInterval !== null) {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
@@ -3242,7 +3378,7 @@ export class P2PDraftHost {
     if (
       generation !== this.timerGeneration
       || this.timerContext !== "pick"
-      || !this.canArmTimers()
+      || !this.timerCallbackMayRun()
     ) {
       return;
     }
@@ -3297,12 +3433,13 @@ export class P2PDraftHost {
     this.timerEndAt = Date.now() + duration;
     if (!this.canArmTimers()) return;
     const generation = this.timerGeneration;
+    const armedGameNumber = this.bo3State.get(matchId)?.gameNumber;
     this.timerInterval = setInterval(() => {
       if (
         generation !== this.timerGeneration
         || this.timerContext !== "sideboard"
         || this.timerTargetMatchId !== matchId
-        || !this.canArmTimers()
+        || !this.timerCallbackMayRun()
       ) {
         return;
       }
@@ -3321,6 +3458,7 @@ export class P2PDraftHost {
             || this.timerGeneration !== generation
             || this.timerContext !== "sideboard"
             || this.timerTargetMatchId !== matchId
+            || this.bo3State.get(matchId)?.gameNumber !== armedGameNumber
           ) {
             return;
           }
@@ -3356,12 +3494,13 @@ export class P2PDraftHost {
     this.timerEndAt = Date.now() + duration;
     if (!this.canArmTimers()) return;
     const generation = this.timerGeneration;
+    const armedGameNumber = this.bo3State.get(matchId)?.gameNumber;
     this.timerInterval = setInterval(() => {
       if (
         generation !== this.timerGeneration
         || this.timerContext !== "playdraw"
         || this.timerTargetMatchId !== matchId
-        || !this.canArmTimers()
+        || !this.timerCallbackMayRun()
       ) {
         return;
       }
@@ -3380,6 +3519,7 @@ export class P2PDraftHost {
             || this.timerGeneration !== generation
             || this.timerContext !== "playdraw"
             || this.timerTargetMatchId !== matchId
+            || this.bo3State.get(matchId)?.gameNumber !== armedGameNumber
           ) {
             return;
           }
@@ -3429,10 +3569,13 @@ export class P2PDraftHost {
     // resolution and view broadcast are suppressed during the sweep. Otherwise
     // an N-seat sweep produces N redundant broadcasts (and N redundant bot
     // resolution sweeps). After the loop we resolve bots once and broadcast
-    // once — except when the round naturally completed via `allPicksSubmitted`
-    // inside the last `handlePick`, which already broadcast.
+    // once — except when the round naturally completed inside the last
+    // `handlePick` (a terminal step), which already broadcast.
+    await this.seedPickStep();
+    const sweepStep = this.pickStep;
     let anyPicked = false;
     for (let seat = 0; seat < this.activePodSize; seat++) {
+      if (this.pickStep?.key !== sweepStep?.key) break;
       if (this.picksThisRound.has(seat)) continue;
       try {
         const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat));
@@ -3454,7 +3597,10 @@ export class P2PDraftHost {
     }
     if (anyPicked || this.picksThisRound.size > 0) {
       await this.resolveBotPicks({ emit: true, persist: true });
-      if (this.picksThisRound.size > 0 && !(await this.finishPickRoundIfReady())) {
+      const hadPicks = this.picksThisRound.size > 0;
+      const finished = hadPicks && (await this.finishPickRoundIfReady());
+      const stepAdvanced = this.pickStep?.key !== sweepStep?.key && this.pickStep?.drafting === true;
+      if (!finished && (hadPicks || stepAdvanced)) {
         await this.broadcastViews();
       }
     }
@@ -5251,6 +5397,9 @@ export class P2PDraftHost {
           this.resultState.deckRevision = capturedDeckRevision;
         }
         await this.savePendingResult();
+      } catch (error) {
+        this.noteOwnerWriteFailure(error);
+        throw error;
       } finally {
         this.pendingPersistRequests = Math.max(0, this.pendingPersistRequests - 1);
         this.resumeInstallationTimers();
@@ -5346,6 +5495,7 @@ export class P2PDraftHost {
    * Called before `initialize()` to rehydrate a crashed host.
    */
   async restoreFromPersisted(session: PersistedDraftHostSession): Promise<DraftPlayerView | null> {
+    this.pickStep = null;
     this.pendingDisconnectPublications.clear();
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
@@ -5688,6 +5838,7 @@ export class P2PDraftHost {
     this.lifecycle = "closed";
     this.engineEpoch++;
     this.boundAdapter.retire?.();
+    this.cancelDurabilityRetry();
     const disposal = this.persistQueue;
     this.disposal = disposal;
     this.clearActiveTimer();
@@ -5749,7 +5900,12 @@ export class P2PDraftHost {
     }
     await this.persistQueue;
     if (this.persistenceId) {
-      await this.clearOwnedSnapshot();
+      try {
+        await this.clearOwnedSnapshot();
+      } catch (error) {
+        this.blockOnOwnerWriteFailure(error);
+        throw error;
+      }
     }
     if (this.terminalOwner) {
       const owner = this.terminalOwner;

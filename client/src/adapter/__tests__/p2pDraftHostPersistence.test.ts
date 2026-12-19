@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -55,6 +56,7 @@ import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataCo
 import type { DraftHostSessionOwner, PersistedDraftHostSession } from "../../services/draftPersistence";
 import { draftIntergameDigest, type DraftIntergameCommand } from "../../services/intergameCommandLedger";
 import { draftProcedureFixture } from "./draftProcedureFixture";
+import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 
 type PersistenceHost = {
   adapter: { exportSession: () => Promise<string> };
@@ -3374,138 +3376,6 @@ describe("P2PDraftHost persistence disposal", () => {
     await host.dispose();
   });
 
-  it("stops a timer auto-pick sweep at its first failed save and resumes the next seat after exact retry", async () => {
-    vi.useFakeTimers();
-    try {
-      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive" });
-      const priv = host as unknown as {
-        adapter: Record<string, ReturnType<typeof vi.fn>>;
-        draftStarted: boolean;
-        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
-        mutationQueue: Promise<void>;
-        timerContext: string | null;
-      };
-      const reduced: number[] = [];
-      const events: string[] = [];
-      host.onEvent((event) => { events.push(event.type); });
-      priv.draftStarted = true;
-      priv.adapter = {
-        getViewForSeat: vi.fn(async (seat: number) => simpleDraftingView({
-          status: reduced.length >= 2 ? "Deckbuilding" : "Drafting",
-          current_pack: reduced.includes(seat) ? null : [{ instance_id: `c-${seat}`, name: "Opt" }],
-        })),
-        submitPickForSeat: vi.fn(async (seat: number) => {
-          reduced.push(seat);
-          return simpleDraftingView();
-        }),
-        allPicksSubmitted: vi.fn(async () => reduced.length >= 2),
-        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
-      };
-
-      saveDraftHostSession
-        .mockRejectedValueOnce(new Error("seat 0 save failed"))
-        .mockResolvedValue(undefined);
-
-      priv.startPickTimer(0, 1_000);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await priv.mutationQueue;
-
-      // Seat 0 reduced and failed its save: seat 1 must NOT reduce, pickReceived NOT emitted, timer stays armed.
-      expect(reduced).toEqual([0]);
-      expect(saveDraftHostSession).toHaveBeenCalledOnce();
-      expect(saveDraftHostSession.mock.calls[0]?.[1]).toMatchObject({
-        draftSessionJson: '{"reduced":[0]}',
-      });
-      expect(events.filter((t) => t === "pickReceived")).toHaveLength(0);
-      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
-      expect(priv.timerContext).toBe("pick");
-
-      // Next tick while dirty is a no-op (no second timerExpired, no extra save).
-      await vi.advanceTimersByTimeAsync(1_000);
-      await priv.mutationQueue;
-      expect(reduced).toEqual([0]);
-      expect(saveDraftHostSession).toHaveBeenCalledOnce();
-      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
-
-      // Flush seat 0's exact snapshot via getHostView(), then next tick picks seat 1 only.
-      await host.getHostView();
-      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
-      expect(saveDraftHostSession.mock.calls[1]?.[1]).toMatchObject({
-        draftSessionJson: '{"reduced":[0]}',
-      });
-
-      await vi.advanceTimersByTimeAsync(1_000);
-      await priv.mutationQueue;
-      expect(reduced).toEqual([0, 1]);
-      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
-      expect(host.activeTimerContext).toBeNull();
-      await host.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("finishes a timed round when the final seat's failed save is retried", async () => {
-    vi.useFakeTimers();
-    try {
-      const host = makePersistentPodHost({ podSize: 1, podPolicy: "Competitive" });
-      const priv = host as unknown as {
-        adapter: Record<string, ReturnType<typeof vi.fn>>;
-        draftStarted: boolean;
-        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
-        mutationQueue: Promise<void>;
-        timerContext: string | null;
-      };
-      const reduced: number[] = [];
-      const events: string[] = [];
-      host.onEvent((event) => { events.push(event.type); });
-      priv.draftStarted = true;
-      priv.adapter = {
-        getViewForSeat: vi.fn(async () => simpleDraftingView({
-          status: reduced.length >= 1 ? "Deckbuilding" : "Drafting",
-          seats: [
-            { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: reduced.length, face_up_draft_cards: [] },
-          ],
-          current_pack: reduced.length >= 1 ? null : [{ instance_id: "c-0", name: "Opt" }],
-        })),
-        submitPickForSeat: vi.fn(async (seat: number) => {
-          reduced.push(seat);
-          return simpleDraftingView({ status: "Deckbuilding" });
-        }),
-        allPicksSubmitted: vi.fn(async () => reduced.length >= 1),
-        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
-      };
-
-      saveDraftHostSession
-        .mockRejectedValueOnce(new Error("final seat save failed"))
-        .mockResolvedValue(undefined);
-
-      priv.startPickTimer(0, 1_000);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await priv.mutationQueue;
-
-      expect(reduced).toEqual([0]);
-      expect(events.filter((t) => t === "roundComplete")).toHaveLength(0);
-      expect(events.filter((t) => t === "draftComplete")).toHaveLength(0);
-      expect(priv.timerContext).toBe("pick");
-
-      await host.getHostView();
-      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
-
-      await vi.advanceTimersByTimeAsync(1_000);
-      await priv.mutationQueue;
-
-      expect(reduced).toEqual([0]);
-      expect(events.filter((t) => t === "roundComplete")).toHaveLength(1);
-      expect(events.filter((t) => t === "draftComplete")).toHaveLength(1);
-      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
-      expect(host.activeTimerContext).toBeNull();
-      await host.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("persists a disconnect that arrived during a sustained storage outage once the prior pick flushes", async () => {
     vi.useFakeTimers();
     try {
@@ -4021,69 +3891,6 @@ describe("P2PDraftHost persistence disposal", () => {
     }
   });
 
-  it("expires an already-armed reconnect deadline that fires during a failed save after recovery", async () => {
-    vi.useFakeTimers();
-    try {
-      const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive", gracePeriodMs: 60_000 });
-      const priv = host as unknown as {
-        adapter: Record<string, ReturnType<typeof vi.fn>>;
-        draftStarted: boolean;
-        guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
-        seatTokens: Map<number, string>;
-        seatNames: Map<number, string>;
-        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
-        expiredDisconnectedSeats: Set<number>;
-        handleGuestDisconnect: (seat: number) => void;
-        mutationQueue: Promise<void>;
-      };
-      priv.draftStarted = true;
-      priv.guestSessions.set(1, { send: vi.fn(async () => {}) });
-      priv.seatTokens.set(1, "guest-token");
-      priv.seatNames.set(1, "Guest");
-      priv.adapter = {
-        setSeatConnected: vi.fn(async () => simpleDraftingView()),
-        getViewForSeat: vi.fn(async () => simpleDraftingView()),
-        exportSession: vi.fn(async () => '{"dirty-grace":"ok"}'),
-      };
-      const events: DraftHostEvent[] = [];
-      host.onEvent((event) => events.push(event));
-
-      saveDraftHostSession.mockResolvedValue(undefined);
-      priv.handleGuestDisconnect(1);
-      await priv.mutationQueue;
-      expect(priv.disconnectedSeats.get(1)?.timer).not.toBeNull();
-      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(50_000);
-      saveDraftHostSession.mockRejectedValueOnce(new Error("IDB busy"));
-      await expect(host.updateHostWorkspace({
-        schemaVersion: 1,
-        placements: {},
-        virtualBasics: [],
-      })).rejects.toThrow("IDB busy");
-
-      // Reconnect grace timeout fires while the failed workspace save is still pending.
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
-
-      saveDraftHostSession.mockResolvedValue(undefined);
-      await vi.advanceTimersByTimeAsync(5_000);
-      await host.getHostView();
-
-      await vi.advanceTimersByTimeAsync(0);
-      await priv.mutationQueue;
-      expect(priv.expiredDisconnectedSeats.has(1)).toBe(true);
-      expect(events).toContainEqual({
-        type: "seatKicked",
-        seatIndex: 1,
-        reason: DraftPauseReason.DisconnectGraceExpired,
-      });
-      await host.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("re-arms a suspended pick timer once a resumed dirty installation flushes clean", async () => {
     vi.useFakeTimers();
     try {
@@ -4162,5 +3969,584 @@ describe("P2PDraftHost persistence disposal", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("durability retry and the pick-step comparison", () => {
+    type RetryHost = {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      activePodSize: number;
+      startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+      mutationQueue: Promise<void>;
+      timerContext: string | null;
+      picksThisRound: Set<number>;
+      resultState: { kind: string };
+      guestSessions: Map<number, { send: ReturnType<typeof vi.fn>; close?: ReturnType<typeof vi.fn> }>;
+      cancelDurabilityRetry?: () => void;
+    };
+    type PersistenceModule = typeof import("../../services/draftPersistence");
+
+    afterEach(() => {
+      saveDraftHostSession.mockReset();
+      saveDraftHostSession.mockResolvedValue(undefined);
+      saveOwnedDraftHostSession.mockReset();
+      saveOwnedDraftHostSession.mockResolvedValue(undefined);
+      clearDraftHostSession.mockReset();
+      clearDraftHostSession.mockResolvedValue(undefined);
+      vi.useRealTimers();
+    });
+
+    async function realContext(): Promise<PersistenceModule> {
+      vi.resetModules();
+      return vi.importActual<PersistenceModule>("../../services/draftPersistence");
+    }
+
+    const WORKSPACE: DraftWorkspaceState = { schemaVersion: 1, placements: {}, virtualBasics: [] };
+
+    function spyOnHost(host: object, method: string) {
+      return vi.spyOn(host as Record<string, (...args: never[]) => unknown>, method);
+    }
+
+    /** A pod whose single human seat picks, the save of that pick failing. */
+    async function failedPick(host: P2PDraftHost, view = simpleDraftingView({ pick_number: 2 })) {
+      const priv = host as unknown as RetryHost;
+      priv.draftStarted = true;
+      priv.adapter = {
+        submitPickForSeat: vi.fn(async () => view),
+        getViewForSeat: vi.fn(async () => view),
+        exportSession: vi.fn(async () => "{}"),
+      };
+      await expect(host.submitHostPick(["c1"])).rejects.toThrow();
+      return priv;
+    }
+
+    /** Seat 0's key advances once `advanceAt` seats have been reduced. */
+    function steppedPod(options: {
+      podSize: number;
+      advanceAt: number;
+      terminal: boolean;
+      reducedAlready?: number[];
+    }) {
+      const host = makePersistentPodHost({ podSize: options.podSize, podPolicy: "Competitive" });
+      const priv = host as unknown as RetryHost;
+      const reduced: number[] = [...(options.reducedAlready ?? [])];
+      priv.draftStarted = true;
+      priv.activePodSize = options.podSize;
+      const sends: Record<number, string[]> = {};
+      for (let seat = 1; seat < options.podSize; seat++) {
+        sends[seat] = [];
+        priv.guestSessions.set(seat, {
+          send: vi.fn(async (message: { type: string }) => { sends[seat]?.push(message.type); }),
+          close: vi.fn(),
+        });
+      }
+      const advanced = () => reduced.length >= options.advanceAt;
+      const allPicksSubmitted = vi.fn(async () => options.terminal && advanced());
+      const submitPickForSeat = vi.fn(async (seat: number) => {
+        reduced.push(seat);
+        return simpleDraftingView();
+      });
+      priv.adapter = {
+        getViewForSeat: vi.fn(async (seat: number) => simpleDraftingView({
+          status: advanced() && options.terminal ? "Deckbuilding" : "Drafting",
+          pick_number: advanced() ? 2 : 1,
+          current_pack: advanced() && options.terminal
+            ? null
+            : (!advanced() && reduced.includes(seat) ? null : [{ instance_id: `c-${seat}`, name: "Opt" }]),
+        })),
+        submitPickForSeat,
+        allPicksSubmitted,
+        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
+      };
+      return { host, priv, sends, submitPickForSeat, allPicksSubmitted, reduced };
+    }
+
+    it("heals a failed seat save of a nonterminal pass by itself and moves on to the next step", async () => {
+      vi.useFakeTimers();
+      const { host, priv, submitPickForSeat, allPicksSubmitted, reduced } = steppedPod({
+        podSize: 2, advanceAt: 2, terminal: false,
+      });
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      const startPickTimer = spyOnHost(host, "startPickTimer");
+      saveDraftHostSession.mockRejectedValueOnce(new Error("seat 0 save failed")).mockResolvedValue(undefined);
+      priv.startPickTimer(0, 1_000);
+      startPickTimer.mockClear();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      expect(reduced).toEqual([0]);
+      expect(saveDraftHostSession).toHaveBeenCalledOnce();
+      expect(saveDraftHostSession.mock.calls[0]?.[1]).toMatchObject({ draftSessionJson: '{"reduced":[0]}' });
+      expect(events.filter((t) => t === "pickReceived")).toHaveLength(0);
+      expect(events.filter((t) => t === "timerExpired")).toHaveLength(1);
+      expect(priv.timerContext).toBe("pick");
+
+      // No view read and no player action: the retry heals and the clock resumes seat 1.
+      await vi.advanceTimersByTimeAsync(6_000);
+      await priv.mutationQueue;
+      expect(saveDraftHostSession.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(saveDraftHostSession.mock.calls[1]?.[1]).toMatchObject({ draftSessionJson: '{"reduced":[0]}' });
+      expect(reduced).toEqual([0, 1]);
+      expect([...priv.picksThisRound]).toEqual([]);
+      expect(startPickTimer).toHaveBeenCalledTimes(1);
+      expect(submitPickForSeat).toHaveBeenCalledTimes(2);
+      expect(allPicksSubmitted).not.toHaveBeenCalled();
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(0);
+      await host.dispose();
+    });
+
+    it("finishes a timed round whose final seat's save failed once storage returns, with no view read", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podSize: 1, podPolicy: "Competitive" });
+      const priv = host as unknown as RetryHost;
+      const reduced: number[] = [];
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView({
+          status: reduced.length >= 1 ? "Deckbuilding" : "Drafting",
+          seats: [
+            { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: reduced.length, face_up_draft_cards: [] },
+          ],
+          current_pack: reduced.length >= 1 ? null : [{ instance_id: "c-0", name: "Opt" }],
+        })),
+        submitPickForSeat: vi.fn(async (seat: number) => {
+          reduced.push(seat);
+          return simpleDraftingView({ status: "Deckbuilding" });
+        }),
+        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
+      };
+      saveDraftHostSession.mockRejectedValueOnce(new Error("final seat save failed")).mockResolvedValue(undefined);
+
+      priv.startPickTimer(0, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      expect(reduced).toEqual([0]);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(0);
+      expect(events.filter((t) => t === "draftComplete")).toHaveLength(0);
+      expect(priv.timerContext).toBe("pick");
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      await priv.mutationQueue;
+      expect(reduced).toEqual([0]);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(1);
+      expect(events.filter((t) => t === "draftComplete")).toHaveLength(1);
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(host.activeTimerContext).toBeNull();
+      await host.dispose();
+    });
+
+    it("finishes a round with no pick clock once its failed final pick save heals, exactly once", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podSize: 1, podPolicy: "Competitive" });
+      const priv = host as unknown as RetryHost;
+      const reduced: number[] = [];
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView({
+          status: reduced.length >= 1 ? "Deckbuilding" : "Drafting",
+          current_pack: reduced.length >= 1 ? null : [{ instance_id: "c-0", name: "Opt" }],
+        })),
+        submitPickForSeat: vi.fn(async (seat: number) => {
+          reduced.push(seat);
+          return simpleDraftingView({ status: "Deckbuilding" });
+        }),
+        exportSession: vi.fn(async () => JSON.stringify({ reduced })),
+      };
+      saveDraftHostSession.mockRejectedValueOnce(new Error("final pick save failed")).mockResolvedValue(undefined);
+
+      expect(priv.timerContext).toBeNull();
+      await expect(host.submitHostPick(["c-0"])).rejects.toThrow("final pick save failed");
+      expect([...priv.picksThisRound]).toEqual([0]);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await priv.mutationQueue;
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(reduced).toEqual([0]);
+      expect([...priv.picksThisRound]).toEqual([]);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(1);
+      expect(events.filter((t) => t === "draftComplete")).toHaveLength(1);
+      await host.dispose();
+    });
+
+    it("finishes nothing when a healed retry finds no pick pending", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podSize: 1, podPolicy: "Casual" });
+      const priv = host as unknown as RetryHost;
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        exportSession: vi.fn(async () => "{}"),
+      };
+      const finish = spyOnHost(host, "finishPickRoundIfReady");
+      saveDraftHostSession.mockRejectedValueOnce(new Error("busy")).mockResolvedValue(undefined);
+      await expect(host.updateHostWorkspace(WORKSPACE)).rejects.toThrow("busy");
+      expect(priv.resultState.kind).not.toBe("clean");
+      await vi.advanceTimersByTimeAsync(2_000);
+      await priv.mutationQueue;
+      // Reach guard: the retry ran and healed.
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(priv.resultState.kind).toBe("clean");
+      expect(finish).not.toHaveBeenCalled();
+      expect(events).not.toContain("roundComplete");
+      await host.dispose();
+    });
+
+    it("keeps retrying through an outage far past the delay cap and restarts at the shortest delay after a heal", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podPolicy: "Casual" });
+      saveDraftHostSession.mockRejectedValue(new Error("quota"));
+      const priv = await failedPick(host);
+      const attempts: number[] = [];
+      saveDraftHostSession.mockClear();
+      saveDraftHostSession.mockImplementation(async () => {
+        attempts.push(Date.now());
+        throw new Error("quota");
+      });
+      const start = Date.now();
+      let mostTimers = 0;
+      for (let second = 0; second < 1_200; second++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        mostTimers = Math.max(mostTimers, vi.getTimerCount());
+      }
+      expect(attempts.length).toBeGreaterThan(30);
+      expect(attempts.slice(0, 4).map((at) => (at - start) / 1_000)).toEqual([1, 3, 7, 15]);
+      expect(mostTimers).toBeLessThanOrEqual(1);
+
+      saveDraftHostSession.mockImplementation(async () => {});
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(priv.resultState.kind).toBe("clean");
+
+      // A second failure after the heal retries first at the shortest delay.
+      saveDraftHostSession.mockClear();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("again")).mockResolvedValue(undefined);
+      await expect(host.submitHostPick(["c2"])).rejects.toThrow("again");
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      await host.dispose();
+    });
+
+    it("restarts the delay ramp when a view read heals before the retry fires", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podPolicy: "Casual" });
+      saveDraftHostSession.mockRejectedValueOnce(new Error("one"));
+      const priv = await failedPick(host);
+      saveDraftHostSession.mockResolvedValue(undefined);
+      await host.getHostView();
+      expect(priv.resultState.kind).toBe("clean");
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      saveDraftHostSession.mockClear();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("two")).mockResolvedValue(undefined);
+      await expect(host.submitHostPick(["c2"])).rejects.toThrow("two");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      await host.dispose();
+    });
+
+    for (const how of ["quiesce", "retire", "block", "dispose"] as const) {
+      it(`cancels a live retry on ${how}`, async () => {
+        vi.useFakeTimers();
+        const host = makePersistentPodHost({ podPolicy: "Casual" });
+        saveDraftHostSession.mockRejectedValue(new Error("busy"));
+        await failedPick(host);
+        // Reach guard: a retry is live before the event.
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        saveDraftHostSession.mockClear();
+        if (how === "quiesce") await host.quiesceInstallation();
+        if (how === "retire") host.retireInstallation();
+        if (how === "block") host.blockInstallation();
+        if (how === "dispose") await host.dispose();
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(saveDraftHostSession).not.toHaveBeenCalled();
+        if (how === "quiesce") {
+          // Resuming re-arms the retry.
+          saveDraftHostSession.mockResolvedValue(undefined);
+          host.resumeInstallation(null, null);
+          expect(vi.getTimerCount()).toBeGreaterThan(0);
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(saveDraftHostSession).toHaveBeenCalled();
+          await host.dispose();
+        }
+      });
+    }
+
+    it("reads a lost owner race as blocked and stops saving", async () => {
+      vi.useFakeTimers();
+      const real = await realContext();
+      const host = makePersistentPodHost({ podPolicy: "Casual" });
+      saveDraftHostSession.mockRejectedValue(new real.DraftHostRecordConflictError());
+      const priv = await failedPick(host);
+      expect(priv.resultState.kind).toBe("blocked");
+      saveDraftHostSession.mockClear();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(saveDraftHostSession).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      await host.dispose();
+    });
+
+    it("reads a write against an already blocked storage lane as blocked and stops saving", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+      const stale = await realContext();
+      const newer = await realContext();
+      const id = "pending-result-pod";
+      const record = (code: string) => ({
+        persistenceId: id, roomCode: "ABCDE", kind: "Premier", podSize: 8, hostDisplayName: "Alice",
+        tournamentFormat: "Swiss", podPolicy: "Competitive", seatTokens: { 0: "t" }, seatNames: { 0: "A" },
+        kickedTokens: [], draftStarted: true, draftCode: code, draftSessionJson: "{}",
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      }) as never;
+      const takeOwnership = async (context: PersistenceModule, code: string) => {
+        const transfer = await context.prepareDraftHostSessionTransfer(context.reserveDraftHostSession(id), null);
+        await transfer.save(record(code));
+        await transfer.promote(() => {});
+        return transfer.commit();
+      };
+      const staleOwner = await takeOwnership(stale, "first");
+      await takeOwnership(newer, "newer");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      // The stale owner meets the lost race itself, which blocks its storage lane.
+      const first = await stale.saveOwnedDraftHostSession(staleOwner, record("stale")).then(() => "saved", (e: unknown) => e);
+      warn.mockRestore();
+      expect(first).toBeInstanceOf(stale.DraftHostRecordConflictError);
+
+      const host = makePersistentPodHost({ podPolicy: "Casual" });
+      saveDraftHostSession.mockImplementation((_id, snapshot) => stale.saveOwnedDraftHostSession(staleOwner, snapshot as never));
+      const priv = await failedPick(host);
+      expect(priv.resultState.kind).toBe("blocked");
+      const afterFirstFailure = saveDraftHostSession.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(saveDraftHostSession.mock.calls.length).toBe(afterFirstFailure);
+      await host.dispose();
+    });
+
+    it("blocks the host when a lost owner race meets the capture write or the terminal clear", async () => {
+      const real = await realContext();
+      // Capture write.
+      const capturing = makePersistentPodHost({ podPolicy: "Casual" });
+      const capturingPriv = capturing as unknown as RetryHost & { installedViaTransaction: boolean };
+      capturingPriv.installedViaTransaction = true;
+      capturing.activateInstallation({ persistenceId: "pending-result-pod" } as unknown as DraftHostSessionOwner);
+      capturingPriv.draftStarted = false;
+      await capturing.quiesceInstallation();
+      expect(capturingPriv.resultState.kind).toBe("clean");
+      saveOwnedDraftHostSession.mockRejectedValueOnce(new real.DraftHostRecordConflictError());
+      const lease = { currentOwner: () => ({ id: "engine-owner" }) } as unknown as DraftEngineOperationLease;
+      await expect(capturing.captureInstallation(lease)).rejects.toThrow();
+      expect(saveOwnedDraftHostSession).toHaveBeenCalledOnce();
+      expect(capturingPriv.resultState.kind).toBe("blocked");
+      await capturing.dispose();
+
+      // Terminal clear.
+      const leaving = recoveredHost("LeaveConflict");
+      (leaving as unknown as { hostPeer: { destroy: ReturnType<typeof vi.fn> } }).hostPeer.destroy = vi.fn();
+      clearDraftHostSession.mockRejectedValueOnce(new real.DraftHostRecordConflictError());
+      await expect(leaving.terminateDraft()).rejects.toThrow();
+      expect(clearDraftHostSession).toHaveBeenCalledOnce();
+      expect((leaving as unknown as RetryHost).resultState.kind).toBe("blocked");
+    });
+
+    it("schedules a retry when a clock tick finds a retained failure with no live retry", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podSize: 1, podPolicy: "Competitive" });
+      const priv = host as unknown as RetryHost;
+      priv.draftStarted = true;
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        exportSession: vi.fn(async () => "{}"),
+      };
+      priv.startPickTimer(0, 600_000);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("busy"));
+      await expect(host.updateHostWorkspace(WORKSPACE)).rejects.toThrow("busy");
+      // Hand-built state: production reaches it only through a missed re-arm.
+      priv.cancelDurabilityRetry?.();
+      expect(priv.resultState.kind).not.toBe("clean");
+      saveDraftHostSession.mockClear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(saveDraftHostSession).toHaveBeenCalled();
+      expect(priv.resultState.kind).toBe("clean");
+      await host.dispose();
+    });
+
+    it("re-arms the retry when an installation holding a retained failure publishes", async () => {
+      vi.useFakeTimers();
+      const host = makePersistentPodHost({ podPolicy: "Casual" });
+      saveDraftHostSession.mockRejectedValue(new Error("busy"));
+      await failedPick(host);
+      await host.quiesceInstallation();
+      expect(vi.getTimerCount()).toBe(0);
+      // Hand-built state: production reaches publish with a retained failure by no path found.
+      host.activateInstallation(null);
+      const save = spyOnHost(host, "saveOwnedSnapshot").mockResolvedValue(undefined as never);
+      host.publishInstallation();
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(save).toHaveBeenCalled();
+      await host.dispose();
+    });
+
+    for (const clock of ["sideboard", "playdraw"] as const) {
+      it(`expires the ${clock} clock once after a failed save heals`, async () => {
+        vi.useFakeTimers();
+        const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive" });
+        const priv = host as unknown as RetryHost & Record<string, (...args: unknown[]) => unknown>;
+        priv.draftStarted = true;
+        priv.adapter = {
+          getViewForSeat: vi.fn(async () => simpleDraftingView()),
+          exportSession: vi.fn(async () => "{}"),
+        };
+        const expiry = spyOnHost(
+          host,
+          clock === "sideboard" ? "autoSubmitSideboards" : "autoChoosePlayDraw",
+        ).mockResolvedValue(undefined);
+        (priv[clock === "sideboard" ? "startSideboardTimer" : "startPlayDrawTimer"] as (m: string, d: number) => void)
+          .call(host, "m1", 3_000);
+        saveDraftHostSession.mockRejectedValueOnce(new Error("busy"));
+        await expect(host.updateHostWorkspace(WORKSPACE)).rejects.toThrow("busy");
+        await vi.advanceTimersByTimeAsync(10_000);
+        await priv.mutationQueue;
+        expect(saveDraftHostSession.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(expiry).toHaveBeenCalledTimes(1);
+        await host.dispose();
+      });
+    }
+
+    describe("reconnect grace", () => {
+      type GraceHost = RetryHost & {
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        expiredDisconnectedSeats: Set<number>;
+        handleGuestDisconnect: (seat: number) => void;
+      };
+      async function disconnectedGuest() {
+        const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive", gracePeriodMs: 60_000 });
+        const priv = host as unknown as GraceHost;
+        priv.draftStarted = true;
+        priv.guestSessions.set(1, { send: vi.fn(async () => {}) });
+        priv.seatTokens.set(1, "guest-token");
+        priv.seatNames.set(1, "Guest");
+        const setSeatConnected = vi.fn(async () => simpleDraftingView());
+        priv.adapter = {
+          setSeatConnected,
+          getViewForSeat: vi.fn(async () => simpleDraftingView()),
+          exportSession: vi.fn(async () => '{"grace":"ok"}'),
+        };
+        saveDraftHostSession.mockResolvedValue(undefined);
+        priv.handleGuestDisconnect(1);
+        await priv.mutationQueue;
+        return { host, priv, setSeatConnected };
+      }
+
+      it("expires a seat whose reconnect deadline fires during a retained failure once storage returns", async () => {
+        vi.useFakeTimers();
+        const { host, priv, setSeatConnected } = await disconnectedGuest();
+        const events: DraftHostEvent[] = [];
+        host.onEvent((event) => events.push(event));
+        await vi.advanceTimersByTimeAsync(50_000);
+        saveDraftHostSession.mockRejectedValue(new Error("IDB busy"));
+        await expect(host.updateHostWorkspace(WORKSPACE)).rejects.toThrow("IDB busy");
+
+        // The deadline fires while the failure is retained and storage is still down.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(priv.expiredDisconnectedSeats.has(1)).toBe(false);
+
+        saveDraftHostSession.mockResolvedValue(undefined);
+        await vi.advanceTimersByTimeAsync(40_000);
+        await priv.mutationQueue;
+        expect(priv.expiredDisconnectedSeats.has(1)).toBe(true);
+        expect(setSeatConnected).toHaveBeenCalledTimes(2);
+        expect(events).toContainEqual({
+          type: "seatKicked",
+          seatIndex: 1,
+          reason: DraftPauseReason.DisconnectGraceExpired,
+        });
+        await host.dispose();
+      });
+
+      it("heals a deadline expiry whose own save failed, without repeating it", async () => {
+        vi.useFakeTimers();
+        const { host, priv, setSeatConnected } = await disconnectedGuest();
+        await vi.advanceTimersByTimeAsync(50_000);
+        saveDraftHostSession.mockClear();
+        saveDraftHostSession.mockRejectedValueOnce(new Error("grace save busy")).mockResolvedValue(undefined);
+        await vi.advanceTimersByTimeAsync(10_500);
+        await priv.mutationQueue;
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(priv.resultState.kind).toBe("clean");
+        expect(priv.expiredDisconnectedSeats.has(1)).toBe(true);
+        expect(setSeatConnected).toHaveBeenCalledTimes(2);
+        expect(saveDraftHostSession.mock.calls.length).toBeGreaterThanOrEqual(2);
+        await host.dispose();
+      });
+    });
+
+    it("sweeps every pending seat of a host that never ran a start exactly once", async () => {
+      vi.useFakeTimers();
+      const { host, priv, submitPickForSeat } = steppedPod({ podSize: 3, advanceAt: 3, terminal: false });
+      priv.startPickTimer(0, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      expect(submitPickForSeat.mock.calls.map((call) => call[0])).toEqual([0, 1, 2]);
+      await host.dispose();
+    });
+
+    it("stops a sweep whose step advanced under it before picking into the new step", async () => {
+      vi.useFakeTimers();
+      const { host, priv, submitPickForSeat } = steppedPod({
+        podSize: 3, advanceAt: 3, terminal: false, reducedAlready: [0, 2],
+      });
+      priv.picksThisRound.add(0);
+      priv.picksThisRound.add(2);
+      priv.startPickTimer(0, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      expect(submitPickForSeat.mock.calls.map((call) => call[0])).toEqual([1]);
+      await host.dispose();
+    });
+
+    it("publishes once to every seat when a sweep completes a nonterminal pass", async () => {
+      vi.useFakeTimers();
+      const { host, priv, sends } = steppedPod({ podSize: 3, advanceAt: 3, terminal: false });
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      const startPickTimer = spyOnHost(host, "startPickTimer");
+      priv.startPickTimer(0, 1_000);
+      startPickTimer.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      for (const seat of [1, 2]) {
+        expect(sends[seat]?.filter((t) => t === "draft_state_update")).toHaveLength(1);
+      }
+      expect(events.filter((t) => t === "viewUpdated")).toHaveLength(1);
+      expect(events).not.toContain("roundComplete");
+      expect([...priv.picksThisRound]).toEqual([]);
+      expect(startPickTimer).toHaveBeenCalledTimes(1);
+      await host.dispose();
+    });
+
+    it("publishes once to every seat when a sweep completes a terminal round", async () => {
+      vi.useFakeTimers();
+      const { host, priv, sends } = steppedPod({ podSize: 3, advanceAt: 3, terminal: true });
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      priv.startPickTimer(0, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await priv.mutationQueue;
+      for (const seat of [1, 2]) {
+        expect(sends[seat]?.filter((t) => t === "draft_state_update")).toHaveLength(1);
+      }
+      expect(events.filter((t) => t === "viewUpdated")).toHaveLength(1);
+      expect(events.filter((t) => t === "roundComplete")).toHaveLength(1);
+      await host.dispose();
+    });
   });
 });

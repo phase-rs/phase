@@ -386,19 +386,61 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     refusalFence: ({ persist }) => expect(persist).not.toHaveBeenCalled(),
   },
   {
-    site: "applyPick: all-picked post-round host getViewForSeat",
+    site: "applyPick: step seed host getViewForSeat",
     producer: "getViewForSeat",
-    firstContinuation: "draftComplete/timer decision after round completion",
-    leadingResults: [censusView()], // the preceding broadcast host read
+    firstContinuation: "the pick's engine reduction",
     setup: ({ privateHost }) => {
       privateHost.draftStarted = true;
-      privateHost.adapter.allPicksSubmitted = vi.fn(async () => true);
+      privateHost.adapter.submitPickForSeat = vi.fn(async () => censusView("Drafting"));
+    },
+    invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
+      acknowledge: false, emit: false, persist: false, resolveBots: false,
+    }),
+    legacyReach: ({ producer, privateHost }) => {
+      expect(producer).toHaveBeenCalledTimes(3); // seed, round-step read, direct return
+      expect(privateHost.adapter.submitPickForSeat).toHaveBeenCalledOnce();
+    },
+    refusalFence: ({ persist, privateHost }) => {
+      expect(persist).not.toHaveBeenCalled();
+      expect(privateHost.adapter.submitPickForSeat).not.toHaveBeenCalled();
+      expect(privateHost.picksThisRound.has(0)).toBe(false);
+    },
+  },
+  {
+    site: "applyPick: round-step host getViewForSeat",
+    producer: "getViewForSeat",
+    firstContinuation: "round completion",
+    leadingResults: [censusView("Drafting")], // the seed read
+    setup: ({ privateHost }) => {
+      privateHost.draftStarted = true;
+      privateHost.adapter.submitPickForSeat = vi.fn(async () => censusView("Drafting"));
+    },
+    invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
+      acknowledge: false, emit: false, persist: false, resolveBots: false,
+    }),
+    legacyReach: ({ emit }) => {
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "roundComplete" }));
+    },
+    refusalFence: ({ persist, emit }) => {
+      expect(persist).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "roundComplete" }));
+    },
+  },
+  {
+    site: "applyPick: post-round host getViewForSeat",
+    producer: "getViewForSeat",
+    firstContinuation: "draftComplete/timer decision after round completion",
+    // The seed read, the round-step read, and the preceding broadcast host read.
+    leadingResults: [censusView("Drafting"), censusView(), censusView()],
+    setup: ({ privateHost }) => {
+      privateHost.draftStarted = true;
+      privateHost.adapter.submitPickForSeat = vi.fn(async () => censusView("Drafting"));
     },
     invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
       acknowledge: false, emit: false, persist: false, resolveBots: false,
     }),
     legacyReach: ({ producer, emit }) => {
-      expect(producer).toHaveBeenCalledTimes(3); // broadcast, post-round, direct return
+      expect(producer).toHaveBeenCalledTimes(5); // seed, step, broadcast, post-round, direct return
       expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "draftComplete" }));
     },
     refusalFence: ({ persist, emit }) => {
@@ -410,23 +452,23 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
     site: "applyPick: final direct host getViewForSeat return",
     producer: "getViewForSeat",
     firstContinuation: "host pick return value",
+    leadingResults: [censusView(), censusView()], // the seed and round-step reads
     setup: ({ privateHost }) => {
       privateHost.draftStarted = true;
-      privateHost.adapter.allPicksSubmitted = vi.fn(async () => false);
     },
     invoke: ({ privateHost }) => invokeHostOperation(privateHost, "applyPick", 0, ["card-1"], {
       acknowledge: false, emit: false, persist: false, resolveBots: false,
     }),
-    legacyReach: ({ producer }) => expect(producer).toHaveBeenCalledOnce(),
+    legacyReach: ({ producer }) => expect(producer).toHaveBeenCalledTimes(3),
     refusalFence: ({ persist }) => expect(persist).not.toHaveBeenCalled(),
   },
   {
     site: "applyPick: final non-host getViewForSeat return",
     producer: "getViewForSeat",
     firstContinuation: "guest pick's public host-view return",
+    leadingResults: [censusView(), censusView()], // the seed and round-step reads
     setup: ({ privateHost }) => {
       privateHost.draftStarted = true;
-      privateHost.adapter.allPicksSubmitted = vi.fn(async () => false);
     },
     invoke: async (fixture) => {
       fixture.returnValue = await invokeHostOperation(fixture.privateHost, "applyPick", 2, ["card-1"], {
@@ -435,7 +477,7 @@ const P2P_DRAFT_HOST_PRODUCER_CENSUS: readonly ProducerCensusRow[] = [
       return fixture.returnValue;
     },
     legacyReach: ({ producer, returnValue }) => {
-      expect(producer).toHaveBeenCalledOnce();
+      expect(producer).toHaveBeenCalledTimes(3);
       expect(returnValue).toEqual(censusView());
     },
     refusalFence: ({ persist, returnValue }) => {
