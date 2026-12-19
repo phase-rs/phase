@@ -23,6 +23,7 @@ use crate::types::ability::extract_target_filter_from_effect;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::CardPlayMode::{Cast, Play};
 use crate::types::ability::CastFromZoneDriver::DuringResolution;
+use crate::types::ability::DamageAssignmentBasis;
 use crate::types::ability::{
     AbilityUseTally, ActivationRestriction, AttachSelection, AttachmentKind, AttachmentReferent,
     CardSelectionMode, CastCostModifier, CastManaObjectScope, CastManaSpentMetric, ChooseOneOfKind,
@@ -2865,11 +2866,11 @@ fn bill_the_pony_full_card_has_no_unimplemented() {
     }
 }
 
-/// SHAPE — CR 613.11 + CR 510.1c: Bill the Pony's `Sacrifice a Food` ability
+/// SHAPE — CR 613.11 + CR 510.1a + CR 101.1: Bill the Pony's `Sacrifice a Food` ability
 /// lowers to a duration-bound `Effect::GenericEffect`. The leading "Until end
 /// of turn," is peeled onto the effect's `duration` (proves the peel), and the
 /// deconjugated-singular predicate contributes the
-/// `AssignDamageFromToughness` continuous modification (proves the predicate
+/// `AssignDamageFrom { basis: Toughness }` continuous modification (proves the predicate
 /// fired, so the duration assertion isn't vacuous).
 #[test]
 fn bill_the_pony_sacrifice_ability_is_until_end_of_turn_shape() {
@@ -2901,11 +2902,13 @@ fn bill_the_pony_sacrifice_ability_is_until_end_of_turn_shape() {
                 "the leading \"Until end of turn,\" must peel onto the GenericEffect duration"
             );
             assert!(
-                static_abilities.iter().any(|s| s
-                    .modifications
-                    .contains(&ContinuousModification::AssignDamageFromToughness)),
-                "the damage-by-toughness predicate must contribute AssignDamageFromToughness, \
-                 got {static_abilities:#?}"
+                static_abilities.iter().any(|s| s.modifications.contains(
+                    &ContinuousModification::AssignDamageFrom {
+                        basis: DamageAssignmentBasis::Toughness
+                    }
+                )),
+                "the damage-by-toughness predicate must contribute \
+                 AssignDamageFrom {{ basis: Toughness }}, got {static_abilities:#?}"
             );
         }
         other => panic!("expected a duration-bound GenericEffect, got {other:#?}"),
@@ -9868,7 +9871,7 @@ fn walking_bulwark_compound_grants_target_haste_and_defender_attack_permission()
                     .iter()
                     .any(|s| s
                         .modifications
-                        .contains(&ContinuousModification::AssignDamageFromToughness))
+                        .contains(&ContinuousModification::AssignDamageFrom { basis: DamageAssignmentBasis::Toughness }))
         )
     });
     assert!(
@@ -98290,8 +98293,8 @@ fn interposed_class_is_supported_on_the_effect_production() {
 }
 
 /// ROW 8, ARM 6: the CONTINUOUS COMPOUND
-/// (`build_defender_attack_continuous_compound`, CR 702.3b + CR 510.1c +
-/// CR 611.2c) carries the anchored condition.
+/// (`build_defender_attack_continuous_compound`, CR 702.3b + CR 510.1a +
+/// CR 101.1 + CR 611.2c) carries the anchored condition.
 ///
 /// A PAIR in ONE test on Walking Bulwark's VERBATIM printed line — the only corpus
 /// card that reaches this production.
@@ -98338,7 +98341,9 @@ fn walking_bulwark_comma_compound_carries_the_anchored_condition() {
     assert_eq!(control[1].condition, None);
     assert_eq!(
         control[2].modifications,
-        vec![ContinuousModification::AssignDamageFromToughness]
+        vec![ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }]
     );
 
     // SUBJECT — the same line with the class interposed. SAME three elements in the
@@ -98362,7 +98367,7 @@ fn walking_bulwark_comma_compound_carries_the_anchored_condition() {
     assert_eq!(subject[0].modifications, control[0].modifications);
     assert_eq!(subject[2].modifications, control[2].modifications);
     // and NO AddKeyword(Defender) anywhere in the vec — the base defect, measured
-    // before this change as ONE fused `Continuous{[AssignDamageFromToughness,
+    // before this change as ONE fused `Continuous{[AssignDamageFrom { basis: Toughness },
     // AddKeyword(Defender)]}` with the `gains haste` conjunct LOST.
     assert!(
         !subject.iter().any(|d| d

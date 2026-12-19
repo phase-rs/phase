@@ -2584,6 +2584,21 @@
   "choiceModal": {
     "holdForFullCard": "Gedrückt halten, um die ganze Karte zu sehen"
   },
+  "entryPayment": {
+    "payToEnter": "{{amount}} Lebenspunkte bezahlen, damit {{name}} ungetappt ins Spiel kommt?",
+    "payQuestion": "{{amount}} Lebenspunkte bezahlen?",
+    "discardToEnter": "Ein Land abwerfen, damit {{name}} ins Spiel kommt?",
+    "discardQuestion": "Ein Land für {{name}} abwerfen?",
+    "pay": "{{amount}} Lebenspunkte bezahlen",
+    "decline": "Nicht bezahlen",
+    "tapped": "{{action}} · kommt getappt ins Spiel",
+    "untapped": "{{action}} · kommt ungetappt ins Spiel",
+    "change": "Lebenspunkte: {{before}} → {{after}}",
+    "unchanged": "Lebenspunkte bleiben bei {{before}}",
+    "discard": "Ein Land abwerfen",
+    "graveyard": "{{name}} auf den Friedhof legen",
+    "keep": "Kein Land abwerfen"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Die oberste {{count}} Karte ansehen",

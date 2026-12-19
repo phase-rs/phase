@@ -2694,6 +2694,305 @@ fn replacement_order_choice_player(
     }
 }
 
+/// CR 614.17d: only a proven move carries a destination. A prohibition
+/// observed before payment warns the payer without predicting the final move.
+pub(super) enum EntryBranch<T> {
+    Proven(T),
+    /// The dry run reached a battlefield move and admission failed.
+    Refused,
+    /// The dry run was inconclusive, but entry is currently prohibited.
+    BlockedBeforePayment,
+    Unknown,
+}
+
+/// CR 614.12: facts established for this specific entry proposal, before delivery.
+pub(super) enum EntryPayment {
+    /// CR 119.4 + CR 118.11: paying life loses that much, but an effect can change
+    /// the loss, so the cost and the totals are separate.
+    Life {
+        amount: i32,
+        totals: Option<(i32, i32)>,
+        paid: Option<EtbTapState>,
+        declined: Option<EtbTapState>,
+    },
+    /// CR 701.9a: a chosen land card from hand, with independently proven destinations.
+    DiscardLand {
+        paid: EntryBranch<Zone>,
+        declined: Option<Zone>,
+    },
+}
+
+/// CR 119.4 + CR 118.11: only project an ordinary, unmodified individual loss.
+fn entry_life_totals(state: &GameState, payer: PlayerId, amount: i32) -> Option<(i32, i32)> {
+    let cost = u32::try_from(amount).ok()?;
+    if !super::players::is_alive(state, payer)
+        || super::topology::has_shared_life(state, payer)
+        || super::derived_views::unbounded_life_seats(state).any(|seat| seat == payer)
+        || super::horde::player_has_no_life_total(state, payer)
+        || state.has_active_post_replacement_drain()
+        || state.pending_deferred_life_cost_resume.is_some()
+        || super::effects::life::ingress_window_has_failed(state)
+        || state.replacement_quantity_overflow.is_some()
+        || !super::life_costs::can_pay_life_cost(state, payer, cost)
+    {
+        return None;
+    }
+    let before = super::players::displayed_life_total(state, payer)?;
+    let loss = super::effects::life::proposed_life_loss(state, payer, cost)?;
+    if !find_applicable_replacements(state, &loss, replacement_registry()).is_empty() {
+        return None;
+    }
+    Some((before, before.checked_sub(amount)?))
+}
+
+/// CR 616.1f + CR 616.2: run the actual answer, including payment and rediscovery.
+/// A second prompt (including a discard selection) proves no final destination.
+fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBranch<ProposedEvent> {
+    let mut probe = state.clone();
+    let ReplacementResult::Execute(
+        event @ ProposedEvent::ZoneChange {
+            object_id,
+            to,
+            enter_as_copy: None,
+            face_down_profile: None,
+            enter_transformed: false,
+            ..
+        },
+    ) = continue_replacement(&mut probe, index, &mut Vec::new())
+    else {
+        return EntryBranch::Unknown;
+    };
+    if object_id != rid.source
+        || probe.entering_or_live_object(object_id).is_none()
+        || !event.already_applied(&rid)
+        || probe.pending_replacement.is_some()
+        || probe.has_active_post_replacement_drain()
+        || probe.pending_deferred_life_cost_resume.is_some()
+        || probe.pending_discard_for_cost.is_some()
+        || probe.replacement_quantity_overflow.is_some()
+        || super::effects::life::ingress_window_has_failed(&probe)
+        || !find_applicable_replacements(&probe, &event, replacement_registry()).is_empty()
+    {
+        return EntryBranch::Unknown;
+    }
+    // CR 614.17d: Finishing replacements does not guarantee admission.
+    if to == Zone::Battlefield && !super::zones::can_enter_battlefield(&probe, object_id, false) {
+        return EntryBranch::Refused;
+    }
+    EntryBranch::Proven(event)
+}
+
+/// CR 614.12a: classify only the unpaid self-entry decision. Compare against
+/// the plain definitions so additional costs, conditions, riders and future
+/// executable fields cannot silently inherit these labels.
+pub(super) fn entry_payment(
+    state: &GameState,
+    source: ObjectId,
+    player: PlayerId,
+) -> Option<EntryPayment> {
+    use crate::types::ability::{
+        AbilityKind, CardSelectionMode, DiscardSelfScope, LibraryInstructionActor,
+        LibraryShuffleMode, TypedFilter,
+    };
+    let WaitingFor::ReplacementChoice {
+        player: actor,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidate_count: 2,
+        candidates,
+        remember_identity: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    if *actor != player || candidates.len() != 2 || candidates.iter().any(|c| c.source_id != source)
+    {
+        return None;
+    }
+    let pending = state.pending_replacement.as_ref()?;
+    let [rid] = pending.candidates.as_slice() else {
+        return None;
+    };
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from,
+        to: Zone::Battlefield,
+        enter_as_copy: None,
+        enter_transformed: false,
+        face_down_profile: None,
+        with_entry_effect: None,
+        co_entrants: None,
+        enter_with_choices: None,
+        enter_with_grants: None,
+        ..
+    } = &pending.proposed
+    else {
+        return None;
+    };
+    let entrant = state.objects.get(&source)?;
+    if *object_id != source
+        || rid.source != source
+        || entrant.zone != *from
+        || entrant.face_down
+        || entrant.is_copy
+        || entrant.layer1_copy_effect.is_some()
+        || entrant.base_name_origin.is_some()
+        || entrant.copied_from_zone.is_some()
+        || state.liminal_entries.contains_key(&source)
+        || parked_entry_payment_is_copy_surface(pending)
+        || !pending.is_optional
+        || pending.may_cost_paid
+        || pending.may_cost_remaining.is_some()
+        || !pending.search_found_candidates.is_empty()
+        || pending.token_substitute.is_some()
+        || pending.proposed.already_applied(rid)
+        || !pending_candidates_are_current(state, pending)
+    {
+        return None;
+    }
+    let payer = pending_replacement_cost_payer(state, pending)?;
+    let definition = replacement_definition_for_id(state, *rid)?;
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &definition.mode
+    else {
+        return None;
+    };
+    if payer != player || !cost.is_payable_for_replacement(state, payer, source) {
+        return None;
+    }
+    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::SelfRef)
+        .destination_zone(Zone::Battlefield);
+    plain.description.clone_from(&definition.description);
+    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
+    branch.description.clone_from(&decline.description);
+    plain.mode = ReplacementMode::MayCost {
+        cost: cost.clone(),
+        decline: Some(Box::new(branch)),
+    };
+    if *definition != plain {
+        return None;
+    }
+
+    // CR 614.12: an ordinary discovery pass cannot reconstruct a staged board.
+    let singleton = pending.ordering_peers.is_empty()
+        && !prompt_belongs_to_a_payment(state)
+        && state.active_pre_entry_battlefield_snapshot().is_none()
+        && state
+            .active_batch_delivery()
+            .is_none_or(|owner| owner.staged.is_none())
+        && state.staged_population_parent.is_none()
+        && !state.has_active_post_replacement_drain()
+        && state.replacement_quantity_overflow.is_none()
+        && !super::effects::life::ingress_window_has_failed(state)
+        && state.pending_liminal_entry_resume.is_none()
+        && state.liminal_entries.is_empty()
+        && pending.depth.saturating_add(1) < replacement_depth_limit(&pending.proposed)
+        && battlefield_entry_current_tapped(&pending.proposed).is_some()
+        && find_applicable_replacements(state, &pending.proposed, replacement_registry()) == [*rid];
+    let prove = |index| {
+        if singleton {
+            entry_branch(state, *rid, index)
+        } else {
+            EntryBranch::Unknown
+        }
+    };
+    match cost {
+        AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value },
+        } if *value > 0
+            && matches!(
+                enter_tapped_commute_class(&decline.effect),
+                Some(CommuteClass::EnterTapped)
+            ) =>
+        {
+            let tap = |index| {
+                let EntryBranch::Proven(
+                    event @ ProposedEvent::ZoneChange {
+                        to: Zone::Battlefield,
+                        ..
+                    },
+                ) = prove(index)
+                else {
+                    return None;
+                };
+                // CR 110.5b: the ordinary entry default is untapped.
+                Some(if battlefield_entry_current_tapped(&event)? {
+                    EtbTapState::Tapped
+                } else {
+                    EtbTapState::Untapped
+                })
+            };
+            Some(EntryPayment::Life {
+                amount: *value,
+                totals: entry_life_totals(state, payer, *value),
+                paid: tap(0),
+                declined: tap(1),
+            })
+        }
+        AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            selection: CardSelectionMode::Chosen,
+            self_scope: DiscardSelfScope::FromHand,
+            filter: Some(TargetFilter::Typed(filter)),
+        } if *filter == TypedFilter::land() => {
+            let Effect::ChangeZone {
+                origin: None,
+                destination: Zone::Graveyard,
+                target: TargetFilter::SelfRef,
+                actor: LibraryInstructionActor::Controller,
+                library_shuffle: LibraryShuffleMode::PerObject,
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters,
+                conditional_enter_with_counters,
+                face_down_profile: None,
+                enters_modified_if: None,
+            } = decline.effect.as_ref()
+            else {
+                return None;
+            };
+            if !enter_with_counters.is_empty() || !conditional_enter_with_counters.is_empty() {
+                return None;
+            }
+            let paid = match prove(0) {
+                EntryBranch::Proven(ProposedEvent::ZoneChange {
+                    to: Zone::Battlefield,
+                    ..
+                }) => EntryBranch::Proven(Zone::Battlefield),
+                EntryBranch::Refused => EntryBranch::Refused,
+                // CR 614.17d: while discard selection is pending, the source
+                // is still in its origin zone for zone-based prohibitions.
+                EntryBranch::Unknown
+                    if !super::zones::can_enter_battlefield(state, source, false) =>
+                {
+                    EntryBranch::BlockedBeforePayment
+                }
+                EntryBranch::BlockedBeforePayment => EntryBranch::BlockedBeforePayment,
+                EntryBranch::Proven(_) | EntryBranch::Unknown => EntryBranch::Unknown,
+            };
+            let declined = match prove(1) {
+                EntryBranch::Proven(ProposedEvent::ZoneChange {
+                    to: Zone::Graveyard,
+                    ..
+                }) => Some(Zone::Graveyard),
+                EntryBranch::Proven(_)
+                | EntryBranch::Refused
+                | EntryBranch::BlockedBeforePayment
+                | EntryBranch::Unknown => None,
+            };
+            Some(EntryPayment::DiscardLand { paid, declined })
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn pending_replacement_cost_payer(
     state: &GameState,
     pending: &PendingReplacement,

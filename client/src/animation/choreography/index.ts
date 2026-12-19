@@ -79,7 +79,11 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     : undefined;
   const onImpact = event.type === "DamageDealt"
     ? landings.registerHit(effect, () => {
-        const position = context.classic.damageTargetPosition(event.data.target);
+        const position = context.classic.damageTargetPosition(event.data.target, event.data.is_combat);
+        if (!position) {
+          audioManager.playSfx("DamageDealt");
+          return;
+        }
         if (lead) {
           // The exchange shakes once, with its lead.
           audioManager.playSfx("DamageDealt");

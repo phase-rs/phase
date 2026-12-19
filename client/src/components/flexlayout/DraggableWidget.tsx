@@ -79,7 +79,6 @@ export function DraggableWidget({
     <motion.div
       ref={ref}
       data-flex-zone={flexZone}
-      data-widget-dragging={dragging ? "" : undefined}
       drag={dragEnabled}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}

@@ -299,6 +299,10 @@ fn scrivener_first_then_declined_granted_dredge_still_loses_one_life() {
 
     draw_one(&mut runner, P0);
     order_pick(&mut runner, P0, scrivener, forest);
+    crate::support::assert_legacy_replacement(
+        runner.state(),
+        engine::types::game_state::ReplacementChoiceKind::OptionalBranch,
+    );
     answer_optional(&mut runner, P0, forest, false);
     answer_optional(&mut runner, P0, forest, false);
 

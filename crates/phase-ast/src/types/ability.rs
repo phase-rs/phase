@@ -23520,6 +23520,18 @@ const _LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: () = {
     );
 };
 
+// LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: the pre-typed combat-damage
+// assignment rule serialized as the unit tag `AssignDamageFromToughness`.
+#[allow(dead_code)]
+const _LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 161,
+        "LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: remove the legacy AssignDamageFromToughness tag decoding; see docs/LEGACY-COMPAT.md"
+    );
+};
+
 /// Recognize only the two historical encodings on a TapCreatures cost leaf.
 pub fn is_legacy_tap_count_x(value: &serde_json::Value) -> bool {
     let max = Some(u64::from(u32::MAX));
@@ -31003,7 +31015,7 @@ fn immediate_modification_target_slot_filter(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -49274,6 +49286,22 @@ impl CostDerivation {
     }
 }
 
+/// Which characteristic a creature uses to assign combat damage when a
+/// continuous rule-modifying effect replaces the CR 510.1a power default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum DamageAssignmentBasis {
+    /// CR 510.1a + CR 101.1 + CR 613.11: Assign combat damage equal to toughness
+    /// rather than power per the card's own text (Doran, the Siege Tower;
+    /// Arcades, the Strategist). Takes precedence when both bases apply (Loot,
+    /// the Anomaly ruling 2026-08-21).
+    #[default]
+    Toughness,
+    /// CR 510.1a + CR 101.1: Assign combat damage equal to the positive
+    /// magnitude of negative power without changing power (Loot, the Anomaly;
+    /// Zimone the Calculating).
+    PositivePower,
+}
+
 /// What modification a continuous effect applies to an object.
 /// Each variant knows its own layer implicitly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49570,9 +49598,20 @@ pub enum ContinuousModification {
     },
     /// CR 613.4d: Switch power and toughness. Applied in layer 7d.
     SwitchPowerToughness,
-    /// CR 510.1c: This creature assigns combat damage equal to its toughness
-    /// rather than its power.
-    AssignDamageFromToughness,
+    /// CR 510.1a + CR 101.1 + CR 613.11: This creature assigns combat damage
+    /// from `basis` instead of its power. `Toughness` is the Doran/Arcades
+    /// rule; `PositivePower` is the Loot/Zimone rule (positive magnitude of
+    /// negative power, without changing power).
+    ///
+    /// SAVED-GAME MIGRATION (LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4): the
+    /// pre-typed rule was the unit tag `AssignDamageFromToughness`. The alias
+    /// and default basis decode that tag as `Toughness`; new output always uses
+    /// `AssignDamageFrom { basis }`.
+    #[serde(alias = "AssignDamageFromToughness")]
+    AssignDamageFrom {
+        #[serde(default)]
+        basis: DamageAssignmentBasis,
+    },
     /// CR 510.1c: This creature assigns combat damage as though it weren't blocked.
     AssignDamageAsThoughUnblocked,
     /// CR 510.1a: This creature assigns no combat damage.

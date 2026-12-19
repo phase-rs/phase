@@ -2940,6 +2940,18 @@ pub struct ZoneChangeRecord {
     /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `false`.
     #[serde(default)]
     pub was_prepared: bool,
+    /// CR 400.2 + CR 406.3 + CR 708.9: whether the card was face down as it left
+    /// `from_zone`, captured before any arrival face-down pre-flag (CR 708.3,
+    /// `zone_pipeline::turn_face_down_before_battlefield_entry`) rewrote the live
+    /// object. The pre-flag exists so the entry guard admits a face-down
+    /// instant/sorcery, but the departure state is what decides whether the face
+    /// was public as it left: a Yedora return leaves the graveyard face up and
+    /// arrives face down, while a Ghastly Conscription manifest leaves a
+    /// face-down exile pile face down. `None` on records restored from saves
+    /// predating the stamp; readers fall back to
+    /// `trigger_source_context.face_down`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departed_face_down: Option<FaceState>,
     /// CR 800.4a + CR 603.6c: whether the object moved to `to_zone` or left the
     /// game with its owner. `Moved` unless the player-leaves-game procedure
     /// stamps it. Omitted on the wire when `Moved`.
@@ -3062,6 +3074,8 @@ struct ZoneChangeRecordWire {
     #[serde(default)]
     was_prepared: bool,
     #[serde(default)]
+    departed_face_down: Option<FaceState>,
+    #[serde(default)]
     departure: ZoneDeparture,
 }
 
@@ -3105,6 +3119,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             recorded_turn_number,
             is_suspected,
             was_prepared,
+            departed_face_down,
             departure,
         } = wire;
         Self {
@@ -3145,6 +3160,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             recorded_turn_number,
             is_suspected,
             was_prepared,
+            departed_face_down,
             departure,
         }
     }
@@ -3224,13 +3240,38 @@ impl ZoneChangeRecord {
         self.trigger_source_context.as_ref()
     }
 
+    /// CR 400.2 + CR 406.3 + CR 708.9: whether the card was face down as it left
+    /// its origin zone. The departure stamp captured before any arrival face-down
+    /// pre-flag (CR 708.3) wins over `trigger_source_context.face_down`, which
+    /// the pre-flag rewrote to the arrival face. Legacy records predating the
+    /// stamp fall back to the source context.
+    pub(crate) fn departed_face_down(&self) -> bool {
+        match self.departed_face_down {
+            Some(FaceState::FaceDown) => true,
+            Some(FaceState::FaceUp) => false,
+            None => self
+                .trigger_source_context()
+                .is_some_and(|context| context.face_down),
+        }
+    }
+
     /// CR 400.7j + CR 730.3c: The prior identity supplies the successor pin
     /// for an ordinary move or an absorbed component's originless arrival.
     pub(crate) fn recorded_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
+        if !self.to_zone.is_public() {
+            return None;
+        }
+        self.publication_zone_change_successor()
+    }
+
+    /// CR 608.2c + CR 730.3: As [`Self::recorded_zone_change_successor`], without
+    /// its public-zone limit. CR 400.7j lets an effect find an object only in a
+    /// public zone; this identity finds nothing for the effect and only counts
+    /// the components an instruction delivered to a hand or library.
+    pub(crate) fn publication_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
         let identity = self.trigger_source_context()?.identity;
         let departure = identity.reference;
         if !self.departure.is_moved()
-            || !self.to_zone.is_public()
             || self
                 .from_zone
                 .is_some_and(|zone| zone != identity.expected_zone)
@@ -4008,6 +4049,7 @@ impl ZoneChangeRecord {
             recorded_turn_number: 0,
             is_suspected: false,
             was_prepared: false,
+            departed_face_down: None,
             departure: ZoneDeparture::Moved,
         }
     }
@@ -4063,12 +4105,24 @@ pub enum EntryTokenStatus {
 
 /// CR 110.5 + CR 708.2: Face state of a permanent at battlefield entry time.
 /// CR 110.5 places "face up/face down" in the status category; status is not a
-/// characteristic (CR 110.5a).
+/// characteristic (CR 110.5a). Also used for the departure face state captured
+/// on a zone-change record (CR 400.2 + CR 406.3 + CR 708.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FaceState {
     #[default]
     FaceUp,
     FaceDown,
+}
+
+impl FaceState {
+    /// The face state an object's live `face_down` flag describes.
+    pub fn from_face_down(face_down: bool) -> Self {
+        if face_down {
+            FaceState::FaceDown
+        } else {
+            FaceState::FaceUp
+        }
+    }
 }
 
 impl Serialize for FaceState {
@@ -12209,6 +12263,17 @@ pub(crate) fn settle_batch_delivery_outcome(
             );
             *settled_records = Some(settled_logical_zone_change_records(group));
         }
+        BatchCompletion::PublishPausedZoneResult {
+            settled_records, ..
+        } => {
+            assert!(
+                settled_records.is_none(),
+                "paused zone result settled twice"
+            );
+            *settled_records = Some(settled_logical_zone_change_records_with_merge_components(
+                state, group,
+            ));
+        }
         BatchCompletion::RevealRestPile {
             delivery_stage: DigDeliveryStage::Kept,
             kept_delivery,
@@ -12248,6 +12313,44 @@ pub(crate) fn settled_logical_zone_change_records(
             Some((**record).clone())
         })
         .collect()
+}
+
+/// CR 608.2c + CR 614.6 + CR 730.3: The final records of a settled logical
+/// zone-change group plus any absorbed component cards that arrived as their
+/// own originless events. A merged permanent can produce component arrivals
+/// with a different destination, so publishing only the announced permanents
+/// would drop them from arrivals and "this way" results.
+pub(crate) fn settled_logical_zone_change_records_with_merge_components(
+    state: &GameState,
+    group: &LogicalZoneChangeGroup,
+) -> Vec<ZoneChangeRecord> {
+    let mut records = settled_logical_zone_change_records(group);
+    let announced_successors: HashSet<_> = records
+        .iter()
+        .filter_map(|record| record.publication_zone_change_successor())
+        .collect();
+    records.extend(
+        group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| {
+                let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
+                    return None;
+                };
+                if record.from_zone.is_some() {
+                    return None;
+                }
+                let successor = record.publication_zone_change_successor()?;
+                let object = state.objects.get(&successor.object_id)?;
+                let survivor = object.split_from_merge_survivor?;
+                (!announced_successors.contains(&successor)
+                    && announced_successors.contains(&survivor)
+                    && object.incarnation == successor.incarnation
+                    && object.zone == record.to_zone)
+                    .then(|| (**record).clone())
+            }),
+    );
+    records
 }
 
 fn zone_change_record_at(
@@ -12482,6 +12585,22 @@ pub struct DigSecondKeepPrompt {
     pub library_owner: PlayerId,
 }
 
+/// CR 608.2c + CR 614.6: What a replacement-paused zone-change instruction
+/// publishes once its whole batch has settled. Both variants name the declared
+/// destination because the paused ledger and tracked set describe only members
+/// that actually arrived there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PausedZonePublication {
+    /// Publish only the final zone-change ledger of destination arrivals.
+    LedgerOnly { destination: Zone },
+    /// Publish the destination arrivals as the ledger and the chain tracked
+    /// set, stamped with the action that destination names for `effect_kind`.
+    TrackedSet {
+        effect_kind: EffectKind,
+        destination: Zone,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
     /// CR 701.6a + CR 608.2f: every physical victim was countered before
@@ -12496,6 +12615,14 @@ pub enum BatchCompletion {
     RecordInstructionZoneResult {
         occurrence_id: ReturnResultOccurrenceId,
         result_id: ReturnResultId,
+        settled_records: Option<Vec<ZoneChangeRecord>>,
+    },
+    /// CR 608.2c + CR 614.6 + CR 616.1: A paused zone-change instruction's
+    /// batch settled. Publish its terminal "this way" outcome from the actual
+    /// member records. `settled_records` is filled only at the settlement seam,
+    /// never while the batch is parked.
+    PublishPausedZoneResult {
+        publication: PausedZonePublication,
         settled_records: Option<Vec<ZoneChangeRecord>>,
     },
     /// CR 303.4g + CR 614.1 + CR 616.1: A return-as-Aura host had no legal
@@ -23179,6 +23306,17 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
                             "return-result {:?} is prematurely settled in a parked batch",
                             result_id
                         ));
+                    }
+                }
+                if let Some(BatchCompletion::PublishPausedZoneResult {
+                    settled_records, ..
+                }) = &batch.completion
+                {
+                    if settled_records.is_some() {
+                        return Err(
+                            "paused zone result is prematurely settled in a parked batch"
+                                .to_string(),
+                        );
                     }
                 }
                 if let Some(BatchCompletion::ChangeZonePopulationSettled { tail, settled }) =
@@ -40959,6 +41097,7 @@ fn visit_batch_completion_chains<'a>(
         }
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -52635,6 +52774,7 @@ impl GameState {
             G: FnMut(ObjectId, &mut u64),
         {
             let ZoneChangeRecord {
+                departed_face_down: _,
                 object_id,
                 name: _,
                 core_types: _,
@@ -62376,6 +62516,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 recorded_turn_number: 19,
                 turn_zone_change_index: 3,
                 ..ZoneChangeRecord::test_minimal(
@@ -62433,6 +62574,7 @@ mod tests {
         assert!(decoded.co_entered.is_empty());
 
         let stamped = ZoneChangeRecord {
+            departed_face_down: None,
             co_entered: vec![ObjectId(7)],
             ..lone
         };
@@ -62449,6 +62591,7 @@ mod tests {
         index: usize,
     ) -> ZoneChangeRecord {
         ZoneChangeRecord {
+            departed_face_down: None,
             recorded_turn_number: turn,
             turn_zone_change_index: index,
             ..ZoneChangeRecord::test_minimal(object_id, Some(Zone::Battlefield), Zone::Graveyard)
@@ -63642,6 +63785,7 @@ mod tests {
 
     fn persisted_entry_record(object_id: ObjectId, index: usize, turn: u32) -> ZoneChangeRecord {
         ZoneChangeRecord {
+            departed_face_down: None,
             recorded_turn_number: turn,
             turn_zone_change_index: index,
             ..ZoneChangeRecord::test_minimal(object_id, None, Zone::Battlefield)
@@ -84665,6 +84809,7 @@ mod shared_zone_storage_tests {
     #[test]
     fn library_stamp_names_the_storage_seat() {
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             owner: P1,
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: P1,

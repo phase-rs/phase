@@ -2618,7 +2618,7 @@ enum SpellOnStackClass {
     Copy,
 }
 
-// CR 603.6a + CR 707.10: spell-on-stack trigger. `SpellCast` fires only on a
+// CR 601.2i + CR 707.10: spell-on-stack trigger. `SpellCast` fires only on a
 // cast, `SpellCopy` only on a copy, and `SpellCastOrCopy` (Magecraft) on both.
 pub(super) fn match_spell_cast(
     event: &GameEvent,
@@ -2719,15 +2719,6 @@ pub(super) fn match_spell_cast(
             .map(super::ability_utils::declared_targets_in_chain)
             .unwrap_or_default();
         if !count.admits(&targets) {
-            return false;
-        }
-    }
-    // CR 115.9b: Check "that targets [X]" constraint (.any() semantics).
-    if let Some(targets_filter) = valid_card
-        .as_deref()
-        .and_then(super::filter::extract_targets)
-    {
-        if !stack_entry_targets_any(state, *object_id, &targets_filter, source_context) {
             return false;
         }
     }
@@ -7313,41 +7304,6 @@ fn valid_player_is_controller(
     source_context.source_read(state).controller() == player_id
 }
 
-/// CR 115.9b: Check that a stack entry has at least one target matching the filter.
-/// A spell with no targets does not satisfy "that targets X" (it doesn't target at all).
-fn stack_entry_targets_any(
-    state: &GameState,
-    stack_object_id: ObjectId,
-    constraint: &TargetFilter,
-    source_context: &TriggerSourceContext,
-) -> bool {
-    let entry = state.stack.iter().find(|e| e.id == stack_object_id);
-    let Some(entry) = entry else {
-        return false;
-    };
-    let Some(ability) = entry.ability() else {
-        return false;
-    };
-    let targets = super::ability_utils::declared_targets_in_chain(ability);
-    if targets.is_empty() {
-        return false;
-    }
-    let source_controller = Some(source_context.source_read(state).controller());
-    let ctx = super::filter::FilterContext::from_trigger_source(source_context);
-    targets.iter().any(|t| match t {
-        TargetRef::Object(id) => {
-            super::filter::matches_stack_entry_object_target(state, *id, constraint, &ctx)
-        }
-        TargetRef::Player(pid) => super::filter::player_matches_target_filter_in_state(
-            state,
-            constraint,
-            *pid,
-            source_controller,
-            Some(ctx.source_id),
-        ),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -11043,6 +10999,7 @@ mod tests {
             from: Some(from),
             to,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Object".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -11172,6 +11129,7 @@ mod tests {
             from: None,
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 ..ZoneChangeRecord::test_minimal(ObjectId(9), None, Zone::Graveyard)
             }),
@@ -11316,6 +11274,7 @@ mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Artifact],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -11344,6 +11303,7 @@ mod tests {
             from: None,
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Munitions".to_string(),
                 core_types: vec![CoreType::Artifact],
                 controller: PlayerId(0),
@@ -11692,6 +11652,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![AttachmentSnapshot {
                     object_id: skullclamp,
                     identity: Some(skullclamp_identity),
@@ -11781,6 +11742,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![AttachmentSnapshot {
                     object_id: aura,
                     identity: Some(aura_identity),
@@ -11908,6 +11870,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
@@ -11930,6 +11893,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
                 arrival: crate::types::game_state::ArrivalIdentity {
@@ -11959,6 +11923,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -12060,6 +12025,7 @@ mod tests {
                 from,
                 to,
                 record: Box::new(ZoneChangeRecord {
+                    departed_face_down: None,
                     power: (Some(5)).into(),
                     toughness: (Some(5)).into(),
                     ..*record
@@ -12080,6 +12046,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 power: (Some(2)).into(),
                 toughness: (Some(2)).into(),
@@ -20373,6 +20340,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20401,6 +20369,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20430,6 +20399,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -20462,6 +20432,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -20747,6 +20718,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20774,6 +20746,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -21967,6 +21940,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 owner: pile_owner,
                 arrival: crate::types::game_state::ArrivalIdentity {

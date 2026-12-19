@@ -21,7 +21,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, GameState, HeldDecisionPrompt, HeldReplacementDecision,
+    ExileLinkKind, FaceState, GameState, HeldDecisionPrompt, HeldReplacementDecision,
     LibraryPlacementContinuation, LiminalEntrant, LiminalEntry, LiminalEntryKind,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MassLibraryOrderBatch,
     MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
@@ -7645,6 +7645,7 @@ fn settle_batch_owner(
         | Some(
             BatchCompletion::CounterDelivery { .. }
             | BatchCompletion::RecordInstructionZoneResult { .. }
+            | BatchCompletion::PublishPausedZoneResult { .. }
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
             | BatchCompletion::ExploreLandDeliveryComplete { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -7737,31 +7738,11 @@ fn settle_batch_owner(
             // CR 400.7j + CR 614.6 + CR 730.3c/e: publish the actual arrivals
             // before the following instruction reads them. A merged permanent
             // can produce component arrivals with a different destination.
-            let group = &pending.logical_zone_change_group;
-            let mut records = crate::types::game_state::settled_logical_zone_change_records(group);
-            let announced_successors: HashSet<_> = records
-                .iter()
-                .filter_map(|record| record.recorded_zone_change_successor())
-                .collect();
-            records.extend(
-                group
-                    .all_origin_occurrences
-                    .iter()
-                    .filter_map(|occurrence| {
-                        let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
-                            return None;
-                        };
-                        let successor = record.recorded_zone_change_successor()?;
-                        let object = state.objects.get(&successor.object_id)?;
-                        let survivor = object.split_from_merge_survivor?;
-                        (record.from_zone.is_none()
-                            && !announced_successors.contains(&successor)
-                            && announced_successors.contains(&survivor)
-                            && object.incarnation == successor.incarnation
-                            && object.zone == record.to_zone)
-                            .then(|| (**record).clone())
-                    }),
-            );
+            let records =
+                crate::types::game_state::settled_logical_zone_change_records_with_merge_components(
+                    state,
+                    &pending.logical_zone_change_group,
+                );
             crate::game::effects::publish_return_result(state, *occurrence_id, *result_id, records)
                 .expect("destroy publishes to its retained occurrence exactly once");
         }
@@ -12195,7 +12176,7 @@ fn deliver_replaced_batch_member(
             }
         }
         if face_down_in_exile.is_face_down() && to == Zone::Exile {
-            zones::mark_face_down_in_exile(state, events, object_id);
+            zones::mark_face_down_in_exile(state, &mut events[delivery_start..], object_id);
             crate::game::exile_links::link_search_look(state, object_id, source_id);
         }
         // CR 730.3e: the survivor split (inside `move_to_zone` above) has consumed
@@ -12271,6 +12252,23 @@ fn deliver_replaced_batch_member(
         if face_down_preflight && !entered_battlefield {
             if let (Some(prior), Some(obj)) = (prior_face_down, state.objects.get_mut(&object_id)) {
                 obj.face_down = prior;
+            }
+        } else if face_down_preflight && entered_battlefield {
+            // CR 400.2 + CR 406.3 + CR 708.3: the pre-flag above turned the live
+            // object face down before the move, so the record the move captured
+            // carries the arrival face as its departure stamp. Restore the face
+            // the card actually had as it left, captured by
+            // `turn_face_down_before_battlefield_entry`: face up out of a
+            // graveyard (Yedora) or a face-up exile (Shorecrasher Elemental), face
+            // down out of a face-down exile pile (Ghastly Conscription, Expose the
+            // Culprit, Jeskai Infiltrator — each pile is exiled face down).
+            if let Some(prior) = prior_face_down {
+                zones::stamp_departed_face_down(
+                    state,
+                    &mut events[delivery_start..],
+                    object_id,
+                    FaceState::from_face_down(prior),
+                );
             }
         }
         // CR 400.7d: restore the cast link immediately after the entry reset —
