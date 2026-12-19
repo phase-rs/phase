@@ -287,8 +287,9 @@ for (const { name, width, height, strip, railScale } of [
 
 // The strips show by CSS breakpoints in rem; at another default font size those differ from the
 // 1024px a width check in script reads. The one tick still sits on the current tile that shows, or
-// there is none. 900x740: the rail's strip; 1100x450 (a short desktop): the stacked row.
-for (const [width, height, fontSize] of [[900, 740, 16], [900, 740, 12], [1100, 450, 16], [1100, 450, 20]] as const) {
+// there is none. 900x740: the rail's strip; 1100x450 (a short desktop): the stacked row; 1200x740
+// at 20px: the slim bar and the rail's strip both show, and only one of them has the tick.
+for (const [width, height, fontSize, exactlyOne] of [[900, 740, 16, true], [900, 740, 12, false], [1100, 450, 16, true], [1100, 450, 20, false], [1200, 740, 20, true]] as const) {
   test(`at ${width}x${height} with a ${fontSize}px default font, the only tick is on the current tile that shows`, async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Page.setFontSizes", { fontSizes: { standard: fontSize, fixed: fontSize } });
@@ -298,7 +299,7 @@ for (const [width, height, fontSize] of [[900, 740, 16], [900, 740, 12], [1100, 
     expect(await page.evaluate(() => matchMedia("(width < 64rem)").matches)).toBe(width < 64 * fontSize);
     const placed = () => page.locator(".phase-tick").evaluateAll((marks) => marks.map((mark) =>
       mark.closest("[data-phase-current='true']")?.checkVisibility() ?? false));
-    if (fontSize === 16) await expect.poll(placed).toEqual([true]);
+    if (exactlyOne) await expect.poll(placed).toEqual([true]);
     else {
       await page.waitForTimeout(300);
       const now = await placed();

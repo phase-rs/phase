@@ -2440,7 +2440,8 @@ function GamePageContent({
               On a short screen the strip hides itself (its steps are the status
               row's chip), so only a strip that shows carries the tick. */}
           <div data-tap-through className="hidden max-lg:landscape:block">
-            <PhaseTickTrack enabled={railStripShown && !isCompactHeight}><CombatPhaseIndicator /></PhaseTickTrack>
+            {/* Where the slim bar is on (a larger default font can show both), its strip keeps the tick. */}
+            <PhaseTickTrack enabled={railStripShown && !isCompactHeight && !slimBar}><CombatPhaseIndicator /></PhaseTickTrack>
           </div>
           {isSpectatorMode ? (
             <div data-tap-through className="flex flex-row items-center gap-1.5">

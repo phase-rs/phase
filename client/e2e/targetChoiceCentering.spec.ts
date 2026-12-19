@@ -2,6 +2,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
+import { installReach, type ReachWindow } from "./hitTargetReach";
+
 // A four-seat Lightning Bolt choosing its target, exported by the real engine:
 // every player is a legal target, so the board offers four "Choose:" buttons.
 interface SavedObject { name: string; mana_cost: unknown; card_types: unknown }
@@ -115,19 +117,12 @@ for (const [width, height] of [[375, 812], [812, 375]] as const) {
     test("every player choice is tapped across 44px", async ({ page }) => {
       await loadTargetChoice(page);
       // Read once the row has settled: a choice still fading in can be under the prompt for a frame.
-      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) => buttons.map((button) => {
-        const height = button.getBoundingClientRect().height;
-        const before = getComputedStyle(button, "::before");
-        const drawn = before.content !== "none" && before.position === "absolute";
-        const up = drawn ? -Math.min(0, parseFloat(before.top) || 0) : 0;
-        const down = drawn ? -Math.min(0, parseFloat(before.bottom) || 0) : 0;
-        // The middle of the grown area's top and bottom edges reaches the button itself.
-        const box = button.getBoundingClientRect();
-        const reaches = (y: number) => button.contains(document.elementFromPoint(box.left + box.width / 2, y));
-        return { tall: height + up + down >= 43.5, hits: reaches(box.top - up + 1) && reaches(box.bottom + down - 1) };
-      }));
+      // The shared reach measurement: an unbroken span through the centre, inside the border.
+      await page.evaluate(installReach);
+      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) =>
+        buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)));
       expect((await taps()).length).toBeGreaterThan(0);
-      await expect.poll(async () => (await taps()).filter((tap) => !tap.tall || !tap.hits)).toEqual([]);
+      await expect.poll(async () => (await taps()).filter((tap) => !tap.centre || !tap.tall)).toEqual([]);
     });
   });
 }
@@ -164,6 +159,7 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
     const plate = await plateBox();
     await move(resting - 1 - (plate.y + plate.height));
     await expect(row.getByRole("button", { name: choiceName })).toHaveCount(4);
+    await page.evaluate(installReach);
     const read = () => page.evaluate(({ actionRow, bottomHud }) => {
       const plate = document.querySelector(bottomHud)!;
       const face = plate.getBoundingClientRect();
@@ -171,17 +167,14 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
       const buttons = Array.from(document.querySelectorAll<HTMLElement>(`${actionRow} > button`));
       const choices = buttons.map((button) => {
         const box = button.getBoundingClientRect();
-        const before = getComputedStyle(button, "::before");
-        const drawn = before.content !== "none" && before.position === "absolute";
-        const up = drawn ? -Math.min(0, parseFloat(before.top) || 0) : 0;
-        const down = drawn ? -Math.min(0, parseFloat(before.bottom) || 0) : 0;
         const x = box.left + box.width / 2;
-        const reaches = (y: number) => button.contains(document.elementFromPoint(x, y));
         const overPlate = x > face.left && x < face.right;
+        // The shared reach measurement: an unbroken span through the centre, inside the border.
+        const { centre, tall } = (window as unknown as ReachWindow).reachOf(button);
         return {
           overPlate,
-          tall: box.height + up + down >= 43.5,
-          hits: reaches(box.top - up + 1) && reaches(box.bottom + down - 1),
+          tall,
+          hits: centre,
           // The plate's bottom edge above this choice is the plate's.
           plateEdge: !overPlate || plate.contains(document.elementFromPoint(x, face.bottom - 0.5)),
         };
