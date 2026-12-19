@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefCallback } from "react";
-import { flushSync } from "react-dom";
+import { useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance } from "../../../adapter/draft-adapter";
@@ -14,7 +14,16 @@ import type {
 import type { DraftZone } from "./types";
 import type { ResolvedWorkspaceDestination, WorkspaceDropState } from "./workspacePlacement";
 
-const MOVE_THRESHOLD_SQUARED = 100;
+/** A mouse or pen drag starts after 4px of movement. */
+const POINTER_MOVE_THRESHOLD_SQUARED = 16;
+/** A touch drag keeps a wider threshold so a tap or scroll does not become a drag. */
+const TOUCH_MOVE_THRESHOLD_SQUARED = 100;
+/** How long the lifted card takes to fly to its landing slot or back to its origin. */
+export const LIFTED_DRAG_SETTLE_MS = 150;
+/** Extra time after the settle transition before the lifted card is retired anyway. */
+const LIFTED_DRAG_SETTLE_GRACE_MS = 50;
+/** Horizontal space between the cards of a multi-card lifted group. */
+export const LIFTED_DRAG_GAP_PX = 4;
 
 export interface DraftPickInteractionSnapshot {
   readonly interactionGeneration: number;
@@ -39,7 +48,6 @@ export interface DraftDropDispatch {
 
 interface UseDraftWorkspaceDragOptions {
   readonly enabled: boolean;
-  readonly workspaceProjectionEnabled: boolean;
   readonly retainLastValidWorkspaceTarget?: boolean;
   readPickInteraction(): DraftPickInteractionSnapshot;
   subscribePickInteraction(listener: () => void): () => void;
@@ -52,7 +60,7 @@ interface LedgerObservation extends DraftPickInteractionSnapshot {
   readonly lockEpoch: number;
 }
 
-interface TargetResolution {
+export interface TargetResolution {
   readonly zone: DraftZone;
   readonly column: number;
   readonly row: number | null;
@@ -72,7 +80,8 @@ export interface WorkspaceDragPreviewImage {
   readonly alt: string;
 }
 
-export interface WorkspaceDragOrigin {
+/** A viewport rectangle in CSS pixels. */
+export interface DraftDragRect {
   readonly left: number;
   readonly top: number;
   readonly width: number;
@@ -84,14 +93,37 @@ export interface WorkspaceDragSource {
   readonly instanceIds: readonly [string];
   readonly cards: readonly [DraftCardInstance];
   readonly canonicalTarget: ResolvedWorkspaceDestination;
+  /** The card's size when its element cannot be measured. */
   readonly previewWidth: number;
   readonly previewHeight: number;
-  readonly origin: WorkspaceDragOrigin;
   readonly previewImage?: WorkspaceDragPreviewImage;
   onDrop(target: DropDestination): boolean;
 }
 
-type DraftDragSource = PackDropSource | WorkspaceDragSource;
+export type DraftDragSource = PackDropSource | WorkspaceDragSource;
+
+/**
+ * The lifted copy of the dragged card or cards.
+ *
+ * - `dragging`: it follows the pointer.
+ * - `dropping`: it flies to the slot where the drop placed the card.
+ * - `returning`: the drop did nothing, so it flies back to where it was picked up.
+ */
+export type LiftedDragPhase = "dragging" | "dropping" | "returning";
+
+export interface DraftWorkspaceLiftedDrag {
+  readonly token: number;
+  readonly source: DraftDragSource;
+  readonly phase: LiftedDragPhase;
+  /** The size of one lifted card; a multi-card group lays them out in a row. */
+  readonly cardWidth: number;
+  readonly cardHeight: number;
+  /** Where the pointer holds the group, measured from its top-left corner. */
+  readonly grabX: number;
+  readonly grabY: number;
+  /** Where a workspace drop placed the card, while the lifted copy is `dropping`. */
+  readonly landing: TargetResolution | null;
+}
 
 type PointerPhase = "pending" | "dragging" | "settling" | "retired";
 type CompatibilitySuppression =
@@ -114,12 +146,13 @@ interface PointerSession {
   readonly requestToken: string;
   readonly startX: number;
   readonly startY: number;
+  /** The grabbed element's rectangle at pointer down. */
+  readonly grabRect: DraftDragRect;
   clientX: number;
   clientY: number;
   captureOwned: boolean;
   released: boolean;
   expectedLostCapture: boolean;
-  hasLeftCanonicalTarget: boolean;
 }
 
 interface GeometryRefresh {
@@ -161,16 +194,24 @@ interface Settlement {
   terminal: boolean;
 }
 
-interface WorkspaceProjectionLatch {
+/** The imperative state of the lifted card's element, kept outside React. */
+interface LiftedMotion {
   readonly token: number;
-  readonly geometryRevision: number;
-  destinationReady: boolean;
-  motionComplete: boolean;
-}
-
-interface CompletedWorkspaceProjection {
-  readonly token: number;
-  readonly geometryRevision: number;
+  readonly cardWidth: number;
+  readonly cardHeight: number;
+  readonly grabX: number;
+  readonly grabY: number;
+  /** How far the grabbed card sits from the group's left edge. */
+  readonly grabbedCardOffset: number;
+  /** Where the grabbed card was picked up from, if it has to fly back. */
+  readonly origin: DraftDragRect;
+  /** The grabbed element; it is measured again when the card flies back. */
+  readonly originElement: HTMLElement;
+  pointerX: number;
+  pointerY: number;
+  frame: number | null;
+  settleTimer: number | null;
+  settling: boolean;
 }
 
 function targetsEqual(left: TargetResolution | null, right: TargetResolution | null): boolean {
@@ -257,11 +298,15 @@ function intersectRects(left: DOMRect, right: DOMRect): DOMRect | null {
 export interface DraftWorkspaceDragController extends PackDragController {
   readonly announcement: string;
   readonly activeTarget: TargetResolution | null;
-  readonly dragPreview: DraftWorkspaceDragPreview | null;
-  readonly workspaceProjection?: WorkspaceDragProjectionPreview | null;
+  /** The lifted card; it changes only when a drag starts, drops or ends. */
+  readonly liftedDrag: DraftWorkspaceLiftedDrag | null;
   readonly geometryRevision: number;
-  markWorkspaceProjectionDestinationReady?(token: number, geometryRevision: number): void;
-  completeWorkspaceProjection?(token: number, geometryRevision: number): void;
+  /** The lifted card's element; the controller moves it with the pointer outside React. */
+  registerLiftedElement: RefCallback<HTMLElement>;
+  /** The insertion placeholder at the drop target; a drop flies the lifted card to it. */
+  registerDropPlaceholder: RefCallback<HTMLElement>;
+  /** Flies a `dropping` lifted card to the slot where its card now renders. */
+  landLiftedDrag(token: number, rect: DraftDragRect): void;
   handleWorkspacePointerDown(
     event: React.PointerEvent<HTMLElement>,
     source: WorkspaceDragSource,
@@ -275,32 +320,39 @@ export interface DraftWorkspaceDragController extends PackDragController {
   dispose(): void;
 }
 
-export interface DraftWorkspaceDragPreview {
-  readonly source: DraftDragSource;
-  readonly clientX: number;
-  readonly clientY: number;
+/** The ids of the cards a drag lifts, in the order the lifted group shows them. */
+export function liftedInstanceIds(source: DraftDragSource): readonly string[] {
+  return source.kind === "workspace" ? source.instanceIds : source.cards.map((card) => card.instance_id);
 }
 
-export interface WorkspaceDragProjectionPreview {
-  readonly token: number;
-  readonly source: WorkspaceDragSource;
-  readonly clientX: number;
-  readonly clientY: number;
-  readonly target: TargetResolution | null;
-  readonly hasLeftCanonicalTarget: boolean;
-  readonly settling: boolean;
+function measuredRect(element: HTMLElement): DraftDragRect | null {
+  if (!element.isConnected) return null;
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return width > 0 && height > 0 ? { left, top, width, height } : null;
 }
 
-function targetDiffersFromCanonicalTarget(
-  target: TargetResolution | null,
-  canonicalTarget: ResolvedWorkspaceDestination,
-): boolean {
-  return target !== null
-    && (
-      target.zone !== canonicalTarget.zone
-      || target.column !== canonicalTarget.column
-      || (target.row !== null && target.row !== canonicalTarget.row)
-    );
+/** Places the lifted group so the point where it was grabbed stays under the pointer. */
+function followTransform(motion: LiftedMotion): string {
+  return `translate3d(${motion.pointerX - motion.grabX}px, ${motion.pointerY - motion.grabY}px, 0px)`;
+}
+
+type LiftedDragRelease =
+  | { readonly phase: "dropping"; readonly target: TargetResolution }
+  | { readonly phase: "returning" };
+
+/** Whether a drop placeholder shows this drag's final target. */
+function placeholderShows(element: HTMLElement, token: number, target: TargetResolution): boolean {
+  const { dropPlaceholderToken, dropPlaceholderZone, dropPlaceholderColumn, dropPlaceholderRow } = element.dataset;
+  return dropPlaceholderToken === String(token)
+    && dropPlaceholderZone === target.zone
+    && dropPlaceholderColumn === String(target.column)
+    && dropPlaceholderRow === (target.row === null ? "" : String(target.row));
+}
+
+/** Places the grabbed card on a slot, scaled to the slot's width. */
+function slotTransform(motion: LiftedMotion, slot: DraftDragRect): string {
+  const scale = motion.cardWidth > 0 ? slot.width / motion.cardWidth : 1;
+  return `translate3d(${slot.left - motion.grabbedCardOffset * scale}px, ${slot.top}px, 0px) scale(${scale})`;
 }
 
 export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): DraftWorkspaceDragController {
@@ -309,9 +361,11 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   optionsRef.current = options;
   const [announcement, setAnnouncement] = useState("");
   const [activeTarget, setActiveTarget] = useState<TargetResolution | null>(null);
-  const [dragPreview, setDragPreview] = useState<DraftWorkspaceDragPreview | null>(null);
-  const [workspaceProjection, setWorkspaceProjection] = useState<WorkspaceDragProjectionPreview | null>(null);
+  const [liftedDrag, setLiftedDrag] = useState<DraftWorkspaceLiftedDrag | null>(null);
   const [geometryRevision, setGeometryRevision] = useState(0);
+  const reducedMotion = useReducedMotion() === true;
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const activeTargetRef = useRef<TargetResolution | null>(null);
   const retainedTargetRef = useRef<ResolvedTarget | null>(null);
   const sessionRef = useRef<PointerSession | null>(null);
@@ -323,9 +377,10 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   const geometryGenerationRef = useRef(0);
   const geometryRevisionRef = useRef(0);
   const pendingGeometryRefreshRef = useRef<GeometryRefresh | null>(null);
-  const workspaceProjectionTokenRef = useRef(0);
-  const workspaceProjectionLatchRef = useRef<WorkspaceProjectionLatch | null>(null);
-  const completedWorkspaceProjectionRef = useRef<CompletedWorkspaceProjection | null>(null);
+  const liftedTokenRef = useRef(0);
+  const liftedMotionRef = useRef<LiftedMotion | null>(null);
+  const liftedElementRef = useRef<HTMLElement | null>(null);
+  const dropPlaceholderRef = useRef<HTMLElement | null>(null);
   const ledgerRef = useRef<LedgerObservation>({
     ...options.readPickInteraction(),
     order: 0,
@@ -334,6 +389,8 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
 
   const publishTarget = useCallback((target: TargetResolution | null) => {
     const previous = activeTargetRef.current;
+    // Pointer moves inside one target publish nothing, so they never re-render.
+    if (targetsEqual(previous, target)) return;
     activeTargetRef.current = target;
     setActiveTarget(target);
     if (target !== null && (previous?.zone !== target.zone || previous.column !== target.column)) {
@@ -357,63 +414,105 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     geometryGenerationRef.current += 1;
   }, []);
 
-  const clearWorkspaceProjection = useCallback((token?: number) => {
-    if (token !== undefined && workspaceProjectionTokenRef.current !== token) return;
-    workspaceProjectionLatchRef.current = null;
-    if (token === undefined || completedWorkspaceProjectionRef.current?.token === token) {
-      completedWorkspaceProjectionRef.current = null;
-    }
-    setWorkspaceProjection(null);
+  const stopLiftedMotion = useCallback((motion: LiftedMotion) => {
+    if (motion.frame !== null) window.cancelAnimationFrame(motion.frame);
+    if (motion.settleTimer !== null) window.clearTimeout(motion.settleTimer);
+    motion.frame = null;
+    motion.settleTimer = null;
   }, []);
 
-  const settleWorkspaceProjection = useCallback((token: number) => {
-    const latch = workspaceProjectionLatchRef.current;
-    if (latch === null || latch.token !== token || !latch.destinationReady || !latch.motionComplete) return;
-    clearWorkspaceProjection(token);
-  }, [clearWorkspaceProjection]);
+  /** Retires the lifted card; a token retires it only if it is still that drag's card. */
+  const clearLiftedDrag = useCallback((token?: number) => {
+    const motion = liftedMotionRef.current;
+    if (token !== undefined && motion?.token !== token) return;
+    if (motion !== null) stopLiftedMotion(motion);
+    liftedMotionRef.current = null;
+    setLiftedDrag((current) => token === undefined || current?.token === token ? null : current);
+  }, [stopLiftedMotion]);
 
-  const updateWorkspaceProjection = useCallback((
-    source: WorkspaceDragSource,
-    clientX: number,
-    clientY: number,
-    target: TargetResolution | null,
-    hasLeftCanonicalTarget: boolean,
-  ) => {
-    if (!optionsRef.current.workspaceProjectionEnabled) {
-      clearWorkspaceProjection();
-      return;
-    }
-    setWorkspaceProjection((current) => {
-      if (current?.source !== source) return current;
-      if (!targetsEqual(current.target, target)) completedWorkspaceProjectionRef.current = null;
-      return { ...current, clientX, clientY, target, hasLeftCanonicalTarget };
+  const writeFollowTransform = useCallback((motion: LiftedMotion) => {
+    const element = liftedElementRef.current;
+    if (element === null || motion.settling) return;
+    element.style.transform = followTransform(motion);
+  }, []);
+
+  /** Moves the lifted card to the latest pointer position once per animation frame. */
+  const scheduleFollow = useCallback((motion: LiftedMotion) => {
+    if (motion.frame !== null || motion.settling || liftedElementRef.current === null) return;
+    motion.frame = window.requestAnimationFrame(() => {
+      if (liftedMotionRef.current !== motion) return;
+      motion.frame = null;
+      writeFollowTransform(motion);
     });
-  }, [clearWorkspaceProjection]);
+  }, [writeFollowTransform]);
 
-  const retainWorkspaceProjection = useCallback((
-    source: WorkspaceDragSource,
-    clientX: number,
-    clientY: number,
-    target: TargetResolution,
-  ) => {
-    if (!optionsRef.current.workspaceProjectionEnabled) {
-      clearWorkspaceProjection();
+  /**
+   * Flies the lifted card so the grabbed card covers a slot, then retires it.
+   * Without a slot it fades out where it is. Reduced motion skips the flight.
+   */
+  const settleLiftedMotion = useCallback((motion: LiftedMotion, slot: DraftDragRect | null) => {
+    stopLiftedMotion(motion);
+    const element = liftedElementRef.current;
+    if (element === null || reducedMotionRef.current) {
+      clearLiftedDrag(motion.token);
       return;
     }
-    const token = workspaceProjectionTokenRef.current;
-    const geometryRevision = geometryRevisionRef.current;
-    const completedProjection = completedWorkspaceProjectionRef.current;
-    workspaceProjectionLatchRef.current = {
-      token,
-      geometryRevision,
-      destinationReady: false,
-      motionComplete: completedProjection?.token === token
-        && completedProjection.geometryRevision === geometryRevision,
-    };
-    setWorkspaceProjection((current) => current?.source === source
-      ? { ...current, clientX, clientY, target, settling: true }
-      : current);
-  }, [clearWorkspaceProjection]);
+    motion.settling = true;
+    element.style.transition = `transform ${LIFTED_DRAG_SETTLE_MS}ms ease-out, opacity ${LIFTED_DRAG_SETTLE_MS}ms ease-out`;
+    if (slot === null) {
+      element.style.opacity = "0";
+    } else {
+      element.style.opacity = "";
+      element.style.transform = slotTransform(motion, slot);
+    }
+    motion.settleTimer = window.setTimeout(
+      () => clearLiftedDrag(motion.token),
+      LIFTED_DRAG_SETTLE_MS + LIFTED_DRAG_SETTLE_GRACE_MS,
+    );
+  }, [clearLiftedDrag, stopLiftedMotion]);
+
+  /**
+   * Ends the lifted card's drag: it flies to the drop slot or back to its origin.
+   *
+   * A drop flies only to the placeholder of this drag's final target. React may
+   * not have committed the placeholder of the target the pointer was released
+   * on, so a placeholder showing another target is never the landing slot; the
+   * card then fades where it is, and a workspace drop is flown to its committed
+   * slot by `landLiftedDrag`.
+   */
+  const releaseLiftedDrag = useCallback((release: LiftedDragRelease) => {
+    const motion = liftedMotionRef.current;
+    if (motion === null || motion.settling) return;
+    const token = motion.token;
+    const landing = release.phase === "dropping" ? release.target : null;
+    setLiftedDrag((current) => current?.token === token ? { ...current, phase: release.phase, landing } : current);
+    const placeholder = dropPlaceholderRef.current;
+    settleLiftedMotion(
+      motion,
+      release.phase === "dropping"
+        ? placeholder !== null && placeholderShows(placeholder, token, release.target) ? measuredRect(placeholder) : null
+        : measuredRect(motion.originElement) ?? motion.origin,
+    );
+  }, [settleLiftedMotion]);
+
+  const landLiftedDrag = useCallback((token: number, rect: DraftDragRect) => {
+    const motion = liftedMotionRef.current;
+    if (motion === null || motion.token !== token || !motion.settling) return;
+    settleLiftedMotion(motion, rect);
+  }, [settleLiftedMotion]);
+
+  const registerLiftedElement = useCallback<RefCallback<HTMLElement>>((element) => {
+    liftedElementRef.current = element;
+    const motion = liftedMotionRef.current;
+    // The first frame already sits under the pointer; later moves are coalesced per frame.
+    if (element !== null && motion !== null && !motion.settling) {
+      element.style.transform = followTransform(motion);
+    }
+  }, []);
+
+  const registerDropPlaceholder = useCallback<RefCallback<HTMLElement>>((element) => {
+    dropPlaceholderRef.current = element;
+  }, []);
 
   const releaseCapture = useCallback((session: PointerSession) => {
     if (session.released || !session.captureOwned) return;
@@ -431,15 +530,20 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     const session = sessionRef.current;
     if (session === null || session.phase === "retired") return;
     cancelPendingGeometryRefresh();
+    // A cancelled drag still owns its pointer sequence: the click that may trail
+    // its release (Escape, pointercancel, lost capture, a release outside every
+    // target) must not activate the card it was dragged from.
+    if (session.phase === "dragging" && suppressionRef.current.kind === "none") {
+      suppressionRef.current = pointerSequenceSuppression(session);
+    }
     session.phase = "retired";
-    setDragPreview(null);
-    clearWorkspaceProjection();
+    releaseLiftedDrag({ phase: "returning" });
     clearRetainedTarget();
     releaseCapture(session);
     publishTarget(null);
     if (announceCancellation) setAnnouncement(t("workspace.drag.cancelled"));
     if (settlementRef.current === null) sessionRef.current = null;
-  }, [cancelPendingGeometryRefresh, clearRetainedTarget, clearWorkspaceProjection, publishTarget, releaseCapture, t]);
+  }, [cancelPendingGeometryRefresh, clearRetainedTarget, publishTarget, releaseCapture, releaseLiftedDrag, t]);
 
   const finishSettlement = useCallback(() => {
     const settlement = settlementRef.current;
@@ -461,7 +565,6 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     const settlement = settlementRef.current;
     if (settlement === null || settlement.terminal) return;
     settlement.terminal = true;
-    setDragPreview(null);
     clearRetainedTarget();
     settlement.source.onSettled({ kind: "conflict" });
     settlementRef.current = null;
@@ -665,20 +768,6 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       pendingGeometryRefreshRef.current = null;
       const target = resolveEffectiveTarget(refresh.clientX, refresh.clientY, refresh.source);
       publishTarget(target);
-      if (refresh.source.kind === "workspace" && optionsRef.current.workspaceProjectionEnabled) {
-        refresh.session.hasLeftCanonicalTarget ||= targetDiffersFromCanonicalTarget(
-          target,
-          refresh.source.canonicalTarget,
-        );
-        updateWorkspaceProjection(
-          refresh.source,
-          refresh.clientX,
-          refresh.clientY,
-          target,
-          refresh.session.hasLeftCanonicalTarget,
-        );
-      }
-      completedWorkspaceProjectionRef.current = null;
       geometryRevisionRef.current += 1;
       setGeometryRevision(geometryRevisionRef.current);
     });
@@ -693,7 +782,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       clientY: session.clientY,
     };
     pendingGeometryRefreshRef.current = refresh;
-  }, [publishTarget, resolveEffectiveTarget, updateWorkspaceProjection]);
+  }, [publishTarget, resolveEffectiveTarget]);
 
   const classifyAdmission = useCallback((
     source: PackDropSource,
@@ -738,7 +827,6 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
         source.kind === "workspace" ? !touchWorkspaceDragEnabled : !touchPackDragEnabled
       ))
     ) return;
-    clearWorkspaceProjection();
     const snapshot = optionsRef.current.readPickInteraction();
     if (
       snapshot.pickInteractionLocked
@@ -748,11 +836,13 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     suppressionRef.current = { kind: "none" };
     clearRetainedTarget();
     const element = event.currentTarget;
+    const { left, top, width, height } = element.getBoundingClientRect();
     const session: PointerSession = {
       phase: "pending", pointerId: event.pointerId, pointerType: event.pointerType === "touch" ? "touch" : event.pointerType === "pen" ? "pen" : "mouse", element, source,
       requestToken: crypto.randomUUID(), startX: event.clientX, startY: event.clientY,
+      grabRect: { left, top, width, height },
       clientX: event.clientX, clientY: event.clientY,
-      captureOwned: false, released: false, expectedLostCapture: false, hasLeftCanonicalTarget: false,
+      captureOwned: false, released: false, expectedLostCapture: false,
     };
     sessionRef.current = session;
     try {
@@ -761,7 +851,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     } catch {
       retirePointer(false);
     }
-  }, [clearRetainedTarget, clearWorkspaceProjection, retirePointer]);
+  }, [clearRetainedTarget, retirePointer]);
   const handlePointerDown = useCallback<PackDragController["handlePointerDown"]>(
     (event, source, allowTouchPackDrag = false) => beginPointer(event, source, false, allowTouchPackDrag),
     [beginPointer],
@@ -772,54 +862,69 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     touchDragEnabled = false,
   ) => beginPointer(event, source, touchDragEnabled), [beginPointer]);
 
+  /** Lifts a copy of the grabbed card or cards, held where the pointer grabbed it. */
+  const liftDrag = useCallback((session: PointerSession) => {
+    const previous = liftedMotionRef.current;
+    if (previous !== null) stopLiftedMotion(previous);
+    const { source, grabRect } = session;
+    const grabbedInstanceId = source.kind === "workspace" ? source.instanceIds[0] : source.sourceInstanceId;
+    const grabbedIndex = Math.max(0, liftedInstanceIds(source).indexOf(grabbedInstanceId));
+    const measured = grabRect.width > 0 && grabRect.height > 0;
+    const cardWidth = measured ? grabRect.width : source.previewWidth;
+    const cardHeight = measured ? grabRect.height : source.previewHeight;
+    const grabbedCardOffset = grabbedIndex * (cardWidth + LIFTED_DRAG_GAP_PX);
+    const grabbedX = measured ? session.startX - grabRect.left : cardWidth / 2;
+    const grabY = measured ? session.startY - grabRect.top : cardHeight / 2;
+    const grabX = grabbedCardOffset + grabbedX;
+    liftedTokenRef.current += 1;
+    const token = liftedTokenRef.current;
+    liftedMotionRef.current = {
+      token,
+      cardWidth,
+      cardHeight,
+      grabX,
+      grabY,
+      grabbedCardOffset,
+      origin: measured
+        ? grabRect
+        : { left: session.startX - grabbedX, top: session.startY - grabY, width: cardWidth, height: cardHeight },
+      originElement: session.element,
+      pointerX: session.clientX,
+      pointerY: session.clientY,
+      frame: null,
+      settleTimer: null,
+      settling: false,
+    };
+    setLiftedDrag({ token, source, phase: "dragging", cardWidth, cardHeight, grabX, grabY, landing: null });
+  }, [stopLiftedMotion]);
+
   const handlePointerMove = useCallback<PackDragController["handlePointerMove"]>((event) => {
     const session = sessionRef.current;
     if (session === null || session.pointerId !== event.pointerId || session.phase === "settling" || session.phase === "retired") return;
-    const startingDrag = session.phase === "pending";
+    session.clientX = event.clientX;
+    session.clientY = event.clientY;
     if (session.phase === "pending") {
       const dx = event.clientX - session.startX;
       const dy = event.clientY - session.startY;
-      if (dx * dx + dy * dy <= MOVE_THRESHOLD_SQUARED) return;
+      const threshold = session.pointerType === "touch" ? TOUCH_MOVE_THRESHOLD_SQUARED : POINTER_MOVE_THRESHOLD_SQUARED;
+      if (dx * dx + dy * dy <= threshold) return;
       session.phase = "dragging";
       if (session.source.kind === "workspace" || session.pointerType === "touch") {
         suppressionRef.current = pointerSequenceSuppression(session);
       }
       setAnnouncement(t("workspace.drag.started", { card: session.source.cards.map((card) => card.name).join(", ") }));
-    }
-    session.clientX = event.clientX;
-    session.clientY = event.clientY;
-    cancelPendingGeometryRefresh();
-    setDragPreview({ source: session.source, clientX: event.clientX, clientY: event.clientY });
-    const target = resolveEffectiveTarget(event.clientX, event.clientY, session.source);
-    if (session.source.kind === "workspace" && optionsRef.current.workspaceProjectionEnabled) {
-      session.hasLeftCanonicalTarget ||= targetDiffersFromCanonicalTarget(
-        target,
-        session.source.canonicalTarget,
-      );
-      if (startingDrag) {
-        workspaceProjectionTokenRef.current += 1;
-        completedWorkspaceProjectionRef.current = null;
-        setWorkspaceProjection({
-          token: workspaceProjectionTokenRef.current,
-          source: session.source,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          target,
-          hasLeftCanonicalTarget: session.hasLeftCanonicalTarget,
-          settling: false,
-        });
-      } else {
-        updateWorkspaceProjection(
-          session.source,
-          event.clientX,
-          event.clientY,
-          target,
-          session.hasLeftCanonicalTarget,
-        );
+      liftDrag(session);
+    } else {
+      const motion = liftedMotionRef.current;
+      if (motion !== null && !motion.settling) {
+        motion.pointerX = event.clientX;
+        motion.pointerY = event.clientY;
+        scheduleFollow(motion);
       }
     }
-    publishTarget(target);
-  }, [cancelPendingGeometryRefresh, publishTarget, resolveEffectiveTarget, t, updateWorkspaceProjection]);
+    cancelPendingGeometryRefresh();
+    publishTarget(resolveEffectiveTarget(event.clientX, event.clientY, session.source));
+  }, [cancelPendingGeometryRefresh, liftDrag, publishTarget, resolveEffectiveTarget, scheduleFollow, t]);
 
   const handlePointerUp = useCallback<PackDragController["handlePointerUp"]>((event) => {
     const session = sessionRef.current;
@@ -849,28 +954,32 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     if (session.source.kind !== "workspace" && session.pointerType !== "touch") {
       suppressionRef.current = pointerSequenceSuppression(session);
     }
+    const motion = liftedMotionRef.current;
+    if (motion !== null && !motion.settling) {
+      motion.pointerX = event.clientX;
+      motion.pointerY = event.clientY;
+    }
     if (session.source.kind === "workspace") {
-      flushSync(() => setDragPreview(null));
       session.phase = "settling";
+      let moved = false;
       try {
-        if (session.source.onDrop({
+        moved = session.source.onDrop({
           zone: target.zone,
           column: target.column,
           ...(target.row === null ? {} : { row: target.row }),
-        })) {
-          retainWorkspaceProjection(session.source, event.clientX, event.clientY, target);
+        });
+        if (moved) {
           setAnnouncement(t("workspace.drag.moved", {
             card: session.source.cards.map((card) => card.name).join(", "),
           }));
-        } else {
-          clearWorkspaceProjection();
         }
       } catch {
-        clearWorkspaceProjection();
         setAnnouncement(t("workspace.drag.dispatchError", {
           card: session.source.cards.map((card) => card.name).join(", "),
         }));
       } finally {
+        // A move lands in its new slot; a drop that moved nothing flies home.
+        releaseLiftedDrag(moved ? { phase: "dropping", target } : { phase: "returning" });
         clearRetainedTarget();
         releaseCapture(session);
         session.phase = "retired";
@@ -879,19 +988,20 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       }
       return;
     }
-    flushSync(() => setDragPreview(null));
     session.phase = "settling";
     const marker = ledgerRef.current;
     const pre = optionsRef.current.readPickInteraction();
     if (pre.pickInteractionLocked || pre.pendingPickIntent !== null || pre.interactionGeneration !== session.source.interactionGeneration) {
       session.phase = "retired";
-      setDragPreview(null);
+      releaseLiftedDrag({ phase: "returning" });
       session.source.onSettled({ kind: "conflict" });
       releaseCapture(session);
       sessionRef.current = null;
       publishTarget(null);
       return;
     }
+    // The pick lands asynchronously, so the lifted card flies to the placeholder it was dropped on.
+    releaseLiftedDrag({ phase: "dropping", target });
     const intent = expectedIntent(session.source, target);
     let dispatch: DraftDropDispatch;
     try {
@@ -908,7 +1018,6 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
         placementHint: placementHint(target),
       });
     } catch {
-      setDragPreview(null);
       releaseCapture(session);
       session.phase = "retired";
       session.source.onSettled({ kind: "error" });
@@ -922,7 +1031,6 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     const admission = classifyAdmission(session.source, dispatch, intent, pre, marker);
     if (admission.kind === "conflict") {
       session.phase = "retired";
-      setDragPreview(null);
       session.source.onSettled({ kind: "conflict" });
       sessionRef.current = null;
       publishTarget(null);
@@ -957,7 +1065,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       sessionRef.current = null;
       publishTarget(null);
     });
-  }, [cancelPendingGeometryRefresh, classifyAdmission, clearRetainedTarget, clearWorkspaceProjection, conflictSettlement, finishSettlement, publishTarget, releaseCapture, resolveEffectiveTarget, retainWorkspaceProjection, retirePointer, t]);
+  }, [cancelPendingGeometryRefresh, classifyAdmission, clearRetainedTarget, conflictSettlement, finishSettlement, publishTarget, releaseCapture, releaseLiftedDrag, resolveEffectiveTarget, retirePointer, t]);
 
   const handlePointerCancel = useCallback<PackDragController["handlePointerCancel"]>((event) => {
     const session = sessionRef.current;
@@ -978,6 +1086,9 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   const consumeCompatibilityActivation = useCallback((activation: PackCompatibilityActivation) => {
     const suppression = suppressionRef.current;
     if (suppression.kind === "none") return false;
+    // Keyboard activation (`detail === 0`) is never a drag's trailing click: it
+    // activates, and the drag's pointer click is still awaited and consumed.
+    if (activation.detail === 0) return false;
     if (
       suppression.phase === "awaiting-double-click"
       && activation.kind === "double-click"
@@ -989,9 +1100,23 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       suppressionRef.current = { kind: "none" };
       return true;
     }
+    // Before Safari 18.2 the trailing click is a plain MouseEvent, which
+    // carries no pointer id. It is still this drag's click when it lands on the
+    // drag's own surface and source (and pointer type, when it names one), so it
+    // is consumed exactly as an identified click would be.
     if (
-      activation.detail === 0
-      || activation.pointerId === null
+      suppression.phase === "awaiting-click"
+      && activation.kind === "click"
+      && activation.pointerId === null
+      && activation.surface === suppression.surface
+      && activation.sourceInstanceId === suppression.sourceInstanceId
+      && (activation.pointerType === undefined || activation.pointerType === suppression.pointerType)
+    ) {
+      suppressionRef.current = { ...suppression, phase: "awaiting-double-click" };
+      return true;
+    }
+    if (
+      activation.pointerId === null
       || activation.pointerId !== suppression.pointerId
       || activation.pointerType !== suppression.pointerType
       || activation.surface !== suppression.surface
@@ -1029,42 +1154,15 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   const registerBoard = useCallback((zone: DraftZone) => registerTarget(`board:${zone}`, { kind: "board", zone, column: null }), [registerTarget]);
   const registerColumn = useCallback((zone: DraftZone, column: number) => registerTarget(`column:${zone}:${column}`, { kind: "column", zone, column }), [registerTarget]);
   const registerCollapsedSideboard = useMemo(() => registerTarget("collapsed-sideboard", { kind: "collapsed-sideboard", zone: "sideboard", column: null }), [registerTarget]);
-  const markWorkspaceProjectionDestinationReady = useCallback((token: number, geometryRevision: number) => {
-    if (!optionsRef.current.workspaceProjectionEnabled) {
-      clearWorkspaceProjection();
-      return;
-    }
-    const latch = workspaceProjectionLatchRef.current;
-    if (latch === null || latch.token !== token || latch.geometryRevision !== geometryRevision) return;
-    latch.destinationReady = true;
-    settleWorkspaceProjection(token);
-  }, [clearWorkspaceProjection, settleWorkspaceProjection]);
-  const completeWorkspaceProjection = useCallback((token: number, geometryRevision: number) => {
-    if (!optionsRef.current.workspaceProjectionEnabled) {
-      clearWorkspaceProjection();
-      return;
-    }
-    if (geometryRevisionRef.current !== geometryRevision) return;
-    const latch = workspaceProjectionLatchRef.current;
-    if (latch === null) {
-      if (workspaceProjectionTokenRef.current === token) {
-        completedWorkspaceProjectionRef.current = { token, geometryRevision };
-      }
-      return;
-    }
-    if (latch.token !== token || latch.geometryRevision !== geometryRevision) return;
-    latch.motionComplete = true;
-    settleWorkspaceProjection(token);
-  }, [clearWorkspaceProjection, settleWorkspaceProjection]);
   const dispose = useCallback(() => {
     cancelPendingGeometryRefresh();
     retirePointer(false);
     conflictSettlement();
     clearRetainedTarget();
-    clearWorkspaceProjection();
+    clearLiftedDrag();
     for (const target of targetsRef.current.values()) observerRef.current?.unobserve(target.element);
     targetsRef.current.clear();
-  }, [cancelPendingGeometryRefresh, clearRetainedTarget, clearWorkspaceProjection, conflictSettlement, retirePointer]);
+  }, [cancelPendingGeometryRefresh, clearLiftedDrag, clearRetainedTarget, conflictSettlement, retirePointer]);
 
   useEffect(() => {
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(invalidateGeometry);
@@ -1087,24 +1185,30 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       cancelPendingGeometryRefresh();
       retirePointer(false);
       conflictSettlement();
-      clearWorkspaceProjection();
+      clearLiftedDrag();
     };
-  }, [cancelPendingGeometryRefresh, clearWorkspaceProjection, conflictSettlement, invalidateGeometry, retirePointer]);
+  }, [cancelPendingGeometryRefresh, clearLiftedDrag, conflictSettlement, invalidateGeometry, retirePointer]);
+
+  // Escape cancels a held card, which flies back to where it was picked up.
+  const holdingLiftedCard = liftedDrag?.phase === "dragging";
+  useEffect(() => {
+    if (!holdingLiftedCard) return;
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || sessionRef.current?.phase !== "dragging") return;
+      event.preventDefault();
+      retirePointer(true);
+    };
+    window.addEventListener("keydown", cancelOnEscape);
+    return () => window.removeEventListener("keydown", cancelOnEscape);
+  }, [holdingLiftedCard, retirePointer]);
 
   useEffect(() => {
-    if (!options.enabled) {
-      retirePointer(false);
-      clearWorkspaceProjection();
-    }
+    if (!options.enabled) retirePointer(false);
     if (!options.retainLastValidWorkspaceTarget) {
       clearRetainedTarget();
       if (sessionRef.current?.source.kind === "workspace") retirePointer(false);
     }
-  }, [clearRetainedTarget, clearWorkspaceProjection, options.enabled, options.retainLastValidWorkspaceTarget, retirePointer]);
-
-  useEffect(() => {
-    if (!options.workspaceProjectionEnabled) clearWorkspaceProjection();
-  }, [clearWorkspaceProjection, options.workspaceProjectionEnabled]);
+  }, [clearRetainedTarget, options.enabled, options.retainLastValidWorkspaceTarget, retirePointer]);
 
   const dropState = useCallback((zone: DraftZone): WorkspaceDropState => ({
     zoneActive: activeTargetRef.current?.zone === zone,
@@ -1115,11 +1219,11 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   return useMemo(() => ({
     announcement,
     activeTarget,
-    dragPreview,
-    workspaceProjection,
+    liftedDrag,
     geometryRevision,
-    markWorkspaceProjectionDestinationReady,
-    completeWorkspaceProjection,
+    registerLiftedElement,
+    registerDropPlaceholder,
+    landLiftedDrag,
     handlePointerDown,
     handleWorkspacePointerDown,
     handlePointerMove,
@@ -1134,9 +1238,10 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     invalidateGeometry,
     dispose,
   }), [
-    activeTarget, announcement, completeWorkspaceProjection, consumeCompatibilityActivation, dispose, dragPreview, dropState, geometryRevision,
+    activeTarget, announcement, consumeCompatibilityActivation, dispose, dropState, geometryRevision,
     handleLostPointerCapture, handlePointerCancel, handlePointerDown, handlePointerMove,
-    handleWorkspacePointerDown, workspaceProjection,
+    handleWorkspacePointerDown, landLiftedDrag, liftedDrag,
     handlePointerUp, invalidateGeometry, registerBoard, registerCollapsedSideboard, registerColumn,
+    registerDropPlaceholder, registerLiftedElement,
   ]);
 }

@@ -8,6 +8,7 @@
 
 use crate::game::engine_replacement::OwedEntrySeat;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
 use crate::types::ability::{
@@ -20,7 +21,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, GameState, HeldDecisionPrompt, HeldReplacementDecision,
+    ExileLinkKind, FaceState, GameState, HeldDecisionPrompt, HeldReplacementDecision,
     LibraryPlacementContinuation, LiminalEntrant, LiminalEntry, LiminalEntryKind,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MassLibraryOrderBatch,
     MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
@@ -1929,9 +1930,9 @@ fn install_intrinsic_characteristic_counters(
     let controller = obj.controller;
     let counters = crate::game::printed_cards::intrinsic_face_entry_counters(
         obj.printed_loyalty,
-        obj.loyalty,
+        obj.loyalty(Reader::Rule),
         None,
-        obj.defense,
+        obj.defense(Reader::Rule),
     );
     for (counter_type, count) in counters {
         crate::game::effects::counters::apply_counter_addition(
@@ -2989,9 +2990,26 @@ fn component_arrangement_admission(
     })
 }
 
+/// CR 701.44b: the completion that classifies a batch's kind for settlement
+/// (collector selection, trigger consumption and the state-based-death
+/// predicate). A settled explore that wraps its disposition's own completion
+/// is classified by that completion, recursively; a bare settled explore
+/// classifies as itself. `then` wraps only a dig disposition's cleanup today;
+/// `count_hand_exile`, `own_exile_links` and the `PendingBatchDeliveries`
+/// validators still read the outer completion, so a producer that wraps a
+/// ChangeZone or destroy completion must route them through this helper.
+fn batch_kind_completion(completion: Option<&BatchCompletion>) -> Option<&BatchCompletion> {
+    match completion {
+        Some(BatchCompletion::ExploreSettled {
+            then: Some(inner), ..
+        }) => batch_kind_completion(Some(inner)),
+        completion => completion,
+    }
+}
+
 fn is_state_based_death_batch(owner: &PendingBatchDeliveries) -> bool {
     matches!(
-        owner.completion.as_ref(),
+        batch_kind_completion(owner.completion.as_ref()),
         Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. })
     )
 }
@@ -2999,7 +3017,7 @@ fn is_state_based_death_batch(owner: &PendingBatchDeliveries) -> bool {
 fn staged_segment_collector(
     owner: &PendingBatchDeliveries,
 ) -> crate::game::triggers::EntryOccurrenceCollector {
-    match owner.completion.as_ref() {
+    match batch_kind_completion(owner.completion.as_ref()) {
         Some(
             BatchCompletion::DestroyPopulationSettled { .. }
             | BatchCompletion::DestroyEventsOnlySettled,
@@ -5359,7 +5377,7 @@ fn mark_staged_member_terminal(
             .get_mut(&object_id)
             .filter(|object| object.zone == Zone::Battlefield)
         {
-            object.damage_marked = 0;
+            object.set_damage_marked(0);
             object.dealt_deathtouch_damage = false;
         }
     }
@@ -6759,6 +6777,16 @@ fn continue_staged_batch_after_answer(
         if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             StagedConsultationHandback::Settled
         } else {
+            // CR 603.2 + CR 603.3b: the settled batch's completion resumed the
+            // resolution, which paused again, so this answer ends on a prompt and
+            // the post-action scan never sees what the completion and its
+            // continuation emitted (an explore's completion pair, the next
+            // explore's counter). Collect the answer's ordinary observers now.
+            // Delayed observers are outside this collector
+            // (`DelayedObservers::Skip`), as at the other paused-choice sites.
+            crate::game::triggers::defer_observer_triggers_for_paused_choice(
+                state, events, run_start,
+            );
             StagedConsultationHandback::Parked(Box::new(state.waiting_for.clone()))
         }
     } else {
@@ -7494,6 +7522,266 @@ fn record_staged_terminals_for_settlement<'e>(
     }
 }
 
+/// CR 603.10a + CR 603.7b: how a settled batch's delivery events are consumed
+/// before priority: which trigger collectors have handled them, and which
+/// delayed watchers are offered the departures. Classified by the batch's
+/// kind ([`batch_kind_completion`]), so a settled explore that wraps a
+/// completion is consumed as that completion is.
+fn settled_batch_trigger_consumption(
+    state: &GameState,
+    pending: &PendingBatchDeliveries,
+    events: &[GameEvent],
+) -> (
+    crate::game::triggers::ConsumedTriggerEventScope,
+    crate::game::triggers::DelayedDepartureHandoff,
+) {
+    let batch_kind = batch_kind_completion(pending.completion.as_ref());
+    // CR 603.10a: SBA and scalar merged destruction are sole event-time
+    // collectors, including installed delayed watchers under pre-event suppressors.
+    let single_merged_destroy = pending
+        .staged
+        .as_ref()
+        .is_some_and(|staged| staged.members.len() == 1)
+        && matches!(
+            batch_kind,
+            Some(
+                BatchCompletion::DestroyPopulationSettled { .. }
+                    | BatchCompletion::DestroyEventsOnlySettled
+            )
+        )
+        && pending.staged.as_ref().is_some_and(|staged| {
+            let members: HashSet<_> = staged
+                .members
+                .iter()
+                .map(|member| member.identity.object_id)
+                .collect();
+            staged
+                .members
+                .iter()
+                .any(|member| member.merged_departure.is_some())
+                || events.iter().any(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: None,
+                        ..
+                    } => state
+                        .objects
+                        .get(object_id)
+                        .and_then(|object| object.split_from_merge_survivor)
+                        .is_some_and(|survivor| members.contains(&survivor.object_id)),
+                    _ => false,
+                })
+        });
+    let consumed_scope = match batch_kind {
+        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
+            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
+        }
+        Some(
+            BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) if single_merged_destroy => {
+            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
+        }
+        Some(
+            BatchCompletion::ChangeZonePopulationSettled { .. }
+            | BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        // CR 701.44b: only a bare settled explore reaches here; its own events
+        // reach every collector.
+        None
+        | Some(
+            BatchCompletion::CounterDelivery { .. }
+            | BatchCompletion::RecordInstructionZoneResult { .. }
+            | BatchCompletion::PublishPausedZoneResult { .. }
+            | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
+            | BatchCompletion::ExploreSettled { .. }
+            | BatchCompletion::CloakExileDeliveryComplete { .. }
+            | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
+            | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
+            | BatchCompletion::CastFromZoneExileDeliveryComplete { .. }
+            | BatchCompletion::CascadeExileLoopComplete { .. }
+            | BatchCompletion::TopCardContestRoundComplete { .. }
+            | BatchCompletion::CascadeBottomComplete { .. }
+            | BatchCompletion::RippleTerminalComplete { .. }
+            | BatchCompletion::DiscoverBottomComplete { .. }
+            | BatchCompletion::DiscoverPlacementComplete { .. }
+            | BatchCompletion::DiscoverDeclined { .. }
+            | BatchCompletion::ResolutionCastRejectedToHand { .. }
+            | BatchCompletion::DiscoverDeclinedComplete { .. }
+            | BatchCompletion::ResolutionCastRejectionComplete { .. }
+            | BatchCompletion::PutOnTopComplete { .. }
+            | BatchCompletion::TopOrBottomComplete { .. }
+            | BatchCompletion::EffectZonePutAtLibraryPositionComplete { .. }
+            | BatchCompletion::ForEachCategoryExileComplete { .. }
+            | BatchCompletion::DrawnThisTurnTopdeckComplete { .. }
+            | BatchCompletion::SurveilKeepOnTop { .. }
+            | BatchCompletion::ManifestDreadCleanup { .. }
+            | BatchCompletion::RevealRestPile { .. }
+            | BatchCompletion::DigMassPutAllRestComplete { .. }
+            | BatchCompletion::DigMassPutAllComplete { .. }
+            | BatchCompletion::DigPriorLookRestComplete { .. }
+            | BatchCompletion::RemoveExileLinks { .. }
+            | BatchCompletion::NinjutsuPlacement { .. }
+            | BatchCompletion::AttractionOpenRemainder { .. }
+            | BatchCompletion::ContraptionAssembleRemainder { .. }
+            | BatchCompletion::LibrarySearchDeliverySettled { .. }
+            | BatchCompletion::SearchPartitionPrimaryDelivered { .. }
+            | BatchCompletion::SearchFoundZoneDelivery { .. }
+            | BatchCompletion::MeldExile { .. }
+            | BatchCompletion::MeldEntry { .. }
+            | BatchCompletion::MeldRedirect { .. }
+            | BatchCompletion::MilledDeliveryComplete { .. }
+            | BatchCompletion::HordeMillFromLossDeliveryComplete { .. },
+        ) => crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
+    };
+    let delayed_handoff = if single_merged_destroy || is_state_based_death_batch(pending) {
+        crate::game::triggers::DelayedDepartureHandoff::AllWatchers
+    } else {
+        crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
+    };
+    (consumed_scope, delayed_handoff)
+}
+
+#[cfg(test)]
+mod settled_batch_trigger_consumption_tests {
+    use super::*;
+    use crate::game::triggers::{ConsumedTriggerEventScope, DelayedDepartureHandoff};
+    use crate::game::zones::create_object;
+    use crate::types::game_state::{DigDeliveryStage, ExploreCompletion};
+    use crate::types::identifiers::CardId;
+
+    fn settled_explore(then: Option<BatchCompletion>) -> BatchCompletion {
+        BatchCompletion::ExploreSettled {
+            explored: ExploreCompletion {
+                explorer: ObjectIncarnationRef::of(ObjectId(7), 3),
+                revealed: Some(crate::types::triggers::ExploredCard::Nonland),
+            },
+            then: then.map(Box::new),
+        }
+    }
+
+    /// The cleanup-only completion a paused explore graveyard move wraps today.
+    fn rest_pile_cleanup() -> BatchCompletion {
+        BatchCompletion::RevealRestPile {
+            delivery_stage: DigDeliveryStage::Rest,
+            player: PlayerId(0),
+            source_id: Some(ObjectId(7)),
+            rest_cards: Vec::new(),
+            rest_destination: Zone::Graveyard,
+            rest_remainder: crate::types::ability::DigRestRemainder::Route,
+            rest_order: crate::types::ability::DigRestOrder::Preserve,
+            rest_split_top_count: None,
+            clear_markers: vec![ObjectId(1)],
+            publish_tracked_set: None,
+            publish_tracked_set_cause: None,
+            emit_reveal_until_resolved: None,
+            reveal_until_hit_snapshot: None,
+            manifested_for_continuation: None,
+            kept_delivery: Default::default(),
+            continuation_targets: Vec::new(),
+            rest_delivery: Default::default(),
+            second_keep: None,
+        }
+    }
+
+    /// A one-member staged batch owner settling `completion`; `prepare`
+    /// shapes the member (e.g. a merged permanent's departure, CR 730.3).
+    fn staged_owner(
+        prepare: impl FnOnce(&mut StagedBatchMember),
+        completion: BatchCompletion,
+    ) -> (GameState, PendingBatchDeliveries) {
+        let mut state = GameState::new_two_player(42);
+        let creature = create_object(
+            &mut state,
+            CardId(91101),
+            PlayerId(0),
+            "Destroyed creature".to_string(),
+            Zone::Battlefield,
+        );
+        let reqs = vec![ZoneMoveRequest::effect(creature, Zone::Graveyard, creature)];
+        let mut staged = new_staged_batch(&state, &reqs, Vec::new());
+        prepare(&mut staged.members[0]);
+        let group = crate::game::triggers::allocate_logical_zone_change_group(&mut state, &[]);
+        let mut owner = new_staged_owner(&state, &reqs, group, staged, None);
+        owner.completion = Some(completion);
+        (state, owner)
+    }
+
+    fn merged_departure(member: &mut StagedBatchMember) {
+        member.merged_departure = Some(member.identity);
+    }
+
+    fn unmerged(_: &mut StagedBatchMember) {}
+
+    fn consumption(
+        prepare: fn(&mut StagedBatchMember),
+        completion: BatchCompletion,
+    ) -> (ConsumedTriggerEventScope, DelayedDepartureHandoff) {
+        let (state, owner) = staged_owner(prepare, completion);
+        settled_batch_trigger_consumption(&state, &owner, &[])
+    }
+
+    /// CR 701.44b + CR 603.10a: a settled explore is consumed as the
+    /// completion its `then` wraps, the single-merged-destroy guard included;
+    /// with no `then` its events reach every collector.
+    #[test]
+    fn explore_settled_is_consumed_as_the_completion_its_then_wraps() {
+        let destroy = BatchCompletion::DestroyEventsOnlySettled;
+        // Reach-guard: the bare one-member merged destruction takes the
+        // sole-event-time-collector arm.
+        assert_eq!(
+            consumption(merged_departure, destroy.clone()),
+            (
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllWatchers
+            )
+        );
+        assert_eq!(
+            consumption(merged_departure, settled_explore(Some(destroy.clone()))),
+            consumption(merged_departure, destroy.clone()),
+            "a wrapped merged destruction is a sole event-time collector too"
+        );
+        // Without a merged member, the wrapped destruction is ordinary-only.
+        assert_eq!(
+            consumption(unmerged, settled_explore(Some(destroy.clone()))),
+            (
+                ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                DelayedDepartureHandoff::PinnedOnly
+            )
+        );
+        // A wrapped state-based death population offers its departures to
+        // every delayed watcher, as a bare one does.
+        let sba = BatchCompletion::StateBasedDestroyPopulationSettled {
+            settled_deaths: None,
+        };
+        assert_eq!(
+            consumption(unmerged, sba.clone()),
+            (
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllWatchers
+            )
+        );
+        assert_eq!(
+            consumption(unmerged, settled_explore(Some(sba.clone()))),
+            consumption(unmerged, sba)
+        );
+        assert_eq!(
+            consumption(unmerged, settled_explore(None)),
+            (
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::PinnedOnly
+            ),
+            "a settled explore alone reaches every collector"
+        );
+        // Today's only producer wraps the rest-pile cleanup: same as bare.
+        assert_eq!(
+            consumption(unmerged, settled_explore(Some(rest_pile_cleanup()))),
+            consumption(unmerged, rest_pile_cleanup())
+        );
+    }
+}
+
 /// CR 603.10a + CR 616.1: settle one batch owner exactly once. Extracted from
 /// the drain's `Done` body so the staged and legacy paths share it.
 fn settle_batch_owner(
@@ -7514,7 +7802,7 @@ fn settle_batch_owner(
     // ChangeZone's simultaneous entry effects require a whole-entry-group
     // handoff. Destroy instead leaves each replacement-created entry to the
     // ordinary instruction-aware collector while retaining its departures.
-    let collector = match completion.as_ref() {
+    let collector = match batch_kind_completion(completion.as_ref()) {
         Some(BatchCompletion::ChangeZonePopulationSettled { tail, .. }) => {
             let action_events: Vec<GameEvent> = deferred_events
                 .iter()
@@ -7589,108 +7877,9 @@ fn settle_batch_owner(
             events,
         );
     }
-    // CR 603.10a: SBA and scalar merged destruction are sole event-time
-    // collectors, including installed delayed watchers under pre-event suppressors.
-    let single_merged_destroy = pending
-        .staged
-        .as_ref()
-        .is_some_and(|staged| staged.members.len() == 1)
-        && matches!(
-            completion.as_ref(),
-            Some(
-                BatchCompletion::DestroyPopulationSettled { .. }
-                    | BatchCompletion::DestroyEventsOnlySettled
-            )
-        )
-        && pending.staged.as_ref().is_some_and(|staged| {
-            let members: HashSet<_> = staged
-                .members
-                .iter()
-                .map(|member| member.identity.object_id)
-                .collect();
-            staged
-                .members
-                .iter()
-                .any(|member| member.merged_departure.is_some())
-                || events.iter().any(|event| match event {
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        from: None,
-                        ..
-                    } => state
-                        .objects
-                        .get(object_id)
-                        .and_then(|object| object.split_from_merge_survivor)
-                        .is_some_and(|survivor| members.contains(&survivor.object_id)),
-                    _ => false,
-                })
-        });
-    let consumed_scope = match completion.as_ref() {
-        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
-            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
-        }
-        Some(
-            BatchCompletion::DestroyPopulationSettled { .. }
-            | BatchCompletion::DestroyEventsOnlySettled,
-        ) if single_merged_destroy => {
-            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
-        }
-        Some(
-            BatchCompletion::ChangeZonePopulationSettled { .. }
-            | BatchCompletion::DestroyPopulationSettled { .. }
-            | BatchCompletion::DestroyEventsOnlySettled,
-        ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-        None
-        | Some(
-            BatchCompletion::CounterDelivery { .. }
-            | BatchCompletion::RecordInstructionZoneResult { .. }
-            | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-            | BatchCompletion::ExploreLandDeliveryComplete { .. }
-            | BatchCompletion::CloakExileDeliveryComplete { .. }
-            | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
-            | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
-            | BatchCompletion::CastFromZoneExileDeliveryComplete { .. }
-            | BatchCompletion::CascadeExileLoopComplete { .. }
-            | BatchCompletion::TopCardContestRoundComplete { .. }
-            | BatchCompletion::CascadeBottomComplete { .. }
-            | BatchCompletion::RippleTerminalComplete { .. }
-            | BatchCompletion::DiscoverBottomComplete { .. }
-            | BatchCompletion::DiscoverPlacementComplete { .. }
-            | BatchCompletion::DiscoverDeclined { .. }
-            | BatchCompletion::ResolutionCastRejectedToHand { .. }
-            | BatchCompletion::DiscoverDeclinedComplete { .. }
-            | BatchCompletion::ResolutionCastRejectionComplete { .. }
-            | BatchCompletion::PutOnTopComplete { .. }
-            | BatchCompletion::TopOrBottomComplete { .. }
-            | BatchCompletion::EffectZonePutAtLibraryPositionComplete { .. }
-            | BatchCompletion::ForEachCategoryExileComplete { .. }
-            | BatchCompletion::DrawnThisTurnTopdeckComplete { .. }
-            | BatchCompletion::SurveilKeepOnTop { .. }
-            | BatchCompletion::ManifestDreadCleanup { .. }
-            | BatchCompletion::RevealRestPile { .. }
-            | BatchCompletion::DigMassPutAllRestComplete { .. }
-            | BatchCompletion::DigMassPutAllComplete { .. }
-            | BatchCompletion::DigPriorLookRestComplete { .. }
-            | BatchCompletion::RemoveExileLinks { .. }
-            | BatchCompletion::NinjutsuPlacement { .. }
-            | BatchCompletion::AttractionOpenRemainder { .. }
-            | BatchCompletion::ContraptionAssembleRemainder { .. }
-            | BatchCompletion::LibrarySearchDeliverySettled { .. }
-            | BatchCompletion::SearchPartitionPrimaryDelivered { .. }
-            | BatchCompletion::SearchFoundZoneDelivery { .. }
-            | BatchCompletion::MeldExile { .. }
-            | BatchCompletion::MeldEntry { .. }
-            | BatchCompletion::MeldRedirect { .. }
-            | BatchCompletion::MilledDeliveryComplete { .. }
-            | BatchCompletion::HordeMillFromLossDeliveryComplete { .. },
-        ) => crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
-    };
     if component_delivery_parent.is_none() && !retain_only_state_based {
-        let delayed_handoff = if single_merged_destroy || state_based_deaths {
-            crate::game::triggers::DelayedDepartureHandoff::AllWatchers
-        } else {
-            crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
-        };
+        let (consumed_scope, delayed_handoff) =
+            settled_batch_trigger_consumption(state, &pending, events);
         crate::game::triggers::mark_logical_zone_events_consumed_before_priority_for(
             state,
             &pending.logical_zone_change_group,
@@ -7736,31 +7925,11 @@ fn settle_batch_owner(
             // CR 400.7j + CR 614.6 + CR 730.3c/e: publish the actual arrivals
             // before the following instruction reads them. A merged permanent
             // can produce component arrivals with a different destination.
-            let group = &pending.logical_zone_change_group;
-            let mut records = crate::types::game_state::settled_logical_zone_change_records(group);
-            let announced_successors: HashSet<_> = records
-                .iter()
-                .filter_map(|record| record.recorded_zone_change_successor())
-                .collect();
-            records.extend(
-                group
-                    .all_origin_occurrences
-                    .iter()
-                    .filter_map(|occurrence| {
-                        let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
-                            return None;
-                        };
-                        let successor = record.recorded_zone_change_successor()?;
-                        let object = state.objects.get(&successor.object_id)?;
-                        let survivor = object.split_from_merge_survivor?;
-                        (record.from_zone.is_none()
-                            && !announced_successors.contains(&successor)
-                            && announced_successors.contains(&survivor)
-                            && object.incarnation == successor.incarnation
-                            && object.zone == record.to_zone)
-                            .then(|| (**record).clone())
-                    }),
-            );
+            let records =
+                crate::types::game_state::settled_logical_zone_change_records_with_merge_components(
+                    state,
+                    &pending.logical_zone_change_group,
+                );
             crate::game::effects::publish_return_result(state, *occurrence_id, *result_id, records)
                 .expect("destroy publishes to its retained occurrence exactly once");
         }
@@ -10186,8 +10355,8 @@ mod entering_aura_attachment_tests {
         let obj = state.objects.get_mut(&id).expect("just created");
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         id
     }
 
@@ -11419,8 +11588,8 @@ mod entering_aura_attachment_tests {
         let obj = state.objects.get_mut(&id).expect("just created");
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         let announced = ObjectIncarnationRef::from_object(&state.objects[&id]);
         let mut events = Vec::new();
         let _ = move_object(
@@ -12194,7 +12363,7 @@ fn deliver_replaced_batch_member(
             }
         }
         if face_down_in_exile.is_face_down() && to == Zone::Exile {
-            zones::mark_face_down_in_exile(state, events, object_id);
+            zones::mark_face_down_in_exile(state, &mut events[delivery_start..], object_id);
             crate::game::exile_links::link_search_look(state, object_id, source_id);
         }
         // CR 730.3e: the survivor split (inside `move_to_zone` above) has consumed
@@ -12270,6 +12439,23 @@ fn deliver_replaced_batch_member(
         if face_down_preflight && !entered_battlefield {
             if let (Some(prior), Some(obj)) = (prior_face_down, state.objects.get_mut(&object_id)) {
                 obj.face_down = prior;
+            }
+        } else if face_down_preflight && entered_battlefield {
+            // CR 400.2 + CR 406.3 + CR 708.3: the pre-flag above turned the live
+            // object face down before the move, so the record the move captured
+            // carries the arrival face as its departure stamp. Restore the face
+            // the card actually had as it left, captured by
+            // `turn_face_down_before_battlefield_entry`: face up out of a
+            // graveyard (Yedora) or a face-up exile (Shorecrasher Elemental), face
+            // down out of a face-down exile pile (Ghastly Conscription, Expose the
+            // Culprit, Jeskai Infiltrator — each pile is exiled face down).
+            if let Some(prior) = prior_face_down {
+                zones::stamp_departed_face_down(
+                    state,
+                    &mut events[delivery_start..],
+                    object_id,
+                    FaceState::from_face_down(prior),
+                );
             }
         }
         // CR 400.7d: restore the cast link immediately after the entry reset —
@@ -12516,12 +12702,12 @@ fn deliver_replaced_batch_member(
                 if let Some(obj) = state.objects.get_mut(&object_id) {
                     let withheld = crate::game::printed_cards::intrinsic_face_entry_counters(
                         obj.printed_loyalty,
-                        obj.loyalty,
+                        obj.loyalty(Reader::Rule),
                         None,
-                        obj.defense,
+                        obj.defense(Reader::Rule),
                     );
                     for (kind, _) in withheld {
-                        obj.counters.entry(kind).or_insert(0);
+                        obj.counters_mut(Reader::Rule).entry(kind).or_insert(0);
                     }
                 }
             }
@@ -14655,10 +14841,10 @@ mod w3_library_placement_tests {
             let obj = state.objects.get_mut(&card).unwrap();
             obj.card_types.core_types = vec![crate::types::card_type::CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(4);
-            obj.base_power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_toughness(Some(5));
         }
 
         let mut events = Vec::new();
@@ -14682,8 +14868,8 @@ mod w3_library_placement_tests {
             "the replacement destination is public Battlefield"
         );
         assert_eq!(obj.name, "Printed Creature");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(5));
         assert!(obj.face_down_cause.is_none());
 
         let public_record = events.iter().find_map(|event| match event {
@@ -14874,10 +15060,10 @@ mod w3_library_placement_tests {
             let obj = state.objects.get_mut(&card).unwrap();
             obj.card_types.core_types = vec![crate::types::card_type::CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(6);
-            obj.base_power = Some(6);
-            obj.toughness = Some(7);
-            obj.base_toughness = Some(7);
+            obj.set_power(Some(6));
+            obj.set_copiable_base_power(Some(6));
+            obj.set_toughness(Some(7));
+            obj.set_copiable_base_toughness(Some(7));
         }
 
         let search = face_down_self_search(first_redirect, PlayerId(0));
@@ -14907,8 +15093,8 @@ mod w3_library_placement_tests {
         assert!(!obj.face_down);
         assert!(obj.face_down_cause.is_none());
         assert_eq!(obj.name, "Printed Battlefield Creature");
-        assert_eq!(obj.power, Some(6));
-        assert_eq!(obj.toughness, Some(7));
+        assert_eq!(obj.power(Reader::Outside), Some(6));
+        assert_eq!(obj.toughness(Reader::Outside), Some(7));
         let public_record = events.iter().find_map(|event| match event {
             GameEvent::ZoneChanged {
                 object_id,
@@ -16380,9 +16566,13 @@ mod face_down_exile_entry_tests {
             "the exile-exit cleanup clears face_down mid-move (CR 400.7); the \
              entry must re-assert it so the card does not leak face up"
         );
-        assert_eq!(obj.power, Some(2), "a face-down card is a 2/2 (CR 708.2a)");
         assert_eq!(
-            obj.toughness,
+            obj.power(Reader::Outside),
+            Some(2),
+            "a face-down card is a 2/2 (CR 708.2a)"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
             Some(2),
             "a face-down card is a 2/2 (CR 708.2a)"
         );
@@ -17263,10 +17453,10 @@ mod effect_driven_transformed_entry_tests {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let anger = create_object(
             &mut state,
@@ -21492,6 +21682,8 @@ mod staged_batch_tests {
             occurrence_owner: Some(
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
+            min_count: 0,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         };
         let mut events = Vec::new();
         crate::game::effects::resume_resolution_frames(&mut state, &mut events);
@@ -22502,7 +22694,7 @@ mod effect_driven_entry_noop_tests {
 
     fn counters(state: &GameState, id: ObjectId) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -22557,7 +22749,7 @@ mod effect_driven_entry_noop_tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let incarnation = state.objects[&id].incarnation;
 

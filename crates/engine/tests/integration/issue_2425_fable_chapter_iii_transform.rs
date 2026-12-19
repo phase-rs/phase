@@ -11,6 +11,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -111,7 +112,8 @@ fn fable_chapter_three_without_back_face_stays_exiled() {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.card_types.subtypes.push("Saga".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.counters.insert(CounterType::Lore, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Lore, 3);
         id
     };
 
@@ -135,7 +137,11 @@ fn fable_chapter_three_without_back_face_stays_exiled() {
         "must remain the saga front face when transform cannot fire"
     );
     assert_eq!(
-        fable.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+        fable
+            .counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0),
         0,
         "counters from the exiled Saga must cease to exist"
     );
@@ -179,8 +185,10 @@ fn fable_chapter_three_returns_transformed_not_as_saga() {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.card_types.subtypes.push("Saga".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.counters.insert(CounterType::Lore, 3);
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Lore, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
         obj.replacement_definitions = parsed_fable.replacements.clone().into();
         obj.base_replacement_definitions = parsed_fable.replacements.into();
         obj.back_face = Some(reflection_back_face());
@@ -213,13 +221,17 @@ fn fable_chapter_three_returns_transformed_not_as_saga() {
         "transformed back face must not remain a Saga"
     );
     assert_eq!(
-        fable.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+        fable
+            .counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0),
         0,
         "lore counters must not persist on the transformed creature back face"
     );
     assert_eq!(
         fable
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -258,8 +270,10 @@ fn kumano_chapter_three_returns_etching_without_lore() {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.card_types.subtypes.push("Saga".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.counters.insert(CounterType::Lore, 3);
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Lore, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
         obj.replacement_definitions = parsed_kumano.replacements.clone().into();
         obj.base_replacement_definitions = parsed_kumano.replacements.into();
         obj.back_face = Some(etching_back_face());
@@ -280,12 +294,12 @@ fn kumano_chapter_three_returns_etching_without_lore() {
         .core_types
         .contains(&CoreType::Enchantment));
     assert!(!etching.card_types.subtypes.iter().any(|s| s == "Saga"));
-    assert_eq!(etching.power, Some(2));
-    assert_eq!(etching.toughness, Some(2));
+    assert_eq!(etching.power(Reader::Outside), Some(2));
+    assert_eq!(etching.toughness(Reader::Outside), Some(2));
     assert!(etching.keywords.contains(&Keyword::Haste));
     assert_eq!(
         etching
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -294,7 +308,7 @@ fn kumano_chapter_three_returns_etching_without_lore() {
     );
     assert_eq!(
         etching
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

@@ -28,6 +28,7 @@ import {
 } from "../../utils/combat.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { PeekTab } from "../modal/DialogShell.tsx";
+import { PEEK_RESTORE_BESIDE_MENU, PEEK_RESTORE_TAB } from "../modal/peekTabGeometry.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import type { TooltipTouch } from "../ui/GameplayTooltip.tsx";
 
@@ -88,7 +89,7 @@ const TARGET_SIZE = "pointer-coarse:min-h-11";
  * Layout mirrors {@link DialogShell}: a `relative` wrapper hosts the `PeekTab`
  * as a sibling OUTSIDE the `overflow-hidden` card, and the card is a flex column
  * with a pinned header, a single scrollable body, and a pinned footer. Keeping
- * the tab out of the scroll container is what stops its ~12px `translate-x-1/3`
+ * the tab out of the scroll container is what stops its ~12px
  * overhang from forcing a stray horizontal scrollbar; making the body the only
  * scroll region keeps the actions on-screen and any needed scrollbar thin.
  *
@@ -215,11 +216,12 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,
         damage: current.damage + (preview?.damage ?? 0),
-        lifeLoss: current.lifeLoss + (preview?.life_loss ?? 0),
+        lifeLoss: current.lifeLoss + (lifeLoss ?? 0),
       });
     }
     return totals;
@@ -415,12 +417,21 @@ export function AttackTargetPicker({
     ? { x: "calc(100vw - 32px)" }
     : { x: 0 };
 
-  const sidePadding = mode === "all" ? "px-8" : "px-4 sm:px-6";
+  // Leave 4px between a target and Peek. With the full 12px overhang
+  // this takes the drawn width (at least 36px) minus 4px. Below 452px
+  // the 420px card may have less than 16px beside it, so account for
+  // the overlay's 0.75rem gutter instead. Distribute can fill its column.
+  const sidePadding = mode === "all"
+    ? "px-8 pointer-coarse:px-[max(32px,2.25rem_-_4px)] @max-[452px]:pointer-coarse:px-[max(2.25rem,48px_-_0.75rem)]"
+    : "px-4 sm:px-6";
+  const rowPadding = mode === "all"
+    ? sidePadding
+    : `${sidePadding} pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)] sm:pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)]`;
 
   return createPortal(
     <>
       <motion.div
-        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[max(env(safe-area-inset-left),0.75rem)] pr-[max(env(safe-area-inset-right),0.75rem)]`}
+        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[calc(env(safe-area-inset-left,0px)_+_0.75rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.75rem)]`}
         style={{ ...SCREEN_ZOOM, pointerEvents: peeked ? "none" : undefined }}
         animate={slideTransform}
         transition={
@@ -431,7 +442,7 @@ export function AttackTargetPicker({
       >
         {/* Wrapper: positioning context for the PeekTab, which sits at the
             wrapper's right edge OUTSIDE the card. The card clips its own overflow
-            (overflow-hidden), so the tab's ~12px `translate-x-1/3` overhang no
+            (overflow-x-hidden), so the tab's ~12px overhang no
             longer forces a stray horizontal scrollbar the way it did when the tab
             lived inside the scroll container. Mirrors DialogShell, including
             being the dialog boundary, so useKeyboardShortcuts leaves Enter/Space
@@ -486,7 +497,7 @@ export function AttackTargetPicker({
                 `overflow-x-auto`); the card's `overscroll-contain` stops a mobile
                 scroll from chaining to the board behind; `thin-scrollbar` keeps any
                 needed scrollbar unobtrusive. */}
-            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${sidePadding}`}>
+            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${rowPadding}`}>
               {mode === "all" ? (
                 /* Attack All mode: one button per target every selected attacker
                    can legally attack (the engine-provided intersection). */
@@ -764,7 +775,7 @@ export function AttackTargetPicker({
             </div>
 
             {/* Footer — pinned actions, so Confirm/Cancel never scroll away */}
-            <div className={`shrink-0 border-t border-white/10 pb-5 pt-3 ${sidePadding}`}>
+            <div className={`shrink-0 border-t border-white/10 pb-5 pt-3 ${rowPadding}`}>
               {mode === "distribute" && (
                 <>
                   <button
@@ -786,10 +797,17 @@ export function AttackTargetPicker({
               </button>
             </div>
           </div>
-          <PeekTab onClick={() => setPeeked(true)} />
+          <PeekTab onClick={() => setPeeked(true)} placement="tight" />
         </div>
       </motion.div>
-      {peeked && <RestoreTab onClick={() => setPeeked(false)} />}
+      {/* The column's box as a size container, so the tab can tell how tall the column is below the
+          top safe-area inset and the connection banner (the padding keeps both out of the queried
+          height). */}
+      {peeked && (
+        <div className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.floatingOverlay} pt-[calc(env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] [container-type:size]`}>
+          <RestoreTab onClick={() => setPeeked(false)} />
+        </div>
+      )}
     </>,
     host,
   );
@@ -825,7 +843,8 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
         scale: { delay: 0.1, duration: 0.2 },
         boxShadow: { duration: 2.4, repeat: Infinity, ease: "easeInOut" },
       }}
-      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
+      data-peek-tab=""
+      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl pointer-events-auto ${PEEK_RESTORE_TAB} ${PEEK_RESTORE_BESIDE_MENU} border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

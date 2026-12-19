@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AdditionalCost, AdditionalCostOrigin, TargetRef};
@@ -437,7 +438,10 @@ fn behold_damage_reads_the_selected_occurrence() {
             let _ = runner.cast(growth).target_objects(&[chosen]).commit();
             runner.resolve_top();
             assert_eq!(runner.state().stack.len(), 1);
-            assert_eq!(runner.state().objects[&chosen].power, Some(7));
+            assert_eq!(
+                runner.state().objects[&chosen].power(Reader::Outside),
+                Some(7)
+            );
         }
         if let Some(motion) = motion {
             if response == Some("Boomerang") {
@@ -451,7 +455,10 @@ fn behold_damage_reads_the_selected_occurrence() {
             assert_ne!(runner.state().objects[&chosen].incarnation, incarnation);
             if response == Some("Ephemerate") {
                 assert_eq!(runner.state().objects[&chosen].zone, Zone::Battlefield);
-                assert_eq!(runner.state().objects[&chosen].power, Some(4));
+                assert_eq!(
+                    runner.state().objects[&chosen].power(Reader::Outside),
+                    Some(4)
+                );
             } else {
                 assert_eq!(runner.state().objects[&chosen].zone, Zone::Hand);
             }
@@ -473,7 +480,10 @@ fn behold_damage_reads_the_selected_occurrence() {
         assert_priority(&runner);
         assert!(runner.state().stack.is_empty());
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
-        assert_eq!(runner.state().objects[&target].damage_marked, damage);
+        assert_eq!(
+            runner.state().objects[&target].damage_marked(Reader::Outside),
+            damage
+        );
         // CR 120.8: Dealing zero damage produces no damage event.
         let expected_hits = if damage == 0 {
             vec![]
@@ -826,7 +836,10 @@ fn paying_casualty_does_not_enable_the_declined_behold_rider() {
     for damage in [3, 6] {
         runner.resolve_top();
         assert_priority(&runner);
-        assert_eq!(runner.state().objects[&target].damage_marked, damage);
+        assert_eq!(
+            runner.state().objects[&target].damage_marked(Reader::Outside),
+            damage
+        );
     }
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().objects[&dragon].zone, Zone::Battlefield);

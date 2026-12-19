@@ -10,6 +10,14 @@ use crate::types::*;
 use engine::game::deck_validation::GrantableCommanderFiller;
 use engine::types::match_config::MatchConfig;
 
+/// CR 903.13e: the most commander fillers a view's
+/// `grantable_commander_fillers` holds. The grants come from the engine's
+/// concession table, deduplicated by card name -- two cards today (The
+/// Prismatic Piper, Faceless One) -- and a P2P guest refuses a view that lists
+/// more (`draftProtocol.ts`), so a peer cannot hand the deck workspace an
+/// unbounded list. The headroom is for a future CR-named set.
+pub const MAX_VIEW_GRANTABLE_COMMANDER_FILLERS: usize = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FifoProgressView {
     pub completed_steps: u64,
@@ -837,7 +845,8 @@ pub struct DraftPlayerView {
     /// derived: the client must never re-derive it from the set codes.
     /// Rendered by `PoolPanel` (the grant lines) and by `LimitedDeckBuilder`
     /// (the addable list); the caps and the CR 903.13e commander-condition stay
-    /// engine-enforced in `validate_limited_deck`.
+    /// engine-enforced in `validate_limited_deck`. At most
+    /// [`MAX_VIEW_GRANTABLE_COMMANDER_FILLERS`] entries.
     pub grantable_commander_fillers: Vec<GrantableCommanderFiller>,
     /// CR 903.13f(3): every set this draft was latched to, as OPAQUE courier
     /// tokens for the engine functions that map contained sets to a
@@ -2161,6 +2170,17 @@ mod tests {
     use crate::session;
 
     use engine::types::player::PlayerId;
+
+    // CR 903.13e: every set the rule names, contained in one draft, concedes
+    // its fillers; the view's cap holds them all, so no guest refuses a view a
+    // host can build.
+    #[test]
+    fn every_conceded_filler_fits_the_view_cap() {
+        let conceded =
+            engine::game::deck_validation::draft_set_concessions_for(["CMR", "CMM", "CLB"]);
+        assert!(!conceded.fillers.is_empty());
+        assert!(conceded.fillers.len() <= MAX_VIEW_GRANTABLE_COMMANDER_FILLERS);
+    }
 
     fn test_session(pod_size: u8) -> (DraftSession, FixturePackSource) {
         let config = DraftConfig {

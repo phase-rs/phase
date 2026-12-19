@@ -7,7 +7,10 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { applyScreenShake } from "../../components/animation/ScreenShake.tsx";
-import { zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { swingHome } from "../../components/animation/CardSlamAnimation.tsx";
+import { battlefieldSummary, measureDrawHand, permanentSurface, playerHudSurface, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import type { ParticleCanvasHandle } from "../../components/animation/ParticleCanvas.tsx";
 import { currentSnapshot } from "../../hooks/useGameDispatch.ts";
 import type { VfxQuality } from "../types.ts";
@@ -20,6 +23,7 @@ import type {
   ActiveRippleReveal,
   ClassicPresenter,
   DeathClone,
+  HandDrawRequest,
   MeldForgeRequest,
   PendingDeath,
   PendingDeathRequest,
@@ -73,6 +77,7 @@ export interface ClassicPresenterDeps {
   setDeathClones: (update: (previous: DeathClone[]) => DeathClone[]) => void;
   setReveals: (update: (previous: ActiveReveal[]) => ActiveReveal[]) => void;
   setCastArcs: (update: (previous: ActiveCastArc[]) => ActiveCastArc[]) => void;
+  spawnHandDraw: (draw: HandDrawRequest) => void;
   setMillReveals: (update: (previous: ActiveMillReveal[]) => ActiveMillReveal[]) => void;
   setRippleReveals: (update: (previous: ActiveRippleReveal[]) => ActiveRippleReveal[]) => void;
   setMeldForges: (update: (previous: ActiveMeldForge[]) => ActiveMeldForge[]) => void;
@@ -94,7 +99,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
 
   /** Query the actual DOM position of a player's HUD element. */
   const playerHudPosition = (playerId: number): Point => {
-    const el = document.querySelector(`[data-player-hud="${playerId}"]`);
+    const el = playerHudSurface(playerId);
     if (el) {
       const rect = el.getBoundingClientRect();
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -224,6 +229,9 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
       ]);
     },
 
+    spawnHandDraw: deps.spawnHandDraw,
+    measureDrawHand,
+
     spawnMillReveal: (cards, timing, from, to, timeScale) => {
       const id = ++millRevealIdCounter;
       deps.setMillReveals((prev) => [
@@ -296,15 +304,41 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     objectPosition,
     playerHudPosition,
     stackPosition,
-    damageTargetPosition: (target) =>
-      "Player" in target
-        ? playerHudPosition(target.Player)
-        : (objectPosition(target.Object) ?? {
-            x: window.innerWidth / 2,
-            y: window.innerHeight / 2,
-          }),
+    damageTargetPosition: (target, combat) => {
+      if ("Player" in target) return playerHudPosition(target.Player);
+      const id = target.Object;
+      if (!combat) return objectPosition(id) ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+      // Focused multiplayer mounts only one opponent's board. The other
+      // creatures still belong to their controllers' visible seat tabs.
+      const bounds = presentingBounds();
+      const surface = permanentSurface(id);
+      if (surface) {
+        // A return hit or another blocker's strike can arrive mid-swing.
+        const point = visibleCentre(visibleRect(surface, swingHome(surface)), bounds);
+        if (point) return point;
+      }
+      const summary = battlefieldSummary(id);
+      if (summary) {
+        const point = visibleCentre(visibleRect(summary), bounds);
+        if (point) return point;
+      }
+      const controller = useGameStore.getState().gameState?.objects[id]?.controller;
+      const seat = controller == null ? null : playerHudSurface(controller);
+      if (!seat) return null;
+      // A crowded split board scrolls its seat headers with their panes.
+      const rect = visibleRect(seat);
+      const centre = visibleCentre(rect, bounds);
+      if (!centre) return null;
+      // Life changes (including simultaneous lifelink) use the seat centre.
+      // Put the creature's damage by the left edge of the visible tab.
+      return { x: Math.min(centre.x, Math.max(bounds.left, rect.left) + 4), y: centre.y };
+    },
     center: (rect) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }),
-    cardElement: findCardElement,
+    cardElement: (id, combat) => {
+      if (!combat) return findCardElement(id);
+      const card = permanentSurface(id);
+      return card && visibleCentre(visibleRect(card, swingHome(card)), presentingBounds()) ? card : null;
+    },
     pileRect: (pile, seat) =>
       document.querySelector<HTMLElement>(`[data-${pile}-pile="${seat}"]`)?.getBoundingClientRect() ??
       null,

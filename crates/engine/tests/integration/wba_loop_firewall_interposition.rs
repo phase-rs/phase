@@ -1,6 +1,7 @@
 //! CR 732.2a INTERPOSITION acceptance: an observer on the combo board does not refuse the
 //! loop-shortcut offer, since CR 732.2b gives every other player the deviation mechanism.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::zones::create_object;
@@ -641,7 +642,7 @@ fn pinned_mill_base() -> GameState {
         obj.abilities = Arc::new(Vec::new());
         obj.base_abilities = Arc::new(Vec::new());
         obj.keywords.clear();
-        obj.counters.clear();
+        obj.counters_mut(Reader::Outside).clear();
     }
     state
 }

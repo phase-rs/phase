@@ -3,6 +3,7 @@
 //! Production adapters consume this projection while the existing action UI
 //! remains the exposed authority until its separately reviewed cutover.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -36,8 +37,8 @@ use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, CastingVariant, CombatDamageAssignmentMode,
     ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
     CounterRemovalResponse, GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
-    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PileSide, PtDirection,
-    ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
+    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PendingCast, PileSide,
+    PtDirection, ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{
@@ -821,7 +822,15 @@ pub(crate) fn scry_prompt_id_for_viewer(
     let WaitingFor::ScryChoice { player, .. } = &state.waiting_for else {
         return None;
     };
-    if interaction_submitter_for_owner(state, *player) != viewer
+    single_prompt_id_for_viewer(state, *player, viewer)
+}
+
+pub(crate) fn single_prompt_id_for_viewer(
+    state: &GameState,
+    player: PlayerId,
+    viewer: PlayerId,
+) -> Option<InteractionId> {
+    if interaction_submitter_for_owner(state, player) != viewer
         || state
             .interaction_session_id
             .as_ref()
@@ -2160,6 +2169,7 @@ fn mana_route_projection(
 fn mana_group_projection(
     waiting_for: &WaitingFor,
     expected_action: ManaGroupAction,
+    external_pending: Option<&PendingCast>,
 ) -> Result<Option<ManaGroupProjection>, InteractionReasonCode> {
     let projection = match waiting_for {
         WaitingFor::PayManaAbilityMana {
@@ -2296,7 +2306,7 @@ fn mana_group_projection(
                     .collect(),
                 candidates,
                 max_batch: 1,
-                allow_cancel: true,
+                allow_cancel: waiting_for.allows_cancel_cast(external_pending),
                 source_id: Some(*spell_object),
             }
         }
@@ -2672,7 +2682,12 @@ fn mana_payment_direct_actions(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
     actions.push(GameAction::PassPriority);
-    actions.push(GameAction::CancelCast);
+    if state
+        .waiting_for
+        .allows_cancel_cast(state.pending_cast.as_deref())
+    {
+        actions.push(GameAction::CancelCast);
+    }
     let mut undo_seen = HashSet::with_capacity(tapped_for_mana.len());
     actions.extend(
         tapped_for_mana
@@ -5684,11 +5699,13 @@ fn selection_projection(
             count,
             source_id,
             up_to: true,
+            min_count,
             unless_filter: None,
             ..
         } => Some(SelectionProjection {
             object_ids: cards.clone(),
-            constraint: count_constraint(0, *count),
+            // An up-to discard ranges `min_count..=count`: 0 for "any number" (CR 107.1c), 1 for "one or more" (from the card text).
+            constraint: count_constraint(*min_count, *count),
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,
             action: SelectionAction::SelectCards,
@@ -6148,7 +6165,7 @@ fn object_surface(
         name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
-        power: object.power,
+        power: object.power(Reader::Outside),
         tapped: Some(object.tapped),
     })
 }
@@ -6289,6 +6306,8 @@ fn interaction_mana_spell_property(property: SpellProperty) -> InteractionManaSp
         SpellProperty::NotOwnedByCaster => InteractionManaSpellProperty::NotOwnedByCaster,
         SpellProperty::NoAbilities => InteractionManaSpellProperty::NoAbilities,
         SpellProperty::WithoutXInManaCost => InteractionManaSpellProperty::WithoutXInManaCost,
+        SpellProperty::Noncreature => InteractionManaSpellProperty::Noncreature,
+        SpellProperty::Kicked => InteractionManaSpellProperty::Kicked,
     }
 }
 
@@ -8718,25 +8737,33 @@ fn selection_power(
                 .copied()
                 .zip(contributions.iter().copied())
                 .collect();
-            selected
-                .iter()
-                .map(|object_id| contribution_by_id.get(object_id).copied().unwrap_or(0))
-                .sum()
+            // CR 702.122a + CR 702.171a: Crew N and Saddle N are paid by tapping
+            // creatures "with total power N or greater"; the selection's total is
+            // the sum of each tapped creature's captured contribution.
+            crate::game::arithmetic::sum_saturating_i32(
+                selected
+                    .iter()
+                    .map(|object_id| contribution_by_id.get(object_id).copied().unwrap_or(0)),
+            )
         }
-        WaitingFor::KeepWithinTotalPowerChoice { .. } => selected
-            .iter()
-            .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
-            .sum(),
+        WaitingFor::KeepWithinTotalPowerChoice { .. } => {
+            crate::game::arithmetic::sum_saturating_i32(
+                selected
+                    .iter()
+                    .filter_map(|object_id| filtered_state.objects.get(object_id))
+                    .filter_map(|object| object.power(Reader::Ability)),
+            )
+        }
         WaitingFor::WardSacrificeChoice { .. } => {
             super::sacrifice::selected_total_power(filtered_state, selected)
         }
-        _ => selected
-            .iter()
-            .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
-            .map(|power| power.max(0))
-            .sum(),
+        _ => crate::game::arithmetic::sum_saturating_i32(
+            selected
+                .iter()
+                .filter_map(|object_id| filtered_state.objects.get(object_id))
+                .filter_map(|object| object.power(Reader::Ability))
+                .map(|power| power.max(0)),
+        ),
     }
 }
 
@@ -9362,12 +9389,15 @@ fn opportunity_for_slot(
             )
         }
         HumanResponseModel::ManaGroups(expected_action) => {
-            let projection =
-                match mana_group_projection(&filtered_state.waiting_for, expected_action) {
-                    Ok(Some(projection)) => projection,
-                    Ok(None) => unreachable!("mana model requires mana projection"),
-                    Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
-                };
+            let projection = match mana_group_projection(
+                &filtered_state.waiting_for,
+                expected_action,
+                filtered_state.pending_cast.as_deref(),
+            ) {
+                Ok(Some(projection)) => projection,
+                Ok(None) => unreachable!("mana model requires mana projection"),
+                Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
+            };
             let required = projection.groups.iter().map(|group| group.min).sum();
             let escape = projection
                 .allow_cancel
@@ -12806,8 +12836,12 @@ fn materialize_response(
             return materialize_combat_relation_response(interaction_id, &projection, response);
         }
         HumanResponseModel::ManaGroups(expected_action) => {
-            let projection = mana_group_projection(&filtered_state.waiting_for, expected_action)?
-                .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            let projection = mana_group_projection(
+                &filtered_state.waiting_for,
+                expected_action,
+                filtered_state.pending_cast.as_deref(),
+            )?
+            .ok_or(InteractionReasonCode::UnsupportedResponse)?;
             return materialize_mana_group_response(
                 interaction_id,
                 &projection,
@@ -13317,6 +13351,37 @@ mod tests {
                 serde_json::from_value::<InteractionManaRestriction>(wire).unwrap(),
                 projected
             );
+        }
+    }
+
+    /// Phase's withdrawal policy: the mana-payment direct action window offers
+    /// CancelCast only while the pending root has not committed an activation
+    /// cost. A cost component commits once it is paid during the activation's
+    /// total-cost payment (CR 601.2h + CR 602.2b).
+    #[test]
+    fn mana_payment_direct_actions_offer_cancel_only_before_activation_commit() {
+        let build = |committed: bool| {
+            let mut state = GameState::new_two_player(1);
+            state.waiting_for = WaitingFor::ManaPayment {
+                player: PlayerId(0),
+                convoke_mode: None,
+            };
+            let mut pending = PendingCast::new(
+                ObjectId(1),
+                crate::types::identifiers::CardId(1),
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                crate::types::mana::ManaCost::NoCost,
+            );
+            pending.activation_cost_committed = committed;
+            state.pending_cast = Some(Box::new(pending));
+            state
+        };
+        for (committed, expect_cancel) in [(false, true), (true, false)] {
+            let state = build(committed);
+            let actions = mana_payment_direct_actions(&state, PlayerId(0), None)
+                .expect("empty board mana payment projects");
+            assert!(actions.contains(&GameAction::PassPriority));
+            assert_eq!(actions.contains(&GameAction::CancelCast), expect_cancel);
         }
     }
 
@@ -14058,8 +14123,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&bear).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
@@ -14876,7 +14941,7 @@ mod counter_removal_projection_tests {
                 .objects
                 .get_mut(&object_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
             CounterCostChoice {
                 object_id,
@@ -14961,15 +15026,44 @@ mod counter_removal_projection_tests {
         );
         assert_eq!(
             state.objects[&left.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&left.counter_type),
             Some(&1)
         );
         assert_eq!(
             state.objects[&right.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&right.counter_type),
             None
         );
+    }
+
+    /// An up-to `DiscardChoice` projects its floor as the count minimum
+    /// ("discard one or more" = 1, a minimum set by the card's own text);
+    /// floor 0 keeps the "any number" range (CR 107.1c).
+    #[test]
+    fn up_to_discard_choice_projects_its_floor() {
+        let mut state = GameState::new_two_player(42);
+        let prompt = |min_count: usize| WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards: vec![ObjectId(1), ObjectId(2)],
+            source_id: ObjectId(100),
+            effect_kind: crate::types::ability::EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        };
+        for (min_count, min) in [(1, 1), (0, 0)] {
+            state.waiting_for = prompt(min_count);
+            let constraint = selection_projection(&state.waiting_for, &state, PlayerId(0))
+                .unwrap()
+                .expect("the discard prompt projects a selection")
+                .constraint;
+            assert_eq!(constraint, SelectionConstraint::Count { min, max: 2 });
+        }
     }
 }

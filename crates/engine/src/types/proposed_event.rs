@@ -14,7 +14,9 @@ use super::ability::{
     LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
-use super::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
+use super::identifiers::{
+    ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt, TrackedSetId,
+};
 use super::keywords::{Keyword, MatchedProtectionQuality};
 use super::mana::{ManaType, UnitDecision};
 use super::phase::Phase;
@@ -938,10 +940,15 @@ pub enum ProposedEvent {
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
-    /// CR 701.37a + CR 614.1a: A creature is about to explore. Replacement
+    /// CR 701.44a + CR 614.1a: A permanent is about to explore. Replacement
     /// effects can modify the explore action (e.g., add a scry prelude).
     Explore {
-        object_id: ObjectId,
+        /// CR 400.7 + CR 701.44c: the exact exploring incarnation, bound once by
+        /// the explore resolver before this proposal. A replacement's explore
+        /// chain carries it onto every explore link, so a departed explorer is
+        /// still the object that explores. Intentionally no serde default: a
+        /// legacy raw-id-only parked event cannot reconstruct this authority.
+        explorer: ObjectIncarnationRef,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -967,6 +974,12 @@ pub enum ProposedEvent {
     /// (Tekuthal, Inquiry Dominus — "proliferate twice instead").
     Proliferate {
         player_id: PlayerId,
+        /// The instruction's source, unknown only in legacy saves.
+        #[serde(default = "crate::types::game_state::zero_object_id")]
+        source_id: ObjectId,
+        /// The instruction may pause for ordering before its first choice frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        referent_set: Option<TrackedSetId>,
         count: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
@@ -1545,9 +1558,11 @@ impl ProposedEvent {
     }
 
     /// CR 701.34a + CR 614.1a: Construct a `Proliferate` proposed event.
-    pub fn proliferate(player_id: PlayerId, count: u32) -> Self {
+    pub fn proliferate(player_id: PlayerId, source_id: ObjectId, count: u32) -> Self {
         Self::Proliferate {
             player_id,
+            source_id,
+            referent_set: None,
             count,
             applied: HashSet::new(),
         }
@@ -2056,12 +2071,22 @@ impl ProposedEvent {
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }
             | ProposedEvent::Destroy { object_id, .. }
-            | ProposedEvent::RemoveCounter { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. } => state
+            | ProposedEvent::RemoveCounter { object_id, .. } => state
                 .objects
                 .get(object_id)
                 .map(|o| o.controller)
                 .unwrap_or(PlayerId(0)),
+            // CR 616.1 + CR 701.44c: the affected object is the exploring
+            // incarnation; once it left, its last known controller chooses —
+            // never a new object at the same id.
+            ProposedEvent::Explore { explorer, .. } => {
+                crate::game::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .unwrap_or(PlayerId(0))
+            }
             // CR 701.50a: The conniving permanent's controller is the affected
             // player — they draw/discard and choose the connive replacement order.
             ProposedEvent::Connive { subject, .. } => subject.controller,
@@ -2162,11 +2187,11 @@ impl ProposedEvent {
             | ProposedEvent::RemoveCounter { object_id, .. }
             | ProposedEvent::Discard { object_id, .. }
             | ProposedEvent::Sacrifice { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. }
             | ProposedEvent::SearchFound { object_id, .. }
             // CR 614.1a: the conniving permanent is the affected object the
             // `valid_card` filter ("a creature you control") is matched against.
             | ProposedEvent::Connive { object_id, .. } => Some(*object_id),
+            ProposedEvent::Explore { explorer, .. } => Some(explorer.object_id),
             ProposedEvent::TokenEntry { entry_ref, .. }
             | ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),
             ProposedEvent::AddCounter { placement, .. } => placement.object_id(),
@@ -2216,6 +2241,27 @@ mod tests {
     use crate::types::attack_target::AttackTarget;
     use crate::types::card_type::CoreType;
     use crate::types::mana::ManaColor;
+
+    #[test]
+    fn proliferate_source_round_trips_and_defaults_for_legacy_events() {
+        let mut event = ProposedEvent::proliferate(PlayerId(1), ObjectId(42), 2);
+        let ProposedEvent::Proliferate { referent_set, .. } = &mut event else {
+            unreachable!()
+        };
+        *referent_set = Some(TrackedSetId(7));
+        let mut wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ProposedEvent>(wire.clone()).unwrap(),
+            event
+        );
+        let fields = wire["Proliferate"].as_object_mut().unwrap();
+        fields.remove("source_id");
+        fields.remove("referent_set");
+        assert_eq!(
+            serde_json::from_value::<ProposedEvent>(wire).unwrap(),
+            ProposedEvent::proliferate(PlayerId(1), ObjectId(0), 2)
+        );
+    }
 
     #[test]
     fn loyalty_cost_root_marker_round_trips_and_defaults_for_legacy_removals() {

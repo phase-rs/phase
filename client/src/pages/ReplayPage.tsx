@@ -4,6 +4,8 @@ import { useNavigate } from "react-router";
 
 import { useAudioContext } from "../audio/useAudioContext";
 import { GameBoard } from "../components/board/GameBoard";
+import { SchemesDialog } from "../components/board/SchemesDialog";
+import { DialogHost } from "../components/modal/DialogHost";
 import { ReplayControls } from "../components/replay/ReplayControls";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
 import { MenuParticles } from "../components/menu/MenuParticles";
@@ -135,6 +137,12 @@ export function ReplayPage() {
         <GameBoard effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
       </div>
       <ReplayControls />
+      {/* The board's Archenemy panel opens this viewer; it mounts inside a
+          DialogHost (anchored only while open, since a replay never acts on a
+          prompt) as on the game page. */}
+      <DialogHost>
+        <SchemesDialog />
+      </DialogHost>
     </div>
   );
 }

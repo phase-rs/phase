@@ -556,6 +556,11 @@ const STATIC_CONTAINS_PATTERNS: &[&str] = &[
     "life total can't change",
     "assigns combat damage equal to its toughness",
     "as though it weren't blocked",
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns combat
+    // damage as though <poss> power were positive" / "~ assigns combat damage as
+    // though <poss> power were positive" (Loot, the Anomaly; Zimone the
+    // Calculating). Routes to the static parser's combat-assignment rule.
+    "power were positive",
     "attacking doesn't cause",
     "as though they had flash",
     "as though those creatures had haste",
@@ -684,6 +689,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
     // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
     // rather than their toughness." (Zilortha, Strength Incarnate).
     if super::oracle_static::is_lethal_damage_determined_by_power_static(lower) {
+        return true;
+    }
+
+    if super::oracle_static::is_global_damage_result_static(lower) {
         return true;
     }
 

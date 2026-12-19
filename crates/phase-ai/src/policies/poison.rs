@@ -49,10 +49,12 @@
 use engine::ai_support::{current_target_selection_targets, legal_actions};
 use engine::game::combat::AttackTarget;
 use engine::game::combat_damage::preview_unblocked_combat_damage;
+use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::player_counter::{
     preview_player_counter_addition, PlayerCounterAdditionPreview,
 };
 use engine::game::engine::{apply_as_current_for_simulation, apply_for_simulation};
+use engine::game::object_reads::Reader;
 use engine::game::players::{self, PoisonLossMeasure, PoisonLossScope};
 use engine::game::sba::check_state_based_actions;
 use engine::types::ability::{AbilityDefinition, Effect, QuantityExpr, ResolvedAbility, TargetRef};
@@ -68,7 +70,7 @@ use crate::features::poison::{
 };
 use crate::features::DeckFeatures;
 
-use super::context::{pending_mode_entry, selected_mode_abilities, PolicyContext};
+use super::context::{pending_mode_entry, selected_mode_abilities, PolicyContext, PolicySweep};
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy, CRITICAL_MAX, STRONG_MAX,
 };
@@ -133,9 +135,15 @@ impl PoisonClockPolicy {
     /// Re-classify the LIVE candidate structurally. Deck-time classification is
     /// deliberately not trusted here — the object on the battlefield may have
     /// been modified since the deck was analyzed.
-    fn contribution<'a>(&self, ctx: &PolicyContext<'a>) -> PoisonContribution<'a> {
+    fn contribution<'a>(
+        &self,
+        ctx: &PolicyContext<'a>,
+        damage: &mut CombatDamageForecast<'_>,
+    ) -> PoisonContribution<'a> {
         match &ctx.candidate.action {
-            GameAction::DeclareAttackers { attacks, .. } => combat_contribution(ctx, attacks),
+            GameAction::DeclareAttackers { attacks, .. } => {
+                combat_contribution(ctx, attacks, damage)
+            }
             _ => candidate_abilities(ctx).map_or(PoisonContribution::None, classify_abilities),
         }
     }
@@ -378,16 +386,23 @@ fn gives_poison(ability: &ResolvedAbility) -> bool {
 fn combat_contribution<'a>(
     ctx: &PolicyContext<'a>,
     attacks: &[(ObjectId, AttackTarget)],
+    damage: &mut CombatDamageForecast<'_>,
 ) -> PoisonContribution<'a> {
     let gains = attacks.iter().filter_map(|(attacker_id, target)| {
         let AttackTarget::Player(defender) = target else {
             return None;
         };
         let attacker = ctx.state.objects.get(attacker_id)?;
+        let damage_as_poison =
+            if damage.results_in_counters(*attacker_id, &TargetRef::Player(*defender), None)? {
+                u32::try_from(attacker.power(Reader::Outside).unwrap_or(0)).unwrap_or(0)
+            } else {
+                0
+            };
         let yielded = poison_yield_parts(
             &attacker.card_types.core_types,
             &attacker.keywords,
-            attacker.power.unwrap_or(0),
+            damage_as_poison,
         );
         (yielded > 0).then_some((*defender, yielded))
     });
@@ -619,8 +634,16 @@ impl TacticalPolicy for PoisonClockPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
         let scalar = ctx.config.policy_penalties.poison_clock_pressure;
-        match self.contribution(ctx) {
+        match self.contribution(ctx, &mut sweep.stack.damage) {
             PoisonContribution::None => {
                 PolicyVerdict::neutral(PolicyReason::new("poison_clock_na"))
             }

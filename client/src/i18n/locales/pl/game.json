@@ -253,15 +253,13 @@
     "endContinuousEffect": "Zakończ efekt {{source}} —",
     "resolve": "Rozpatrz",
     "resolveTooltip": "Przekaż priorytet, aby górny element na stosie mógł zostać rozpatrzony, jeśli każdy gracz również przekaże priorytet. Skrót: Spacja.",
-    "resolveAll": "Rozpatrz wszystko",
+    "resolveAll": "Rozpatrz stos",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż turę",
-    "stopPassing": "Zatrzymaj przekazywanie",
-    "passHint": "Oddaj priorytet",
-    "spaceKey": "Spacja",
-    "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
-    "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
+    "endTurn": "Zakończ turę",
+    "stopPassing": "Nie pasuj",
+    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
+    "passing": "Pasowanie…",
     "resolvingStack": "Rozpatrywanie stosu..."
   },
   "cardReport": {
@@ -876,6 +874,7 @@
     "assignRemainingTo_other": "Przydziel pozostałe {{count}} obrażenia do: {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Oficjalne tłumaczenie",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1331,7 +1330,9 @@
         "commander": "twojego dowódcy",
         "notOwnedByCaster": "czarów, których nie posiadasz",
         "noAbilities": "czarów bez zdolności",
-        "withoutXInManaCost": "czarów bez {X} w koszcie many"
+        "withoutXInManaCost": "czarów bez {X} w koszcie many",
+        "noncreature": "czarów niebędących stworzeniami",
+        "kicked": "czarów z kickerem"
       },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",
@@ -1923,6 +1924,8 @@
       "titleConnive_one": "Connive — Odrzuć kartę",
       "titleConnive_other": "Connive — Odrzuć {{count}} kart",
       "titleUpTo": "Odrzuć do {{count}} kart",
+      "titleMin_one": "Odrzuć co najmniej {{count}} kartę",
+      "titleMin_other": "Odrzuć co najmniej {{count}} kart",
       "titleExact_one": "Odrzuć kartę",
       "titleExact_other": "Odrzuć {{count}} kart",
       "titleWard": "Ward — Odrzuć kartę",
@@ -1935,6 +1938,8 @@
       },
       "subtitleUpTo_one": "Wybierz do {{count}} karty do odrzucenia",
       "subtitleUpTo_other": "Wybierz do {{count}} kart do odrzucenia",
+      "subtitleMin_one": "Wybierz co najmniej {{count}} kartę do odrzucenia",
+      "subtitleMin_other": "Wybierz co najmniej {{count}} kart do odrzucenia",
       "subtitleUnless": "Wybierz {{count}} kart lub 1 pasującą kartę do odrzucenia",
       "subtitleExact_one": "Wybierz {{count}} kartę do odrzucenia",
       "subtitleExact_other": "Wybierz {{count}} kart do odrzucenia",
@@ -2577,6 +2582,69 @@
   "choiceModal": {
     "holdForFullCard": "Przytrzymaj, aby zobaczyć całą kartę"
   },
+  "entryPayment": {
+    "payToEnter": "Zapłacić {{amount}} pkt. życia, aby {{name}} wszedł odtapowany?",
+    "payQuestion": "Zapłacić {{amount}} pkt. życia?",
+    "discardToEnter": "Odrzucić ląd, aby {{name}} wszedł na pole bitwy?",
+    "discardQuestion": "Odrzucić ląd za {{name}}?",
+    "pay": "Zapłać {{amount}} pkt. życia",
+    "decline": "Nie płać",
+    "tapped": "{{action}} · wchodzi przekręcony",
+    "untapped": "{{action}} · wchodzi odkręcony",
+    "change": "Życie: {{before}} → {{after}}",
+    "unchanged": "Życie pozostaje na poziomie {{before}}",
+    "discard": "Odrzuć ląd",
+    "graveyard": "Umieść {{name}} na cmentarzu",
+    "keep": "Nie odrzucaj lądu"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Spójrz na {{count}} kartę",
+      "lookAtTop_few": "Spójrz na {{count}} karty",
+      "lookAtTop_many": "Spójrz na {{count}} kart",
+      "lookAtTop_other": "Spójrz na {{count}} karty",
+      "lookAtTopPlayer_one": "Spójrz na {{count}} wierzchnią kartę z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_few": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_many": "Spójrz na {{count}} wierzchnich kart z biblioteki gracza {{player}}",
+      "lookAtTopPlayer_other": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}"
+    },
+    "shuffleQuestion": "Potasować twoją bibliotekę?",
+    "shufflePlayerQuestion": "Potasować bibliotekę gracza {{player}}?",
+    "keepOrder": "Zachowaj tę kolejność",
+    "shuffle": "Potasuj bibliotekę",
+    "shufflePlayer": "Potasuj bibliotekę gracza {{player}}",
+    "alwaysShuffle": "Zawsze tasuj",
+    "alwaysShufflePlayer": "Zawsze tasuj bibliotekę gracza {{player}}",
+    "neverShuffle": "Nigdy nie tasuj",
+    "dontDraw": "Nie dobieraj",
+    "neverDraw": "Nigdy nie dobieraj",
+    "alwaysAccept": "Zawsze akceptuj",
+    "alwaysDecline": "Zawsze odrzucaj",
+    "draw_one": "Dobierz kartę",
+    "drawQuestion_one": "Dobrać kartę?",
+    "draw_few": "Dobierz {{count}} karty",
+    "drawQuestion_few": "Dobrać {{count}} karty?",
+    "draw_many": "Dobierz {{count}} kart",
+    "drawQuestion_many": "Dobrać {{count}} kart?",
+    "draw_other": "Dobierz {{count}} karty",
+    "drawQuestion_other": "Dobrać {{count}} karty?",
+    "drawPlayer_one": "Niech {{player}} dobierze kartę",
+    "drawPlayerQuestion_one": "Czy {{player}} ma dobrać kartę?",
+    "drawPlayer_few": "Niech {{player}} dobierze {{count}} karty",
+    "drawPlayerQuestion_few": "Czy {{player}} ma dobrać {{count}} karty?",
+    "drawPlayer_many": "Niech {{player}} dobierze {{count}} kart",
+    "drawPlayerQuestion_many": "Czy {{player}} ma dobrać {{count}} kart?",
+    "drawPlayer_other": "Niech {{player}} dobierze {{count}} karty",
+    "drawPlayerQuestion_other": "Czy {{player}} ma dobrać {{count}} karty?",
+    "alwaysDraw_one": "Zawsze dobieraj",
+    "alwaysDraw_few": "Zawsze dobieraj {{count}} karty",
+    "alwaysDraw_many": "Zawsze dobieraj {{count}} kart",
+    "alwaysDraw_other": "Zawsze dobieraj {{count}} karty",
+    "alwaysDrawPlayer_one": "Niech {{player}} zawsze dobiera kartę",
+    "alwaysDrawPlayer_few": "Niech {{player}} zawsze dobiera {{count}} karty",
+    "alwaysDrawPlayer_many": "Niech {{player}} zawsze dobiera {{count}} kart",
+    "alwaysDrawPlayer_other": "Niech {{player}} zawsze dobiera {{count}} karty"
+  },
   "optionalEffect": {
     "sourceFallback": "Efekt",
     "title": "{{name}} - Efekt opcjonalny",
@@ -2799,7 +2867,21 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toNextTurn": "Następna tura"
+    "toNextTurn": "Do następnej tury",
+    "goTo": {
+      "Untap": "Do odwracania",
+      "Upkeep": "Do utrzymania",
+      "Draw": "Do dobierania",
+      "PreCombatMain": "Do głównej fazy 1",
+      "BeginCombat": "Do walki",
+      "DeclareAttackers": "Do atakujących",
+      "DeclareBlockers": "Do blokujących",
+      "CombatDamage": "Do obrażeń",
+      "EndCombat": "Do końca walki",
+      "PostCombatMain": "Do głównej fazy 2",
+      "End": "Do kroku końca",
+      "Cleanup": "Do sprzątania"
+    }
   },
   "outsideGame": {
     "fromExile": "Z wygnania",
@@ -2931,7 +3013,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Ten punkt przywracania nie należy do bieżącej gry.",

@@ -6,6 +6,7 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::*;
@@ -184,7 +185,7 @@ fn run_k(def: AbilityDefinition, picks: &[Pick], elim: Option<usize>, kicked: bo
     out.phased = s.players.iter().map(|p| p.is_phased_out()).collect();
     out.victim_exiled = s.objects[&victim].zone == Zone::Exile;
     out.counters = s.objects[&c]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

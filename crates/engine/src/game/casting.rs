@@ -1,4 +1,6 @@
 use crate::game::cost_payability::AbilityCostPayability;
+use crate::game::object_reads::Reader;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_references_target_player, is_variable_remove_counter_cost_count, AbilityBlockKind,
     AbilityBlockReason, AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
@@ -998,6 +1000,20 @@ enum InstanceElection<'a> {
     BaseDefault,
 }
 
+/// CR 601.2b + CR 702.33g: which optional-additional-cost declaration's target
+/// requirements a castability target check evaluates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SpellTargetDeclaration {
+    /// Legacy "some declaration has legal targets" reading: base targets or the
+    /// paid-instead override for queue-synthesized additional costs.
+    Any,
+    /// The optional additional cost is declined: base targets only.
+    Unpaid,
+    /// The optional additional cost is paid: the paid-instead override replaces
+    /// the base target set (CR 702.33g).
+    Paid,
+}
+
 pub struct PriorityCastProbe {
     player: PlayerId,
     state: GameState,
@@ -1008,8 +1024,13 @@ pub struct PriorityCastProbe {
     /// own cost against the routes found so far.
     filter_land_routes: RefCell<FilterLandRouteCache>,
     // These answers depend only on this probe's immutable state and caster.
-    spell_target_verdicts: RefCell<HashMap<ObjectId, bool>>,
+    spell_target_verdicts: RefCell<HashMap<(ObjectId, SpellTargetDeclaration), bool>>,
     choosable_spell_modes: RefCell<HashMap<ObjectId, Option<Vec<usize>>>>,
+    /// One reusable state copy for the optional-kicker mana probe, cloned
+    /// lazily only if an unaffordable Kicker spell needs it. Reusing it across
+    /// spells in one legal-action sweep avoids cloning the whole GameState per
+    /// Kicker card.
+    kicker_probe_scratch: RefCell<Option<Box<GameState>>>,
 }
 
 /// Incremental memo behind [`PriorityCastProbe::any_filter_land_route`]: a
@@ -1053,6 +1074,7 @@ impl PriorityCastProbe {
             filter_land_routes: RefCell::default(),
             spell_target_verdicts: RefCell::default(),
             choosable_spell_modes: RefCell::default(),
+            kicker_probe_scratch: RefCell::default(),
         }
     }
 
@@ -1505,6 +1527,7 @@ pub(crate) fn is_blocked_by_cant_play_lands(
                         stack_trigger_context: None,
                         pre_entry_battlefield: None,
                         linked_pile: None,
+                        last_created_set: None,
                     };
                     // CR 712.12 + CR 101.2: a spell//land modal card is played
                     // as its land back face, so the prohibition is read on that
@@ -3791,6 +3814,24 @@ pub(crate) fn effective_spell_keyword_instances(
     keywords
 }
 
+/// CR 702.33a + CR 702.33d: the single live "kicked?" lookup shared by spell
+/// filters and the payment-time [`SpellMeta`] snapshot. Kicker is declared
+/// during announcement, before the cost lock and payment, so the live
+/// `PendingCast` context is authoritative for an in-flight cast. Fall back to
+/// the object's cast-link `kickers_paid` stamp only when no pending cast owns
+/// this object (post-finalization / direct unit fixtures).
+pub(crate) fn spell_was_kicked(state: &GameState, object_id: ObjectId) -> bool {
+    match state.pending_cast.as_deref() {
+        Some(pending) if pending.object_id == object_id => {
+            !pending.ability.context.kickers_paid.is_empty()
+        }
+        _ => state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| !obj.kickers_paid.is_empty()),
+    }
+}
+
 pub(super) fn build_spell_meta(
     state: &GameState,
     caster: PlayerId,
@@ -3812,6 +3853,11 @@ pub(super) fn build_spell_meta(
     // no keyword instance granted to this spell cast (Jasmine Boreal of the
     // Seven's "creature spells with no abilities" reading).
     let has_no_abilities = object_has_no_abilities(obj) && keyword_kinds.is_empty();
+    let was_kicked = if spell_was_kicked(state, object_id) {
+        crate::types::mana::KickerStatus::Kicked
+    } else {
+        crate::types::mana::KickerStatus::NotKicked
+    };
     Some(SpellMeta {
         types: object_type_names(obj),
         subtypes: obj.card_types.subtypes.clone(),
@@ -3859,6 +3905,7 @@ pub(super) fn build_spell_meta(
             SpellCasterRelation::NotOwned
         },
         has_no_abilities,
+        was_kicked,
     })
 }
 
@@ -5333,7 +5380,7 @@ fn live_collection_counter_play_permission_source(
 }
 
 fn has_collection_counter(obj: &crate::game::game_object::GameObject) -> bool {
-    obj.counters
+    obj.counters(Reader::Ability)
         .get(&crate::types::counter::CounterType::Generic(
             "collection".to_string(),
         ))
@@ -6402,7 +6449,9 @@ impl GraveyardPermissionSource<'_> {
 /// changed one, so it is never offered (it fails closed).
 fn grant_digest(definition: &StaticDefinition) -> Option<crate::types::game_state::GrantDigest> {
     use std::hash::{Hash, Hasher};
-    let serialized = serde_json::to_string(definition).ok()?;
+    let serialized =
+        crate::types::ability::without_printed_clauses(|| serde_json::to_string(definition))
+            .ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     serialized.hash(&mut hasher);
     Some(crate::types::game_state::GrantDigest(format!(
@@ -6476,7 +6525,7 @@ fn exile_permission_pools_empty(state: &GameState) -> bool {
             state
                 .objects
                 .get(id)
-                .is_some_and(|obj| !obj.counters.is_empty())
+                .is_some_and(|obj| !obj.counters(Reader::Ability).is_empty())
         })
 }
 
@@ -6519,7 +6568,7 @@ fn exile_permission_pools_cannot_offer(state: &GameState, candidate: ObjectId) -
         && state
             .objects
             .get(&candidate)
-            .is_none_or(|obj| obj.counters.is_empty())
+            .is_none_or(|obj| obj.counters(Reader::Ability).is_empty())
 }
 
 /// CR 607.2a: The turn ledger tracks when an exile happened. The live links
@@ -6579,7 +6628,7 @@ fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) 
                 state
                     .objects
                     .get(*id)
-                    .is_some_and(|obj| matcher.count_in(&obj.counters) > 0)
+                    .is_some_and(|obj| matcher.count_in(obj.counters(Reader::Ability)) > 0)
             })
             .copied()
             .collect(),
@@ -6644,10 +6693,11 @@ fn exile_permission_pool_contains(
                         && super::players::pair_compatible(entry.supplier, source.supplier)
                 })
         }
-        ExileCardPool::CounterLinked { matcher } => state
-            .objects
-            .get(&candidate)
-            .is_some_and(|obj| obj.zone == Zone::Exile && matcher.count_in(&obj.counters) > 0),
+        ExileCardPool::CounterLinked { matcher } => {
+            state.objects.get(&candidate).is_some_and(|obj| {
+                obj.zone == Zone::Exile && matcher.count_in(obj.counters(Reader::Ability)) > 0
+            })
+        }
     };
     if !in_pool {
         return false;
@@ -7429,6 +7479,7 @@ fn holder_bound_condition_is_modeled(condition: &StaticCondition) -> bool {
     match condition {
         StaticCondition::DuringYourTurn
         | StaticCondition::DuringOpponentsTurn
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::IsPresent { .. } => true,
         StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
@@ -9441,6 +9492,7 @@ pub fn graveyard_cast_payable_by_some_option(
 
 #[cfg(test)]
 mod pool_payability_tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::spell_cost_is_payable_from_pool;
@@ -9510,7 +9562,9 @@ mod pool_payability_tests {
                 .expect("the hostile mana source exists");
             object.card_types.core_types.push(CoreType::Land);
             object.tapped = true;
-            object.counters.insert(storage.clone(), 7);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(storage.clone(), 7);
             Arc::make_mut(&mut object.abilities).extend([
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16817,7 +16871,7 @@ impl<'a> SpellCostView<'a> {
             && object.back_face.is_none()
             && !object.face_down
             && object.stickers.is_empty()
-            && object.counters.is_empty()
+            && object.counters(Reader::Ability).is_empty()
             && matches!(filter, TargetFilter::Typed(typed) if typed.properties.iter().all(fixed_pt_gate))
             && *self.origin_characteristics_stable.get_or_init(|| {
                 !super::layers::cast_may_change_layer_characteristics(self.state, object)
@@ -16956,7 +17010,7 @@ pub fn spell_cost_projections() -> usize {
 
 /// CR 601.2a + CR 601.2f: Read characteristics from a detached state in which
 /// the proposed spell has left its origin and is controlled by its caster.
-fn project_spell_on_stack(
+pub(super) fn project_spell_on_stack(
     state: &GameState,
     caster: PlayerId,
     spell_id: ObjectId,
@@ -17331,7 +17385,7 @@ mod spell_pt_projection_tests {
         assert_eq!(origin, Zone::Hand);
         assert!(state.players[0].hand.contains(&spell));
         assert!(!unannounced.players[0].hand.contains(&spell));
-        assert_eq!(unannounced.objects[&spell].power, Some(1));
+        assert_eq!(unannounced.objects[&spell].power(Reader::Outside), Some(1));
         assert_eq!(
             unannounced
                 .stack
@@ -17355,7 +17409,7 @@ mod spell_pt_projection_tests {
         unannounced.resolving_stack_entry = unannounced.stack.pop_back();
         super::super::layers::mark_layers_full(&mut unannounced);
         super::super::layers::flush_layers(&mut unannounced);
-        assert_eq!(unannounced.objects[&spell].power, Some(1));
+        assert_eq!(unannounced.objects[&spell].power(Reader::Outside), Some(1));
         let (announced, origin) = project_spell_on_stack(&state, P1, spell, None).unwrap();
         assert_eq!(origin, Zone::Hand);
         assert_eq!(announced.objects[&spell].controller, P1);
@@ -19738,8 +19792,8 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
         return false;
     };
     obj.mana_cost = form.mana_cost.clone();
-    obj.power = Some(form.power);
-    obj.toughness = Some(form.toughness);
+    obj.set_power(Some(form.power));
+    obj.set_toughness(Some(form.toughness));
     obj.color = form.colors.clone();
     obj.prototype_form = Some(form);
     true
@@ -19751,8 +19805,8 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
 pub(crate) fn clear_prototype_form(obj: &mut crate::game::game_object::GameObject) {
     obj.prototype_form = None;
     obj.mana_cost = obj.base_mana_cost.clone();
-    obj.power = obj.base_power;
-    obj.toughness = obj.base_toughness;
+    obj.set_power(obj.copiable_base_power(Reader::Bookkeeping));
+    obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     obj.color = obj.base_color.clone();
 }
 
@@ -24736,9 +24790,10 @@ fn modal_requires_additional_cost_declaration(modal: &crate::types::ability::Mod
     })
 }
 
-pub(crate) fn requires_additional_cost_declaration_before_targets(
-    ability: &ResolvedAbility,
-) -> bool {
+/// CR 601.2b + CR 601.2c + CR 702.33g: the paid "instead" override that owns a
+/// stack target declaration, if the chain has one. The single selector behind
+/// cast entry, the castability preview and the live kicker offer.
+fn additional_cost_paid_declaration(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     // Walk the full sub_ability chain (GiftDelivery nesting) for
     // AdditionalCostPaidInstead with a real target declaration. CR 601.2c is
     // the general target-choice rule; CR 702.33g governs kicker-dependent
@@ -24757,12 +24812,28 @@ pub(crate) fn requires_additional_cost_declaration_before_targets(
                 Some(AbilityCondition::AdditionalCostPaidInstead)
             ) && super::ability_utils::node_has_stack_target_declaration(sub_ability)
             {
-                return true;
+                return Some(sub_ability);
             }
         }
         node = current.sub_ability.as_deref();
     }
-    false
+    None
+}
+
+/// The target constraints of [`additional_cost_paid_declaration`], or the
+/// ability's own when no override declares targets.
+pub(crate) fn additional_cost_paid_declaration_target_constraints(
+    ability: &ResolvedAbility,
+) -> &[crate::types::game_state::TargetSelectionConstraint] {
+    &additional_cost_paid_declaration(ability)
+        .unwrap_or(ability)
+        .target_constraints
+}
+
+pub(crate) fn requires_additional_cost_declaration_before_targets(
+    ability: &ResolvedAbility,
+) -> bool {
+    additional_cost_paid_declaration(ability).is_some()
 }
 
 /// CR 702.174a / CR 601.2b: Gift is always announced before targets when present.
@@ -24851,6 +24922,22 @@ pub fn spell_has_legal_targets_with_probe(
     player: PlayerId,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
+    spell_has_legal_targets_for_declaration_with_probe(
+        state,
+        object_id,
+        player,
+        SpellTargetDeclaration::Any,
+        probe,
+    )
+}
+
+fn spell_has_legal_targets_for_declaration_with_probe(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    declaration: SpellTargetDeclaration,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
     if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
     {
         if state.objects.get(&object_id).is_some_and(|obj| {
@@ -24862,11 +24949,13 @@ pub fn spell_has_legal_targets_with_probe(
         return *probe
             .spell_target_verdicts
             .borrow_mut()
-            .entry(object_id)
-            .or_insert_with(|| spell_has_legal_targets_in_flushed_state(state, object_id, player));
+            .entry((object_id, declaration))
+            .or_insert_with(|| {
+                spell_has_legal_targets_in_flushed_state_for(state, object_id, player, declaration)
+            });
     }
     with_flushed_cast_state(state, player, None, |flushed| {
-        spell_has_legal_targets_in_flushed_state(flushed, object_id, player)
+        spell_has_legal_targets_in_flushed_state_for(flushed, object_id, player, declaration)
     })
 }
 
@@ -25293,7 +25382,7 @@ fn transient_preserves_cast_offer_targets(
             | AddColor { .. }
             | GrantStaticAbility { .. }
             | SwitchPowerToughness
-            | AssignDamageFromToughness
+            | AssignDamageFrom { .. }
             | AssignDamageAsThoughUnblocked
             | AssignNoCombatDamage
             | ChangeController
@@ -25346,6 +25435,20 @@ fn spell_has_legal_targets_in_flushed_state(
     state: &GameState,
     object_id: ObjectId,
     player: PlayerId,
+) -> bool {
+    spell_has_legal_targets_in_flushed_state_for(
+        state,
+        object_id,
+        player,
+        SpellTargetDeclaration::Any,
+    )
+}
+
+fn spell_has_legal_targets_in_flushed_state_for(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    declaration: SpellTargetDeclaration,
 ) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -25415,26 +25518,70 @@ fn spell_has_legal_targets_in_flushed_state(
         None => return true, // Permanent with no spell abilities needs no targets
     };
 
-    let resolved = build_resolved_from_def(&ability_def, obj.id, player);
-    let base_ok = match build_target_slots(state, &resolved) {
-        Ok(target_slots) if target_slots.is_empty() => true,
-        Ok(target_slots) => has_legal_target_assignment_for_ability(
-            state,
-            &resolved,
-            &target_slots,
-            &ability_def.target_constraints,
-        ),
-        Err(_) => false,
+    let build_resolved = |paid: bool| {
+        let mut resolved = build_resolved_from_def(&ability_def, obj.id, player);
+        if paid {
+            resolved.context.additional_cost_paid = true;
+            resolved.set_context_recursive(resolved.context.clone());
+        }
+        resolved
     };
-    if base_ok {
-        return true;
+    let has_legal_assignment =
+        |resolved: &ResolvedAbility,
+         constraints: &[crate::types::game_state::TargetSelectionConstraint]| {
+            match build_target_slots(state, resolved) {
+                Ok(target_slots) if target_slots.is_empty() => true,
+                Ok(target_slots) => has_legal_target_assignment_for_ability(
+                    state,
+                    resolved,
+                    &target_slots,
+                    constraints,
+                ),
+                Err(_) => false,
+            }
+        };
+    let chosen_x_fallback = |resolved: &ResolvedAbility| {
+        ability_target_legality_needs_chosen_x(resolved, ability_def.distribute.as_ref())
+            && (casting_costs::required_additional_cost_can_declare_x(state, player, obj.id)
+                .is_some()
+                || casting_costs::cost_has_x(&obj.mana_cost))
+    };
+    match declaration {
+        SpellTargetDeclaration::Unpaid => {
+            let resolved = build_resolved(false);
+            has_legal_assignment(&resolved, &ability_def.target_constraints)
+                || chosen_x_fallback(&resolved)
+        }
+        SpellTargetDeclaration::Paid => {
+            let base_resolved = build_resolved(false);
+            if requires_additional_cost_declaration_before_targets(&base_resolved) {
+                let resolved = build_resolved(true);
+                let constraints =
+                    additional_cost_paid_declaration_target_constraints(&base_resolved);
+                has_legal_assignment(&resolved, constraints) || chosen_x_fallback(&resolved)
+            } else {
+                // CR 601.2b + CR 601.2c + CR 702.33g: when the paid override
+                // inherits the parent's target instead of declaring its own
+                // ("it deals 4 damage instead"), the live cast declares the
+                // base target before offering the kicker. The paid preview must
+                // preserve that inherited requirement rather than reading the
+                // override's context-ref target as an empty slot list.
+                has_legal_assignment(&base_resolved, &ability_def.target_constraints)
+                    || chosen_x_fallback(&base_resolved)
+            }
+        }
+        SpellTargetDeclaration::Any => {
+            let resolved = build_resolved(false);
+            if has_legal_assignment(&resolved, &ability_def.target_constraints) {
+                return true;
+            }
+            if additional_cost_instead_spell_has_legal_targets(state, &ability_def, obj.id, player)
+            {
+                return true;
+            }
+            chosen_x_fallback(&resolved)
+        }
     }
-    if additional_cost_instead_spell_has_legal_targets(state, &ability_def, obj.id, player) {
-        return true;
-    }
-    ability_target_legality_needs_chosen_x(&resolved, ability_def.distribute.as_ref())
-        && (casting_costs::required_additional_cost_can_declare_x(state, player, obj.id).is_some()
-            || casting_costs::cost_has_x(&obj.mana_cost))
 }
 
 /// The mode choice a modal spell's `ModeChoice` prompt presents, with what it
@@ -26097,10 +26244,10 @@ fn can_feasibly_pay_harmonize_mana_cost_with_probe(
                 && o.card_types
                     .core_types
                     .contains(&crate::types::card_type::CoreType::Creature)
-                && o.power.is_some_and(|power| power > 0)
+                && o.power(Reader::Keyword).is_some_and(|power| power > 0)
                 && !crate::game::restrictions::object_cant_tap(state, o.id)
             {
-                Some((o.id, o.power.unwrap_or(0) as u32))
+                Some((o.id, o.power(Reader::Keyword).unwrap_or(0) as u32))
             } else {
                 None
             }
@@ -26253,6 +26400,56 @@ fn prepared_declaration_pending(prepared: &PreparedSpellCast, player: PlayerId) 
         |def| build_resolved_from_def(def, prepared.object_id, player),
     );
     pending_cast_from_prepared(prepared, resolved)
+}
+
+/// CR 702.33a + CR 702.33d + CR 601.2b: An optional kicker declaration can make
+/// an otherwise unpayable cast payable — e.g. restricted mana that may only pay
+/// for kicked spells (Elfhame Druid, Throne of Makindi) and a spell whose base
+/// cost alone cannot use it. Probe the same per-kicker offerability authority
+/// the announcement prompt uses, publishing the kicked preview cast so
+/// `build_spell_meta` sees the declared kicker while judging mana eligibility.
+fn optional_kicker_declaration_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
+    let Some(additional_cost) = state
+        .objects
+        .get(&prepared.object_id)
+        .and_then(|object| object.additional_cost.clone())
+    else {
+        return false;
+    };
+    if !matches!(additional_cost, AdditionalCost::Kicker { .. }) {
+        return false;
+    }
+    let mut pending = prepared_declaration_pending(prepared, player);
+    pending.additional_cost_flow = Some(additional_cost);
+    if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
+    {
+        let mut scratch = probe.kicker_probe_scratch.borrow_mut();
+        let scratch = scratch.get_or_insert_with(|| Box::new(state.clone()));
+        return casting_costs::next_offerable_kicker_option(
+            scratch,
+            player,
+            &mut pending,
+            casting_costs::KickerOfferContext::PaymentProbe,
+        )
+        .ok()
+        .flatten()
+        .is_some();
+    }
+    let mut scratch = state.clone();
+    casting_costs::next_offerable_kicker_option(
+        &mut scratch,
+        player,
+        &mut pending,
+        casting_costs::KickerOfferContext::PaymentProbe,
+    )
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 /// CR 118.9a + CR 601.2b: the granted alternative cost `player` can pay for
@@ -26673,8 +26870,36 @@ fn can_cast_prepared_now_with_probe(
     // CR 601.2c + CR 700.2a: the spell needs a legal target for each target it
     // requires — for a modal spell, a legal mode selection (see
     // `spell_has_legal_targets_in_flushed_state`).
-    let targets_ok = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
-    let mana_payable = can_feasibly_pay_harmonize_mana_cost_with_probe(
+    let optional_kicker = obj
+        .additional_cost
+        .as_ref()
+        .is_some_and(|additional| matches!(additional, AdditionalCost::Kicker { .. }));
+    // CR 601.2b + CR 702.33g: for a Kicker spell the target requirements and
+    // payment must be judged under the same declaration. A kicked-only cast
+    // (restricted mana, or a kicked "instead" target set) is castable only when
+    // both its kicked target legality and its kicked payment hold; declining
+    // the kicker independently needs unkicked targets and base payment.
+    let (targets_ok, unpaid_targets_ok, kicked_targets_ok) = if optional_kicker {
+        let unpaid = spell_has_legal_targets_for_declaration_with_probe(
+            state,
+            obj.id,
+            player,
+            SpellTargetDeclaration::Unpaid,
+            probe,
+        );
+        let kicked = spell_has_legal_targets_for_declaration_with_probe(
+            state,
+            obj.id,
+            player,
+            SpellTargetDeclaration::Paid,
+            probe,
+        );
+        (unpaid || kicked, unpaid, kicked)
+    } else {
+        let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
+        (any, any, false)
+    };
+    let base_mana_payable = can_feasibly_pay_harmonize_mana_cost_with_probe(
         state,
         player,
         prepared.object_id,
@@ -26709,7 +26934,13 @@ fn can_cast_prepared_now_with_probe(
             probe,
         )
     });
-    let creature_face_ok = targets_ok && mana_payable;
+    let creature_face_ok = if optional_kicker {
+        (unpaid_targets_ok && base_mana_payable)
+            || (kicked_targets_ok
+                && optional_kicker_declaration_is_payable(state, player, prepared, probe))
+    } else {
+        targets_ok && base_mana_payable
+    };
 
     if creature_face_ok {
         return true;
@@ -31297,6 +31528,7 @@ fn apply_mana_spell_grants(
                 stack_trigger_context: None,
                 pre_entry_battlefield: None,
                 linked_pile: None,
+                last_created_set: None,
             };
             if !crate::game::filter::matches_target_filter(
                 rider_view.as_ref().unwrap_or(state),
@@ -32963,16 +33195,19 @@ pub(crate) fn removable_counter_count(
 ) -> u32 {
     match counter_type {
         crate::types::counter::CounterMatch::OfType(ty) => {
-            obj.counters.get(ty).copied().unwrap_or(0)
+            obj.counters(Reader::Ability).get(ty).copied().unwrap_or(0)
         }
         // CR 118.3 + CR 122.1: A remove-counter cost removes one concrete
         // counter type from one object. Match the concrete-type choice used by
         // `resolve_counter_match_for_removal` by capping against the largest
         // removable stack, not the sum across unrelated counter types.
         #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
-        crate::types::counter::CounterMatch::Any => {
-            obj.counters.values().copied().max().unwrap_or(0)
-        }
+        crate::types::counter::CounterMatch::Any => obj
+            .counters(Reader::Ability)
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0),
     }
 }
 
@@ -38600,6 +38835,10 @@ pub fn handle_cancel_cast(
         // is never reminted, so nothing can later resolve a targeter to it.
         crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
             stamp.spell_announcement = None;
+            // CR 733.1 + CR 702.33d: the undone cast's kicker declaration is
+            // reversed with the rest of the announcement, so the card in its
+            // origin zone is not marked kicked for a future cast.
+            stamp.kickers_paid.clear();
         });
         // CR 733.1 + CR 400.7: the undone cast's cost links end with its announcement.
         super::exile_links::end_cast_cost_links(state, pending.object_id);
@@ -39377,7 +39616,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::LifeLost { player, .. }
         | QuantityRef::PartySize { player }
         | QuantityRef::Speed { player }
-        | QuantityRef::LifeGainedThisTurn { player }
+        | QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(player) }
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
@@ -39481,6 +39720,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::LifeGained { basis: LifeGainBasis::TriggeringEvent }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -40996,6 +41236,78 @@ fn activation_mana_component(cost: &AbilityCost) -> ManaCost {
                 super::restrictions::add_mana_cost(&total, &leg)
             }),
         _ => ManaCost::zero(),
+    }
+}
+
+/// CR 601.2f + CR 602.2b: whether an activation's locked total cost contains
+/// a positive payable mana obligation. Folds the captured
+/// snapshot under its locked order and bound Phyrexian announcement — the same
+/// inputs the lock wrote back — then checks every mana leg recursively through
+/// `Composite`. A `NoCost`/`{0}` mana leg (Chthonian Nightmare after its X
+/// energy announcement) is not a positive obligation.
+pub(crate) fn activation_locked_cost_has_positive_mana_leg(
+    snapshot: &ActivationCostSnapshot,
+    pending: &PendingCast,
+) -> bool {
+    let folded = fold_activation_cost(
+        &snapshot.base_cost,
+        snapshot.raise_total,
+        &snapshot.reductions,
+        locked_activation_order(snapshot),
+        pending_native_phyrexian(pending),
+    );
+    ability_cost_has_positive_mana_leg(&folded)
+}
+
+/// CR 601.2f: whether the activation's still-outstanding residual cost carries
+/// a positive payable mana leg.
+pub(crate) fn activation_remaining_cost_has_positive_mana_leg(pending: &PendingCast) -> bool {
+    pending
+        .activation_cost
+        .as_ref()
+        .is_some_and(ability_cost_has_positive_mana_leg)
+}
+
+/// CR 601.2f: exhaustive classification of `AbilityCost` shapes that carry a
+/// positive payable mana obligation. Compositional costs recurse; pure
+/// non-mana costs do not.
+fn ability_cost_has_positive_mana_leg(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Mana { cost } => !cost.is_without_paying_mana(),
+        AbilityCost::ManaDynamic { .. } => true,
+        AbilityCost::Waterbend { cost } => !cost.is_without_paying_mana(),
+        AbilityCost::NinjutsuFamily { mana_cost, .. } => !mana_cost.is_without_paying_mana(),
+        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+            costs.iter().any(ability_cost_has_positive_mana_leg)
+        }
+        AbilityCost::PerCounter { base, .. } => ability_cost_has_positive_mana_leg(base),
+        AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => false,
     }
 }
 
@@ -44458,6 +44770,7 @@ mod sacrifice_cost_context_identity_tests {
     use crate::game::effects::counters::apply_counter_addition;
     use crate::game::filter::{matches_target_filter, FilterContext};
     use crate::game::game_object::AttachTarget;
+    use crate::game::object_reads::Reader;
     use crate::game::sba;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::zones::move_to_zone;
@@ -45024,13 +45337,14 @@ mod sacrifice_cost_context_identity_tests {
             obj.card_types.core_types.push(CoreType::Battle);
             obj.card_types.subtypes = vec!["Siege".to_string()];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
-            obj.defense = Some(3);
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
+            obj.set_defense(Some(3));
             obj.base_defense = Some(3);
-            obj.counters.insert(CounterType::Defense, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 3);
             obj.chosen_attributes.push(ChosenAttribute::Player(P1));
         }
         assert_eq!(runner.state().objects[&battle].protector(), Some(P1));
@@ -45367,6 +45681,62 @@ mod dandan_read_sweep_tests {
         let theirs = create_object(&mut standard, CardId(1), P1, "T".into(), Zone::Graveyard);
         create_object(&mut standard, CardId(2), P0, "M".into(), Zone::Graveyard);
         assert_eq!(non_owner_graveyard_ids(&standard, P0), vec![theirs]);
+    }
+
+    #[test]
+    fn nested_printed_clauses_are_neutral_in_activation_and_grant_identity() {
+        use crate::types::ability::{
+            ContinuousModification, PrintedClause, PrintedProducer, ReplacementDefinition,
+            TriggerDefinition,
+        };
+        use crate::types::display_only::{rules_projection, DisplayOnly};
+        use crate::types::replacements::ReplacementEvent;
+        use crate::types::triggers::TriggerMode;
+
+        let nested = |present: bool| {
+            let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            child.printed_clause = DisplayOnly::new(present.then(|| {
+                Box::new(PrintedClause {
+                    face_name: "Sentinel".into(),
+                    producer: PrintedProducer::Trigger(1),
+                    depth: 1,
+                    fragment: "private".into(),
+                })
+            }));
+            AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::AddTargetReplacement {
+                    replacement: Box::new(
+                        ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
+                    ),
+                    target: TargetFilter::Any,
+                },
+            )
+        };
+        let grant = |def| {
+            StaticDefinition::new(StaticMode::Other("grant".into())).modifications(vec![
+                ContinuousModification::GrantTrigger {
+                    trigger: Box::new(
+                        TriggerDefinition::new(TriggerMode::ChangesZone).execute(def),
+                    ),
+                },
+            ])
+        };
+        let (a, b) = (nested(false), nested(true));
+        assert_ne!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap()
+        );
+        assert_eq!(a, b);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!(format!("{:#?}", a.effect), format!("{:#?}", b.effect));
+        assert_eq!(
+            crate::game::restrictions::ability_fingerprint(&a),
+            crate::game::restrictions::ability_fingerprint(&b)
+        );
+        let (a, b) = (grant(a), grant(b));
+        assert_eq!(rules_projection(&a).unwrap(), rules_projection(&b).unwrap());
+        assert_eq!(grant_digest(&a).unwrap(), grant_digest(&b).unwrap());
     }
 
     /// CR 601.2a: Lurrus's once-per-turn graveyard permission is
@@ -45814,6 +46184,7 @@ mod card_hold_scratch_tests {
 
 #[cfg(all(test, feature = "test-support"))]
 mod pt_exact_mana_tests {
+    use crate::game::object_reads::Reader;
     #[test]
     fn exact_mana_walk_does_not_publish_wall_of_roots_cost() {
         use crate::game::{
@@ -45845,7 +46216,7 @@ mod pt_exact_mana_tests {
             engine::PublicFinalizeMode::RulesOnly,
         )
         .unwrap();
-        assert_eq!(direct.objects[&wall].toughness, Some(4));
+        assert_eq!(direct.objects[&wall].toughness(Reader::Outside), Some(4));
         assert!(speculative
             .events
             .iter()
@@ -45858,14 +46229,14 @@ mod pt_exact_mana_tests {
         );
         assert_eq!(perf_counters::pt_publication_scans(), 0);
         for next in &successors {
-            assert_eq!(next.objects[&wall].toughness, Some(4));
+            assert_eq!(next.objects[&wall].toughness(Reader::Outside), Some(4));
             assert!(matches!(
                 next.waiting_for,
                 crate::types::game_state::WaitingFor::ManaPayment { player: P0, .. }
             ));
             assert_ne!(
-                next.objects[&wall].counters,
-                original.objects[&wall].counters
+                next.objects[&wall].counters(Reader::Outside),
+                original.objects[&wall].counters(Reader::Outside)
             );
             assert_ne!(next.players[0].mana_pool, original.players[0].mana_pool);
             assert_eq!(
@@ -45876,7 +46247,7 @@ mod pt_exact_mana_tests {
             );
             assert_eq!(next.players[0].mana_pool.total(), 1);
         }
-        assert_eq!(original.objects[&wall].toughness, Some(5));
+        assert_eq!(original.objects[&wall].toughness(Reader::Outside), Some(5));
         let mut live = original.clone();
         let result =
             engine::apply(&mut live, P0, GameAction::ActivateManaSource { selection }).unwrap();

@@ -4,6 +4,7 @@
 //! counters (CR 702.80a / CR 702.90c) and the excess reaches the controller
 //! (poison for infect, CR 702.90b). Deathtouch makes lethal a flat 1.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -356,7 +357,10 @@ fn deathtouch_single_damage_is_never_excess() {
     };
     let (_runner, outcome) = cast_ram_through(scenario, source, myr);
 
-    assert_eq!(outcome.state().objects[&myr].damage_marked, 2);
+    assert_eq!(
+        outcome.state().objects[&myr].damage_marked(Reader::Outside),
+        2
+    );
     outcome.assert_life_delta(P1, 0);
     assert!(dealt_to(outcome.events(), TargetRef::Player(P1)).is_empty());
 }

@@ -1,4 +1,5 @@
 use crate::game::combat::{AttackTarget, DamageAssignment, DamageTarget, TrampleKind};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{CostPaidObjectSnapshot, TargetRef, TriggerDefinitionRef};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -356,6 +357,12 @@ fn process_declaration_triggers_with_delayed_phase(
     trigger_events: &[GameEvent],
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    // CR 117.5 + CR 508.2 + CR 509.2: the declaration is over and the active player
+    // would receive priority, so its prompt no longer stands while state-based
+    // actions are checked and the batch is placed.
+    state.set_waiting_for(WaitingFor::Priority {
+        player: super::engine::living_priority_seat(state),
+    });
     let waiting_before = state.waiting_for.clone();
     let mut batch_events = vec![GameEvent::PhaseChanged { phase: state.phase }];
     batch_events.extend_from_slice(trigger_events);
@@ -433,8 +440,9 @@ pub(super) fn finish_declare_attackers(
         Ok(turns::advance_after_empty_attackers(state, events))
     } else {
         priority::reset_priority(state);
+        // CR 800.4j: the state-based check may have removed the active player.
         Ok(WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         })
     }
 }
@@ -456,8 +464,12 @@ pub(super) fn handle_declare_blockers(
 
     // CR 509.1a-c: Validate the submitted whole declaration before quoting a
     // cost. A tax prompt must never bless an illegal or incomplete proposal.
-    super::combat::validate_blockers_for_player(state, player, assignments)
+    let acceptance = super::combat::judge_block_declaration_for_apply(state, player, assignments)
         .map_err(EngineError::InvalidAction)?;
+    // CR 509.1c + CR 805.10d: `apply` takes the declaration here (it lands now
+    // or once its block tax is settled), so this is where a last-resort
+    // acceptance is recorded; read-only checks of the same declaration are not.
+    super::combat::record_block_acceptance(player, assignments, acceptance);
 
     // CR 509.1c + CR 509.1d: Enumerate UnlessPay block-tax static abilities after
     // finalizing the blocker declaration. Defending player pays or declines the
@@ -474,7 +486,7 @@ pub(super) fn handle_declare_blockers(
             },
         });
     }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    super::combat::declare_blockers_for_player_validated(state, player, assignments, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)
@@ -523,7 +535,7 @@ fn restore_block_declaration_backup(
     }
     for (id, was_counters) in backup.counters {
         if let Some(object) = state.objects.get_mut(&id) {
-            object.counters = was_counters.into_iter().collect();
+            *object.counters_mut(Reader::Bookkeeping) = was_counters.into_iter().collect();
         }
     }
 }
@@ -642,9 +654,8 @@ fn maybe_reopen_block_declaration_on_tax_decline(
         return Ok(false);
     }
     // A tax-free way forward means the decline was a choice, not a
-    // strand: the helper proves empty legal first (no subset table), else
-    // the O1 fallback finds a tax-free witness past the subset cap gate,
-    // and full validation confirms it end to end.
+    // strand: the helper checks the empty declaration first, else searches
+    // for a tax-free declaration, and full validation confirms it.
     let can_advance = super::combat::block_tax_decline_can_advance(state, player);
     // B6 soft landing: inside a staged-split replay the intercept's peek
     // already decided advance (peek/replay disagreement is deterministically
@@ -1488,9 +1499,10 @@ pub(super) fn next_blocker_or_finish_declaration(
     // CR 117.1c: The active player receives priority during the declare blockers step,
     // even when no blockers were declared. Required for instants and Ninjutsu-family
     // activations (CR 702.49) — notably Sneak, which is restricted to this step.
+    // CR 800.4j: the next player in turn order does when the active player has left.
     priority::reset_priority(state);
     Ok(WaitingFor::Priority {
-        player: state.active_player,
+        player: super::engine::living_priority_seat(state),
     })
 }
 
@@ -1532,8 +1544,8 @@ mod tests {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -1556,8 +1568,8 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         id
     }
@@ -1731,7 +1743,7 @@ mod tests {
             .as_ref()
             .expect("Enlist trigger must carry tapped creature LKI");
         assert_eq!(snapshot.object_id, helper);
-        assert_eq!(snapshot.lki.power, Some(3));
+        assert_eq!(snapshot.lki.power.read(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -1812,7 +1824,7 @@ mod tests {
 
         assert!(matches!(waiting, WaitingFor::Priority { .. }));
         assert_eq!(state.players[1].life, 15);
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
     }
 
     #[test]
@@ -1868,9 +1880,9 @@ mod tests {
         .unwrap();
 
         assert!(matches!(waiting, WaitingFor::Priority { .. }));
-        assert_eq!(state.objects[&pw].loyalty, Some(2));
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(2));
         assert_eq!(state.players[1].life, 20);
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 702.19b regression: a trample attacker whose power is less than the
@@ -1943,7 +1955,10 @@ mod tests {
         // proving the assignment was applied, not silently dropped. It survives
         // (1 < toughness 2) while the five lethally-damaged blockers are removed
         // by SBAs (CR 704.5g), so it's the one observable post-resolution.
-        assert_eq!(state.objects[&blockers[5]].damage_marked, 1);
+        assert_eq!(
+            state.objects[&blockers[5]].damage_marked(Reader::Outside),
+            1
+        );
     }
 
     /// CR 702.19b guard: the lethal-to-all precondition still bites when excess

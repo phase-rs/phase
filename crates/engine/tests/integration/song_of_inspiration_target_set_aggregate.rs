@@ -7,6 +7,7 @@
 //! rejection is falsified — PR C re-plans and PR B stands unchanged.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::parse_oracle_text;
@@ -1245,7 +1246,10 @@ fn parked_unslotted_roll_reads_departed_member_from_departure_lki() {
     runner.cast(growth).target_objects(&[brute]).resolve();
     let pumped = runner.state().objects.get(&brute).expect("Brute stands");
     assert_eq!(
-        (pumped.power, pumped.toughness),
+        (
+            pumped.power(Reader::Outside),
+            pumped.toughness(Reader::Outside)
+        ),
         (Some(5), Some(5)),
         "reach guard: Giant Growth must resolve to 5/5"
     );
@@ -2105,7 +2109,7 @@ fn modal_pause_resolves_root_player_not_mode_player() {
         "the survivor adds the root-first player's power (P0's 9 + 1); a mode-relative misread adds P1's pumped 6"
     );
     assert_eq!(
-        runner.state().objects[&foe].power,
+        runner.state().objects[&foe].power(Reader::Outside),
         Some(6),
         "reach-guard: mode 1's pump bound the foe, so the roll node holds only objects"
     );
@@ -2778,7 +2782,11 @@ fn snapshot_pause_reads_parked_declared_player() {
         .expect("reach-guard: the departure stamps LKI");
     let incarnation = *history.keys().max().expect("a departure incarnation");
     let snap = history.get(&incarnation).expect("the stamped snapshot");
-    assert_eq!(snap.power, Some(5), "the snapshot keeps departure power");
+    assert_eq!(
+        snap.power.read(Reader::Outside),
+        Some(5),
+        "the snapshot keeps departure power"
+    );
     assert_eq!(snap.controller, P1, "the snapshot keeps its controller");
 
     stage_tracked_departure_set(runner.state_mut(), doomed, incarnation);

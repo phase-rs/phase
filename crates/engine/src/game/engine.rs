@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::players;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
@@ -2950,6 +2951,7 @@ pub(crate) fn finalize_persisted_restore(
     finalize_rules_state(state);
     casting::restore_casting_variant_choices(state)?;
     effects::counters::restore_counter_removal_choice(state);
+    effects::proliferate::restore_proliferate_choice(state);
     // CR 509.1a + CR 101.1: a blocker prompt saved before it published
     // `block_capacities` or `block_draft_rooms` restores with an empty map,
     // which the client reads as "no grant" and "no room". Every offered
@@ -3469,9 +3471,12 @@ pub(super) fn emit_power_toughness_presentation(
         {
             continue;
         }
-        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) =
-            (old.power, old.toughness, new.power, new.toughness)
-        else {
+        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) = (
+            old.power(Reader::Outside),
+            old.toughness(Reader::Outside),
+            new.power(Reader::Outside),
+            new.toughness(Reader::Outside),
+        ) else {
             continue;
         };
         if (old_p, old_t) != (new_p, new_t) {
@@ -7487,6 +7492,7 @@ pub(crate) fn clear_frame_bookkeeping(s: &mut GameState) {
     s.last_created_token_ids.clear();
     s.last_revealed_ids.clear();
     s.last_zone_changed_ids.clear();
+    s.settled_discards_this_way = None;
     s.exile_rider_countered_ids.clear();
     // apply() resets these at the start of every player action, so a frame is compared as the
     // next player action starts from it.
@@ -10544,25 +10550,80 @@ pub(super) fn run_spell_final_part_if_due(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> bool {
+    matches!(
+        run_spell_final_part_if_due_inner(state, events, SpellFinalPartCarrierPolicy::SettleNow),
+        SpellFinalPartRun::Completed(_)
+    )
+}
+
+/// CR 117.5 + CR 603.3d: the priority-pass boundary keeps a just-finished
+/// carrier installed through the pass's deferred-trigger placement when that
+/// queue carries an explicit targeted-reflexive prompt, so state-based actions
+/// run and the prompt surfaces with the carrier still lagging exactly as direct
+/// reflexive construction did. The caller settles the exact carrier after
+/// placement only if the pass stays at `Priority`.
+pub(super) fn run_spell_final_part_if_due_for_priority_boundary(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> SpellFinalPartRun {
+    run_spell_final_part_if_due_inner(
+        state,
+        events,
+        SpellFinalPartCarrierPolicy::HoldForExplicitTargetPrompt,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SpellFinalPartCarrierPolicy {
+    SettleNow,
+    HoldForExplicitTargetPrompt,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CarrierSettlement {
+    Settled,
+    DeferredUntilAfterPlacement,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SpellFinalPartRun {
+    NotRun,
+    Completed(CarrierSettlement),
+}
+
+fn run_spell_final_part_if_due_inner(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    carrier_policy: SpellFinalPartCarrierPolicy,
+) -> SpellFinalPartRun {
     if state.game_end.is_some()
         || !matches!(state.waiting_for, WaitingFor::Priority { .. })
         || !super::stack::resolving_spell_owes_completion(state)
         || !resolution_instructions_are_done(state)
     {
-        return false;
+        return SpellFinalPartRun::NotRun;
     }
     if state.resolving_stack_outcome.is_some() {
         if !super::stack::complete_parked_instructions(state, events) {
-            return false;
+            return SpellFinalPartRun::NotRun;
         }
         // A trigger-construction handoff retains the carrier and its own
         // priority recipient. A completed copy batch settles its exact
         // carrier at its continuation handback.
         if triggers::ability_resolution_has_put_an_ability_on_the_stack(state) {
-            return false;
+            return SpellFinalPartRun::NotRun;
+        }
+        let defer_settlement = matches!(
+            carrier_policy,
+            SpellFinalPartCarrierPolicy::HoldForExplicitTargetPrompt
+        ) && state.deferred_triggers.iter().any(|context| {
+            context.target_prompt_policy == triggers::TriggerTargetPromptPolicy::Explicit
+        });
+        if defer_settlement {
+            return SpellFinalPartRun::Completed(CarrierSettlement::DeferredUntilAfterPlacement);
         }
         settle_resolving_stack_entry_after_continuation_resume(state);
-        return true;
+        return SpellFinalPartRun::Completed(CarrierSettlement::Settled);
     }
     let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let owed = state.resolving_spell_final_part;
@@ -10600,7 +10661,7 @@ pub(super) fn run_spell_final_part_if_due(
         .collect();
     triggers::collect_triggers_into_deferred(state, &final_part_events);
     triggers::claim_events_for_ordinary_collection(state, events, final_part_start);
-    true
+    SpellFinalPartRun::Completed(CarrierSettlement::Settled)
 }
 
 /// CR 118.3b + CR 119.4 + CR 616.1: Resume the exact outer cost action after
@@ -12532,15 +12593,16 @@ fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> boo
     }
 }
 
-/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player
-/// settles as a manual one does, so state-based actions and waiting triggered
+/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player, or a
+/// shared team's once its payments are committed (CR 805.10d), settles as a
+/// manual one does, so state-based actions and waiting triggered
 /// abilities, such as what a departure left owed (CR 800.4a), are dealt with
 /// before anyone receives priority. The declaration's own triggers were
 /// already scanned by its handler, which also publishes any prompt they open,
 /// so the pipeline does not scan them again. The active player is the pass's
 /// named priority recipient (CR 117.3a + CR 509.2): another player's trigger
 /// prompt opened by this pass hands priority back to the active player.
-fn settle_submitted_blocks(
+pub(super) fn settle_submitted_blocks(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     waiting_for: WaitingFor,
@@ -15229,6 +15291,28 @@ fn ordinary_priority_actor(
     .then_some(actor)
 }
 
+/// CR 117.3a + CR 508.2 + CR 509.2: the player a combat declaration this action
+/// finished gives priority to: the one its handler named, which is the active
+/// player. `None` when the action finished no declaration.
+///
+/// A declaration answers one of its own prompts, except that a tax payment can
+/// pause on a choice belonging to the mana source (CR 508.1i + CR 509.1e); the
+/// answer to that choice then pays the tax and finishes the declaration.
+fn finished_declaration_recipient(
+    pre_action_play_window: PreActionPlayWindow,
+    events: &[GameEvent],
+    produced: &WaitingFor,
+) -> Option<PlayerId> {
+    let WaitingFor::Priority { player } = *produced else {
+        return None;
+    };
+    (pre_action_play_window.declares_combat
+        || events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CombatTaxPaid { .. })))
+    .then_some(player)
+}
+
 /// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
 /// read through a borrow. Never clone the prompt: a `TargetSelection` owns a
 /// boxed `PendingCast` and its slot vector.
@@ -15241,6 +15325,9 @@ struct PreActionPlayWindow {
     /// Whether the wait is a pause the announcement settlement itself opened
     /// (state-based-action or replacement choice) and so still owes a seat.
     continues_settlement: bool,
+    /// Whether the wait is a step of declaring attackers or blockers
+    /// (CR 508.1 + CR 509.1).
+    declares_combat: bool,
 }
 
 impl PreActionPlayWindow {
@@ -15252,6 +15339,14 @@ impl PreActionPlayWindow {
             },
             chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
             continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
+            declares_combat: matches!(
+                waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+                    | WaitingFor::DeclareBlockers { .. }
+                    | WaitingFor::CombatTaxPayment { .. }
+                    | WaitingFor::ExertChoice { .. }
+                    | WaitingFor::EnlistChoice { .. }
+            ),
         }
     }
 
@@ -15599,7 +15694,7 @@ fn apply_non_priority_pass_action(
                     mana_sources::record_undoable_mana_tap(state, acting, source_id, &events);
                 }
                 wf
-            } else if obj.loyalty.is_some()
+            } else if obj.loyalty(Reader::Rule).is_some()
                 && ability_index < obj.abilities.len()
                 && matches!(
                     obj.abilities[ability_index].cost,
@@ -20808,6 +20903,9 @@ fn apply_non_priority_pass_action(
                     team_priority_acting,
                     &waiting_for,
                 )
+            })
+            .or_else(|| {
+                finished_declaration_recipient(pre_action_play_window, &events, &waiting_for)
             });
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
@@ -21931,9 +22029,7 @@ pub(super) struct PendingTriggerDepartureAnswers {
 fn live_trigger_target_entry(state: &GameState) -> Option<ObjectId> {
     // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
     // ability being put on the stack.
-    state
-        .pending_trigger_entry
-        .filter(|&id| state.stack.back().is_some_and(|entry| entry.id == id))
+    super::triggers::trigger_entry_under_construction(state).map(|entry| entry.id)
 }
 
 /// CR 706.2 + CR 603.12: use the firing event and its die result for both reads.
@@ -23148,9 +23244,15 @@ pub(super) fn handle_untap_land_for_mana(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    // CR 605.3b: the tap is on record and some of its mana is unspent — the
-    // same check that publishes the undo affordance.
+    // The tap is on record and some of its mana is unspent — the same check
+    // that publishes the undo affordance.
     super::mana_sources::check_mana_tap_undoable(state, player, object_id)?;
+    // The engine's manual mana undo withdraws the tap from this turn's history.
+    // Resolve the exact entry before refunding anything so a missing entry
+    // refuses the undo with the state unchanged.
+    let undone_tap = super::triggers::retractable_tap_key(state, object_id).ok_or_else(|| {
+        EngineError::InvalidAction("The undone mana tap has no recorded tap".to_string())
+    })?;
 
     // CR 605.3: Mana abilities resolve immediately — once consumed, irreversible.
     // CR 605.1b: Aura/Equipment with a `TapsForMana` trigger that fired off this
@@ -23208,6 +23310,11 @@ pub(super) fn handle_untap_land_for_mana(
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
     debug_assert!(untapped, "a tracked manually tapped land must be tapped");
     events.push(GameEvent::PermanentUntapped { object_id });
+    crate::game::ledger::retract_turn_tally(
+        state,
+        crate::types::resolved_commands::ResolvedTurnTally::ObjectTapped { object: undone_tap },
+    )
+    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
 
     // Remove from tracking
     if let Some(ids) = state.lands_tapped_for_mana.get_mut(&player) {
@@ -23799,7 +23906,8 @@ fn handle_crew_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < crew_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -23916,11 +24024,12 @@ fn handle_crew_announcement(
             ));
         }
         // CR 702.122a: apply any crew power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Crew,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Crew,
+            ));
     }
 
     // CR 702.122a: Total power must meet threshold
@@ -24039,7 +24148,7 @@ fn handle_station_activation(
 }
 
 /// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its power per CR 113.7a, and pushes a
+/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
 /// `KeywordAction::Station` stack entry. Charge counters are applied at
 /// stack resolution, after a priority window (CR 113.3b).
 fn handle_station_announcement(
@@ -24097,13 +24206,14 @@ fn handle_station_announcement(
         ));
     }
 
-    // CR 702.184a + CR 113.7a: Snapshot the creature's power BEFORE tapping —
-    // the counter count is determined at cost-payment time and survives the
-    // creature leaving the battlefield before resolution. CR 702.184c:
-    // static abilities may modify the contributed value ("stations
-    // permanents as though its power were N greater"); the helper applies any
-    // such modifier and otherwise reads `power`, the default per the rule.
-    let snapshot_power = super::static_abilities::object_crew_power_contribution(
+    // CR 702.184a + CR 702.184c: the number of charge counters is the tapped
+    // creature's power, or the characteristic a static ability names, plus
+    // every delta. CR 608.2h: the rules determine that number once, when the
+    // effect is applied at resolution, from the creature's current or last
+    // known information. Engine limitation: the value is captured here, at
+    // announcement before the creature is tapped, and resolution places
+    // exactly this snapshot, so a change in the priority window is not seen.
+    let snapshot_power = super::static_abilities::object_crew_power_contribution_exact(
         state,
         creature_id,
         crate::types::statics::CrewAction::Station,
@@ -24205,7 +24315,8 @@ fn handle_saddle_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < saddle_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -24286,11 +24397,12 @@ fn handle_saddle_announcement(
             ));
         }
         // CR 702.171a: apply any saddle power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Saddle,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Saddle,
+            ));
     }
 
     if total_power < saddle_power as i32 {
@@ -24694,6 +24806,13 @@ const LATCHABLE_DURATION_EVENTS: [DurationEvent; 2] = [
     DurationEvent::SourceLeftBattlefield,
     DurationEvent::OpponentBecameMonarch,
 ];
+
+/// CR 610.3: whether `ability` holds a duration that `check_exile_returns` latches.
+pub(super) fn holds_latchable_duration(ability: &ResolvedAbility) -> bool {
+    LATCHABLE_DURATION_EVENTS
+        .into_iter()
+        .any(|duration_event| ability.contains_duration_event(duration_event))
+}
 
 /// CR 610.3a / CR 610.3b: the specified "until" events in `events` that occurred
 /// after a held ability was put onto the stack or triggered, in event order. The holder's
@@ -27900,6 +28019,11 @@ mod stage2_injector_tests {
     /// invisible to this census by construction). The producer multiset is byte-identical
     /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
     /// partition is `4 / 11 / 49`.
+    ///
+    /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
+    /// for display and finds the decided ability through the dispatcher's shared
+    /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
+    /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -27942,7 +28066,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            70,
+            71,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -27950,10 +28074,10 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 14, 52),
+            (4, 15, 52),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 14 PRODUCTION \
-             readers (including the two optional-subject projection reads, the two \
+             search's offer_acceptance), 15 PRODUCTION \
+             readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
@@ -28451,6 +28575,7 @@ mod stage2_injector_tests {
         );
         optional.optional = true;
         state.push_optional_effect_frame(crate::types::resolution::OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -29247,6 +29372,7 @@ mod resolving_carrier_settle_tests {
         resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
         take_transition_deferred_probe_for_test, PreActionPlayWindow,
     };
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::actions::GameAction;
@@ -30053,7 +30179,7 @@ mod resolving_carrier_settle_tests {
                 GameEvent::StackResolved { object_id, .. } if *object_id == lower)));
             let observer_counters = |state: &GameState| {
                 state.objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -30402,7 +30528,7 @@ mod resolving_carrier_settle_tests {
                 resolve_from_nonactive_window(&mut runner);
                 assert_eq!(
                     runner.state().objects[&observer]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1),
                     Some(&1)
                 );
@@ -32596,8 +32722,8 @@ mod pt_publication_work_tests {
         assert_eq!(glows(&batch.events), bears.len());
         assert!(bears
             .iter()
-            .all(|id| ordinary.objects[id].power == Some(2)
-                && ordinary.objects[id].toughness == Some(4)));
+            .all(|id| ordinary.objects[id].power(Reader::Outside) == Some(2)
+                && ordinary.objects[id].toughness(Reader::Outside) == Some(4)));
         let rules = batch.events.len() - bears.len();
         assert!(rules > 0);
         let (bounded, bounded_batch) = drive(rules + 1);
@@ -32645,7 +32771,7 @@ mod pt_publication_work_tests {
             );
             let started = std::time::Instant::now();
             let result = apply(state, P1, GameAction::PassPriority).unwrap();
-            assert_eq!(state.objects[&bears[0]].power, Some(5));
+            assert_eq!(state.objects[&bears[0]].power(Reader::Outside), Some(5));
             assert_eq!(super::super::perf_counters::pt_publication_scans(), 1);
             assert_eq!(result.events.iter().filter(|e| matches!(e,
                 GameEvent::PowerToughnessChanged { kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation, .. }
@@ -32676,11 +32802,19 @@ mod pt_publication_work_tests {
             );
             let mut before = s.build().state().clone();
             super::super::layers::flush_layers(&mut before);
-            before.objects.get_mut(&bear).unwrap().power = Some(old);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(new);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(old));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(new));
             let mut after = before.clone();
-            after.objects.get_mut(&bear).unwrap().power = Some(new);
-            after.objects.get_mut(&bear).unwrap().toughness = Some(old);
+            after.objects.get_mut(&bear).unwrap().set_power(Some(new));
+            after
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(old));
             let mut events = Vec::new();
             emit_power_toughness_presentation(&before, &after, &mut events);
             assert_eq!(events.len(), 1);
@@ -32730,13 +32864,17 @@ mod pt_publication_work_tests {
                 apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
             }
             .unwrap();
-            assert_eq!(r.state().objects[&bear].power, Some(5));
+            assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(5));
             assert!(result.events.iter().all(
                 |e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"
             ));
             let mut before = r.state().clone();
-            before.objects.get_mut(&bear).unwrap().power = Some(2);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(2);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(2));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(2));
             let mut outer = Vec::new();
             emit_power_toughness_presentation(&before, r.state(), &mut outer);
             assert_eq!(

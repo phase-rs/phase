@@ -115,6 +115,20 @@ describe("AnimationOverlay re-render", () => {
     expect(particles.spellImpact).toHaveBeenCalledTimes(1);
   });
 
+  it("lets live swings finish when the last step simply ends", () => {
+    seedCast();
+    render(<AnimationOverlay containerRef={containerRef} />);
+    slammed.cancel.mockClear();
+
+    act(() => useAnimationStore.getState().advanceStep());
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    expect(slammed.cancel).not.toHaveBeenCalled();
+
+    // Clearing a queue that has already drained still ends them.
+    act(() => useAnimationStore.getState().clearQueue());
+    expect(slammed.cancel).toHaveBeenCalled();
+  });
+
   it("ends every lifted swing with its run, its session and its unmount", () => {
     seedCast();
     const view = render(<AnimationOverlay containerRef={containerRef} />);
@@ -255,7 +269,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBe(second);
     expect(handles).toHaveLength(4);
-    expect(presented).toHaveBeenNthCalledWith(2, second);
+    expect(presented.mock.calls[1][0]).toBe(second);
     expect(handles.slice(0, 2).every(h => vi.mocked(h.animation.cancel).mock.calls.length === 0)).toBe(true);
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBeNull();

@@ -8,13 +8,14 @@ use crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, AnnouncedThisAbility, CharacteristicSetRef,
     ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect,
-    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
-    TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
+    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetChoiceTiming, TargetFilter,
+    TargetRef, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
+    TriggerPrintedOrigin,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved,
+    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved, StackEntry,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -22,12 +23,96 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
 
-/// CR 707.2 / CR 613.1a: Become a copy of target permanent via a layer-1 copy effect.
+/// CR 607.2a + CR 115.10a: "a card exiled with it" is an untargeted
+/// choice for the controller's optional self-copy. Once accepted, the
+/// instruction keeps its resolution timing until the card is bound.
+pub(super) fn linked_copy_filter(ability: &ResolvedAbility) -> Option<&TargetFilter> {
+    let Effect::BecomeCopy {
+        recipient: CopyRecipient::Source,
+        target,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (target.references_exiled_by_source()
+        && ability.targets.is_empty()
+        && ability.illegal_local_target_slots.is_empty()
+        && !ability.has_authoritative_empty_binding()
+        && ability.multi_target.is_none()
+        && !ability.optional_targeting
+        && ability.distribution.is_none()
+        && ability.optional_for.is_none()
+        && (ability.optional || ability.target_choice_timing == TargetChoiceTiming::Resolution)
+        && crate::types::ability::optional_addressee_is_always_controller(
+            &ability.effect,
+            ability.optional_player.as_ref(),
+            false,
+        ))
+    .then_some(target)
+}
+
+/// CR 400.7 + CR 702.26b: only the original, phased-in permanent can
+/// become the copy. CR 113.8 + CR 800.4a: a departed trigger controller
+/// cannot make a choice, even if the permanent and a single card remain.
+pub(super) fn linked_copy_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<ObjectId>> {
+    let filter = linked_copy_filter(ability)?;
+    if !crate::game::players::is_alive(state, ability.controller)
+        || !ability.source_is_current(state)
+        || !state
+            .objects
+            .get(&ability.source_id)
+            .is_some_and(|o| o.is_phased_in_permanent())
+    {
+        return Some(Vec::new());
+    }
+    let mut cards = super::resolved_battlefield_object_ids(state, ability, filter);
+    // CR 800.4a: a departed owner's cards leave the game even though
+    // their records remain in exile.
+    cards.retain(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|card| crate::game::players::is_alive(state, card.owner))
+    });
+    Some(cards)
+}
+
+/// CR 608.2d: an empty linked pool leaves no legal copy to accept.
+pub(super) fn linked_copy_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&StackEntry>,
+) -> bool {
+    let Some(entry) = pending else {
+        return linked_copy_candidates(state, ability).is_some_and(|cards| cards.is_empty());
+    };
+    if linked_copy_filter(ability).is_none() {
+        return false;
+    }
+    // CR 607.2a + CR 608.2h: read later exiles through the pending
+    // trigger's own link, just as when it actually resolves.
+    let Some((board, prepared)) = super::stack_reach::resolution_board(state, entry, ability)
+    else {
+        return true;
+    };
+    linked_copy_candidates(&board, &prepared).is_none_or(|cards| cards.is_empty())
+}
+
+/// CR 707.2 / CR 613.1a: Become a copy of the selected object via a layer-1 copy effect.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 609.3: if a departure left the choice with no legal card,
+    // the shared choice handler could neither bind a card nor ask for one.
+    if super::awaits_resolution_object_choice(ability) {
+        return Ok(());
+    }
     let (recipient, duration, additional_modifications) = match &ability.effect {
         Effect::BecomeCopy {
             recipient,
@@ -55,8 +140,8 @@ pub fn resolve(
     // CR 707.2 + CR 608.2h: the copy source is read once, through the
     // copy-source authority. "It becomes a copy of this creature" (`SelfRef`,
     // The Flood of Mars) copies the ability's own source, with its last-known
-    // copiable values once it has left; any other copy source is the declared
-    // object target.
+    // copiable values once it has left. The object slot otherwise holds
+    // the declared target or the card chosen on resolution (CR 608.2d).
     let source = if copies_own_source(&ability.effect) {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .ok_or(EffectError::ObjectNotFound(ability.source_id))?
@@ -514,7 +599,7 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::AddChosenKeyword
             | ContinuousModification::AddStaticMode { .. }
             | ContinuousModification::SwitchPowerToughness
-            | ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
             | ContinuousModification::ChangeController
@@ -1230,6 +1315,7 @@ fn apply_copy_values_to_recipients(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -1266,8 +1352,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.base_name = name.to_string();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -1361,8 +1447,8 @@ mod tests {
         {
             let target = state.objects.get_mut(&target_id).unwrap();
             target.base_name = "Target Bear".to_string();
-            target.base_power = Some(2);
-            target.base_toughness = Some(2);
+            target.set_copiable_base_power(Some(2));
+            target.set_copiable_base_toughness(Some(2));
             target.base_color = vec![ManaColor::Green];
             target.base_card_types = CardType {
                 supertypes: vec![],
@@ -1381,8 +1467,8 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.base_name = "Copy Source".to_string();
-            source.base_power = Some(1);
-            source.base_toughness = Some(1);
+            source.set_copiable_base_power(Some(1));
+            source.set_copiable_base_toughness(Some(1));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -1409,8 +1495,8 @@ mod tests {
 
         let source = state.objects.get(&source_id).unwrap();
         assert_eq!(source.name, "Target Bear");
-        assert_eq!(source.power, Some(2));
-        assert_eq!(source.toughness, Some(2));
+        assert_eq!(source.power(Reader::Outside), Some(2));
+        assert_eq!(source.toughness(Reader::Outside), Some(2));
         assert_eq!(source.color, vec![ManaColor::Green]);
         assert!(source.card_types.core_types.contains(&CoreType::Creature));
         assert!(source.card_types.subtypes.iter().any(|i| i == "Bear"));
@@ -1430,7 +1516,7 @@ mod tests {
             };
             target.card_types = target.base_card_types.clone();
             target.base_loyalty = Some(0);
-            target.loyalty = Some(0);
+            target.set_loyalty(Some(0));
             target.base_printed_loyalty = Some(PrintedLoyalty::X);
             target.printed_loyalty = Some(PrintedLoyalty::X);
         }
@@ -1456,7 +1542,7 @@ mod tests {
 
         let recipient = &state.objects[&recipient_id];
         assert_eq!(recipient.printed_loyalty, Some(PrintedLoyalty::Fixed(1)));
-        assert_eq!(recipient.loyalty, Some(1));
+        assert_eq!(recipient.loyalty(Reader::Outside), Some(1));
         let subsequent_copy = compute_current_copiable_values(&state, recipient_id)
             .expect("copy recipient has copiable values");
         assert_eq!(
@@ -1479,8 +1565,8 @@ mod tests {
         {
             let target = state.objects.get_mut(&target_id).unwrap();
             target.base_name = "Target Bear".to_string();
-            target.base_power = Some(2);
-            target.base_toughness = Some(2);
+            target.set_copiable_base_power(Some(2));
+            target.set_copiable_base_toughness(Some(2));
             target.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -1497,8 +1583,8 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.base_name = "Copy Source".to_string();
-            source.base_power = Some(1);
-            source.base_toughness = Some(1);
+            source.set_copiable_base_power(Some(1));
+            source.set_copiable_base_toughness(Some(1));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -1526,7 +1612,7 @@ mod tests {
         execute_cleanup(&mut state, &mut events);
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&source_id].name, "Copy Source");
-        assert_eq!(state.objects[&source_id].power, Some(1));
+        assert_eq!(state.objects[&source_id].power(Reader::Outside), Some(1));
     }
 
     #[test]
@@ -1789,8 +1875,8 @@ mod tests {
         {
             let target = state.objects.get_mut(&target_id).unwrap();
             target.base_name = "Target Bear".to_string();
-            target.base_power = Some(2);
-            target.base_toughness = Some(2);
+            target.set_copiable_base_power(Some(2));
+            target.set_copiable_base_toughness(Some(2));
             target.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -1807,8 +1893,8 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.base_name = "Mockingbird".to_string();
-            source.base_power = Some(1);
-            source.base_toughness = Some(1);
+            source.set_copiable_base_power(Some(1));
+            source.set_copiable_base_toughness(Some(1));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -1866,8 +1952,8 @@ mod tests {
         {
             let target = state.objects.get_mut(&target_id).unwrap();
             target.base_name = "Pricey Source".to_string();
-            target.base_power = Some(3);
-            target.base_toughness = Some(3);
+            target.set_copiable_base_power(Some(3));
+            target.set_copiable_base_toughness(Some(3));
             target.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -1937,8 +2023,8 @@ mod tests {
 
         let b = &state.objects[&clone_b];
         assert_eq!(b.name, "Bear", "should get Bear's name through the chain");
-        assert_eq!(b.power, Some(2));
-        assert_eq!(b.toughness, Some(2));
+        assert_eq!(b.power(Reader::Outside), Some(2));
+        assert_eq!(b.toughness(Reader::Outside), Some(2));
         assert_eq!(b.color, vec![ManaColor::Green]);
         assert!(b.keywords.contains(&Keyword::Trample));
     }
@@ -1957,7 +2043,7 @@ mod tests {
             };
             // Set computed fields to different values (as if layer effects applied)
             obj.name = "Pumped Bear".to_string();
-            obj.power = Some(5);
+            obj.set_power(Some(5));
             obj.color = vec![ManaColor::Green, ManaColor::Blue];
         }
 
@@ -1994,7 +2080,7 @@ mod tests {
             // Simulate stale computed values from a previous layer evaluation
             obj.name = "Stale Name".to_string();
             obj.mana_cost = ManaCost::default();
-            obj.loyalty = Some(99);
+            obj.set_loyalty(Some(99));
         }
 
         evaluate_layers(&mut state);
@@ -2009,7 +2095,11 @@ mod tests {
             },
             "mana_cost must reset to base_mana_cost"
         );
-        assert_eq!(obj.loyalty, Some(3), "loyalty must reset to base_loyalty");
+        assert_eq!(
+            obj.loyalty(Reader::Outside),
+            Some(3),
+            "loyalty must reset to base_loyalty"
+        );
     }
 
     // ── Plan test 9: Noncopy later-layer modifications not copied ─────────
@@ -2033,7 +2123,11 @@ mod tests {
             None,
         );
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&target].power, Some(5), "target is pumped");
+        assert_eq!(
+            state.objects[&target].power(Reader::Outside),
+            Some(5),
+            "target is pumped"
+        );
 
         // Clone copies the target — should get base 2/2, NOT pumped 5/5
         let mut events = Vec::new();
@@ -2042,8 +2136,16 @@ mod tests {
         evaluate_layers(&mut state);
 
         let s = &state.objects[&source];
-        assert_eq!(s.power, Some(2), "copy should not inherit pump");
-        assert_eq!(s.toughness, Some(2), "copy should not inherit pump");
+        assert_eq!(
+            s.power(Reader::Outside),
+            Some(2),
+            "copy should not inherit pump"
+        );
+        assert_eq!(
+            s.toughness(Reader::Outside),
+            Some(2),
+            "copy should not inherit pump"
+        );
     }
 
     // ── Plan test 11: No ETB/LTB events from copy change ─────────────────
@@ -2086,13 +2188,17 @@ mod tests {
             None,
         );
         evaluate_layers(&mut state);
-        assert_eq!(state.objects[&id].power, Some(3), "pumped before cleanup");
+        assert_eq!(
+            state.objects[&id].power(Reader::Outside),
+            Some(3),
+            "pumped before cleanup"
+        );
 
         let mut events = Vec::new();
         execute_cleanup(&mut state, &mut events);
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&id].power,
+            state.objects[&id].power(Reader::Outside),
             Some(2),
             "pump expired after cleanup"
         );
@@ -2140,7 +2246,7 @@ mod tests {
         let token_id = crate::types::identifiers::ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         assert_eq!(token.name, "Bear", "token should have Bear's name");
-        assert_eq!(token.power, Some(2));
+        assert_eq!(token.power(Reader::Outside), Some(2));
         assert!(token.keywords.contains(&Keyword::Trample));
         assert!(token.is_token);
     }
@@ -2156,8 +2262,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             // Set computed fields to match base (as evaluate_layers would)
-            obj.power = Some(2);
-            obj.toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
             obj.card_types = obj.base_card_types.clone();
             obj.color = vec![ManaColor::Green];
             obj.base_color = vec![ManaColor::Green];
@@ -2198,8 +2304,8 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert_eq!(obj.base_name, "Back Face");
-        assert_eq!(obj.base_power, Some(5));
-        assert_eq!(obj.base_toughness, Some(4));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(5));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(4));
         assert_eq!(obj.base_color, vec![ManaColor::Red]);
         assert!(obj.transformed);
         assert!(
@@ -2211,7 +2317,7 @@ mod tests {
         transform_permanent(&mut state, id, &mut events).unwrap();
         let obj = state.objects.get(&id).unwrap();
         assert_eq!(obj.base_name, "Front Face");
-        assert_eq!(obj.base_power, Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
         assert!(!obj.transformed);
     }
 
@@ -2249,8 +2355,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&elesh).unwrap();
             obj.base_name = "Elesh Norn".to_string();
-            obj.base_power = Some(7);
-            obj.base_toughness = Some(7);
+            obj.set_copiable_base_power(Some(7));
+            obj.set_copiable_base_toughness(Some(7));
             obj.base_card_types = CardType {
                 supertypes: vec![crate::types::card_type::Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -2269,8 +2375,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&spidey).unwrap();
             obj.base_name = "Superior Spider-Man".to_string();
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
             obj.base_card_types = CardType {
                 supertypes: vec![crate::types::card_type::Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -2321,8 +2427,8 @@ mod tests {
         assert_eq!(result.name, "Superior Spider-Man");
 
         // P/T override (CR 707.9b + CR 613.4b SetPT): 4/4, not 7/7.
-        assert_eq!(result.power, Some(4));
-        assert_eq!(result.toughness, Some(4));
+        assert_eq!(result.power(Reader::Outside), Some(4));
+        assert_eq!(result.toughness(Reader::Outside), Some(4));
 
         // Types include Elesh Norn's (Phyrexian, Praetor) + Spider-Man's additive
         // list (Spider, Human, Hero) per CR 613.1d. `AddSubtype` is idempotent.
@@ -2713,7 +2819,13 @@ mod tests {
             copied.name, "Irma",
             "the copy and its name exception applied"
         );
-        assert_eq!((copied.power, copied.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                copied.power(Reader::Outside),
+                copied.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert_eq!(
             copied.trigger_definitions.iter_all().count(),
             0,
@@ -2889,7 +3001,11 @@ mod tests {
             "CR 707.9a: \"this ability\" is part of the copiable values; got {payload_abilities:?}"
         );
         let copied = &state.objects[&source];
-        assert_eq!(copied.power, Some(3), "Bear's 2 plus the layered +1");
+        assert_eq!(
+            copied.power(Reader::Outside),
+            Some(3),
+            "Bear's 2 plus the layered +1"
+        );
         assert!(copied.abilities.iter().any(|a| a == &copy_ability));
     }
 
@@ -2956,7 +3072,13 @@ mod tests {
         // Reach-guard: the copy itself applied.
         let copied = &state.objects[&source];
         assert_eq!(copied.name, "Bear", "the copy applied");
-        assert_eq!((copied.power, copied.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                copied.power(Reader::Outside),
+                copied.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert!(
             !copied
                 .abilities
@@ -3017,8 +3139,8 @@ mod tests {
         let copied = state.objects.get(&source).unwrap();
         // The copy target's characteristics (name, P/T) are copied normally.
         assert_eq!(copied.name, "Target Bear");
-        assert_eq!(copied.power, Some(2));
-        assert_eq!(copied.toughness, Some(2));
+        assert_eq!(copied.power(Reader::Outside), Some(2));
+        assert_eq!(copied.toughness(Reader::Outside), Some(2));
         // Sakashima's own other abilities survive the copy.
         assert!(
             copied
@@ -3331,7 +3453,7 @@ mod tests {
             .objects
             .get_mut(&dark_depths)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("ice".to_string()), 10);
 
         // Source: Thespian's Stage (a Land). Its "{2}, {T}: becomes a copy of
@@ -3368,7 +3490,7 @@ mod tests {
         assert_eq!(stage_obj.name, "Dark Depths", "copy is named Dark Depths");
         assert_eq!(
             stage_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Generic("ice".to_string()))
                 .copied()
                 .unwrap_or(0),
@@ -3417,8 +3539,16 @@ mod tests {
             .filter_map(|id| state.objects.get(id))
             .find(|obj| obj.is_token && obj.name == "Marit Lage")
             .expect("Marit Lage token must be created");
-        assert_eq!(marit_lage.power, Some(20), "Marit Lage is 20 power");
-        assert_eq!(marit_lage.toughness, Some(20), "Marit Lage is 20 toughness");
+        assert_eq!(
+            marit_lage.power(Reader::Outside),
+            Some(20),
+            "Marit Lage is 20 power"
+        );
+        assert_eq!(
+            marit_lage.toughness(Reader::Outside),
+            Some(20),
+            "Marit Lage is 20 toughness"
+        );
         assert!(
             marit_lage
                 .card_types
@@ -3475,7 +3605,7 @@ mod tests {
         // untapped — the duration tracks the target, not the source.
         let source = state.objects.get(&source_id).unwrap();
         assert_eq!(
-            source.power,
+            source.power(Reader::Outside),
             Some(3),
             "copy must apply while the TARGET is tapped (source is untapped)"
         );
@@ -3487,7 +3617,7 @@ mod tests {
         evaluate_layers(&mut state);
         let source = state.objects.get(&source_id).unwrap();
         assert_eq!(
-            source.power,
+            source.power(Reader::Outside),
             Some(1),
             "copy must lapse once the target untaps (CR 611.2b)"
         );
@@ -3520,7 +3650,11 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&source_id).unwrap().power,
+            state
+                .objects
+                .get(&source_id)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "copy applies with untapped source because the TARGET is tapped"
         );
@@ -3529,7 +3663,11 @@ mod tests {
         state.objects.get_mut(&source_id).unwrap().tapped = true;
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&source_id).unwrap().power,
+            state
+                .objects
+                .get(&source_id)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "tapping the source must not change the duration"
         );
@@ -3539,7 +3677,11 @@ mod tests {
         state.objects.get_mut(&source_id).unwrap().tapped = false;
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&source_id).unwrap().power,
+            state
+                .objects
+                .get(&source_id)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "source tap state must not gate a target-relative duration"
         );
@@ -3656,18 +3798,18 @@ mod tests {
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&first_host].name, "Exiled Beast");
-        assert_eq!(state.objects[&first_host].power, Some(5));
+        assert_eq!(state.objects[&first_host].power(Reader::Outside), Some(5));
         assert_eq!(state.objects[&equipment].name, "Assimilation Aegis");
-        assert_eq!(state.objects[&equipment].power, None);
+        assert_eq!(state.objects[&equipment].power(Reader::Outside), None);
 
         unattach(&mut state, equipment);
         assert_eq!(state.objects[&first_host].name, "First Host");
-        assert_eq!(state.objects[&first_host].power, Some(1));
+        assert_eq!(state.objects[&first_host].power(Reader::Outside), Some(1));
 
         attach_to(&mut state, equipment, first_host);
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&first_host].name, "First Host");
-        assert_eq!(state.objects[&first_host].power, Some(1));
+        assert_eq!(state.objects[&first_host].power(Reader::Outside), Some(1));
 
         attach_to(&mut state, equipment, second_host);
         evaluate_layers(&mut state);
@@ -3678,7 +3820,7 @@ mod tests {
         evaluate_layers(&mut state);
         assert_eq!(state.objects[&first_host].name, "First Host");
         assert_eq!(state.objects[&second_host].name, "Exiled Beast");
-        assert_eq!(state.objects[&second_host].power, Some(5));
+        assert_eq!(state.objects[&second_host].power(Reader::Outside), Some(5));
         assert_eq!(state.objects[&equipment].name, "Assimilation Aegis");
     }
 
@@ -3719,7 +3861,7 @@ mod tests {
             "copy must carry Persist's dies trigger even when the target had no printed trigger entry"
         );
 
-        state.objects.get_mut(&clone).unwrap().damage_marked = 99;
+        state.objects.get_mut(&clone).unwrap().set_damage_marked(99);
         let mut death_events = Vec::new();
         crate::game::sba::check_state_based_actions(&mut state, &mut death_events);
         crate::game::triggers::process_triggers(&mut state, &death_events);
@@ -3734,7 +3876,7 @@ mod tests {
         );
         assert!(
             state.objects[&clone]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0)

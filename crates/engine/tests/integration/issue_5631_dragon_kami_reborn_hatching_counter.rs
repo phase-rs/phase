@@ -33,6 +33,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -210,7 +211,11 @@ fn hatching_counter_lands_on_chosen_exiled_card_not_the_saga() {
         "the exiled dug card must be face down (CR 406.3)"
     );
     assert_eq!(
-        chosen_obj.counters.get(&hatching).copied().unwrap_or(0),
+        chosen_obj
+            .counters(Reader::Outside)
+            .get(&hatching)
+            .copied()
+            .unwrap_or(0),
         1,
         "the chosen exiled card must carry exactly one hatching counter (CR 122.1)"
     );
@@ -229,7 +234,11 @@ fn hatching_counter_lands_on_chosen_exiled_card_not_the_saga() {
         "the Saga must not be turned face down (CR 406.3)"
     );
     assert_eq!(
-        saga_obj.counters.get(&hatching).copied().unwrap_or(0),
+        saga_obj
+            .counters(Reader::Outside)
+            .get(&hatching)
+            .copied()
+            .unwrap_or(0),
         0,
         "the hatching counter must NOT ride the Saga (the #5631 regression)"
     );
@@ -240,7 +249,10 @@ fn hatching_counter_lands_on_chosen_exiled_card_not_the_saga() {
         let obj = &state.objects[&id];
         assert_ne!(obj.zone, Zone::Exile, "only the chosen card is exiled");
         assert_eq!(
-            obj.counters.get(&hatching).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&hatching)
+                .copied()
+                .unwrap_or(0),
             0,
             "an unchosen looked-at card must not receive the counter"
         );

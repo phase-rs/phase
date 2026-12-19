@@ -125,6 +125,7 @@ import { CastingVariantModal } from "../components/modal/CastingVariantModal.tsx
 import { MiracleRevealModal } from "../components/modal/MiracleRevealModal.tsx";
 import { SpliceOfferModal } from "../components/modal/SpliceOfferModal.tsx";
 import { CardChoiceModal } from "../components/modal/CardChoiceModal.tsx";
+import { retryRefusedPreviews } from "../game/previewRetry.ts";
 import { ChoiceModal } from "../components/modal/ChoiceModal.tsx";
 import { OptionalEffectModalContent } from "../components/modal/OptionalEffectModal.tsx";
 import { ResolutionOptionalPaymentModalContent } from "../components/modal/ResolutionOptionalPaymentModal.tsx";
@@ -192,6 +193,7 @@ import { ResolutionProgressOverlay } from "../components/board/ResolutionProgres
 import { LobbyProgress } from "../components/multiplayer/LobbyProgress.tsx";
 import { DisconnectChoiceDialog } from "../components/hud/DisconnectChoiceDialog.tsx";
 import { PlayerEnchantmentsDialog } from "../components/hud/PlayerEnchantmentsDialog.tsx";
+import { SchemesDialog } from "../components/board/SchemesDialog.tsx";
 import { AttachmentFan } from "../components/board/AttachmentFan.tsx";
 import { PausedBanner } from "../components/chrome/PausedBanner.tsx";
 import { P2PHostAdapter, type P2PAdapterEvent } from "../adapter/p2p-adapter.ts";
@@ -214,8 +216,11 @@ import {
   useGameStore,
 } from "../stores/gameStore.ts";
 import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID } from "../constants/game";
+import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { skipsDrawMotion } from "../animation/cardFlightTiming.ts";
+import { MULLIGAN_REVIEW_OVERLAP } from "../components/hand/handFanPresentation.ts";
 import {
   FORMAT_DEFAULTS,
   getOpponentDisplayName,
@@ -234,7 +239,7 @@ import { useExitAfterConcede } from "../hooks/useConcedeHandler.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../hooks/usePlayerId.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../viewmodel/abilityBlockReason.ts";
-import { collectObjectActions } from "../viewmodel/cardActionChoice.ts";
+import { collectObjectActions, delveActionsForObject } from "../viewmodel/cardActionChoice.ts";
 import {
   abilityChoiceLabel,
   abilityLabel,
@@ -258,6 +263,7 @@ import {
   isSplitBoardActive,
   resolveMultiplayerBoardLayout,
   resolveFocusedOpponent,
+  resolvePileSeat,
   shouldRenderFocusedOpponentTopRow,
 } from "../viewmodel/gameStateView.ts";
 import { gameButtonClass } from "../components/ui/buttonStyles.ts";
@@ -490,6 +496,7 @@ export function GamePage() {
         break;
       case "takebackResolved": {
         setPendingTakeback(null);
+        retryRefusedPreviews();
         if (event.resolution === "approved") {
           useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
         }
@@ -658,6 +665,7 @@ export function GamePage() {
         );
         break;
       case "gameResumed":
+        retryRefusedPreviews();
         setOpponentDisconnected(false);
         // Clear per-player disconnect toasts only. Generic toasts (errors,
         // connection warnings) are independent of the pause/resume cycle.
@@ -768,6 +776,8 @@ export function GamePage() {
         setPauseReason(event.reason);
         break;
       case "gameResumed":
+        // The authority refused interaction previews while play was paused; ask again.
+        retryRefusedPreviews();
         setPauseReason(null);
         setDisconnectChoice(null);
         setOpponentDisconnected(false);
@@ -945,6 +955,7 @@ export function GamePage() {
       serverUrl={serverParam}
       pile={pileParam}
       launchDeck={location.state?.launchDeck}
+      launchAiSeats={location.state?.aiSeats}
       freshAiLaunch={navigationType === "PUSH" && locationState?.freshAiGameId === gameId}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
@@ -1150,6 +1161,10 @@ function GamePageContent({
 
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameOver = waitingFor?.type === "GameOver";
+  // The results wait for the board to finish telling how the game ended: an online, P2P or native game delivers its end
+  // straight to the store while the lethal update's steps are still playing. The screen mounts at once all the same, so
+  // the draft result is recorded even if the page is left before the steps finish.
+  const endingPresented = useAnimationStore((s) => !s.isPlaying);
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
@@ -1584,13 +1599,12 @@ function GamePageContent({
   }, []);
 
   // Auto-open graveyard/exile viewer when the engine is waiting for an object
-  // choice in that zone (e.g. SelectObjects for Reanimate / Regrowth).
+  // choice in that zone (e.g. SelectObjects for Reanimate / Regrowth), and
+  // close it once that pile stops offering one.
+  const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
+  const choicePilesRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!objects) {
-      return;
-    }
-    const wf = engineWaitingFor;
-    if (!canActForWaitingState) {
       return;
     }
 
@@ -1598,7 +1612,10 @@ function GamePageContent({
     // graveyard when the effect can target either player's graveyard (e.g. Soul-Guide Lantern).
     const groups = new Set<string>();
     let firstHit: { zone: "graveyard" | "exile"; playerId: number } | null = null;
-    for (const objectId of getWaitingForObjectChoiceIds(wf)) {
+    const choiceIds = canActForWaitingState
+      ? getWaitingForObjectChoiceIds(engineWaitingFor)
+      : [];
+    for (const objectId of choiceIds) {
       const obj = objects[objectId];
       if (!obj) continue;
       const pile = getZoneViewerPile(gameState, obj);
@@ -1606,13 +1623,40 @@ function GamePageContent({
       groups.add(`${pile.zone}:${pile.playerId}`);
       if (!firstHit) firstHit = pile;
     }
+    // CR 702.66a: a graveyard also offers its cards while they can pay for a
+    // spell with delve (Teval, Arbiter of Virtue casting Regrowth). That keeps an
+    // open viewer open but does not open one, since the mana payment prompt it
+    // would cover can be answered without it.
+    const offeringPiles = new Set(groups);
+    if (canActForWaitingState) {
+      for (const objectId of Object.keys(legalActionsByObject)) {
+        const obj = objects[objectId];
+        if (!obj) continue;
+        if (delveActionsForObject(engineWaitingFor, legalActionsByObject, obj).length === 0) continue;
+        const pile = getZoneViewerPile(gameState, obj);
+        if (pile) offeringPiles.add(`${pile.zone}:${pile.playerId}`);
+      }
+    }
+    const previousPiles = choicePilesRef.current;
+    choicePilesRef.current = offeringPiles;
+    // The viewer paints above every prompt, so leaving it up after its choice is
+    // answered hides the next step (e.g. the sacrifice cost that follows
+    // Slimefoot and Squee's graveyard target). A pile that never offered a
+    // choice is one the player is just browsing, and a viewer opened for
+    // browsing stays open through prompts that do not auto-open a different
+    // pile.
+    setViewingZone((current) => {
+      if (!current) return current;
+      const key = `${current.zone}:${current.playerId}`;
+      return previousPiles.has(key) && !offeringPiles.has(key) ? null : current;
+    });
     // Only auto-open when there's a single zone+owner to open. Otherwise the
     // zone control glow prompts the user to pick.
     if (groups.size === 1 && firstHit) {
       zoneViewerReturnFocusRef.current = gameMenuTriggerRef.current;
       setViewingZone(firstHit);
     }
-  }, [canActForWaitingState, engineWaitingFor, objects, gameState]);
+  }, [canActForWaitingState, engineWaitingFor, legalActionsByObject, objects, gameState]);
 
   const handleZoneViewerClose = useCallback(() => {
     setViewingZone(null);
@@ -1890,7 +1934,15 @@ function GamePageContent({
     ) => {
       zoneViewerReturnFocusRef.current =
         launcher ?? gameMenuTriggerRef.current;
-      setViewingZone({ zone, playerId: zonePlayerId });
+      // A shared pile has one identity whichever seat opens it: the holder that
+      // `getZoneViewerPile` reports for its cards. Keeping the opener's seat
+      // would hide the pile from the check that closes the viewer.
+      const { gameState: currentGameState } = useGameStore.getState();
+      setViewingZone({
+        zone,
+        playerId:
+          zone === "exile" ? zonePlayerId : resolvePileSeat(currentGameState, zone, zonePlayerId),
+      });
     },
     [],
   );
@@ -1983,6 +2035,7 @@ function GamePageContent({
         data-focus-fallback=""
         tabIndex={-1}
         data-game-board-column=""
+        data-connection-banner={isReconnecting ? "" : undefined}
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
         // A marker the browser tests read to sample frames while a card is carried.
@@ -2089,7 +2142,8 @@ function GamePageContent({
             is isolated, which keeps its per-card z-indexes inside its own box. While the viewer's
             own commander is carried the dock drops the rise, so the card passes over it; other
             carried cards paint above the dock already, and it keeps taking the pointer. With no dock the row is
-            exactly as it was. Equal flexible side tracks keep
+            exactly as it was. While a swing lifts the battlefield to z-[32], the dock rises to z-[33]
+            with it, so it stays above the battlefield it reaches into. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
         <div
@@ -2150,7 +2204,7 @@ function GamePageContent({
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end ${opponentDockRoom == null ? "" : "thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"} ${opponentDockRoom?.more ? "[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        className={`relative z-[31] [body:has([data-slamming])_&]:z-[33] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end ${opponentDockRoom == null ? "" : "thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"} ${opponentDockRoom?.more ? "[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { "data-opponent-dock-scroller": "", role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >
@@ -2164,8 +2218,14 @@ function GamePageContent({
           )}
         </div>
 
-        {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas */}
-        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield" data-tap-through>
+        {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas. While a combat
+            swing runs it rises to z-[32], over the slim player row (z-[31]: the hand and the viewer's plate),
+            so the swinging card passes over the hand rather than under it. */}
+        <div
+          className="relative z-30 flex min-h-0 min-w-0 flex-col has-[[data-slamming]]:z-[32]"
+          data-flex-zone="battlefield"
+          data-tap-through
+        >
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
@@ -2301,7 +2361,7 @@ function GamePageContent({
                 // Only the bar and its buttons take the pointer: the boxes
                 // around them would take it from a card showing past the
                 // bar's rounded corners.
-                className="pointer-events-none w-fit min-w-0 max-w-full [&_[data-hud-plate]]:pointer-events-auto"
+                className="pointer-events-none w-fit min-w-0 max-w-full [&_[data-hud-plate]]:[pointer-events:var(--tap-through-events,auto)]"
               >
                 {playerHud}
               </DraggableWidget>
@@ -2742,6 +2802,9 @@ function GamePageContent({
                 instead of HudPlate's transform-CB bounding box. */}
             <PlayerEnchantmentsDialog />
 
+            {/* Archenemy scheme viewer, opened from ArchenemyPanel. */}
+            <SchemesDialog />
+
             {/* Permanent-attachment fan (Equipment / Aura / Fortification on a
                 battlefield object): a centered spread of the host + attachments,
                 each with its live selection affordance. Opened by clicking a
@@ -3044,6 +3107,7 @@ function GamePageContent({
 
           {gameOver && (
             <GameOverScreen
+              presented={endingPresented}
               winner={waitingFor.data.winner}
               mode={mode}
               seatMode={seatMode}
@@ -3147,7 +3211,8 @@ function MulliganPanel({
   return (
     <>
     <div
-      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-[calc(1rem*var(--mulligan-panel-scale))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto pl-[calc(0.5rem_+_env(safe-area-inset-left,0px))] pr-[calc(0.5rem_+_env(safe-area-inset-right,0px))] py-2 lg:pl-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-left,0px))] lg:pr-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-right,0px))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      data-mulligan-panel={peeked ? "peeked" : "open"}
       style={{
         pointerEvents: peeked ? "none" : undefined,
         "--mulligan-panel-scale": scale === "screen" ? "var(--screen-scale)" : 1,
@@ -3190,7 +3255,7 @@ function MulliganPanel({
                 <OpeningTurnPosition />
               </div>
 
-              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
+              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5 [@media(min-width:640px)]:pr-[1.75rem] [@media(min-width:640px)]:pointer-coarse:pr-[max(36px,1.75rem_+_8px)]">{children}</div>
 
               {footer && (
                 <div inert={dealing} className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
@@ -3200,6 +3265,7 @@ function MulliganPanel({
             </div>
             <PeekTab
               direction={isNarrow ? "bottom" : "right"}
+              placement="mulligan"
               onClick={togglePeek}
             />
           </div>
@@ -3228,23 +3294,33 @@ function MulliganDecisionPrompt({
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
+  const drawVeils = useAnimationStore((s) => s.drawVeils);
+  const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0) || skipsDrawMotion();
   // Key the completion to the dealt hand, so redraws lock immediately even
   // when this prompt stays mounted (free reveals and Serum Powder included).
-  // Buttons show once the last card lands, or at once for an empty hand.
-  const [dealtHand, setDealtHand] = useState<string | null>(null);
+  // Buttons show once every card has landed, or at once for an empty hand.
   // Keyed by occurrence (id + incarnation, CR 400.7): a card that left and came
   // back under the same id is a new card and deals again.
   const handKey = player?.hand.map((id) => `${id}:${objects?.[id]?.incarnation ?? 0}`).join(",") ?? "";
   // Each new hand key remounts the cards and replays the deal, so a completion
   // recorded for an earlier generation of the same key (A → B → A) is dropped.
   const [dealGeneration, setDealGeneration] = useState(handKey);
+  // A card arrives by its own entrance, or by the draw flight that stands in for it.
+  const [arrived, setArrived] = useState<{ hand: string; ids: ReadonlySet<ObjectId> }>({ hand: handKey, ids: new Set() });
+  const arrive = (ids: readonly ObjectId[]) => setArrived((previous) => previous.hand === handKey
+    ? { hand: handKey, ids: new Set([...previous.ids, ...ids]) }
+    : previous);
   if (dealGeneration !== handKey) {
     setDealGeneration(handKey);
-    setDealtHand(null);
+    setArrived({ hand: handKey, ids: new Set() });
   }
-  const buttonsVisible = (dealGeneration === handKey && dealtHand === handKey)
-    || (player?.hand.length ?? 0) === 0;
+  const dealt = player?.hand.filter((id) => objects?.[id]) ?? [];
+  const flying = dealt.filter((id) => drawVeils.has(id));
+  if (arrived.hand === handKey && flying.some((id) => !arrived.ids.has(id))) arrive(flying);
+  const buttonsVisible = flying.length === 0 && (
+    instant || (arrived.hand === handKey && dealt.every((id) => arrived.ids.has(id)))
+  );
 
   // Engine rule (CR 103.5 + 103.5c): bottom_count_on_keep = mulligan_count - (free_first ? 1 : 0).
   // The *next* mulligan is "free" iff applying that formula at mulligan_count + 1 yields 0.
@@ -3401,18 +3477,20 @@ function MulliganDecisionPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
-          <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
+        <div className="relative w-full overflow-x-auto">
+          <div data-draw-review-hand={playerId} className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => (
               <motion.div
                 // Keyed to the deal too: a redraw that keeps a card (even the
                 // last one) re-deals it, so its completion unlocks this hand.
                 key={`${handKey}:${obj.id}`}
+                data-draw-hand-card={obj.id}
                 className="cursor-pointer flex-shrink-0 rounded-[18px] transition-shadow duration-200 hover:z-50 hover:shadow-[0_0_24px_rgba(56,189,248,0.22)]"
                 style={{
-                  marginLeft: index === 0 ? 0 : "clamp(-26px, -3vw, -16px)",
+                  marginLeft: index === 0 ? 0 : MULLIGAN_REVIEW_OVERLAP,
+                  visibility: drawVeils.has(obj.id) ? "hidden" : undefined,
                 }}
-                initial={{ opacity: 0, y: 80, scale: 0.8 }}
+                initial={instant || drawVeils.has(obj.id) ? false : { opacity: 0, y: 80, scale: 0.8 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{
                   delay: 0.1 + index * 0.08,
@@ -3421,7 +3499,8 @@ function MulliganDecisionPrompt({
                 }}
                 whileHover={buttonsVisible ? { scale: 1.06, y: -12 } : undefined}
                 onAnimationComplete={() => {
-                  if (index === handObjects.length - 1) setDealtHand(handKey);
+                  // The entrances are staggered, so the last one completes the deal.
+                  arrive(index === handObjects.length - 1 ? handObjects.map(({ id }) => id) : [obj.id]);
                 }}
                 {...(buttonsVisible ? hoverProps(obj.id) : {})}
               >
@@ -3549,7 +3628,7 @@ function MulliganBottomCardsPrompt({
   const [placementOrder, setPlacementOrder] = useState<ObjectId[]>([]);
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   // Cards whose deal animation has finished, by id. Tracking ids rather than
   // the last display index keeps the lock order-independent: a card dragged to
   // the end mid-deal cannot strand it. A card stays landed while it stays in
@@ -3786,6 +3865,7 @@ export function GameOverScreen({
   isOnlineMode = false,
   gameStartedAt,
   terminalReason,
+  presented = true,
 }: {
   winner: number | null;
   mode: string | null;
@@ -3793,6 +3873,9 @@ export function GameOverScreen({
   isOnlineMode?: boolean;
   gameStartedAt?: number | null;
   terminalReason?: string | null;
+  /** Whether the board has finished showing how the game ended. Until then the screen is mounted but draws nothing:
+   * the result is recorded at once, so leaving mid-animation still hands it over. */
+  presented?: boolean;
 }) {
   const { t } = useTranslation("game");
   const navigate = useNavigate();
@@ -3974,6 +4057,8 @@ export function GameOverScreen({
       .endCommanderSession()
       .finally(() => navigate(DRAFT_POD_PATH));
   };
+
+  if (!presented) return null;
 
   if (showingBoard) {
     if (gameMenuOpen) return null;
@@ -4240,6 +4325,8 @@ export function manaRestrictionLabel(
         notOwnedByCaster: "gamePage.manaRestrictions.spellProperty.notOwnedByCaster",
         noAbilities: "gamePage.manaRestrictions.spellProperty.noAbilities",
         withoutXInManaCost: "gamePage.manaRestrictions.spellProperty.withoutXInManaCost",
+        noncreature: "gamePage.manaRestrictions.spellProperty.noncreature",
+        kicked: "gamePage.manaRestrictions.spellProperty.kicked",
       } as const satisfies Record<InteractionManaSpellProperty, ParseKeys<"game">>;
       return t("gamePage.manaRestrictions.onlyForSpellProperty", {
         property: t(propertyKeys[restriction.data.property]),
@@ -4618,13 +4705,22 @@ function DefilerPaymentModal() {
 // ── Optional Effect Choice Modal ────────────────────────────────────────
 
 function OptionalEffectModal() {
+  const derived = useGameStore((s) => s.gameState?.derived);
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
 
   if (waitingFor?.type !== "OptionalEffectChoice" && waitingFor?.type !== "OpponentMayChoice") return null;
 
-  return <OptionalEffectModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
+  return (
+    <OptionalEffectModalContent
+      waitingFor={waitingFor}
+      objects={objects}
+      dispatch={dispatch}
+      presentation={derived?.choice_presentation}
+      promptIdentity={derived?.waiting_for_identity}
+    />
+  );
 }
 
 function ResolutionOptionalPaymentModal() {

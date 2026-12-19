@@ -12,6 +12,7 @@
 //! The Aura controls check an unenchanted creature, different host controllers, a change
 //! of Aura controller, and targeting before attachment and after removal.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -388,7 +389,7 @@ fn ainok_guide_search_mode_and_counter_mode() {
     pass_stack(&mut r);
     assert_eq!(
         r.state().objects[&spell]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1)

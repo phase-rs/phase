@@ -6154,7 +6154,7 @@ fn quoted_rider_grant_is_unsupported(modification: &ContinuousModification) -> b
         | ContinuousModification::RetainPrintedAbilityFromSource { .. }
         | ContinuousModification::RetainAllOtherAbilitiesFromSource => false,
         // Combat, control, lands, and counters.
-        ContinuousModification::AssignDamageFromToughness
+        ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -8258,6 +8258,9 @@ fn replacement_condition_from_static(
         // `ReplacementCondition` carrier — fail closed like the other
         // uncarriable gates.
         | StaticCondition::HasBoon { .. }
+        // CR 500.1: a live phase/step membership gate has no
+        // `ReplacementCondition` carrier; fail closed.
+        | StaticCondition::CurrentPhaseIs { .. }
         // CR 500.8 + CR 506.1 + CR 608.2c: a per-turn phase-occurrence gate is
         // not a replacement condition; fail closed.
         | StaticCondition::FirstCombatPhaseOfTurn

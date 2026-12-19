@@ -15,6 +15,7 @@
 //! dealt to this creature by spells that target it."
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -157,7 +158,7 @@ fn bronze_horse_prevents_damage_from_a_spell_that_targets_it() {
         "reach: the horse survives"
     );
     assert_eq!(
-        runner.state().objects[&horse].damage_marked,
+        runner.state().objects[&horse].damage_marked(Reader::Outside),
         0,
         "the Bolt is a spell that targets the horse, so its 3 damage must be prevented"
     );
@@ -228,7 +229,7 @@ fn bronze_horse_without_another_creature_takes_spell_damage() {
         "a 4/4 survives 3 damage"
     );
     assert_eq!(
-        runner.state().objects[&horse].damage_marked,
+        runner.state().objects[&horse].damage_marked(Reader::Outside),
         3,
         "with no other creature the shield is off, so the Bolt's damage is dealt"
     );
@@ -265,7 +266,7 @@ fn bronze_horse_takes_damage_from_an_untargeted_spell() {
         "the 4/4 survives Pyroclasm's 2 damage"
     );
     assert_eq!(
-        runner.state().objects[&horse].damage_marked,
+        runner.state().objects[&horse].damage_marked(Reader::Outside),
         2,
         "Pyroclasm does not target the horse, so the shield does not apply"
     );
@@ -294,7 +295,7 @@ fn bronze_horse_takes_damage_from_an_activated_ability() {
         .resolve();
 
     assert_eq!(
-        runner.state().objects[&horse].damage_marked,
+        runner.state().objects[&horse].damage_marked(Reader::Outside),
         1,
         "an activated ability is not a spell, so its 1 damage is dealt"
     );

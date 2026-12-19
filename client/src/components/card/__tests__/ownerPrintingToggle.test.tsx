@@ -1114,7 +1114,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/card/CardReportDialog.tsx": 1,
       "components/controls/CardCoverageDashboard.tsx": 1, "components/deck-builder/CardGrid.tsx": 1,
       "components/deck-builder/DeckStack.tsx": 1, "components/deck-builder/PrintingPickerModal.tsx": 1,
-      "components/draft/LimitedDeckBuilder.tsx": 1, "components/menu/MyDecks.tsx": 1,
+      "components/menu/MyDecks.tsx": 1,
       "components/menu/home/HomeDashboard.tsx": 1, "pages/GameSetupPage.tsx": 1,
       "hooks/usePlayerAvatarImage.ts": 1,
     };
@@ -1127,7 +1127,8 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     };
     const expectedImages: Record<string, number> = {
       "components/board/PermanentCard.tsx": 2, "components/board/AttachmentFan.tsx": 1,
-      "components/board/ArchenemyPanel.tsx": 1, "components/board/PlanechasePanel.tsx": 1,
+      "components/board/ArchenemyPanel.tsx": 1, "components/board/SchemesDialog.tsx": 2,
+      "components/board/PlanechasePanel.tsx": 1,
       "components/hand/PlayerHand.tsx": 2, "components/hand/MobileHeldHandCard.tsx": 1,
       "components/hud/BattlefieldPeekPopover.tsx": 1, "components/hud/IncomingAttackersPopover.tsx": 1,
       "components/hud/DialogAttachmentCard.tsx": 1, "components/zone/ZoneViewer.tsx": 1,
@@ -1268,11 +1269,11 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
     expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
-    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(29);
+    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(28);
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(18);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(50);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
     expect(helpers).toEqual(expectedHelpers);
     expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(40);
     expect(Object.keys(helpers)).toHaveLength(13);

@@ -1565,7 +1565,9 @@ export class WasmAdapter
    * the same authoritative `validate_deck_for_format` the engine runs at game
    * creation.
    *
-   * For gate callers only (today: the P2P host's per-guest deck-kick check).
+   * For gate callers only (today: the P2P host's per-guest deck-kick check,
+   * the draft match deck check in `stores/draftStore.ts`, and the imported-deck
+   * launch format choice in `services/deckImport.ts`).
    * UI-hint callers must keep using {@link checkDeckCompatibility}: that one
    * deliberately answers "no opinion" for a Custom format, because the engine
    * genuinely cannot evaluate Custom legality yet — the honest answer for a

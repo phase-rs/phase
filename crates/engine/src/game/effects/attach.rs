@@ -5789,8 +5789,8 @@ mod tests {
     fn spawn_creature_with_power(state: &mut GameState, name: &str, power: i32) -> ObjectId {
         let id = spawn_creature(state, name);
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(power);
-        obj.toughness = Some(power.max(1));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power.max(1)));
         crate::game::layers::mark_layers_full(state);
         id
     }
@@ -6009,6 +6009,7 @@ mod tests {
         let new_equipment = spawn_with_subtype(&mut state, "New Sword", "Equipment");
 
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![AttachmentSnapshot {
                 object_id: old_equipment,
                 identity: None,
@@ -6018,6 +6019,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(zack, Some(Zone::Battlefield), Zone::Graveyard)
         });
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![AttachmentSnapshot {
                 object_id: new_equipment,
                 identity: None,
@@ -6653,6 +6655,7 @@ mod tests {
 #[cfg(test)]
 mod retirement_ownership_tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::types::ability::{ContinuousModification, Duration, ObjectScope, StaticCondition};
     use crate::types::game_state::{LayersDirty, TransientContinuousEffectBindings};
@@ -6710,7 +6713,7 @@ mod retirement_ownership_tests {
                     )
                     .expect("the fixture's duration begins");
                 crate::game::layers::flush_layers(state);
-                assert_eq!(state.objects[&subject].power, Some(3));
+                assert_eq!(state.objects[&subject].power(Reader::Outside), Some(3));
                 let installed = state
                     .transient_continuous_effects
                     .iter()
@@ -6725,7 +6728,7 @@ mod retirement_ownership_tests {
                 } else {
                     attach_to(state, aura, if real_transition { second } else { first });
                 }
-                assert_eq!(state.objects[&subject].power, Some(2));
+                assert_eq!(state.objects[&subject].power(Reader::Outside), Some(2));
                 assert_eq!(state.layers_dirty, LayersDirty::Clean);
                 assert!(!state
                     .transient_continuous_effects
@@ -6825,7 +6828,7 @@ mod retirement_ownership_tests {
             )
             .expect("the fixture's duration begins");
         crate::game::layers::flush_layers(state);
-        assert_eq!(state.objects[&subject].power, Some(3));
+        assert_eq!(state.objects[&subject].power(Reader::Outside), Some(3));
         state.objects.get_mut(&subject).unwrap().tapped = false;
         let before = state.clone();
         assert_eq!(attach_to_player(state, equipment, P0), None);

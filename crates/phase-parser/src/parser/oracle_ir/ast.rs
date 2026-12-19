@@ -488,6 +488,10 @@ pub(crate) enum ContinuationAst {
         /// CR 608.2c: how the consuming clause refers to the card chosen from
         /// the revealed hand.
         binding: RevealChoiceBinding,
+        /// CR 608.2c + CR 608.2d: the printed "for each <quantity>" count of the
+        /// choice ("… a nonland card from it for each card discarded this way"
+        /// — Last Rites); `None` keeps the single-card choice.
+        choice_count: Option<QuantityExpr>,
     },
     ManaRestriction {
         restrictions: Vec<ManaSpendRestriction>,
@@ -1507,12 +1511,14 @@ impl TargetedImperativeAst {
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             } => Self::Discard {
                 count: replace_fixed_quantity(count, quantity),
                 random,
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             },
             other => other,
         }
@@ -1631,6 +1637,10 @@ pub(crate) enum TargetedImperativeAst {
         /// (e.g., "discard a creature card" — Dokuchi Silencer). `None` means
         /// any card in the discarding player's hand is legal.
         filter: Option<TargetFilter>,
+        /// Fewest cards the player may choose for an `up_to` discard: 0 for
+        /// "any number of" (CR 107.1c: "any number" includes zero), 1 for "one
+        /// or more" (a minimum set by the card's own text).
+        min_count: usize,
     },
     /// CR 701.9a: Back-reference discard — "discard that card" / "discard those
     /// cards" — discards a specific card identified by the parent effect's
@@ -2048,6 +2058,9 @@ pub(crate) enum HandRevealImperativeAst {
         /// CR 608.2d + CR 107.1c: how many `card_filter` cards are selected
         /// (`AnyNumber` for "reveal any number of [type] cards").
         cardinality: crate::types::ability::ObjectSelectionCardinality,
+        /// CR 608.2c + CR 608.2d: the fused choice's printed "for each
+        /// <quantity>" count; `None` keeps `cardinality`.
+        choice_count: Option<crate::types::ability::QuantityExpr>,
     },
     /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards

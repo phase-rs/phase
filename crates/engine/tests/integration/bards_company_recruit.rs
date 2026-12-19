@@ -1,6 +1,7 @@
 //! Bard's Company — the generated card-data trigger must run through the public
 //! cast/resolve pipeline and inspect the actual discarded card's hand-time type.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -58,8 +59,8 @@ fn human_soldiers(runner: &GameRunner) -> Vec<&engine::game::game_object::GameOb
         .filter(|object| {
             object.is_token
                 && object.zone == Zone::Battlefield
-                && object.base_power == Some(1)
-                && object.base_toughness == Some(1)
+                && object.copiable_base_power(Reader::Outside) == Some(1)
+                && object.copiable_base_toughness(Reader::Outside) == Some(1)
                 && object.color == vec![ManaColor::White]
                 && object.card_types.core_types.contains(&CoreType::Creature)
                 && object

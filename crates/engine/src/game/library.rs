@@ -134,6 +134,8 @@ pub fn apply_resolved_library_shuffle(
     // allow-raw-zone: permutation install, not a zone event (CR 701.24a).
     *state.library_of_mut(command.player) = im::Vector::from(command.resulting_order.clone());
     state.advance_library_knowledge_epoch(command.player);
+    let holder = state.zone_storage_seat(crate::types::zones::Zone::Library, command.player);
+    state.arranged_libraries_this_resolution.remove(&holder);
     state
         .advance_rng_high_water(command.post_word_pos)
         .expect("validated library entropy receipt cannot rewind the RNG");

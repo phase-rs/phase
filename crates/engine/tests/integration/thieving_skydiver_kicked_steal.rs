@@ -51,6 +51,7 @@
 
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CastingRestriction, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -501,7 +502,7 @@ fn thieving_skydiver_attaches_stolen_equipment_to_itself() {
     assert!(state.objects[&skydiver].attachments.contains(&bonesplitter));
     assert!(!state.objects[&bears].attachments.contains(&bonesplitter));
     // CR 613.4c: Bonesplitter's +2/+0 now applies to Skydiver (printed 2/1).
-    assert_eq!(state.objects[&skydiver].power, Some(4));
+    assert_eq!(state.objects[&skydiver].power(Reader::Outside), Some(4));
 
     // Hostile sibling: the untargeted Short Sword keeps its controller and host.
     assert_eq!(state.objects[&short_sword].controller, P1);

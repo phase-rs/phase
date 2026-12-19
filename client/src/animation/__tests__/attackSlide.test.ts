@@ -226,6 +226,45 @@ describe("attack step observers", () => {
     });
     expect(read).toHaveBeenCalledTimes(1);
   });
+
+  it("reads nothing while a swing runs: its frames are not a layout change, and one that is waits for every swing to land", async () => {
+    const box = { left: 0, top: 0, right: 800, bottom: 300 };
+    area(1, box);
+    const swinging = permanent(1, 100, 100);
+    const waiting = permanent(1, 300, 100);
+    const neighbour = permanent(1, 500, 100);
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const refs = [{ current: swinging }, { current: waiting }];
+    const rooms = refs.map((ref) => renderHook(() => useAttackRoom(ref, true, 1, 0)).result);
+    await act(frames);
+    const read = vi.spyOn(neighbour, "getBoundingClientRect");
+
+    swinging.setAttribute("data-slamming", "");
+    await act(async () => {
+      swinging.style.translate = "0px 140px";
+      swinging.style.scale = "1.1";
+      await frames();
+    });
+    expect(read).not.toHaveBeenCalled();
+
+    // The row wraps mid-swing: the seat is read only once the swing lands, and then every attacker's room follows.
+    await act(async () => {
+      area(1, { ...box, bottom: 250 });
+      neighbour.className = "wrapped";
+      await frames();
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(rooms.map((room) => room.current.room)).toEqual([120, 120]);
+
+    await act(async () => {
+      swinging.removeAttribute("data-slamming");
+      swinging.style.translate = "";
+      swinging.style.scale = "";
+      await frames();
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(rooms.map((room) => room.current.room)).toEqual([70, 70]);
+  });
 });
 
 describe("lunge thrust", () => {

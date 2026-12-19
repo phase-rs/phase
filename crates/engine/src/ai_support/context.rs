@@ -185,7 +185,7 @@ impl AiDecisionContract {
                 WaitingFor::DeclareBlockers { player, .. },
                 GameAction::DeclareBlockers { assignments },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
-                crate::game::combat::validate_blockers_for_player(
+                crate::game::combat::validate_block_declaration_for_apply(
                     &ai_decision_state(state),
                     *player,
                     assignments,
@@ -499,8 +499,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };

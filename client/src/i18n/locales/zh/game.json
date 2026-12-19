@@ -21,7 +21,6 @@
     "attackWithAll": "全体攻击",
     "attackWithNone": "不攻击",
     "attackWithNoneConfirm": "再次点击：不攻击",
-    "autoPassing": "正在自动让过至结束步骤…",
     "blockWithNone": "不阻挡",
     "blockWithNoneConfirm": "再次点击：不阻挡",
     "clearAttackers": "清除攻击者",
@@ -29,11 +28,9 @@
     "confirmAttackers": "确认攻击者（{{count}}）",
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "endContinuousEffect": "结束{{source}}的效应 ——",
-    "pass": "让过本回合",
-    "stopPassing": "停止自动让过",
-    "passHint": "让过优先权",
-    "spaceKey": "空格",
-    "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
+    "endTurn": "结束回合",
+    "passToEndTooltip": "持续让过优先权直到本回合结束，除非被选择、停止点或完全操控中断。其他牌手施放咒语或起动非法术力异能时，你会获得优先权；在“减少停顿”下，仅当你能响应时。快捷键：Enter。",
+    "passing": "让过中…",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
     "resolve": "结算",
@@ -41,12 +38,27 @@
     "resolveAllTooltip": "持续让过优先权，直到堆叠结算完毕。必需的选择或停止点可能中断此过程。",
     "resolveTooltip": "让过优先权，若每位牌手都让过，堆叠顶端的物件便会结算。快捷键：空格。",
     "resolvingStack": "正在结算堆叠…",
-    "selectAttackerForBlocker": "选择该阻挡者要防御的攻击者"
+    "selectAttackerForBlocker": "选择该阻挡者要防御的攻击者",
+    "stopPassing": "停止让过"
   },
   "advance": {
+    "goTo": {
+      "Untap": "进入重置",
+      "Upkeep": "进入维持",
+      "Draw": "进入抓牌",
+      "PreCombatMain": "进入主阶段1",
+      "BeginCombat": "进入战斗",
+      "DeclareAttackers": "进入攻击宣告",
+      "DeclareBlockers": "进入阻挡宣告",
+      "CombatDamage": "进入伤害",
+      "EndCombat": "进入战斗结束",
+      "PostCombatMain": "进入主阶段2",
+      "End": "进入结束步骤",
+      "Cleanup": "进入净化"
+    },
     "passPriority": "让过优先权",
     "resolve": "结算",
-    "toNextTurn": "下一回合"
+    "toNextTurn": "进入下一回合"
   },
   "adventureCast": {
     "adventureFallback": "历险",
@@ -179,7 +191,15 @@
     "deckCount": "牌库中{{count}}张",
     "heroCount": "{{count}}名英雄",
     "noScheme": "无阴谋",
-    "none": "无"
+    "none": "无",
+    "openScheme": "查看{{name}}",
+    "viewSchemes": "查看阴谋（{{count}}）",
+    "dialogEyebrow": "魔王",
+    "dialogTitle": "阴谋",
+    "activeSchemes": "当前阴谋",
+    "history": "已记录的阴谋（最新在前）",
+    "noHistory": "没有已记录的阴谋。",
+    "turnLabel": "第{{turn}}回合"
   },
   "assist": {
     "choose": {
@@ -619,6 +639,8 @@
       "subtitleExact_other": "选择{{count}}张牌弃掉",
       "subtitleKeep_one": "选择1张牌保留 —— 其余的弃掉",
       "subtitleKeep_other": "选择{{count}}张牌保留 —— 其余的弃掉",
+      "subtitleMin_one": "至少选择{{count}}张牌弃掉",
+      "subtitleMin_other": "至少选择{{count}}张牌弃掉",
       "subtitleUnless": "选择{{count}}张牌或1张符合条件的牌弃掉",
       "subtitleUpTo_one": "至多选择{{count}}张牌弃掉",
       "subtitleUpTo_other": "至多选择{{count}}张牌弃掉",
@@ -629,6 +651,8 @@
       "titleExact_one": "弃一张牌",
       "titleExact_other": "弃{{count}}张牌",
       "titleManaAbility": "为法术力异能弃牌",
+      "titleMin_one": "至少弃{{count}}张牌",
+      "titleMin_other": "至少弃{{count}}张牌",
       "titleUpTo": "至多弃{{count}}张牌",
       "titleWard": "守护 —— 弃一张牌"
     },
@@ -1691,7 +1715,9 @@
         "commander": "你的指挥官",
         "notOwnedByCaster": "你不拥有的咒语",
         "noAbilities": "没有异能的咒语",
-        "withoutXInManaCost": "魔法力费用中没有{X}的咒语"
+        "withoutXInManaCost": "魔法力费用中没有{X}的咒语",
+        "noncreature": "非生物咒语",
+        "kicked": "已增幅的咒语"
       },
       "onlyForSpell": "仅可用于咒语。",
       "onlyForSpellColor": "仅可用于{{color}}色的咒语。",
@@ -2296,6 +2322,69 @@
   "choiceModal": {
     "holdForFullCard": "长按查看整张牌"
   },
+  "entryPayment": {
+    "payToEnter": "支付{{amount}}点生命，让{{name}}以未横置状态进场？",
+    "payQuestion": "支付{{amount}}点生命？",
+    "discardToEnter": "弃一张地牌，让{{name}}进场？",
+    "discardQuestion": "为{{name}}弃一张地牌？",
+    "pay": "支付{{amount}}点生命",
+    "decline": "不支付",
+    "tapped": "{{action}} · 横置进场",
+    "untapped": "{{action}} · 未横置进场",
+    "change": "生命：{{before}} → {{after}}",
+    "unchanged": "生命保持为{{before}}",
+    "discard": "弃一张地牌",
+    "graveyard": "将{{name}}置入坟墓场",
+    "keep": "不弃地牌"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_few": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_many": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_other": "检视牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_one": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_few": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_many": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_other": "检视{{player}}牌库顶的{{count}}张牌"
+    },
+    "shuffleQuestion": "洗你的牌库吗？",
+    "shufflePlayerQuestion": "洗{{player}}的牌库吗？",
+    "keepOrder": "保留此顺序",
+    "shuffle": "洗牌库",
+    "shufflePlayer": "洗{{player}}的牌库",
+    "alwaysShuffle": "总是洗牌",
+    "alwaysShufflePlayer": "总是洗{{player}}的牌库",
+    "neverShuffle": "从不洗牌",
+    "dontDraw": "不抓牌",
+    "neverDraw": "从不抓牌",
+    "alwaysAccept": "总是接受",
+    "alwaysDecline": "总是拒绝",
+    "draw_one": "抓一张牌",
+    "drawQuestion_one": "抓一张牌吗？",
+    "draw_few": "抓{{count}}张牌",
+    "drawQuestion_few": "抓{{count}}张牌吗？",
+    "draw_many": "抓{{count}}张牌",
+    "drawQuestion_many": "抓{{count}}张牌吗？",
+    "draw_other": "抓{{count}}张牌",
+    "drawQuestion_other": "抓{{count}}张牌吗？",
+    "drawPlayer_one": "让{{player}}抓一张牌",
+    "drawPlayerQuestion_one": "让{{player}}抓一张牌吗？",
+    "drawPlayer_few": "让{{player}}抓{{count}}张牌",
+    "drawPlayerQuestion_few": "让{{player}}抓{{count}}张牌吗？",
+    "drawPlayer_many": "让{{player}}抓{{count}}张牌",
+    "drawPlayerQuestion_many": "让{{player}}抓{{count}}张牌吗？",
+    "drawPlayer_other": "让{{player}}抓{{count}}张牌",
+    "drawPlayerQuestion_other": "让{{player}}抓{{count}}张牌吗？",
+    "alwaysDraw_one": "总是抓牌",
+    "alwaysDraw_few": "总是抓{{count}}张牌",
+    "alwaysDraw_many": "总是抓{{count}}张牌",
+    "alwaysDraw_other": "总是抓{{count}}张牌",
+    "alwaysDrawPlayer_one": "总是让{{player}}抓一张牌",
+    "alwaysDrawPlayer_few": "总是让{{player}}抓{{count}}张牌",
+    "alwaysDrawPlayer_many": "总是让{{player}}抓{{count}}张牌",
+    "alwaysDrawPlayer_other": "总是让{{player}}抓{{count}}张牌"
+  },
   "optionalEffect": {
     "dontAskAgain": "本局游戏不再询问",
     "dontAskAgainForSameCard": "本局游戏中，对这张牌的每张同名牌都使用此选择",
@@ -2736,6 +2825,7 @@
     "watchingWith": "同时观战：{{names}}"
   },
   "cardTextReference": {
+    "disclosure": "官方译文",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"

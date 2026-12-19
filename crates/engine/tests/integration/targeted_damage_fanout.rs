@@ -5,6 +5,7 @@
 //! CR 608.2f + CR 120.3: the chosen creature and the matching population
 //! are two portions of one damage instruction, dealt simultaneously.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
@@ -419,8 +420,14 @@ fn oracle_text_joined_damage_shares_reflect_damage_across_fanout() {
             .expect("priority must advance while Staticaster resolves");
     }
     assert_eq!(runner.life(P0), p0_before - 2);
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
-    assert_eq!(runner.state().objects[&same_name].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&same_name].damage_marked(Reader::Outside),
+        0
+    );
 
     runner.state_mut().objects.get_mut(&source).unwrap().tapped = false;
     let later = runner.activate(source, 0).target_object(target).resolve();
@@ -551,7 +558,7 @@ mod reflect_damage {
         let state = runner.state();
         for bear in bears {
             assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
-            assert_eq!(state.objects[&bear].damage_marked, 0);
+            assert_eq!(state.objects[&bear].damage_marked(Reader::Outside), 0);
         }
         assert!(state.stack.is_empty());
         assert!(state.resolution_stack.is_empty());
@@ -728,6 +735,10 @@ mod reflect_damage {
         options: usize,
     ) -> Vec<GameEvent> {
         let mut events = reflect(runner, spell, source);
+        crate::support::assert_legacy_replacement(
+            runner.state(),
+            engine::types::game_state::ReplacementChoiceKind::DamageBatch,
+        );
         let WaitingFor::ReplacementChoice {
             player: P1,
             kind: ReplacementChoiceKind::DamageBatch,
@@ -969,8 +980,14 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
         })
         .expect("choose Awe Strike for the remaining fan-out portion");
 
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
-    assert_eq!(runner.state().objects[&same_name].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&same_name].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.life(P0), life_before + 3);
     assert!(runner.state().stack.is_empty());
     assert!(
@@ -1020,8 +1037,8 @@ fn staticaster_orders_furnace_and_swans_apnap() {
         }
         let state = runner.state();
         assert_eq!(state.players[0].hand.len(), 2 + doubles);
-        assert_eq!(state.objects[&target].damage_marked, 0);
-        assert_eq!(state.objects[&other].damage_marked, 0);
+        assert_eq!(state.objects[&target].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&other].damage_marked(Reader::Outside), 0);
         assert!(state.stack.is_empty());
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     }
@@ -1072,7 +1089,7 @@ fn killer_damages_the_other_bird_before_swans_offers_abundance() {
             .expect("Abundance must offer to replace this draw");
         assert_eq!(state.players[0].hand.len(), drawn);
         assert_eq!(state.objects[&birds].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&birds].damage_marked, 3);
+        assert_eq!(state.objects[&birds].damage_marked(Reader::Outside), 3);
         runner.act(GameAction::ChooseReplacement { index }).unwrap();
     }
     assert!(matches!(&runner.state().waiting_for,
@@ -1087,7 +1104,7 @@ fn killer_damages_the_other_bird_before_swans_offers_abundance() {
     let state = runner.state();
     assert_eq!(state.players[0].hand.len(), 3);
     assert!(state.players[0].library.is_empty());
-    assert_eq!(state.objects[&swans].damage_marked, 0);
+    assert_eq!(state.objects[&swans].damage_marked(Reader::Outside), 0);
     assert_eq!(state.objects[&swans].zone, Zone::Battlefield);
     // CR 704.5g: Birds of Paradise dies once Killer finishes resolving.
     assert_eq!(state.objects[&birds].zone, Zone::Graveyard);
@@ -1222,7 +1239,7 @@ fn killer_triggers_nested_ghoul_only_when_dralnu_spares_it() {
             assert_eq!(runner.life(P0) - initial_life, if lifelink { 7 } else { 0 });
             let state = runner.state();
             assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
-            assert_eq!(state.objects[&dralnu].damage_marked, 0);
+            assert_eq!(state.objects[&dralnu].damage_marked(Reader::Outside), 0);
             // CR 704.5g + CR 117.5: the spared Ghoul dies to lethal damage before
             // its trigger goes on the stack. Only the sacrifices leave together.
             assert_eq!(state.objects[&ghoul].zone, Zone::Graveyard);
@@ -1257,7 +1274,13 @@ fn killer_triggers_nested_ghoul_only_when_dralnu_spares_it() {
                 assert_eq!((token.owner, token.controller), (P1, P1));
                 assert_eq!(token.card_types.subtypes, ["Phyrexian", "Zombie"]);
                 assert_eq!(token.color, [ManaColor::Black]);
-                assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+                assert_eq!(
+                    (
+                        token.power(Reader::Outside),
+                        token.toughness(Reader::Outside)
+                    ),
+                    (Some(2), Some(2))
+                );
             }
         }
     }
@@ -1543,7 +1566,10 @@ fn killer_collects_both_dralnu_sacrifices_before_swans_draws() {
     );
     assert_eq!(runner.state().players[0].hand.len(), 3);
     assert_eq!(runner.state().objects[&swans].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&swans].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&swans].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&target].zone, Zone::Graveyard);
 }
 
@@ -1757,8 +1783,14 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     {
         assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
     }
-    assert_eq!(runner.state().objects[&p0_dralnu].damage_marked, 0);
-    assert_eq!(runner.state().objects[&p1_dralnu].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&p0_dralnu].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&p1_dralnu].damage_marked(Reader::Outside),
+        0
+    );
     for id in &selected {
         let record = runner
             .state()
@@ -1858,8 +1890,8 @@ fn oracle_text_gisela_replacements_offer_the_affected_player_a_real_order() {
             WaitingFor::Priority { .. }
         ));
         (
-            runner.state().objects[&p0_gisela].damage_marked,
-            runner.state().objects[&p1_gisela].damage_marked,
+            runner.state().objects[&p0_gisela].damage_marked(Reader::Outside),
+            runner.state().objects[&p1_gisela].damage_marked(Reader::Outside),
         )
     };
 
@@ -1901,8 +1933,14 @@ fn oracle_text_homing_lightning_collects_automatic_three_player_dralnu_riders() 
         runner.state().waiting_for
     );
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&p1_dralnu].damage_marked, 0);
-    assert_eq!(runner.state().objects[&p2_dralnu].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&p1_dralnu].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&p2_dralnu].damage_marked(Reader::Outside),
+        0
+    );
     let selected: Vec<_> = p1_lands
         .iter()
         .chain(std::iter::once(&p1_dralnu))
@@ -1998,7 +2036,7 @@ fn oracle_text_homing_lightning_continues_dralnu_choices_after_concession() {
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     // CR 614.6 + CR 701.21a: P2's sacrifices replace the damage to their Dralnu.
     assert_eq!(state.objects[&p2_dralnu].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&p2_dralnu].damage_marked, 0);
+    assert_eq!(state.objects[&p2_dralnu].damage_marked(Reader::Outside), 0);
     for id in &p2_lands {
         assert_eq!(state.objects[id].zone, Zone::Graveyard);
     }
@@ -2045,7 +2083,7 @@ fn homing_lightning_offers_returned_bears_before_dralnus_sacrifices() {
     let state = runner.state();
     assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
     assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&dralnu].damage_marked, 0);
+    assert_eq!(state.objects[&dralnu].damage_marked(Reader::Outside), 0);
 }
 
 struct LastChooserConcession {
@@ -2125,7 +2163,10 @@ impl LastChooserConcession {
         let state = self.runner.state();
         // CR 614.6: The sacrifices replaced the damage to Dralnu.
         assert_eq!(state.objects[&self.p0_dralnu].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&self.p0_dralnu].damage_marked, 0);
+        assert_eq!(
+            state.objects[&self.p0_dralnu].damage_marked(Reader::Outside),
+            0
+        );
         // CR 608.2n + CR 117.3b: Homing Lightning finishes once before priority returns.
         assert_eq!(self.resolutions(), 1);
         assert_eq!(state.objects[&self.spell].zone, destination);
@@ -2248,8 +2289,14 @@ fn oracle_text_furnace_and_dictate_commute_without_an_order_prompt() {
         runner.state().waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(runner.state().objects[&target].damage_marked, 4);
-    assert_eq!(runner.state().objects[&same_name].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        4
+    );
+    assert_eq!(
+        runner.state().objects[&same_name].damage_marked(Reader::Outside),
+        4
+    );
 }
 
 #[test]
@@ -2335,7 +2382,7 @@ fn homing_lightning_keeps_dralnu_sacrifice_when_owner_concedes_between_replaceme
         let state = runner.state();
         assert_eq!(state.sacrificed_permanents_this_turn.len(), 8);
         assert_eq!(state.objects[&target].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&target].damage_marked, 0);
+        assert_eq!(state.objects[&target].damage_marked(Reader::Outside), 0);
         // CR 608.2n + CR 117.3b: the spell finishes before P0 receives priority.
         assert_eq!(state.objects[&lightning].zone, Zone::Graveyard);
         assert!(state.resolving_stack_entry.is_none());
@@ -2567,7 +2614,7 @@ fn assert_staticaster_redirects_converge(intermediate: Option<&str>) {
     }
     let outcome = runner.activate(source, 0).target_object(first).resolve();
     let state = runner.state();
-    assert_eq!(state.objects[&dinosaur].damage_marked, 1);
+    assert_eq!(state.objects[&dinosaur].damage_marked(Reader::Outside), 1);
     assert_single_hit(outcome.events(), source, Object(dinosaur), 1);
     assert_eq!(
         prevention_events(outcome.events()),
@@ -2575,7 +2622,7 @@ fn assert_staticaster_redirects_converge(intermediate: Option<&str>) {
     );
     for id in [first, second].into_iter().chain(crusader) {
         assert_eq!(state.objects[&id].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&id].damage_marked, 0);
+        assert_eq!(state.objects[&id].damage_marked(Reader::Outside), 0);
     }
     assert!(state.stack.is_empty());
     assert!(state.resolution_stack.is_empty());
@@ -2643,7 +2690,7 @@ fn staticaster_preserves_jade_monolith_redirect_across_replacement_choice() {
     let state = runner.state();
     for id in [bears, first, second] {
         assert_eq!(state.objects[&id].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&id].damage_marked, 0);
+        assert_eq!(state.objects[&id].damage_marked(Reader::Outside), 0);
     }
     assert!(state.stack.is_empty());
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });

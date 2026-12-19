@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -27,7 +28,7 @@ use crate::eval::{
 };
 use crate::policies::activation_patience::{root_held_line, HeldLine};
 use crate::policies::context::{PolicyContext, PriorsEnv, SearchDepth};
-use crate::policies::registry::PolicyScore;
+use crate::policies::registry::PolicySweep;
 use crate::policies::{PolicyId, PolicyRegistry};
 
 /// The policy whose root verdict the search root applies unweighted. Its hold on an activation
@@ -494,17 +495,18 @@ pub fn quick_state_hash(state: &GameState) -> u64 {
     for &obj_id in &state.battlefield {
         if let Some(obj) = state.objects.get(&obj_id) {
             obj.tapped.hash(&mut hasher);
-            obj.power.hash(&mut hasher);
-            obj.toughness.hash(&mut hasher);
-            obj.damage_marked.hash(&mut hasher);
+            obj.power(Reader::Outside).hash(&mut hasher);
+            obj.toughness(Reader::Outside).hash(&mut hasher);
+            obj.damage_marked(Reader::Outside).hash(&mut hasher);
             obj.controller.hash(&mut hasher);
             // Counters: HashMap iteration order is non-deterministic, so hash
             // count + sorted positive-count entries for stability. Internal
             // zero-count map keys are absent markers under the engine's counter
             // model and must not perturb AI cache keys.
             // Sort by as_str() to break ties between Generic variants.
-            if has_positive_counters(&obj.counters) {
-                let mut counter_entries: Vec<_> = positive_counter_entries(&obj.counters).collect();
+            if has_positive_counters(obj.counters(Reader::Outside)) {
+                let mut counter_entries: Vec<_> =
+                    positive_counter_entries(obj.counters(Reader::Outside)).collect();
                 counter_entries.sort_by_key(|(counter_type, _)| counter_type.as_str());
                 counter_entries.len().hash(&mut hasher);
                 for (counter_type, count) in counter_entries {
@@ -1913,7 +1915,22 @@ impl<'a> PlannerServices<'a> {
         scoring_player: PlayerId,
         search_depth: SearchDepth,
     ) -> f64 {
-        self.tactical_score_parts(state, ctx, candidate, scoring_player, search_depth, None)
+        self.tactical_score_in_sweep(
+            &mut PolicySweep::new(state, ctx),
+            candidate,
+            scoring_player,
+            search_depth,
+        )
+    }
+
+    pub(crate) fn tactical_score_in_sweep(
+        &self,
+        sweep: &mut PolicySweep<'_>,
+        candidate: &CandidateAction,
+        scoring_player: PlayerId,
+        search_depth: SearchDepth,
+    ) -> f64 {
+        self.tactical_score_parts(sweep, candidate, scoring_player, search_depth, None)
             .0
     }
 
@@ -1921,14 +1938,12 @@ impl<'a> PlannerServices<'a> {
     /// unweighted `deferral` (`RankedCandidate::deferral`).
     pub(crate) fn root_tactical_score(
         &self,
-        state: &GameState,
-        ctx: &AiDecisionContext,
+        sweep: &mut PolicySweep<'_>,
         candidate: &CandidateAction,
         scoring_player: PlayerId,
     ) -> RootTacticalScore {
         let (weighted, held) = self.tactical_score_parts(
-            state,
-            ctx,
+            sweep,
             candidate,
             scoring_player,
             SearchDepth::Root,
@@ -1938,7 +1953,7 @@ impl<'a> PlannerServices<'a> {
             weighted,
             deferral: (held != 0.0).then(|| Deferral {
                 penalty: held,
-                line: root_held_line(state, scoring_player, &ctx.candidates),
+                line: root_held_line(sweep.state, scoring_player, &sweep.decision.candidates),
             }),
         }
     }
@@ -1947,13 +1962,13 @@ impl<'a> PlannerServices<'a> {
     /// second element (0.0 when `held` is `None`).
     fn tactical_score_parts(
         &self,
-        state: &GameState,
-        ctx: &AiDecisionContext,
+        sweep: &mut PolicySweep<'_>,
         candidate: &CandidateAction,
         scoring_player: PlayerId,
         search_depth: SearchDepth,
         held: Option<PolicyId>,
     ) -> (f64, f64) {
+        let state = sweep.state;
         let cast_facts = cast_facts_for_action(state, &candidate.action, scoring_player);
         let mut score = should_play_now_with_facts(
             state,
@@ -1964,7 +1979,7 @@ impl<'a> PlannerServices<'a> {
         let intent = strategic_intent(state, scoring_player);
         let policy_ctx = PolicyContext {
             state,
-            decision: ctx,
+            decision: sweep.decision,
             candidate,
             ai_player: scoring_player,
             config: self.config,
@@ -1972,13 +1987,7 @@ impl<'a> PlannerServices<'a> {
             cast_facts,
             search_depth,
         };
-        let policy_score = match held {
-            Some(held) => self.policies.score_holding_out(&policy_ctx, held),
-            None => PolicyScore {
-                rest: self.policies.score(&policy_ctx),
-                held: 0.0,
-            },
-        };
+        let policy_score = self.policies.fold_scores(&policy_ctx, held, sweep);
         score += policy_score.rest;
 
         match candidate.metadata.tactical_class {
@@ -2386,14 +2395,14 @@ impl BeamContinuationPlanner {
             | PaymentContinuationState::UnsupportedAffiliated(_) => false,
         };
         let child_depth = if free_payment_step { depth } else { depth - 1 };
+        let mut sweep = PolicySweep::new(state, &ctx);
         let mut ranked = rank_prepared_candidates(
             candidates,
             // Interior beam node: `search_value` is always entered ≥1 ply below
             // the decision root, so move-ordering scoring runs in lookahead.
             |candidate| {
-                services.tactical_score(
-                    state,
-                    &ctx,
+                services.tactical_score_in_sweep(
+                    &mut sweep,
                     candidate,
                     scoring_player,
                     SearchDepth::Lookahead,
@@ -2852,8 +2861,8 @@ pub(crate) mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(toughness);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(toughness));
         }
 
         // Exactly one TAPPED land for p0. It does double duty: `available_mana`
@@ -3157,7 +3166,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let mut positive = absent.clone();
@@ -3165,7 +3174,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert_eq!(quick_state_hash(&absent), quick_state_hash(&stale));
@@ -3292,8 +3301,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -3549,8 +3558,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_in_hand).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -6344,8 +6353,8 @@ pub(crate) mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -6729,7 +6738,7 @@ pub(crate) mod tests {
                 .as_mut()
                 .expect("a real record carries its source context");
             context.printing = DisplayOnly::new(printing.clone());
-            context.lki.power = Some(power);
+            context.lki.power = (Some(power)).into();
             record
         };
         let event = |power: i32| GameEvent::ZoneChanged {
@@ -6744,6 +6753,7 @@ pub(crate) mod tests {
         trigger_ability.trigger_source = record(powers[1]).trigger_source_context;
 
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0))),
             trigger_event: Some(optional_event),
@@ -6793,6 +6803,83 @@ pub(crate) mod tests {
             candidate_cache_key(state),
             transposition_key(state),
         ]
+    }
+
+    #[test]
+    fn planner_keys_ignore_nested_printed_clause() {
+        use engine::types::ability::{
+            AbilityDefinition, AbilityKind, PrintedClause, PrintedProducer, ReplacementDefinition,
+            TargetFilter,
+        };
+        use engine::types::replacements::ReplacementEvent;
+        let make = |present: bool| {
+            let mut state = printing_carrier_fixture(None, [2, 2, 2]);
+            let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            child.printed_clause = DisplayOnly::new(present.then(|| {
+                Box::new(PrintedClause {
+                    face_name: "Sentinel".into(),
+                    producer: PrintedProducer::Spell(0),
+                    depth: 0,
+                    fragment: "private".into(),
+                })
+            }));
+            state
+                .active_optional_effect_frame_mut()
+                .unwrap()
+                .ability
+                .effect = Effect::AddTargetReplacement {
+                replacement: Box::new(
+                    ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
+                ),
+                target: TargetFilter::Any,
+            };
+            state
+        };
+        let (plain, shown) = (make(false), make(true));
+        assert_ne!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&shown).unwrap()
+        );
+        assert_eq!(planner_keys(&plain), planner_keys(&shown));
+    }
+
+    #[test]
+    fn planner_keys_ignore_private_look_at_every_handoff() {
+        use engine::types::resolution::LookEvidence;
+
+        let evidence = DisplayOnly::new(Some(LookEvidence {
+            library: PlayerId(1),
+            count: 3,
+        }));
+        let plain = planner_key_root_fixture();
+        for pending in [true, false] {
+            let mut shown = plain.clone();
+            let continuation = &mut shown
+                .active_ability_continuation_frame_mut()
+                .unwrap()
+                .pending;
+            if pending {
+                continuation.pending_look = evidence;
+            } else {
+                continuation.predecessor_look = evidence;
+            }
+            assert_ne!(
+                serde_json::to_value(&plain).unwrap(),
+                serde_json::to_value(&shown).unwrap()
+            );
+            assert_eq!(planner_keys(&plain), planner_keys(&shown));
+        }
+        let plain = printing_carrier_fixture(None, [2, 2, 2]);
+        let mut shown = plain.clone();
+        shown
+            .active_optional_effect_frame_mut()
+            .unwrap()
+            .completed_look = evidence;
+        assert_ne!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&shown).unwrap()
+        );
+        assert_eq!(planner_keys(&plain), planner_keys(&shown));
     }
 
     #[test]
@@ -7274,9 +7361,17 @@ pub(crate) mod tests {
             .waiting_for
             .acting_player()
             .unwrap_or(services.ai_player);
+        let mut sweep = PolicySweep::new(&state, &ctx);
         let expected_ranked = rank_candidates(
             ctx.candidates.clone(),
-            |c| services.tactical_score(&state, &ctx, c, scoring_player, SearchDepth::Lookahead),
+            |c| {
+                services.tactical_score_in_sweep(
+                    &mut sweep,
+                    c,
+                    scoring_player,
+                    SearchDepth::Lookahead,
+                )
+            },
             config.search.max_branching as usize,
         );
         let cutting = expected_ranked

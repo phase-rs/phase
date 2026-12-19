@@ -1,3 +1,5 @@
+mod printed_clause;
+use crate::types::ability::PrintedProducer;
 use std::{borrow::Cow, num::NonZeroU8, ops::ControlFlow};
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
@@ -2577,7 +2579,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -5138,6 +5140,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
         .iter()
         .any(|item| matches!(item.node, OracleNodeIr::Modal(_)));
     let mut history_provenance = Vec::new();
+    let mut printed_candidates = Vec::new();
     let mut host_reference_candidates = HostReferenceCandidates::default();
     for item in &ir.items {
         match &item.node {
@@ -5153,6 +5156,16 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                     }
                 }));
                 if !owns_modal_modes {
+                    if def.kind == AbilityKind::Spell {
+                        printed_candidates.extend(printed_clause::Candidate::capture(
+                            ir,
+                            item,
+                            PrintedProducer::Spell(printed_ability_slot),
+                            &ability_ir.body.clauses,
+                            &def,
+                            None,
+                        ));
+                    }
                     host_reference_candidates.abilities.push((
                         item.id,
                         crate::parser::oracle_effect::PrintedTargetWord::from_clauses(
@@ -5223,6 +5236,16 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                 // their targets.
                 if let TriggerNodeIr::Parsed(trigger_ir) = trigger_node {
                     if let Some(TriggerBody::EffectChain(chain_ir)) = &trigger_ir.body {
+                        if let Some(root) = def.execute.as_deref() {
+                            printed_candidates.extend(printed_clause::Candidate::capture(
+                                ir,
+                                item,
+                                PrintedProducer::Trigger(result.triggers.len()),
+                                &chain_ir.clauses,
+                                root,
+                                Some(&def),
+                            ));
+                        }
                         host_reference_candidates.triggers.push((
                             item.id,
                             crate::parser::oracle_effect::PrintedTargetWord::from_clauses(
@@ -5443,6 +5466,9 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
         &ability_ids,
         &trigger_ids,
     );
+    for candidate in printed_candidates {
+        candidate.publish(&mut result, &ability_ids, &trigger_ids);
+    }
     demote_refused_granter_names(&mut result, ir, &tracks);
 
     // The doc IR's diagnostics channel is the single source of parse warnings.
@@ -10899,6 +10925,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         linked_exile_role: _,
         face_down_in_exile: _,
         granting_object: _,
+        printed_clause: _,
         grant_chain: _,
     } = def;
     condition
@@ -11935,7 +11962,7 @@ fn resolve_guards_in_continuous_mod(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -12973,7 +13000,7 @@ fn demote_lifetimes_in_modification(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -13598,7 +13625,7 @@ pub fn render_modification_descriptions(
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

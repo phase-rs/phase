@@ -12,6 +12,7 @@
 //! end-to-end regression guard, not an AST-shape assertion.
 
 use engine::game::ability_utils::{pawprint_budget_satisfied, validate_modal_indices};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ModalChoice;
@@ -641,7 +642,7 @@ fn season_gathering_grants_keywords_when_mandatory_counter_is_prohibited() {
     let creature = &outcome.state().objects[&keepers];
     assert_eq!(
         creature
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

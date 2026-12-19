@@ -181,7 +181,7 @@ test.describe("touch-tablet reach", () => {
         await expect(rows).toHaveCount(4);
         await expectReach44(rows);
         await page.keyboard.press("Escape");
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);

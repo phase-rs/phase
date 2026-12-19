@@ -3,6 +3,7 @@
 //! look-back control-change triggers, driven through real control-changing
 //! spells and the cleanup reversion.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::{TargetFilter, TypedFilter};
@@ -1631,7 +1632,9 @@ const RETURN_SMALL_CREATURES: &str =
     "Each player may gain control of all creatures they own with power 3 or less.";
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.unwrap_or_default()
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .unwrap_or_default()
 }
 
 /// R4-1 (CR 611.2c + CR 608.2e): DOCUMENTS A FAIL-CLOSED PRODUCER CLASS, not
@@ -3136,20 +3139,24 @@ fn a_latched_doubler_is_judged_with_its_power_then() {
             .find(|latched| latched.source_id() == doubler)
             .expect("REACH: the doubler is latched");
         assert_eq!(
-            (latched.controller(), latched.source.lki.power),
+            (
+                latched.controller(),
+                latched.source.lki.power.read(Reader::Outside)
+            ),
             (P0, Some(2)),
             "REACH: latched as P0's 2-power doubler"
         );
         assert!(
             observation.watchers.iter().any(|watcher| {
-                watcher.identity.reference.object_id == zidane && watcher.lki.power == Some(3)
+                watcher.identity.reference.object_id == zidane
+                    && watcher.lki.power.read(Reader::Outside) == Some(3)
             }),
             "REACH: Zidane latched with power 3"
         );
         assert_eq!(controller(&runner, doubler), P1, "REACH: P1 took it");
         if pump {
             assert_eq!(
-                runner.state().objects[&doubler].power,
+                runner.state().objects[&doubler].power(Reader::Outside),
                 Some(6),
                 "REACH: the live doubler is a 6/6"
             );

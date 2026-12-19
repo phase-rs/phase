@@ -31,14 +31,15 @@ use crate::parser::oracle_target::{
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
-    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -137,19 +138,14 @@ pub(crate) fn parse_it_is(input: &str) -> OracleResult<'_, &str> {
     alt((recognize((tag("it"), parse_apostrophe_s)), tag("it is"))).parse(input)
 }
 
-/// Matches the copula following "it" (e.g. "it's blue", "it is blue", "it isn't blue", "it is not blue").
-/// Returns `(rest, negated: bool)`.
+/// Consumes the copula after the subject, including its trailing space.
+/// Returns whether it was negated ("isn't", "is not", or "'s not").
 pub(crate) fn parse_it_copula(input: &str) -> OracleResult<'_, bool> {
-    // Negated copulae (" isn't ", " is not ") MUST be tried before affirmative
-    // ("'s ", " is ") so " is not " is not greedily split into " is " + "not …".
     alt((
-        value(
-            true,
-            alt((recognize((tag(" "), parse_isnt, tag(" "))), tag(" is not "))),
-        ),
-        value(
-            false,
-            alt((recognize((parse_apostrophe_s, tag(" "))), tag(" is "))),
+        preceded(tag(" "), parse_copula_is_or_isnt),
+        map(
+            preceded((parse_apostrophe_s, tag(" ")), opt(tag("not "))),
+            |negation| negation.is_some(),
         ),
     ))
     .parse(input)
@@ -348,6 +344,14 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
         // game-state condition; the effect parser lowers its typed result via
         // `static_condition_to_ability_condition`.
         parse_first_combat_phase_of_turn,
+        // Leave "if it's your <phase>" to the existing intervening-if
+        // trigger routing (All-Out Assault). Require a leading window so
+        // bare activation restrictions keep their own timing grammar.
+        delimited(
+            peek(tag("during ")),
+            parse_current_phase_condition,
+            peek(tag(",")),
+        ),
         // CR 601.2h + CR 608.2c: whole-phrase "it wasn't cast or no mana was spent
         // to cast <self>" gate. MUST precede the event-history arm's
         // `parse_was_cast_condition`, which would otherwise claim the bare "it
@@ -360,6 +364,39 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
         parse_resolution_context_conditions,
     ))
     .parse(input)
+}
+
+/// CR 500.1 + CR 109.5 + CR 102.1: "your" step or phase requires both
+/// live phase membership and the controller's turn. In "it isn't your
+/// <phase>", negation applies to the entire conjunction.
+pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, copula_negated) = alt((
+        value(None, tag("during ")),
+        map(preceded(tag("it"), parse_it_copula), Some),
+    ))
+    .parse(input)?;
+    let (rest, phases) = preceded(
+        tag("your "),
+        crate::parser::oracle_effect::parse_phase_name_set,
+    )
+    .parse(rest)?;
+    let phase = StaticCondition::CurrentPhaseIs { phases };
+    let turn = StaticCondition::DuringYourTurn;
+    // Preserve the serialized operand order of both existing forms.
+    let condition = StaticCondition::And {
+        conditions: match copula_negated {
+            None => vec![turn, phase],
+            Some(_) => vec![phase, turn],
+        },
+    };
+    let condition = if copula_negated == Some(true) {
+        StaticCondition::Not {
+            condition: Box::new(condition),
+        }
+    } else {
+        condition
+    };
+    Ok((rest, condition))
 }
 
 /// CR 500.8 + CR 506.1 + CR 109.5 + CR 608.2c: the first-combat-phase
@@ -895,7 +932,8 @@ fn parse_subject_was_dealt_excess_damage_this_turn(
         parse_type_phrase_nonempty,
     ))
     .parse(input)?;
-    let (rest, _) = tag(" was dealt excess damage this turn").parse(rest)?;
+    let (rest, window) =
+        preceded(tag(" was dealt excess damage "), parse_turn_window).parse(rest)?;
     Ok((
         rest,
         make_quantity_ge(
@@ -907,6 +945,7 @@ fn parse_subject_was_dealt_excess_damage_this_turn(
                 damage_kind: DamageKindFilter::Any,
                 // CR 120.10: Only match records where the damage was overkill.
                 channel: DamageChannel::Excess,
+                window,
             },
             1,
         ),
@@ -934,7 +973,7 @@ fn parse_n_or_more_damage_was_dealt_to_source_this_turn(
         tag("it"),
     ))
     .parse(rest)?;
-    let (rest, _) = tag(" this turn").parse(rest)?;
+    let (rest, window) = preceded(tag(" "), parse_turn_window).parse(rest)?;
     Ok((
         rest,
         make_quantity_ge(
@@ -945,6 +984,7 @@ fn parse_n_or_more_damage_was_dealt_to_source_this_turn(
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window,
             },
             amount,
         ),
@@ -972,6 +1012,13 @@ fn parse_damage_kind_qualifier(input: &str) -> OracleResult<'_, DamageKindFilter
         value(DamageKindFilter::Any, tag("")),
     ))
     .parse(input)
+}
+
+/// CR 500.1 + CR 500.7 + CR 614.10: Parse `"this turn"` or `"last turn"` into
+/// [`TurnWindow`], failing closed (`None`) on multi-turn rolling windows such
+/// as `"since your last turn ended"` (Marchesa, Resolute Monarch).
+fn parse_turn_window(input: &str) -> OracleResult<'_, TurnWindow> {
+    map_opt(parse_history_window, history_window_turn_window).parse(input)
 }
 
 /// CR 120.1 + CR 120.3: The player-only damage-RECIPIENT filter for
@@ -1088,7 +1135,7 @@ fn parse_player_was_dealt_damage_threshold_this_turn(
     // `parse_damage_kind_qualifier`, the authority this module's
     // qualifier-bearing damage-history surfaces use to name their damage class.
     let (rest, damage_kind) = parse_damage_kind_qualifier(rest)?;
-    let (rest, _) = tag("damage this turn").parse(rest)?;
+    let (rest, window) = preceded(tag("damage "), parse_turn_window).parse(rest)?;
     Ok((
         rest,
         make_quantity_ge(
@@ -1100,6 +1147,7 @@ fn parse_player_was_dealt_damage_threshold_this_turn(
                 damage_kind,
 
                 channel: DamageChannel::Total,
+                window,
             },
             amount,
         ),
@@ -1143,7 +1191,7 @@ fn parse_player_dealt_combat_damage_by_source_this_turn(
             nom::error::ErrorKind::Fail,
         )));
     }
-    let (rest, _) = tag(" this turn").parse(after_source)?;
+    let (rest, window) = preceded(tag(" "), parse_turn_window).parse(after_source)?;
     Ok((
         rest,
         make_quantity_ge(
@@ -1155,6 +1203,7 @@ fn parse_player_dealt_combat_damage_by_source_this_turn(
                 damage_kind: DamageKindFilter::CombatOnly,
 
                 channel: DamageChannel::Total,
+                window,
             },
             1,
         ),
@@ -1205,7 +1254,7 @@ fn parse_source_dealt_damage_this_turn(input: &str) -> OracleResult<'_, StaticCo
         ),
     ))
     .parse(rest)?;
-    let (rest, _) = tag(" this turn").parse(rest)?;
+    let (rest, window) = preceded(tag(" "), parse_turn_window).parse(rest)?;
     Ok((
         rest,
         make_quantity_ge(
@@ -1216,6 +1265,7 @@ fn parse_source_dealt_damage_this_turn(input: &str) -> OracleResult<'_, StaticCo
                 group_by: None,
                 damage_kind,
                 channel: DamageChannel::Total,
+                window,
             },
             1,
         ),
@@ -1241,7 +1291,7 @@ fn parse_source_was_dealt_damage_this_turn(input: &str) -> OracleResult<'_, Stat
     // `parse_damage_kind_qualifier`, the authority this module's
     // qualifier-bearing damage-history surfaces use to name their damage class.
     let (rest, damage_kind) = parse_damage_kind_qualifier(rest)?;
-    let (rest, _) = tag("damage this turn").parse(rest)?;
+    let (rest, window) = preceded(tag("damage "), parse_turn_window).parse(rest)?;
     Ok((
         rest,
         make_quantity_ge(
@@ -1253,6 +1303,7 @@ fn parse_source_was_dealt_damage_this_turn(input: &str) -> OracleResult<'_, Stat
                 damage_kind,
 
                 channel: DamageChannel::Total,
+                window,
             },
             1,
         ),
@@ -8036,8 +8087,8 @@ fn parse_youve_life_history_condition(input: &str) -> OracleResult<'_, StaticCon
     alt((
         value(
             make_quantity_ge(
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
                 1,
             ),
@@ -8663,10 +8714,10 @@ fn parse_life_history_condition(input: &str) -> OracleResult<'_, StaticCondition
         // alt-cost gate and any future opponent-gain-gated trap/condition.
         value(
             make_quantity_ge(
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Opponent {
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Opponent {
                         aggregate: AggregateFunction::Sum,
-                    },
+                    }),
                 },
                 1,
             ),
@@ -8727,7 +8778,7 @@ fn parse_source_damage_threshold_this_turn(input: &str) -> OracleResult<'_, Stat
     // Axis 4: optional combat/noncombat qualifier — delegated to the shared
     // damage-class authority (`parse_damage_kind_qualifier`, CR 120.2a / CR 120.2b).
     let (rest, damage_kind) = parse_damage_kind_qualifier(rest)?;
-    let (rest, _) = tag("damage this turn").parse(rest)?;
+    let (rest, window) = preceded(tag("damage "), parse_turn_window).parse(rest)?;
 
     let mut source = TypedFilter::default().controller(controller);
     if let Some(color) = color {
@@ -8752,6 +8803,7 @@ fn parse_source_damage_threshold_this_turn(input: &str) -> OracleResult<'_, Stat
                 group_by,
                 damage_kind,
                 channel: DamageChannel::Total,
+                window,
             },
             amount,
         ),
@@ -9795,7 +9847,7 @@ fn parse_defending_player_controls(input: &str) -> OracleResult<'_, StaticCondit
 /// is `StaticCondition::And { conditions: [lhs >= 1, rhs >= 1] }`.
 ///
 /// "you [verb1] (and|or) [verb2] life this turn" where each verb is gained/lost.
-/// Example: "you gained and lost life this turn" → And(LifeGainedThisTurn >= 1,
+/// Example: "you gained and lost life this turn" → And(LifeGained >= 1,
 /// LifeLost >= 1); "you gained or lost life this turn" → Or(...) (Star
 /// Charter, Starseer Mentor, Starlit Soothsayer).
 fn parse_compound_verb_condition(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -9803,8 +9855,8 @@ fn parse_compound_verb_condition(input: &str) -> OracleResult<'_, StaticConditio
     fn life_verb(i: &str) -> OracleResult<'_, QuantityRef> {
         alt((
             value(
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
                 tag("gained"),
             ),
@@ -9853,8 +9905,8 @@ fn parse_you_gained_life_this_turn(input: &str) -> OracleResult<'_, StaticCondit
             return Ok((
                 rest,
                 make_quantity_ge(
-                    QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    QuantityRef::LifeGained {
+                        basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                     },
                     n,
                 ),
@@ -9866,8 +9918,8 @@ fn parse_you_gained_life_this_turn(input: &str) -> OracleResult<'_, StaticCondit
     Ok((
         rest,
         make_quantity_ge(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
             },
             1,
         ),
@@ -13818,6 +13870,21 @@ fn parse_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 608.2c: the past-tense negative player subject admitted only by the
+/// echoed placement connector below ("If they didn't put the card on top of
+/// their library, …" — Clash of Elements). The bare "if they didn't, …" form
+/// stays unaccepted because no printed card uses it.
+fn parse_past_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag("that player "), tag("the player "), tag("they "))),
+            alt((parse_didnt, tag("did not"))),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCondition> {
     alt((
         value(
@@ -13826,8 +13893,51 @@ fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCon
             },
             (tag("if "), parse_negated_player_subject_verb, tag(", ")),
         ),
+        parse_put_on_top_of_library_negated_connector,
         parse_discard_this_way_negated_connector,
     ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 614.6: the echoed negated placement form — "if [subject]
+/// didn't put [object] on top of their library, " (Clash of Elements).
+///
+/// The condition is the disjunction of (a) the optional placement was declined
+/// (`Not(OptionalEffectPerformed)`, the engine's decline-branch selector) and
+/// (b) the top move itself did not put the card in a library after its own
+/// delivery settled (`Not(EffectOutcome { PutAtLibraryPositionArrived })`).
+/// The placement's saved arrival keeps a replacement that redirects the
+/// commander to the command zone (CR 903.9b + CR 614.6) distinct from an
+/// actual top placement even when intervening instructions (the damage rider)
+/// move cards later, while the damage rider above remains tied to the
+/// accept/decline choice.
+fn parse_put_on_top_of_library_negated_connector(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    value(
+        AbilityCondition::Or {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::effect_performed()),
+                },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::EffectOutcome {
+                        signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                    }),
+                },
+            ],
+        },
+        (
+            tag("if "),
+            alt((
+                parse_negated_player_subject_verb,
+                parse_past_negated_player_subject_verb,
+            )),
+            tag(" put "),
+            take_until(" on top of their library, "),
+            tag(" on top of their library, "),
+        ),
+    )
     .parse(input)
 }
 
@@ -15199,6 +15309,42 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+    }
+
+    #[test]
+    fn echoed_negated_put_on_top_connector_reads_choice_or_destination() {
+        let (rest, condition) = parse_reflexive_conditional_connector(
+            "if they didn't put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(
+            condition,
+            AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed()),
+                    },
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::EffectOutcome {
+                            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                        }),
+                    },
+                ],
+            }
+        );
+        let (rest, uncontracted) = parse_reflexive_conditional_connector(
+            "if they did not put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(uncontracted, condition);
+        // The past-tense spelling is accepted only inside the printed long form;
+        // the bare "if they didn't, …" connector is not printed on any card.
+        assert!(
+            parse_reflexive_conditional_connector("if they didn't, draw a card").is_err(),
+            "bare past-tense negative connector must stay rejected"
+        );
     }
 
     #[test]
@@ -19349,17 +19495,20 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::LifeGainedThisTurn { .. },
+                        qty:
+                            QuantityRef::LifeGained {
+                                basis: crate::types::ability::LifeGainBasis::ThisTurn(_),
+                            },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 1 },
             } => {}
-            other => panic!("expected LifeGainedThisTurn GE 1, got {other:?}"),
+            other => panic!("expected LifeGained GE 1, got {other:?}"),
         }
     }
 
     /// CR 119.4 + CR 603.4 (Π-4): "an opponent gained life this turn" must
-    /// parse to `LifeGainedThisTurn { Opponent { Sum } } ≥ 1` — the
+    /// parse to `LifeGained { Opponent { Sum } } ≥ 1` — the
     /// opponent-axis dual to the existing `you've gained` controller-axis
     /// reading. Unlocks Needlebite Trap class.
     #[test]
@@ -19370,10 +19519,12 @@ mod tests {
             c,
             StaticCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Opponent {
-                            aggregate: AggregateFunction::Sum,
-                        },
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Opponent {
+                                aggregate: AggregateFunction::Sum,
+                            }
+                        )
                     },
                 },
                 comparator: Comparator::GE,
@@ -20936,6 +21087,23 @@ mod tests {
     }
 
     #[test]
+    fn it_copula_consumes_negation_only_at_a_word_boundary() {
+        let mut parse = preceded(tag("it"), parse_it_copula);
+        for (text, rest, negated) in [
+            ("it is blue", "blue", false),
+            ("it's blue", "blue", false),
+            ("it isn't blue", "blue", true),
+            ("it's not blue", "blue", true),
+            ("it’s not blue", "blue", true),
+            ("it is not blue", "blue", true),
+            ("it's notable", "notable", false),
+        ] {
+            assert_eq!(parse.parse(text).unwrap(), (rest, negated), "{text}");
+        }
+        assert!(parse.parse("it island").is_err());
+    }
+
+    #[test]
     fn test_recipient_is_subtype_apostrophe_s() {
         let (rest, c) = parse_inner_condition("it's a Zombie").unwrap();
         assert_eq!(rest, "");
@@ -20975,6 +21143,15 @@ mod tests {
         assert_has_color(tf, ManaColor::White);
         assert!(tf.type_filters.is_empty(), "bare color has no type: {tf:?}");
         assert_no_attachment_or_presence(&c);
+
+        let negated = StaticCondition::Not {
+            condition: Box::new(c),
+        };
+        for text in ["it's not white", "that creature's not white"] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(condition, negated, "{text}");
+        }
     }
 
     #[test]
@@ -24615,6 +24792,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::Any,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24678,6 +24856,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::Any,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24711,6 +24890,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::Any,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24741,6 +24921,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::Any,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24781,6 +24962,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::CombatOnly,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24817,6 +24999,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24850,6 +25033,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24882,6 +25066,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::Any,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24914,6 +25099,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::CombatOnly,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24946,6 +25132,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -24980,6 +25167,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25095,6 +25283,7 @@ mod tests {
                                 group_by: None,
                                 damage_kind: DamageKindFilter::NoncombatOnly,
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25125,6 +25314,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::Any,
 
                                 channel: DamageChannel::Total,
+                                window: TurnWindow::ThisTurn,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25153,6 +25343,7 @@ mod tests {
                         damage_kind: DamageKindFilter::Any,
 
                         channel: DamageChannel::Total,
+                        window: TurnWindow::ThisTurn,
                     },
                 },
                 comparator: Comparator::GE,
@@ -25184,6 +25375,7 @@ mod tests {
                             damage_kind: DamageKindFilter::CombatOnly,
 
                             channel: DamageChannel::Total,
+                            window: TurnWindow::ThisTurn,
                         },
                 },
             comparator: Comparator::GE,
@@ -25237,6 +25429,229 @@ mod tests {
             panic!("expected the opponent combat-damage-by-creature predicate, got {c:?}");
         };
         assert_player_recipient(&target, ControllerRef::Opponent);
+    }
+
+    /// CR 120.2b + CR 500.1 + CR 603.4: Command the Stage's intervening-if
+    /// fragment ("an opponent was dealt noncombat damage last turn") lowers to
+    /// `window: TurnWindow::LastTurn` and stops cleanly before trailing text.
+    #[test]
+    fn parse_opponent_noncombat_damage_last_turn_condition() {
+        let (rest, c) =
+            parse_inner_condition("an opponent was dealt noncombat damage last turn").unwrap();
+        assert_eq!(rest, "");
+        match c {
+            StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::DamageDealtThisTurn {
+                                source,
+                                target,
+                                aggregate: AggregateFunction::Sum,
+                                group_by: None,
+                                damage_kind: DamageKindFilter::NoncombatOnly,
+                                channel: DamageChannel::Total,
+                                window: TurnWindow::LastTurn,
+                            },
+                    },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            } => {
+                assert_eq!(*source, TargetFilter::Any);
+                assert_player_recipient(&target, ControllerRef::Opponent);
+            }
+            other => {
+                panic!("expected opponent noncombat last-turn damage condition, got {other:?}")
+            }
+        }
+
+        // Trailing text must not be consumed.
+        let (trailing, _) =
+            parse_inner_condition("an opponent was dealt noncombat damage last turn, draw a card")
+                .unwrap();
+        assert_eq!(trailing, ", draw a card");
+    }
+
+    /// CR 120.1 + CR 500.1: All sibling damage-history condition grammars
+    /// accept `"last turn"` via the shared `parse_turn_window` combinator.
+    /// No printed card currently uses `"last turn"` on these 7 sibling shapes;
+    /// the nearest printed cards are Command the Stage (`fra #77`, `"an opponent
+    /// was dealt noncombat damage last turn"`) for `"last turn"` damage and the
+    /// `"this turn"` class members (Wall of Resistance, Lost Monarch of Ifnir,
+    /// Maarika, Brutal Gladiator, Burning-Eye Zubera, Spinerock Knoll) for each
+    /// parameterized grammar.
+    #[test]
+    fn parse_sibling_damage_history_last_turn_conditions() {
+        let (rest, player_thresh) =
+            parse_inner_condition("you were dealt 4 or more damage last turn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            player_thresh,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        aggregate: AggregateFunction::Sum,
+                        group_by: None,
+                        damage_kind: DamageKindFilter::Any,
+                        channel: DamageChannel::Total,
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 4 },
+            }
+        ));
+
+        let (rest, source_was_dealt) =
+            parse_inner_condition("~ was dealt damage last turn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            source_was_dealt,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            }
+        ));
+
+        let (rest, by_zombie) =
+            parse_inner_condition("a player was dealt combat damage by a Zombie last turn")
+                .unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            by_zombie,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        damage_kind: DamageKindFilter::CombatOnly,
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            }
+        ));
+
+        let (rest, source_dealt) =
+            parse_inner_condition("~ dealt noncombat damage to an opponent last turn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            source_dealt,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        damage_kind: DamageKindFilter::NoncombatOnly,
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            }
+        ));
+
+        let (rest, source_thresh) =
+            parse_inner_condition("a source you controlled dealt 5 or more damage last turn")
+                .unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            source_thresh,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        aggregate: AggregateFunction::Max,
+                        group_by: Some(DamageGroupKey::SourceId),
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 5 },
+            }
+        ));
+
+        let (rest, qty_first) =
+            parse_inner_condition("4 or more damage was dealt to it last turn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            qty_first,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 4 },
+            }
+        ));
+
+        let (rest, excess) =
+            parse_inner_condition("that creature was dealt excess damage last turn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            excess,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        channel: DamageChannel::Excess,
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            }
+        ));
+    }
+
+    /// CR 500.1 + CR 603.4: Multi-turn rolling windows (`"since your last turn"`
+    /// / `"since your last turn ended"`) must fail closed rather than collapsing
+    /// to `TurnWindow::LastTurn`. No printed card carries `"you were dealt 4 or
+    /// more damage last turn"` or `"you were dealt 4 or more damage since your
+    /// last turn ended"`; the nearest printed cards are Command the Stage (`fra #77`)
+    /// for `"last turn"` damage and Marchesa, Resolute Monarch (`mom #114`,
+    /// `"if you haven't been dealt combat damage since your last turn"`) for the
+    /// rolling-window negative.
+    #[test]
+    fn parse_damage_history_rejects_since_your_last_turn_windows() {
+        // Positive reach-guard: the immediately preceding turn window parses.
+        let (rest, ok) =
+            parse_inner_condition("you were dealt 4 or more damage last turn").unwrap();
+        assert_eq!(rest, "");
+        assert!(matches!(
+            ok,
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::DamageDealtThisTurn {
+                        window: TurnWindow::LastTurn,
+                        ..
+                    },
+                },
+                ..
+            }
+        ));
+
+        // Negative: `"since your last turn ended"` fails closed via
+        // `history_window_turn_window(SinceYourLastTurnEnded) => None`.
+        assert!(
+            parse_inner_condition("you were dealt 4 or more damage since your last turn ended")
+                .is_err(),
+            "\"since your last turn ended\" must not lower to TurnWindow::LastTurn"
+        );
+        assert!(
+            parse_inner_condition("you haven't been dealt combat damage since your last turn")
+                .is_err(),
+            "Marchesa's \"since your last turn\" must fail closed"
+        );
     }
 
     /// CR 601.2h + CR 603.4 + CR 702.191a: Increment intervening-if parses as
@@ -27058,8 +27473,10 @@ mod tests {
             TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
                 comparator: Comparator::LE,
                 value: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller
+                        )
                     },
                 },
             }]))

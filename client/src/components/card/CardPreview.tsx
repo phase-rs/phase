@@ -17,7 +17,6 @@ import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
-import type { ImageRungs } from "../../services/visualPacks/types.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -40,7 +39,7 @@ import { CardArtFallback } from "./CardArtFallback.tsx";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
-import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
+import { SUMMONED_CARD_IMAGE_PROPS } from "./cardImageSrcSet.ts";
 import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
 import { ReportCardButton, type CardReportContext } from "./ReportCardButton.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -68,7 +67,6 @@ type CardPreviewArt =
       isLoading: boolean;
       isRotated: boolean;
       isFlip: boolean;
-      rungs?: ImageRungs;
       ownerFace?: OwnerImageFace;
       foilObjectId?: number;
       advanceFailedSource?(failedSrc: string): void;
@@ -385,6 +383,9 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attackTarget: useGameStore((s) =>
       key == null ? undefined : s.gameState?.derived?.attack_targets?.[key],
     ),
+    activationPreviewText: useGameStore((s) =>
+      key == null ? undefined : s.gameState?.derived?.activation_preview_text?.[key],
+    ),
     gameId: useGameStore((s) => s.gameId),
     gameMode: useGameStore((s) => s.gameMode),
   };
@@ -612,7 +613,6 @@ function CardPreviewInner({
         isLoading: activeImage.isLoading,
         isRotated: activeImage.isRotated,
         isFlip: activeImage.isFlip,
-        rungs: activeImage.rungs,
         ownerFace: activeImage.ownerFace,
         foilObjectId: obj?.id,
         advanceFailedSource: activeImage.advanceFailedSource,
@@ -1357,7 +1357,7 @@ function MobilePreviewOverlay({
             ownerFace={art.ownerFace}
             foilObjectId={art.foilObjectId}
             src={src}
-            {...getCardImageSrcSetProps(src, art.rungs)}
+            {...SUMMONED_CARD_IMAGE_PROPS}
             alt={cardName}
             draggable={false}
             onPointerDown={onDismiss}
@@ -1422,7 +1422,7 @@ function MobilePreviewOverlay({
               ownerFace={art.ownerFace}
               foilObjectId={art.foilObjectId}
               src={src}
-              {...getCardImageSrcSetProps(src, art.rungs)}
+              {...SUMMONED_CARD_IMAGE_PROPS}
               alt={cardName}
               draggable={false}
               onError={() => art.advanceFailedSource?.(src)}
@@ -1561,7 +1561,7 @@ function CardImagePreview({
   // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
   // view, which already IS that face. All of these come from `gameReads`, which holds the
   // game the preview opened in.
-  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject } = gameReads;
+  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject, activationPreviewText } = gameReads;
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();
@@ -1569,17 +1569,16 @@ function CardImagePreview({
     for (const action of collectObjectActions(legalActionsByObject, obj.id)) {
       if (action.type !== "ActivateAbility") continue;
       const ability = obj.abilities[action.data.ability_index];
-      if (!ability) continue;
-      // CR 201.5: the engine ships `~` as the self-reference token; substitute the host
-      // object's name BEFORE the `seen` dedup below so the dedup key stays 1:1 with what
-      // renders. Today Pentad Prism's hover preview reads
-      // "Activate — Remove a charge counter from ~".
-      const rawLabel = renderDescription(abilityLabel(ability), obj.name);
+      // The engine can offer an activation beyond the stored ability list.
+      const previewText = activationPreviewText?.[action.data.ability_index];
+      if (!ability && !previewText) continue;
+      // CR 201.5: bind self-references to the host before deduplicating the visible labels.
+      const rawLabel = renderDescription(previewText ?? abilityLabel(ability), obj.name);
       if (!rawLabel || seen.has(rawLabel)) continue;
       seen.add(rawLabel);
       // CR 606.1: a Loyalty ability cost renders as a mana-font badge; strip
       // the "[+2]"-style prefix so the cost isn't shown twice.
-      const loyalty = loyaltyBadge(ability.cost);
+      const loyalty = loyaltyBadge(ability?.cost);
       result.push({
         rawLabel,
         label: loyalty ? stripLoyaltyCostPrefix(rawLabel) : rawLabel,
@@ -1587,7 +1586,7 @@ function CardImagePreview({
       });
     }
     return result;
-  }, [legalActionsByObject, obj]);
+  }, [activationPreviewText, legalActionsByObject, obj]);
   const castManaZones: Zone[] = ["Hand", "Command", "Exile", "Graveyard", "Library"];
   const showCastManaCost =
     !showOtherFace && obj != null && castManaZones.includes(obj.zone);
@@ -1634,7 +1633,7 @@ function CardImagePreview({
             ownerFace={art.ownerFace}
             foilObjectId={art.foilObjectId}
             src={src}
-            {...getCardImageSrcSetProps(src, art.rungs)}
+            {...SUMMONED_CARD_IMAGE_PROPS}
             alt={cardName}
             className={imageClass}
             style={fittedImageStyle}
@@ -1869,7 +1868,7 @@ function ParsedAbilitiesPanel({
   );
 }
 
-/** A battlefield-activatable ability's cost summary for the preview panel.
+/** The display label for an available battlefield activation.
  * `loyalty` is set only for planeswalker Loyalty costs (rendered as a badge). */
 type ActivateLabel = {
   rawLabel: string;

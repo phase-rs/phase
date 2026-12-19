@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     additional_cost_instance_payment_count, additional_cost_instance_payment_count_for_ordinal,
     materialize_legacy_printed_trigger_entries, AbilityBlockEntry, AbilityDefinition,
     AbilityProvenance, AdditionalCost, AdditionalCostInstancePayment, AdditionalCostOrigin,
     BasicLandType, CastTimingPermission, CastVariantPaid, CastingPermission, CastingRestriction,
     CharacteristicSetRef, ChosenAttribute, ChosenSubtypeKind, CostPaidObjectSnapshot,
-    DamageKindFilter, ExiledSpellRider, ModalChoice, ReplacementDefinition, SeatDirection,
-    SolveCondition, SpellCastingOption, StaticDefinition, TriggerBaseSetInstanceRef,
+    DamageAssignmentBasis, DamageKindFilter, ExiledSpellRider, ModalChoice, ReplacementDefinition,
+    SeatDirection, SolveCondition, SpellCastingOption, StaticDefinition, TriggerBaseSetInstanceRef,
     TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerOccurrenceState,
     TriggerPrintedOrigin,
 };
@@ -23,7 +24,8 @@ use crate::types::counter::{counter_map_serde, CounterType};
 use crate::types::definitions::Definitions;
 use crate::types::display_only::DisplayOnly;
 use crate::types::game_state::{
-    AttackDeclarationRecord, CastOccurrence, GameState, LKISnapshot, TriggerSourceContext,
+    AttackDeclarationRecord, CastOccurrence, FaceState, GameState, LKISnapshot,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, PartnerType};
@@ -248,6 +250,49 @@ mod bestow_form_serde {
             WireIn::Flag(Some(false)) => None,
             WireIn::Flag(Some(true) | None) => Some(BestowFormState::default()),
             WireIn::Payload(form) => Some(form),
+        })
+    }
+}
+
+/// Serde adapter for `GameObject::damage_assignment_basis`.
+///
+/// The current field serializes as a [`DamageAssignmentBasis`] value. Legacy
+/// saves carried the toughness rule as `assigns_damage_from_toughness: true`
+/// (aliased onto this field); the untagged input accepts both the basis value
+/// and that legacy boolean. SAVED-GAME MIGRATION
+/// (LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4): remove with the tag alias in
+/// `phase-ast`; see `docs/LEGACY-COMPAT.md`.
+mod damage_assignment_basis_serde {
+    use super::DamageAssignmentBasis;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum WireIn {
+        Basis(DamageAssignmentBasis),
+        LegacyFlag(bool),
+    }
+
+    pub(super) fn serialize<S>(
+        value: &Option<DamageAssignmentBasis>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        value.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<Option<DamageAssignmentBasis>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(match Option::<WireIn>::deserialize(deserializer)? {
+            Some(WireIn::Basis(basis)) => Some(basis),
+            Some(WireIn::LegacyFlag(true)) => Some(DamageAssignmentBasis::Toughness),
+            Some(WireIn::LegacyFlag(false)) | None => None,
         })
     }
 }
@@ -967,7 +1012,7 @@ pub struct GameObject {
     pub cast_face_committed: bool,
 
     // Combat
-    pub damage_marked: u32,
+    damage_marked: u32,
     pub dealt_deathtouch_damage: bool,
     /// CR 120.2a / CR 120.2b + CR 400.7: kinds of damage this permanent has
     /// dealt since entering the battlefield. Backs
@@ -1054,7 +1099,7 @@ pub struct GameObject {
 
     // Counters
     #[serde(with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    counters: HashMap<CounterType, u32>,
 
     /// Alchemy Intensity — a per-card escalating value (digital-only, no CR
     /// entry). Initialized from the card's "Starting intensity N" at first
@@ -1073,20 +1118,20 @@ pub struct GameObject {
 
     // Characteristics
     pub name: String,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    power: Option<i32>,
+    toughness: Option<i32>,
     /// CR 208.4b + CR 613.4a-b: Current base power after layer 7a/7b set effects.
     /// `base_power` remains the printed/copiable baseline; this derived carrier
     /// is reset from it at the start of each layer pass and is updated by
     /// layer-7a/7b setters, before layer-7c modifications are applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_base_power: Option<i32>,
+    layer_base_power: Option<i32>,
     /// CR 208.4b + CR 613.4a-b: Current base toughness after layer 7a/7b set
     /// effects. `base_toughness` remains the printed/copiable baseline; this
     /// carrier stays paired with `layer_base_power` through layer evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_base_toughness: Option<i32>,
-    pub loyalty: Option<u32>,
+    layer_base_toughness: Option<i32>,
+    loyalty: Option<u32>,
     /// CR 306.5b: Printed loyalty is the entry-counter baseline; battlefield
     /// loyalty itself is counter-derived (CR 306.5c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1094,7 +1139,7 @@ pub struct GameObject {
     /// CR 310.4c: Defense of a battle on the battlefield — derived from defense
     /// counters. Kept in sync with `CounterType::Defense` by layer evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defense: Option<u32>,
+    defense: Option<u32>,
     /// CR 111.10: printed rules text for predefined tokens (Lander, etc.).
     /// Populated at token creation so the frontend can render alt-text / an
     /// `aria-label` when the Scryfall token image is unavailable. `None` for
@@ -1264,8 +1309,8 @@ pub struct GameObject {
     pub specialized_color: Option<ManaColor>,
 
     // Base characteristics (for layer system)
-    pub base_power: Option<i32>,
-    pub base_toughness: Option<i32>,
+    base_power: Option<i32>,
+    base_toughness: Option<i32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1874,10 +1919,23 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saddled_by: Vec<ObjectId>,
 
-    /// CR 613.11 + CR 510.1a: This creature assigns combat damage equal to its
-    /// toughness rather than its power. Set after object-characteristic layers.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub assigns_damage_from_toughness: bool,
+    /// CR 510.1a + CR 101.1 + CR 613.11: Which characteristic this creature
+    /// uses to assign combat damage in place of its power. `Some`
+    /// carries the active rule's basis; `None` uses power. Set after
+    /// object-characteristic layers; `Toughness` takes precedence over
+    /// `PositivePower` when both rules apply (Loot ruling 2026-08-21).
+    ///
+    /// Legacy saves carried the toughness rule as the sibling bool
+    /// `assigns_damage_from_toughness`; the field alias and adapter decode it
+    /// as `Some(Toughness)`.
+    #[serde(
+        default,
+        alias = "assigns_damage_from_toughness",
+        deserialize_with = "damage_assignment_basis_serde::deserialize",
+        serialize_with = "damage_assignment_basis_serde::serialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub damage_assignment_basis: Option<DamageAssignmentBasis>,
 
     /// CR 510.1c: This creature assigns combat damage as though it weren't blocked.
     /// Set after object-characteristic layers.
@@ -2320,7 +2378,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         prepared_copy_source: _,
         is_saddled: _,
         saddled_by: _,
-        assigns_damage_from_toughness: _,
+        damage_assignment_basis: _,
         assigns_damage_as_though_unblocked: _,
         assigns_no_combat_damage: _,
         case_state: _,
@@ -2400,6 +2458,138 @@ impl GameObject {
         } = rules;
         self.loyalty_activations_this_turn = loyalty_activations_this_turn;
         self.extra_loyalty_activations_this_turn = extra_loyalty_activations_this_turn;
+    }
+}
+
+/// The typed read authority for a live object's power, toughness, loyalty,
+/// defense, marked damage and counters (`game::object_reads`).
+impl GameObject {
+    #[inline]
+    pub fn power(&self, _by: Reader) -> Option<i32> {
+        self.power
+    }
+
+    #[inline]
+    pub fn set_power(&mut self, power: Option<i32>) {
+        self.power = power;
+    }
+
+    #[inline]
+    pub fn toughness(&self, _by: Reader) -> Option<i32> {
+        self.toughness
+    }
+
+    #[inline]
+    pub fn set_toughness(&mut self, toughness: Option<i32>) {
+        self.toughness = toughness;
+    }
+
+    /// CR 510.1a + CR 101.1 + CR 613.11: Record a rule effect that changes the
+    /// basis this creature uses to assign combat damage. Toughness takes
+    /// precedence when both bases apply (Loot, the Anomaly ruling 2026-08-21),
+    /// independent of effect order.
+    pub fn apply_damage_assignment_basis(&mut self, basis: DamageAssignmentBasis) {
+        self.damage_assignment_basis = Some(match basis {
+            DamageAssignmentBasis::Toughness => basis,
+            DamageAssignmentBasis::PositivePower => self.damage_assignment_basis.unwrap_or(basis),
+        });
+    }
+
+    /// CR 707.2: the copiable baseline each layer pass starts from.
+    #[inline]
+    pub fn copiable_base_power(&self, _by: Reader) -> Option<i32> {
+        self.base_power
+    }
+
+    #[inline]
+    pub fn set_copiable_base_power(&mut self, power: Option<i32>) {
+        self.base_power = power;
+    }
+
+    /// CR 707.2: the copiable baseline each layer pass starts from.
+    #[inline]
+    pub fn copiable_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.base_toughness
+    }
+
+    #[inline]
+    pub fn set_copiable_base_toughness(&mut self, toughness: Option<i32>) {
+        self.base_toughness = toughness;
+    }
+
+    #[inline]
+    pub fn layer_base_power(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_power
+    }
+
+    #[inline]
+    pub fn set_layer_base_power(&mut self, power: Option<i32>) {
+        self.layer_base_power = power;
+    }
+
+    #[inline]
+    pub fn layer_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_toughness
+    }
+
+    #[inline]
+    pub fn set_layer_base_toughness(&mut self, toughness: Option<i32>) {
+        self.layer_base_toughness = toughness;
+    }
+
+    /// CR 208.4b + CR 613.4a + CR 613.4b: base power is the value after layers
+    /// 7a and 7b, which is the copiable baseline when no layer pass set it.
+    #[inline]
+    pub fn effective_base_power(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_power.or(self.base_power)
+    }
+
+    /// CR 208.4b + CR 613.4a + CR 613.4b: base toughness is the value after
+    /// layers 7a and 7b, which is the copiable baseline when no layer pass set it.
+    #[inline]
+    pub fn effective_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_toughness.or(self.base_toughness)
+    }
+
+    #[inline]
+    pub fn loyalty(&self, _by: Reader) -> Option<u32> {
+        self.loyalty
+    }
+
+    #[inline]
+    pub fn set_loyalty(&mut self, loyalty: Option<u32>) {
+        self.loyalty = loyalty;
+    }
+
+    #[inline]
+    pub fn defense(&self, _by: Reader) -> Option<u32> {
+        self.defense
+    }
+
+    #[inline]
+    pub fn set_defense(&mut self, defense: Option<u32>) {
+        self.defense = defense;
+    }
+
+    #[inline]
+    pub fn damage_marked(&self, _by: Reader) -> u32 {
+        self.damage_marked
+    }
+
+    #[inline]
+    pub fn set_damage_marked(&mut self, damage: u32) {
+        self.damage_marked = damage;
+    }
+
+    #[inline]
+    pub fn counters(&self, _by: Reader) -> &HashMap<CounterType, u32> {
+        &self.counters
+    }
+
+    /// Tagged because the returned map can be read as well as written.
+    #[inline]
+    pub fn counters_mut(&mut self, _by: Reader) -> &mut HashMap<CounterType, u32> {
+        &mut self.counters
     }
 }
 
@@ -2647,6 +2837,19 @@ impl GameObject {
             source: crate::types::identifiers::ObjectIncarnationRef::from_object(self),
             occurrence: entry.occurrence.clone(),
         }
+    }
+
+    /// True only for the same live source and materialized trigger occurrence.
+    pub(crate) fn carries_trigger_definition(
+        &self,
+        reference: &crate::types::ability::TriggerDefinitionRef,
+    ) -> bool {
+        self.id == reference.source.object_id
+            && self.incarnation == reference.source.incarnation
+            && self
+                .trigger_definitions
+                .iter_all()
+                .any(|entry| self.trigger_definition_ref(entry) == *reference)
     }
 
     /// Validates the object-local portion of trigger occurrence provenance.
@@ -3404,15 +3607,15 @@ impl GameObject {
                 granting_object: None,
                 subject_scope: crate::types::game_state::SubjectIncarnationScope::Live,
             }),
-            power: self.power,
-            toughness: self.toughness,
+            power: (self.power).into(),
+            toughness: (self.toughness).into(),
             // CR 208.4b + CR 613.4b: Snapshot the layer-7b base values the same
             // way `power`/`toughness` capture the post-layer-7 current values,
             // so `PtComparison { scope: Base }` look-back filters read the
             // event-time base (a base-1/1 with a +1/+1 counter records base 1,
             // current 2).
-            base_power: self.layer_base_power.or(self.base_power),
-            base_toughness: self.layer_base_toughness.or(self.base_toughness),
+            base_power: (self.effective_base_power(Reader::Bookkeeping)).into(),
+            base_toughness: (self.effective_base_toughness(Reader::Bookkeeping)).into(),
             // CR 709.4b: Off the stack, a split card's colors are the combined
             // colors of both halves (`effective_colors` no-ops for single-face).
             colors: self.effective_colors(),
@@ -3459,6 +3662,7 @@ impl GameObject {
             // departed source's intervening-if recheck ("isn't prepared")
             // reads the exit-time value through the LKI record.
             was_prepared: self.prepared.is_some(),
+            departed_face_down: Some(FaceState::from_face_down(self.face_down)),
             // CR 800.4a: stamped by the player-leaves-game procedure, which owns
             // that fact; every other move is an ordinary move.
             departure: crate::types::game_state::ZoneDeparture::Moved,
@@ -3725,7 +3929,7 @@ impl GameObject {
             prepared_copy_source: None,
             is_saddled: false,
             saddled_by: Vec::new(),
-            assigns_damage_from_toughness: false,
+            damage_assignment_basis: None,
             assigns_damage_as_though_unblocked: false,
             assigns_no_combat_damage: false,
             case_state: None,
@@ -3773,12 +3977,12 @@ impl GameObject {
         LKISnapshot {
             name: self.name.clone(),
             token_image_ref: self.token_image_ref.clone(),
-            power: self.power,
-            toughness: self.toughness,
+            power: (self.power).into(),
+            toughness: (self.toughness).into(),
             // CR 208.4b + CR 613.4b: Layer-7b base values, mirroring how
             // `power`/`toughness` capture the post-layer-7 current values.
-            base_power: self.layer_base_power.or(self.base_power),
-            base_toughness: self.layer_base_toughness.or(self.base_toughness),
+            base_power: (self.effective_base_power(Reader::Bookkeeping)).into(),
+            base_toughness: (self.effective_base_toughness(Reader::Bookkeeping)).into(),
             // CR 202.3d + CR 709.4b: combined mana value / colors for a split card
             // off the stack (no-op for single-face, on-stack, and battlefield
             // Rooms, which gate out) so look-back queries read the CR-correct
@@ -3792,7 +3996,7 @@ impl GameObject {
             keywords: self.keywords.clone(),
             colors: self.effective_colors(),
             chosen_attributes: self.chosen_attributes.clone(),
-            counters: self.counters.clone(),
+            counters: (self.counters.clone()).into(),
             // CR 110.5: Capture live tap status. This snapshot is taken while the
             // object is still in its public zone (mana-spent / attack-declaration
             // captures), so `self.tapped` is authoritative.
@@ -3852,10 +4056,10 @@ impl GameObject {
         self.token_image_ref = lki.token_image_ref.clone();
         // Public characteristics (layer-applied at observation time).
         self.name = lki.name.clone();
-        self.power = lki.power;
-        self.toughness = lki.toughness;
-        self.layer_base_power = lki.base_power;
-        self.layer_base_toughness = lki.base_toughness;
+        self.power = lki.power.read(Reader::Bookkeeping);
+        self.toughness = lki.toughness.read(Reader::Bookkeeping);
+        self.layer_base_power = lki.base_power.read(Reader::Bookkeeping);
+        self.layer_base_toughness = lki.base_toughness.read(Reader::Bookkeeping);
         self.controller = lki.controller;
         self.owner = lki.owner;
         self.card_types.core_types = lki.card_types.clone();
@@ -3864,7 +4068,7 @@ impl GameObject {
         self.keywords = lki.keywords.clone();
         self.color = lki.colors.clone();
         self.chosen_attributes = lki.chosen_attributes.clone();
-        self.counters = lki.counters.clone();
+        self.counters = lki.counters.read(Reader::Bookkeeping).clone();
         self.tapped = lki.tapped;
         self.is_suspected = lki.is_suspected;
         self.intensity = lki.intensity;
@@ -4308,7 +4512,7 @@ impl GameObject {
         self.color = self.base_color.clone();
         self.printed_ref = self.base_printed_ref.clone();
         self.controller = self.base_controller.unwrap_or(self.owner);
-        self.assigns_damage_from_toughness = false;
+        self.damage_assignment_basis = None;
         self.assigns_damage_as_though_unblocked = false;
         self.assigns_no_combat_damage = false;
         // The copy marker is cleared above; restore the art baseline with it
@@ -4491,6 +4695,11 @@ impl GameObject {
         // runs (zones.rs: exit seam → snapshot → reset), so latched trigger
         // contexts keep the payment record of the departing incarnation.
         self.clear_cast_payment_stamps();
+        // CR 400.7 + CR 702.33d: kicker declarations belong to the cast that
+        // produced this permanent; the object that leaves the battlefield is a
+        // new object, so a later unkicked recast of the card must not inherit
+        // the previous incarnation's kicked stamp.
+        self.kickers_paid.clear();
         // CR 400.7 + CR 702.174a: Gift recipient is the same cast-link class as
         // kickers_paid / payment stamps — a blinked or reanimated permanent must
         // not deliver (or condition on) a prior incarnation's Gift promise.
@@ -7144,12 +7353,24 @@ mod tests {
             .map(|(body, _)| body)
             .expect("GameObject definition");
         let mut skipped = std::collections::BTreeSet::new();
+        let mut walked = std::collections::BTreeSet::new();
         let mut attributes = String::new();
         for line in body.lines().map(str::trim) {
-            let Some((field, _)) = line.strip_prefix("pub ").and_then(|f| f.split_once(':')) else {
+            // A field line is `[pub ]name: Type`; private fields count too.
+            let Some((field, _)) = line
+                .strip_prefix("pub ")
+                .unwrap_or(line)
+                .split_once(':')
+                .filter(|(name, rest)| {
+                    !rest.starts_with(':')
+                        && !name.is_empty()
+                        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                })
+            else {
                 attributes.push_str(line);
                 continue;
             };
+            walked.insert(field.to_string());
             if attributes
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|token| token == "skip" || token == "skip_deserializing")
@@ -7158,6 +7379,10 @@ mod tests {
             }
             attributes.clear();
         }
+        assert!(
+            walked.contains("damage_marked"),
+            "reach guard: private fields must be walked"
+        );
         let carried = serde_json::to_value(UndecodedObjectRules::default()).unwrap();
         let expected: std::collections::BTreeSet<String> = DERIVED
             .iter()

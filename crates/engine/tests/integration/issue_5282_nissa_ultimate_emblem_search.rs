@@ -17,6 +17,7 @@
 //! sentence, so the sibling search clause parses on its own and surfaces a
 //! `SearchChoice` at resolution (CR 701.23).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -50,8 +51,9 @@ fn nissa_who_shakes_the_world_ultimate_searches_library_for_forests() {
         let obj = state.objects.get_mut(&nissa).expect("nissa");
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.loyalty = Some(8);
-        obj.counters.insert(CounterType::Loyalty, 8);
+        obj.set_loyalty(Some(8));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 8);
 
         // Give the library card real Forest characteristics so the
         // Typed[Land, Subtype(Forest)] search filter matches it.

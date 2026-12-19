@@ -256,12 +256,10 @@
     "resolveAll": "すべて解決",
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
-    "pass": "ターンをパス",
-    "stopPassing": "自動パス停止",
-    "passHint": "優先権をパス",
-    "spaceKey": "Space",
-    "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
-    "autoPassing": "終了ステップまで自動パス中…",
+    "endTurn": "ターンを終了",
+    "stopPassing": "パスを停止",
+    "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、このターンが終わるまで優先権をパスし続けます。他のプレイヤーが呪文を唱えるかマナ能力以外の能力を起動すると優先権を得ます。「停止を減らす」では対応できる場合のみです。ショートカット: Enter。",
+    "passing": "パス中…",
     "resolvingStack": "スタック解決中…"
   },
   "cardReport": {
@@ -912,6 +910,7 @@
     "assignRemainingTo_other": "残り{{count}}点のダメージを{{target}}に割り振る"
   },
   "cardTextReference": {
+    "disclosure": "公式訳",
     "title": "日本語カード本文（参考）",
     "hint": "印刷されたカード本文全体です。現在のOracleや、この能力の文面と異なる場合があります。",
     "originalAbility": "能力の原文"
@@ -1367,7 +1366,9 @@
         "commander": "あなたの統率者",
         "notOwnedByCaster": "あなたがオーナーでない呪文",
         "noAbilities": "能力を持たない呪文",
-        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文"
+        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文",
+        "noncreature": "クリーチャーでない呪文",
+        "kicked": "キッカーされた呪文"
       },
       "impossible": "このマナは使用できません。",
       "convokePayment": "この召集の支払いにのみ使用可能。",
@@ -1964,6 +1965,8 @@
       "titleConnive_one": "謀議 — カード1枚を捨てる",
       "titleConnive_other": "謀議 — カード{{count}}枚を捨てる",
       "titleUpTo": "最大{{count}}枚捨てる",
+      "titleMin_one": "{{count}}枚以上捨てる",
+      "titleMin_other": "{{count}}枚以上捨てる",
       "titleExact_one": "カード1枚を捨てる",
       "titleExact_other": "カード{{count}}枚を捨てる",
       "titleWard": "護法 — カード1枚を捨てる",
@@ -1976,6 +1979,8 @@
       },
       "subtitleUpTo_one": "捨てるカードを最大{{count}}枚選択",
       "subtitleUpTo_other": "捨てるカードを最大{{count}}枚選択",
+      "subtitleMin_one": "捨てるカードを{{count}}枚以上選択",
+      "subtitleMin_other": "捨てるカードを{{count}}枚以上選択",
       "subtitleUnless": "{{count}}枚のカード、または条件に一致するカード1枚を捨てるものを選択",
       "subtitleExact_one": "捨てる{{count}}枚のカードを選択",
       "subtitleExact_other": "捨てる{{count}}枚のカードを選択",
@@ -2618,6 +2623,69 @@
   "choiceModal": {
     "holdForFullCard": "長押しでカード全体を表示"
   },
+  "entryPayment": {
+    "payToEnter": "{{amount}}点のライフを支払って{{name}}をアンタップ状態で出しますか？",
+    "payQuestion": "{{amount}}点のライフを支払いますか？",
+    "discardToEnter": "土地を１枚捨てて{{name}}を出しますか？",
+    "discardQuestion": "{{name}}のために土地を１枚捨てますか？",
+    "pay": "{{amount}}点のライフを支払う",
+    "decline": "支払わない",
+    "tapped": "{{action}}・タップ状態で出る",
+    "untapped": "{{action}}・アンタップ状態で出る",
+    "change": "ライフ：{{before}} → {{after}}",
+    "unchanged": "ライフは{{before}}のまま",
+    "discard": "土地を１枚捨てる",
+    "graveyard": "{{name}}を墓地に置く",
+    "keep": "土地を捨てない"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "上から{{count}}枚を見る",
+      "lookAtTop_few": "上から{{count}}枚を見る",
+      "lookAtTop_many": "上から{{count}}枚を見る",
+      "lookAtTop_other": "上から{{count}}枚を見る",
+      "lookAtTopPlayer_one": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
+      "lookAtTopPlayer_few": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
+      "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
+      "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
+    },
+    "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
+    "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
+    "keepOrder": "この順番を維持する",
+    "shuffle": "ライブラリーを切り直す",
+    "shufflePlayer": "{{player}}のライブラリーを切り直す",
+    "alwaysShuffle": "常に切り直す",
+    "alwaysShufflePlayer": "常に{{player}}のライブラリーを切り直す",
+    "neverShuffle": "切り直さないようにする",
+    "dontDraw": "引かない",
+    "neverDraw": "常に引かない",
+    "alwaysAccept": "常に承諾する",
+    "alwaysDecline": "常に断る",
+    "draw_one": "カードを１枚引く",
+    "drawQuestion_one": "カードを１枚引きますか？",
+    "draw_few": "カードを{{count}}枚引く",
+    "drawQuestion_few": "カードを{{count}}枚引きますか？",
+    "draw_many": "カードを{{count}}枚引く",
+    "drawQuestion_many": "カードを{{count}}枚引きますか？",
+    "draw_other": "カードを{{count}}枚引く",
+    "drawQuestion_other": "カードを{{count}}枚引きますか？",
+    "drawPlayer_one": "{{player}}にカードを１枚引かせる",
+    "drawPlayerQuestion_one": "{{player}}にカードを１枚引かせますか？",
+    "drawPlayer_few": "{{player}}にカードを{{count}}枚引かせる",
+    "drawPlayerQuestion_few": "{{player}}にカードを{{count}}枚引かせますか？",
+    "drawPlayer_many": "{{player}}にカードを{{count}}枚引かせる",
+    "drawPlayerQuestion_many": "{{player}}にカードを{{count}}枚引かせますか？",
+    "drawPlayer_other": "{{player}}にカードを{{count}}枚引かせる",
+    "drawPlayerQuestion_other": "{{player}}にカードを{{count}}枚引かせますか？",
+    "alwaysDraw_one": "常に引く",
+    "alwaysDraw_few": "常にカードを{{count}}枚引く",
+    "alwaysDraw_many": "常にカードを{{count}}枚引く",
+    "alwaysDraw_other": "常にカードを{{count}}枚引く",
+    "alwaysDrawPlayer_one": "常に{{player}}にカードを１枚引かせる",
+    "alwaysDrawPlayer_few": "常に{{player}}にカードを{{count}}枚引かせる",
+    "alwaysDrawPlayer_many": "常に{{player}}にカードを{{count}}枚引かせる",
+    "alwaysDrawPlayer_other": "常に{{player}}にカードを{{count}}枚引かせる"
+  },
   "optionalEffect": {
     "sourceFallback": "効果",
     "title": "{{name}} — 任意の効果",
@@ -2822,7 +2890,21 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toNextTurn": "次のターン"
+    "toNextTurn": "次のターンへ",
+    "goTo": {
+      "Untap": "アンタップへ",
+      "Upkeep": "アップキープへ",
+      "Draw": "ドローへ",
+      "PreCombatMain": "メイン1へ",
+      "BeginCombat": "戦闘へ",
+      "DeclareAttackers": "攻撃指定へ",
+      "DeclareBlockers": "ブロック指定へ",
+      "CombatDamage": "ダメージへ",
+      "EndCombat": "戦闘終了へ",
+      "PostCombatMain": "メイン2へ",
+      "End": "終了ステップへ",
+      "Cleanup": "クリンナップへ"
+    }
   },
   "outsideGame": {
     "fromExile": "追放領域から",
@@ -2913,7 +2995,15 @@
     "none": "なし",
     "noScheme": "計略なし",
     "deckCount": "デッキに{{count}}枚",
-    "heroCount": "英雄{{count}}人"
+    "heroCount": "英雄{{count}}人",
+    "openScheme": "{{name}}を表示",
+    "viewSchemes": "計略を見る（{{count}}）",
+    "dialogEyebrow": "アーチエネミー",
+    "dialogTitle": "計略",
+    "activeSchemes": "現在の計略",
+    "history": "記録された計略（新しい順）",
+    "noHistory": "記録された計略はありません。",
+    "turnLabel": "ターン{{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",

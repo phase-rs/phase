@@ -7,7 +7,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { getWaitingForObjectChoiceIds, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
-import { collectObjectActions, isManaObjectAction } from "../../viewmodel/cardActionChoice.ts";
+import { delveActionsForObject } from "../../viewmodel/cardActionChoice.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -94,18 +94,13 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   // glow exactly when a graveyard card has a mana-payment (delve) action.
   const hasDelveableCards = useGameStore((s) => {
     if (!canActForWaitingState) return false;
-    if (s.waitingFor?.type !== "ManaPayment" || s.waitingFor.data.convoke_mode !== "Delve") {
-      return false;
-    }
     const objects = s.gameState?.objects;
     const gy = s.gameState?.players[pileSeat]?.graveyard ?? [];
     return gy.some((id) => {
       const obj = objects?.[id];
       return (
-        Boolean(obj) &&
-        collectObjectActions(s.legalActionsByObject, id).some((action) =>
-          isManaObjectAction(action, obj),
-        )
+        obj != null
+        && delveActionsForObject(s.waitingFor, s.legalActionsByObject, obj).length > 0
       );
     });
   });

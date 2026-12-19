@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "pioneer",
   "version": 1,
-  "updated": "2026-12-16T00:00:00Z",
+  "updated": "2026-12-18T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/pioneer",
   "decks": [
     {
@@ -632,6 +632,10 @@
         },
         {
           "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 1,
           "name": "Brutal Cathar"
         },
         {
@@ -671,8 +675,8 @@
           "name": "Mox Amber"
         },
         {
-          "count": 1,
-          "name": "Thalia, Guardian of Thraben"
+          "count": 3,
+          "name": "Cavern of Souls"
         },
         {
           "count": 2,
@@ -687,6 +691,10 @@
           "name": "Thalia's Lieutenant"
         },
         {
+          "count": 4,
+          "name": "Thalia, Guardian of Thraben"
+        },
+        {
           "count": 1,
           "name": "The Queen of Dale"
         },
@@ -695,22 +703,30 @@
           "name": "Zack Fair"
         },
         {
-          "count": 10,
+          "count": 1,
           "name": "Plains"
         },
         {
-          "count": 3,
-          "name": "Cavern of Souls"
+          "count": 2,
+          "name": "Plains"
         },
         {
-          "count": 3,
-          "name": "Thalia, Guardian of Thraben"
+          "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Plains"
+        },
+        {
+          "count": 1,
+          "name": "Plains"
         }
       ],
       "sideboard": [
         {
           "count": 2,
-          "name": "Aven Interrupter"
+          "name": "Rest in Peace"
         },
         {
           "count": 1,
@@ -719,6 +735,10 @@
         {
           "count": 1,
           "name": "Brutal Cathar"
+        },
+        {
+          "count": 2,
+          "name": "Aven Interrupter"
         },
         {
           "count": 1,
@@ -735,10 +755,6 @@
         {
           "count": 3,
           "name": "Wedding Announcement"
-        },
-        {
-          "count": 2,
-          "name": "Rest in Peace"
         }
       ]
     },
@@ -760,14 +776,14 @@
         },
         {
           "count": 1,
-          "name": "Blooming Marsh"
+          "name": "Lively Dirge"
         },
         {
           "count": 2,
           "name": "Thoughtseize"
         },
         {
-          "count": 4,
+          "count": 3,
           "name": "Mayhem Devil"
         },
         {
@@ -804,10 +820,6 @@
         },
         {
           "count": 2,
-          "name": "Blazemire Verge"
-        },
-        {
-          "count": 1,
           "name": "Swamp"
         },
         {
@@ -823,12 +835,12 @@
           "name": "Witch's Oven"
         },
         {
-          "count": 3,
+          "count": 4,
           "name": "Blooming Marsh"
         },
         {
-          "count": 1,
-          "name": "Swamp"
+          "count": 2,
+          "name": "Blood Crypt"
         },
         {
           "count": 4,
@@ -841,15 +853,15 @@
           "name": "Dark Betrayal"
         },
         {
-          "count": 2,
-          "name": "Fable of the Mirror-Breaker"
+          "count": 1,
+          "name": "Fatal Push"
         },
         {
           "count": 2,
           "name": "Tormod's Crypt"
         },
         {
-          "count": 2,
+          "count": 3,
           "name": "Ygra, Eater of All"
         },
         {
@@ -862,7 +874,7 @@
         },
         {
           "count": 1,
-          "name": "Fatal Push"
+          "name": "Go for the Throat"
         },
         {
           "count": 1,
@@ -893,16 +905,8 @@
           "name": "Arid Archway"
         },
         {
-          "count": 2,
-          "name": "Boseiju, Who Endures"
-        },
-        {
           "count": 1,
-          "name": "Thassa's Oracle"
-        },
-        {
-          "count": 2,
-          "name": "Echoing Deeps"
+          "name": "Snow-Covered Forest"
         },
         {
           "count": 4,
@@ -910,7 +914,15 @@
         },
         {
           "count": 1,
-          "name": "Lotus Field"
+          "name": "Earth, Sector 001"
+        },
+        {
+          "count": 1,
+          "name": "Urban Retreat"
+        },
+        {
+          "count": 2,
+          "name": "Forest"
         },
         {
           "count": 1,
@@ -918,19 +930,11 @@
         },
         {
           "count": 1,
-          "name": "Urban Retreat"
-        },
-        {
-          "count": 1,
-          "name": "Memorial to Folly"
-        },
-        {
-          "count": 1,
           "name": "Q Continuum"
         },
         {
-          "count": 3,
-          "name": "Port of Karfell"
+          "count": 1,
+          "name": "Ipnu Rivulet"
         },
         {
           "count": 1,
@@ -941,12 +945,28 @@
           "name": "Lumra, Bellow of the Woods"
         },
         {
+          "count": 1,
+          "name": "Memorial to Folly"
+        },
+        {
+          "count": 1,
+          "name": "Lotus Field"
+        },
+        {
+          "count": 3,
+          "name": "Port of Karfell"
+        },
+        {
+          "count": 3,
+          "name": "Lotus Field"
+        },
+        {
           "count": 4,
           "name": "Hedge Maze"
         },
         {
-          "count": 1,
-          "name": "Snow-Covered Forest"
+          "count": 2,
+          "name": "Genesis Device"
         },
         {
           "count": 4,
@@ -962,49 +982,29 @@
         },
         {
           "count": 2,
-          "name": "Genesis Device"
-        },
-        {
-          "count": 2,
-          "name": "Forest"
+          "name": "Echoing Deeps"
         },
         {
           "count": 4,
           "name": "Crumbling Vestige"
         },
         {
+          "count": 2,
+          "name": "Boseiju, Who Endures"
+        },
+        {
+          "count": 1,
+          "name": "Thassa's Oracle"
+        },
+        {
           "count": 4,
           "name": "Warp Speed"
-        },
-        {
-          "count": 3,
-          "name": "Lotus Field"
-        },
-        {
-          "count": 1,
-          "name": "Ipnu Rivulet"
-        },
-        {
-          "count": 1,
-          "name": "Earth, Sector 001"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "Emrakul, the Promised End"
-        },
-        {
           "count": 2,
-          "name": "Stock Up"
-        },
-        {
-          "count": 2,
-          "name": "Into the Flood Maw"
-        },
-        {
-          "count": 3,
-          "name": "Mystical Dispute"
+          "name": "Ashiok, Dream Render"
         },
         {
           "count": 2,
@@ -1016,11 +1016,23 @@
         },
         {
           "count": 2,
-          "name": "Ashiok, Dream Render"
+          "name": "Into the Flood Maw"
+        },
+        {
+          "count": 3,
+          "name": "Mystical Dispute"
         },
         {
           "count": 2,
           "name": "Jennifer Walters"
+        },
+        {
+          "count": 1,
+          "name": "Emrakul, the Promised End"
+        },
+        {
+          "count": 2,
+          "name": "Stock Up"
         }
       ]
     },
@@ -1167,165 +1179,6 @@
         },
         {
           "count": 2,
-          "name": "Change the Equation"
-        }
-      ]
-    },
-    {
-      "name": "Azorius Control",
-      "author": "MTGGoldfish",
-      "colors": [
-        "U",
-        "W"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Get Lost"
-        },
-        {
-          "count": 1,
-          "name": "Otawara, Soaring City"
-        },
-        {
-          "count": 4,
-          "name": "No More Lies"
-        },
-        {
-          "count": 4,
-          "name": "March of Otherworldly Light"
-        },
-        {
-          "count": 2,
-          "name": "Island"
-        },
-        {
-          "count": 1,
-          "name": "Hall of Storm Giants"
-        },
-        {
-          "count": 2,
-          "name": "Teferi, Hero of Dominaria"
-        },
-        {
-          "count": 1,
-          "name": "Fountainport"
-        },
-        {
-          "count": 3,
-          "name": "Plains"
-        },
-        {
-          "count": 4,
-          "name": "Consult the Star Charts"
-        },
-        {
-          "count": 2,
-          "name": "Dovin's Veto"
-        },
-        {
-          "count": 4,
-          "name": "Floodfarm Verge"
-        },
-        {
-          "count": 3,
-          "name": "Deserted Beach"
-        },
-        {
-          "count": 2,
-          "name": "Petrified Hamlet"
-        },
-        {
-          "count": 3,
-          "name": "The Wandering Emperor"
-        },
-        {
-          "count": 4,
-          "name": "Hallowed Fountain"
-        },
-        {
-          "count": 3,
-          "name": "Temporary Lockdown"
-        },
-        {
-          "count": 2,
-          "name": "Restless Anchorage"
-        },
-        {
-          "count": 2,
-          "name": "Meticulous Archive"
-        },
-        {
-          "count": 1,
-          "name": "The Theorist, Jace Beleren"
-        },
-        {
-          "count": 1,
-          "name": "Field of Ruin"
-        },
-        {
-          "count": 2,
-          "name": "Supreme Verdict"
-        },
-        {
-          "count": 1,
-          "name": "The Theorist, Jace Beleren"
-        },
-        {
-          "count": 1,
-          "name": "Eiganjo, Seat of the Empire"
-        },
-        {
-          "count": 1,
-          "name": "Change the Equation"
-        },
-        {
-          "count": 2,
-          "name": "Kutzil's Flanker"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Beza, the Bounding Spring"
-        },
-        {
-          "count": 2,
-          "name": "Rest in Peace"
-        },
-        {
-          "count": 1,
-          "name": "Farewell"
-        },
-        {
-          "count": 2,
-          "name": "Dovin's Veto"
-        },
-        {
-          "count": 2,
-          "name": "Erode"
-        },
-        {
-          "count": 2,
-          "name": "High Noon"
-        },
-        {
-          "count": 1,
-          "name": "Kaheera, the Orphanguard"
-        },
-        {
-          "count": 1,
-          "name": "Test of Talents"
-        },
-        {
-          "count": 1,
-          "name": "Kutzil's Flanker"
-        },
-        {
-          "count": 1,
           "name": "Change the Equation"
         }
       ]
@@ -1498,6 +1351,165 @@
         {
           "count": 1,
           "name": "Anger of the Gods"
+        }
+      ]
+    },
+    {
+      "name": "Azorius Control",
+      "author": "MTGGoldfish",
+      "colors": [
+        "U",
+        "W"
+      ],
+      "tags": [
+        "metagame"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Get Lost"
+        },
+        {
+          "count": 1,
+          "name": "Otawara, Soaring City"
+        },
+        {
+          "count": 4,
+          "name": "No More Lies"
+        },
+        {
+          "count": 4,
+          "name": "March of Otherworldly Light"
+        },
+        {
+          "count": 2,
+          "name": "Island"
+        },
+        {
+          "count": 1,
+          "name": "Hall of Storm Giants"
+        },
+        {
+          "count": 2,
+          "name": "Teferi, Hero of Dominaria"
+        },
+        {
+          "count": 1,
+          "name": "Fountainport"
+        },
+        {
+          "count": 3,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Consult the Star Charts"
+        },
+        {
+          "count": 2,
+          "name": "Dovin's Veto"
+        },
+        {
+          "count": 4,
+          "name": "Floodfarm Verge"
+        },
+        {
+          "count": 3,
+          "name": "Deserted Beach"
+        },
+        {
+          "count": 2,
+          "name": "Petrified Hamlet"
+        },
+        {
+          "count": 3,
+          "name": "The Wandering Emperor"
+        },
+        {
+          "count": 4,
+          "name": "Hallowed Fountain"
+        },
+        {
+          "count": 3,
+          "name": "Temporary Lockdown"
+        },
+        {
+          "count": 2,
+          "name": "Restless Anchorage"
+        },
+        {
+          "count": 2,
+          "name": "Meticulous Archive"
+        },
+        {
+          "count": 1,
+          "name": "The Theorist, Jace Beleren"
+        },
+        {
+          "count": 1,
+          "name": "Field of Ruin"
+        },
+        {
+          "count": 2,
+          "name": "Supreme Verdict"
+        },
+        {
+          "count": 1,
+          "name": "The Theorist, Jace Beleren"
+        },
+        {
+          "count": 1,
+          "name": "Eiganjo, Seat of the Empire"
+        },
+        {
+          "count": 1,
+          "name": "Change the Equation"
+        },
+        {
+          "count": 2,
+          "name": "Kutzil's Flanker"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Beza, the Bounding Spring"
+        },
+        {
+          "count": 2,
+          "name": "Rest in Peace"
+        },
+        {
+          "count": 1,
+          "name": "Farewell"
+        },
+        {
+          "count": 2,
+          "name": "Dovin's Veto"
+        },
+        {
+          "count": 2,
+          "name": "Erode"
+        },
+        {
+          "count": 2,
+          "name": "High Noon"
+        },
+        {
+          "count": 1,
+          "name": "Kaheera, the Orphanguard"
+        },
+        {
+          "count": 1,
+          "name": "Test of Talents"
+        },
+        {
+          "count": 1,
+          "name": "Kutzil's Flanker"
+        },
+        {
+          "count": 1,
+          "name": "Change the Equation"
         }
       ]
     }

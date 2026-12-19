@@ -29,6 +29,7 @@
 
 use engine::ai_support::{auto_pass_recommended, legal_actions};
 use engine::game::combat::{AttackTarget, CombatState};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -378,7 +379,10 @@ fn trick_between_the_steps_changes_the_second_step_of_a_blocked_double_striker()
     let (mut runner, ace, bears, _) = blocked(false);
     run_combat_first_damage_step(&mut runner, vec![ace], vec![(bears, ace)], &[]);
     assert_window_open(&runner);
-    assert_eq!(runner.state().objects[&bears].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
+        1
+    );
     runner.pass_combat_damage_window();
     assert_eq!(runner.state().objects[&ace].zone, Zone::Graveyard);
     assert_eq!(
@@ -393,12 +397,12 @@ fn trick_between_the_steps_changes_the_second_step_of_a_blocked_double_striker()
     run_combat_first_damage_step(&mut runner, vec![ace], vec![(bears, ace)], &[]);
     assert_window_open(&runner);
     assert_eq!(
-        runner.state().objects[&bears].damage_marked,
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
         1,
         "reach guard: the Ace's first-strike damage is marked on the Bears"
     );
     assert_eq!(
-        runner.state().objects[&ace].damage_marked,
+        runner.state().objects[&ace].damage_marked(Reader::Outside),
         0,
         "the Bears have no first strike, so the Ace has taken nothing yet"
     );
@@ -415,7 +419,10 @@ fn trick_between_the_steps_changes_the_second_step_of_a_blocked_double_striker()
         Zone::Battlefield,
         "a 4/4 survives the Bears' 2"
     );
-    assert_eq!(runner.state().objects[&ace].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&ace].damage_marked(Reader::Outside),
+        2
+    );
 }
 
 /// N7: CR 702.4d. Giving double strike to a first striker after it dealt its
@@ -503,7 +510,7 @@ fn damage_assignment_prompt_in_the_first_step_resumes_into_the_window() {
     );
     let damaged: Vec<ObjectId> = [bear_a, bear_b]
         .into_iter()
-        .filter(|bear| runner.state().objects[bear].damage_marked == 1)
+        .filter(|bear| runner.state().objects[bear].damage_marked(Reader::Outside) == 1)
         .collect();
     assert_eq!(
         damaged.len(),
@@ -726,7 +733,10 @@ fn zero_power_first_step_still_opens_a_window_and_a_pump_changes_the_second_step
     );
     runner.activate(rumbler, 0).resolve();
     runner.activate(rumbler, 0).resolve();
-    assert_eq!(runner.state().objects[&rumbler].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&rumbler].power(Reader::Outside),
+        Some(1)
+    );
     runner.pass_combat_damage_window();
     assert_eq!(
         runner.life(P1),

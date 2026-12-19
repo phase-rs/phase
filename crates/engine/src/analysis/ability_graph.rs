@@ -1370,7 +1370,7 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::Evolved
         | TriggerMode::GotchaSaid
         | TriggerMode::Touched
-        | TriggerMode::Explored
+        | TriggerMode::Explored { .. }
         | TriggerMode::Exploited
         | TriggerMode::Enlisted
         | TriggerMode::ManaExpend

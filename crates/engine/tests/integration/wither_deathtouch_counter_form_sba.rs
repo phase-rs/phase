@@ -2,6 +2,7 @@
 //! check is destroyed, whether that damage was marked (CR 120.3e) or dealt as -1/-1 counters
 //! (CR 120.3d), and the record lasts one check; damage prevented to 0 is not dealt (CR 120.8).
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::types::actions::GameAction;
@@ -74,7 +75,7 @@ fn add_mana(runner: &mut GameRunner, player: PlayerId, colored: &[ManaType]) {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -203,7 +204,10 @@ fn deathtouch_damage_prevented_to_zero_does_not_destroy() {
             Zone::Graveyard,
             "combat damage resolved (infect={infect})"
         );
-        assert_eq!(runner.state().objects[&defender].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&defender].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(minus_counters(&runner, defender), 0);
         assert_eq!(
             runner.state().objects[&defender].zone,
@@ -326,7 +330,7 @@ fn losing_indestructible_after_deathtouch_damage_does_not_destroy() {
         let mut runner = p1_attacks_into(scenario, attacker, gargoyle);
         let expected_marked = if deathtouch { 1 } else { 3 };
         assert_eq!(
-            runner.state().objects[&gargoyle].damage_marked,
+            runner.state().objects[&gargoyle].damage_marked(Reader::Outside),
             expected_marked
         );
         assert_eq!(runner.state().objects[&gargoyle].zone, Zone::Battlefield);
@@ -414,10 +418,10 @@ fn paused_check_keeps_deathtouch_record_of_unreached_candidate() {
         .objects
         .get_mut(&bears)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     for id in [courser, gargoyle] {
         let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-        obj.damage_marked = 1;
+        obj.set_damage_marked(1);
         obj.dealt_deathtouch_damage = true;
     }
 
