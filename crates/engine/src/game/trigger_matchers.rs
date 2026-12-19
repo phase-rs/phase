@@ -6,9 +6,8 @@ use std::sync::LazyLock;
 use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
-    DamageKindFilter, DestinationConstraint, DieResultFilter, EffectKind, FilterProp,
-    ManaAbilityProducedFilter, OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef,
-    TriggerDefinition, TypedFilter,
+    DamageKindFilter, DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter,
+    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -6131,11 +6130,7 @@ pub(super) fn match_rolled_die(
             let Some(rolled) = *result else {
                 return false;
             };
-            let ok = match filter {
-                DieResultFilter::Exact(faces) => faces.contains(&rolled),
-                DieResultFilter::AtLeast(min) => rolled >= *min,
-            };
-            if !ok {
+            if !filter.matches(rolled) {
                 return false;
             }
         }
@@ -7106,9 +7101,9 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::parser::oracle_trigger::parse_trigger_line;
     use crate::types::ability::{
-        Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold, FilterProp,
-        QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition, TriggerDefinition,
-        TypeFilter, TypedFilter,
+        Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold, DieResultFilter,
+        FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition,
+        TriggerDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::card_type::CoreType;
     use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKind};

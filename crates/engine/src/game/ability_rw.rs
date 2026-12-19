@@ -2446,6 +2446,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -7575,6 +7576,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();

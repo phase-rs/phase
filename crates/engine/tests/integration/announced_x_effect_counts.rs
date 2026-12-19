@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -406,9 +406,35 @@ fn flock_of_rabid_sheep_flips_x_coins() {
     assert_eq!(count_of(&runner, "Rabid Sheep(token)"), wins);
 }
 
-#[test]
-fn attempted_murder_rolls_x_dice() {
-    let mut scenario = GameScenario::new();
+/// The post-modifier result of every surviving die, in roll order.
+fn die_results(events: &[GameEvent]) -> Vec<u8> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DieRolled {
+                result: Some(result),
+                ..
+            } => Some(*result),
+            _ => None,
+        })
+        .collect()
+}
+
+/// (even, odd) counts of `results`.
+fn parity_counts(results: &[u8]) -> (usize, usize) {
+    let even = results.iter().filter(|r| *r % 2 == 0).count();
+    (even, results.len() - even)
+}
+
+/// The first seed in `0..600` for which `accept` holds.
+fn find_seed(what: &str, accept: impl Fn(u64) -> bool) -> u64 {
+    (0..600)
+        .find(|seed| accept(*seed))
+        .unwrap_or_else(|| panic!("no seed found for {what}"))
+}
+
+fn attempted_murder_x3(seed: u64) -> (CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
     scenario.at_phase(Phase::PreCombatMain);
     let victim = scenario.add_creature(P1, "Victim", 9, 9).id();
     let mut builder =
@@ -422,17 +448,42 @@ fn attempted_murder_rolls_x_dice() {
     let mut runner = scenario.build();
     add_mana(&mut runner, ManaType::Black, 5);
 
-    let outcome = runner.cast(spell).x(3).target_object(victim).resolve();
-
-    let rolls = count_events(outcome.events(), |e| {
-        matches!(e, GameEvent::DieRolled { .. })
-    });
-    assert_eq!(rolls, 3);
+    (
+        runner.cast(spell).x(3).target_object(victim).resolve(),
+        victim,
+    )
 }
 
+/// CR 706.4: two -1/-1 counters per even result on the chosen creature and one
+/// Storm Crow per odd result. Before the fix both "for each … result"
+/// sentences were unimplemented.
 #[test]
-fn clown_car_enters_and_rolls_x_dice() {
-    let mut scenario = GameScenario::new();
+fn attempted_murder_rolls_x_dice() {
+    let seed = find_seed("both parities", |seed| {
+        let (even, odd) = parity_counts(&die_results(attempted_murder_x3(seed).0.events()));
+        even > 0 && odd > 0
+    });
+    let (outcome, victim) = attempted_murder_x3(seed);
+
+    let results = die_results(outcome.events());
+    assert_eq!(results.len(), 3);
+    let (even, odd) = parity_counts(&results);
+    assert_eq!(
+        outcome.counters(victim, CounterType::Minus1Minus1),
+        2 * even as u32,
+        "two -1/-1 counters per even result in {results:?}"
+    );
+    let state = outcome.state();
+    let crows = state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[*id].name == "Storm Crow" && state.objects[*id].is_token)
+        .count();
+    assert_eq!(crows, odd, "one Storm Crow per odd result in {results:?}");
+}
+
+fn clown_car_x3(seed: u64) -> (GameRunner, CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
     scenario.at_phase(Phase::PreCombatMain);
     let mut builder = scenario.add_creature_to_hand_from_oracle(P0, "Clown Car", 3, 3, CLOWN_CAR);
     builder.with_mana_cost(cost(vec![ManaCostShard::X]));
@@ -442,12 +493,33 @@ fn clown_car_enters_and_rolls_x_dice() {
     add_mana(&mut runner, ManaType::Red, 3);
 
     let outcome = runner.cast(spell).x(3).resolve();
+    (runner, outcome, spell)
+}
 
-    let rolls = count_events(outcome.events(), |e| {
-        matches!(e, GameEvent::DieRolled { .. })
+/// CR 706.4: one Clown Robot per odd result and one +1/+1 counter on the car
+/// per even result.
+#[test]
+fn clown_car_enters_and_rolls_x_dice() {
+    let seed = find_seed("both parities", |seed| {
+        let (even, odd) = parity_counts(&die_results(clown_car_x3(seed).1.events()));
+        even > 0 && odd > 0
     });
-    assert_eq!(rolls, 3);
+    let (runner, outcome, spell) = clown_car_x3(seed);
+
+    let results = die_results(outcome.events());
+    assert_eq!(results.len(), 3);
     assert_eq!(outcome.zone_of(spell), Zone::Battlefield);
+    let (even, odd) = parity_counts(&results);
+    assert_eq!(
+        count_of(&runner, "Clown Robot(token)"),
+        odd,
+        "one Clown Robot per odd result in {results:?}"
+    );
+    assert_eq!(
+        outcome.counters(spell, CounterType::Plus1Plus1),
+        even as u32,
+        "one +1/+1 counter per even result in {results:?}"
+    );
 }
 
 #[test]

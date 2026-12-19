@@ -31563,6 +31563,14 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // alongside `last_zone_changed_ids` so cross-resolution leakage is
     // impossible.
     state.last_vote_ballots = crate::im::Vector::new();
+    // CR 706.4 + CR 608.2c: Per-resolution die-results ledger; written by
+    // `roll_die` when a roll instruction completes and read by
+    // `QuantityRef::DieResultCount`. Cleared alongside `last_vote_ballots` so a
+    // later resolution never counts an earlier roll's results. Defense in
+    // depth with the zero-dice clear in `roll_die::resolve_step`: no printed
+    // reader reads the ledger without a preceding completed roll in its own
+    // resolution.
+    state.die_results_this_resolution.clear();
     // CR 101.4 + CR 608.2d: Per-resolution secret-number ledger. A per-player
     // `Effect::Choose { NumberRange }` fan-out records each answer as
     // `ChosenAttribute::Number` on the chooser (`bind_named_choice`), and
@@ -83001,6 +83009,7 @@ mod entry_observation_settlement_tests {
                     next_index: 0,
                     running_total: 0,
                     rolled_any: false,
+                    rolled_results: Vec::new(),
                     forced_ignored: Vec::new(),
                     chain_root_targets: Vec::new(),
                     trigger_context: None,

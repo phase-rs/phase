@@ -11075,6 +11075,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -11957,6 +11958,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => {}
     }
 }
@@ -14496,6 +14498,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::Devotion { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
@@ -16391,6 +16394,12 @@ pub enum QuantityRef {
     /// the tally). Used by vote-tally effects ("for each X vote, do Y") whose
     /// per-choice count is bound to this ref during vote-block parsing.
     VoteCount { choice_index: u32 },
+    /// CR 706.4 + CR 706.6 + CR 608.2c: Number of individual results of the
+    /// most recent completed die roll instruction in this resolution that match
+    /// `filter` ("for each even result", "if you rolled 6 exactly seven
+    /// times"). Reads `state.die_results_this_resolution`: post-modifier
+    /// results (CR 706.2) of the dice that were not ignored (CR 706.6).
+    DieResultCount { filter: DieResultFilter },
 }
 
 /// Which name stickers a [`QuantityRef::NameStickerLetterCount`] reads.
@@ -16549,6 +16558,7 @@ impl QuantityRef {
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -16714,6 +16724,7 @@ impl QuantityRef {
             | QuantityRef::ColorsInCommandersColorIdentity
             | QuantityRef::CommanderCastFromCommandZoneCount
             | QuantityRef::CommanderManaValue { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         }
     }
@@ -16836,6 +16847,7 @@ impl QuantityRef {
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -17819,6 +17831,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::AdditionalCostPaymentCount | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
     }
 }
@@ -31771,6 +31784,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => RecipientRead::Unread,
     }
 }
@@ -45932,15 +45946,30 @@ pub struct BlockerCountThreshold {
     pub blocker: Option<TargetFilter>,
 }
 
-/// CR 706.2: Typed result-face filter for "Whenever you roll a [result]" die-roll
-/// triggers. `Exact` covers single faces ("roll a 1") AND disjunctions ("roll a 1
-/// or 2") — a set, which no single Comparator can express; `AtLeast` is the GE
-/// threshold special case ("roll a N or higher"), folded in for ergonomics rather
-/// than reusing `(Comparator, u8)` so the valid design space stays exact.
+/// CR 706.2: Typed result-face filter for die results — "Whenever you roll a
+/// [result]" die-roll triggers and [`QuantityRef::DieResultCount`] ("for each
+/// even result"). `Exact` covers single faces ("roll a 1") AND disjunctions
+/// ("roll a 1 or 2") — a set, which no single Comparator can express; `AtLeast`
+/// is the GE threshold special case ("roll a N or higher"), folded in for
+/// ergonomics rather than reusing `(Comparator, u8)` so the valid design space
+/// stays exact; `Parity` matches odd or even results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DieResultFilter {
     Exact(Vec<u8>),
     AtLeast(u8),
+    /// CR 706.2: result-face parity; a modified result of 0 is even.
+    Parity(Parity),
+}
+
+impl DieResultFilter {
+    /// CR 706.2: True when the (post-modifier) die `result` passes this filter.
+    pub fn matches(&self, result: u8) -> bool {
+        match self {
+            DieResultFilter::Exact(faces) => faces.contains(&result),
+            DieResultFilter::AtLeast(min) => result >= *min,
+            DieResultFilter::Parity(parity) => parity.matches(i64::from(result)),
+        }
+    }
 }
 
 /// CR 603.2c: How a damage trigger groups recipient occurrences.
@@ -54861,11 +54890,27 @@ mod tests {
             DieResultFilter::Exact(vec![1]),
             DieResultFilter::Exact(vec![1, 2]),
             DieResultFilter::AtLeast(3),
+            DieResultFilter::Parity(Parity::Even),
+            DieResultFilter::Parity(Parity::Odd),
         ] {
             let json = serde_json::to_string(&filter).unwrap();
             let deserialized: DieResultFilter = serde_json::from_str(&json).unwrap();
             assert_eq!(filter, deserialized);
         }
+    }
+
+    #[test]
+    fn die_result_filter_matches_each_variant() {
+        // CR 706.2: filters read the post-modifier result; a modified 0 is even.
+        assert!(DieResultFilter::Exact(vec![6]).matches(6));
+        assert!(!DieResultFilter::Exact(vec![6]).matches(5));
+        assert!(DieResultFilter::AtLeast(4).matches(4));
+        assert!(!DieResultFilter::AtLeast(4).matches(3));
+        let even = DieResultFilter::Parity(Parity::Even);
+        let odd = DieResultFilter::Parity(Parity::Odd);
+        assert!(even.matches(0) && even.matches(2) && even.matches(6));
+        assert!(!even.matches(1) && !even.matches(7));
+        assert!(odd.matches(1) && odd.matches(7) && !odd.matches(0));
     }
 
     #[test]

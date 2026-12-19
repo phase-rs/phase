@@ -646,6 +646,12 @@ pub struct PendingDieRoll {
     /// was ignored" (stamp `None`) from "the surviving total happens to be 0".
     #[serde(default)]
     pub rolled_any: bool,
+    /// CR 706.4 + CR 706.6: the surviving dice's post-modifier results counted
+    /// so far, in roll order, carried across a mid-loop branch suspension so the
+    /// completed instruction publishes every result to
+    /// `GameState::die_results_this_resolution`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rolled_results: Vec<u8>,
     /// CR 706.6: the rolls the ignore rules DETERMINED must go, held across the
     /// tie-break prompt.
     ///
@@ -15827,6 +15833,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
@@ -16475,6 +16482,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: context,

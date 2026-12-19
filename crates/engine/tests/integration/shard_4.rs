@@ -360,6 +360,7 @@ mod lost_mine_storeroom_targeting_runtime;
 mod louisoix_sacrifice_counter;
 mod loyalty_ability_activated_trigger;
 mod loyalty_replacement_order_resume;
+mod luck_bobblehead_die_results;
 mod lurking_predators_1604_repro;
 mod luxior_ignited_zero_target_attach;
 mod m_odo_the_gnarled_oracle_activation;
