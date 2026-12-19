@@ -322,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} autorise jusqu’à {{allowed}} ; ce deck en compte {{observed}}.",
         "cardRuleNone": "B{{tier}} n’en autorise aucune ; ce deck en compte {{observed}}.",
-        "comboStandalone": "B1 et B2 n’autorisent pas les combos infinis de deux cartes intentionnels.",
+        "comboStandalone": "B1–B3 n’autorisent pas les combos de deux cartes qui créent une boucle, un verrouillage ou une victoire.",
         "comboEarly": "B3 n’autorise les combos de deux cartes que s’ils se mettent en place tardivement (plus de {{ceiling}} mana).",
         "ownerAnswer": "phase ne peut pas vérifier cette réponse ; il utilise ce que vous avez indiqué. Modifiez-la dans la question sur les combos ci-dessus."
       },
@@ -410,11 +410,7 @@
     "question": "Combo infinie intentionnelle à deux cartes ?",
     "undeclared": "Sans réponse",
     "noneIntended": "Aucune prévue",
-    "intended": "Prévue",
-    "windowAriaLabel": "Quand peut-elle être assemblée ?",
-    "windowUnstated": "Non précisé",
-    "windowEarly": "Début de partie",
-    "windowLate": "Fin de partie uniquement"
+    "intended": "Prévue"
   },
   "warnings": {
     "commanderCount": "Le deck contient {{count}} cartes (il en faut exactement {{expected}})",

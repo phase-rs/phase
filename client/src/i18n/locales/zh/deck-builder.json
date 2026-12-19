@@ -39,7 +39,7 @@
       "explain": {
         "cardRule": "B{{tier}} 最多允许 {{allowed}}；此套牌有 {{observed}}。",
         "cardRuleNone": "B{{tier}} 不允许；此套牌有 {{observed}}。",
-        "comboStandalone": "B1 和 B2 不允许刻意构建的二卡无限组合技。",
+        "comboStandalone": "B1–B3 不允许能造成循环、锁定或获胜的二卡组合技。",
         "comboEarly": "B3 仅允许后期才能凑齐的二卡组合技（超过 {{ceiling}} 点法术力）。",
         "ownerAnswer": "phase 无法核实此回答，将直接采用你的说法。可在上方的组合技问题中修改。"
       },
@@ -424,10 +424,6 @@
     "question": "是否有意使用二卡无限组合技？",
     "undeclared": "未回答",
     "noneIntended": "无意使用",
-    "intended": "有意使用",
-    "windowAriaLabel": "何时可以组装？",
-    "windowUnstated": "未说明",
-    "windowEarly": "游戏前期",
-    "windowLate": "仅限游戏后期"
+    "intended": "有意使用"
   }
 }

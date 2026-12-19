@@ -322,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} ne consente fino a {{allowed}}; questo mazzo ne ha {{observed}}.",
         "cardRuleNone": "B{{tier}} non ne consente; questo mazzo ne ha {{observed}}.",
-        "comboStandalone": "B1 e B2 non consentono combo infinite di due carte intenzionali.",
+        "comboStandalone": "B1–B3 non consentono combo di due carte che creino un ciclo, un blocco o una vittoria.",
         "comboEarly": "B3 consente combo di due carte solo se si completano tardi (più di {{ceiling}} mana).",
         "ownerAnswer": "phase non può verificare questa risposta; usa ciò che hai indicato. Modificala nella domanda sulle combo qui sopra."
       },
@@ -410,11 +410,7 @@
     "question": "Combo infinita intenzionale di due carte?",
     "undeclared": "Senza risposta",
     "noneIntended": "Nessuna intenzionale",
-    "intended": "Intenzionale",
-    "windowAriaLabel": "Quando può essere assemblata?",
-    "windowUnstated": "Non specificato",
-    "windowEarly": "Inizio partita",
-    "windowLate": "Solo a partita avanzata"
+    "intended": "Intenzionale"
   },
   "warnings": {
     "commanderCount": "Il mazzo ha {{count}} carte (ne servono esattamente {{expected}})",

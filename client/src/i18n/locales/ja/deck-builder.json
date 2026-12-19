@@ -322,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} では最大 {{allowed}} まで許可されます。このデッキは {{observed}} です。",
         "cardRuleNone": "B{{tier}} では許可されません。このデッキは {{observed}} です。",
-        "comboStandalone": "B1 と B2 では、意図的な2枚の無限コンボは認められません。",
+        "comboStandalone": "B1～B3 では、ループ、ロック、または勝利を生み出す2枚コンボは認められません。",
         "comboEarly": "B3 では、終盤に揃う（マナ{{ceiling}}超）場合に限り2枚コンボが認められます。",
         "ownerAnswer": "phase はこの回答を確認できないため、あなたの回答をそのまま使います。上のコンボの質問で変更できます。"
       },
@@ -410,11 +410,7 @@
     "question": "意図的な2枚の無限コンボはありますか？",
     "undeclared": "未回答",
     "noneIntended": "意図していない",
-    "intended": "意図している",
-    "windowAriaLabel": "いつ揃えられますか？",
-    "windowUnstated": "未指定",
-    "windowEarly": "序盤",
-    "windowLate": "終盤のみ"
+    "intended": "意図している"
   },
   "warnings": {
     "commanderCount": "デッキは{{count}}枚です（{{expected}}枚ちょうど必要）",

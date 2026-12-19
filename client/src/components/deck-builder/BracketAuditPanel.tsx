@@ -216,7 +216,7 @@ export function BracketAuditPanel({ estimate, manualBracket, onCardClick, emptyR
         )}
         {" · "}
         <a
-          href="https://magic.wizards.com/en/news/announcements/introducing-commander-brackets-beta"
+          href="https://magic.wizards.com/en/formats/commander"
           target="_blank"
           rel="noreferrer"
           className="underline-offset-2 hover:underline"
