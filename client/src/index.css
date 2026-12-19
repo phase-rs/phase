@@ -2945,3 +2945,5 @@ html[data-strip="1"] [data-density="5"] [data-plate-badges] {
 }
 html[data-strip="1"] [data-density="5"] [data-glide="mana"],
 html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
+/* Tightest fit: the current-step pill shrinks to its label, which buys room for the unfolded mana. */
+html[data-strip="1"] [data-density="5"] .two-mains-step[data-phase-current] { min-width: 0; padding: 0 calc(8px * var(--k)); }
