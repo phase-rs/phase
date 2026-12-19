@@ -117,22 +117,16 @@ pub(crate) fn parse_zero_loyalty_exemption(
     text: &str,
 ) -> Option<StaticDefinition> {
     let rest = nom_tag_tp(tp, "planeswalkers you control")?;
-    fn apostrophe(input: &str) -> OracleResult<'_, ()> {
-        value((), alt((tag("'"), tag("\u{2019}")))).parse(input)
-    }
     fn parse_predicate(input: &str) -> OracleResult<'_, ()> {
         all_consuming(value(
             (),
             terminated(
-                pair(
+                (
                     tag(" aren"),
-                    pair(
-                        apostrophe,
-                        pair(
-                            tag("t put into their owners"),
-                            pair(apostrophe, tag(" graveyards for having 0 loyalty")),
-                        ),
-                    ),
+                    nom_condition::parse_apostrophe,
+                    tag("t put into their owners"),
+                    nom_condition::parse_apostrophe,
+                    tag(" graveyards for having 0 loyalty"),
                 ),
                 opt(tag(".")),
             ),
