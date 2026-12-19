@@ -39,12 +39,13 @@ export interface CardPose {
 
 /** What a flight aims at this frame. Only an `own` node — the flying object's
  *  own surface in its destination zone — may be landed on; it also reports its
- *  accumulated `opacity` (a fading or entering container) and whether its face
- *  image has `faceImagesSettled`. A `provisional` aim with no element is a
+ *  accumulated `opacity` (a fading or entering container), whether its face
+ *  image has `faceImagesSettled`, and for a draw whether the whole hand fan is
+ *  at rest (`settled`). A `provisional` aim with no element is a
  *  remembered pose. A `hold` aim has no DOM target; the flight hovers above
  *  its source. */
 export type Aim =
-  | { kind: "own"; el: HTMLElement; pose: CardPose; opacity: number; faceImagesSettled: boolean }
+  | { kind: "own"; el: HTMLElement; pose: CardPose; opacity: number; faceImagesSettled: boolean; settled?: boolean }
   | { kind: "provisional"; el: HTMLElement | null; pose: CardPose }
   | { kind: "hold" };
 
@@ -437,6 +438,7 @@ function onScreen(el: HTMLElement): boolean {
 const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
+const fanHandSelector = (ownerId: PlayerId) => `[data-draw-hand="${ownerId}"]`;
 
 /** Whether `el` is a card in the mobile hand drawer, which paints above the
  *  board's overlays. */
@@ -480,8 +482,12 @@ export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | 
   const selector = `[data-draw-hand-card="${id}"]`;
   const review = firstRendered(`${reviewHandSelector(ownerId)} ${selector}`);
   if (review && onScreen(review)) return review;
-  if (drawerHand(ownerId)) return drawerHandCard(id, ownerId);
-  const fan = firstRendered(`[data-draw-hand="${ownerId}"] ${selector}`);
+  const drawer = drawerHand(ownerId);
+  if (drawer) {
+    const card = firstRendered(`${drawerHandSelector(ownerId)} ${selector}`);
+    return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
+  }
+  const fan = firstRendered(`${fanHandSelector(ownerId)} ${selector}`);
   if (fan) return onScreen(fan) && !fan.closest("[data-hand-held-source]") ? fan : null;
   // An opponent's hand is a row of card backs, not the local fan.
   const opponent = firstRendered(`[data-opponent-hand="${ownerId}"] [data-opponent-hand-card="${id}"]`);
@@ -490,6 +496,83 @@ export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | 
 
 export function measureDrawHandCard(el: HTMLElement, origin = viewportOrigin) {
   return measureSurface(el, origin);
+}
+
+/** A hand card moving less than this between samples is at rest. */
+const HAND_SETTLE_PX = 0.25;
+/** Aim functions can run twice in one frame; resample at most this often. */
+const HAND_SETTLE_SAMPLE_MS = 4;
+
+interface HandCardRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Every hand card `ownerId`'s active draw destination resolves to, keyed by
+ *  its `data-draw-hand-card` id, in the same priority order as `drawHandSurface`:
+ *  the mulligan review row, else the mobile drawer, else the board fan. */
+function sampleDrawHandCards(ownerId: PlayerId): Map<string, HandCardRect> {
+  const sample = new Map<string, HandCardRect>();
+  const add = (card: HTMLElement) => {
+    const id = card.getAttribute("data-draw-hand-card");
+    if (id === null) return;
+    const { left, top, width, height } = card.getBoundingClientRect();
+    sample.set(id, { left, top, width, height });
+  };
+  const reviewCard = firstRendered(`${reviewHandSelector(ownerId)} [data-draw-hand-card]`);
+  if (reviewCard && onScreen(reviewCard)) {
+    for (const card of document.querySelectorAll<HTMLElement>(`${reviewHandSelector(ownerId)} [data-draw-hand-card]`)) {
+      if (onScreen(card)) add(card);
+    }
+    return sample;
+  }
+  const drawer = drawerHand(ownerId);
+  if (drawer) {
+    for (const card of drawer.querySelectorAll<HTMLElement>("[data-draw-hand-card]")) {
+      if (onScreen(card) && inDrawerViewport(card, drawer)) add(card);
+    }
+    return sample;
+  }
+  for (const card of document.querySelectorAll<HTMLElement>(`${fanHandSelector(ownerId)} [data-draw-hand-card]`)) {
+    if (onScreen(card) && !card.closest("[data-hand-held-source]")) add(card);
+  }
+  return sample;
+}
+
+/** Reports whether `ownerId`'s whole draw destination — every hand card the
+ *  flight could resolve — is at rest: the same set of ids as the previous
+ *  sample, each moving less than a quarter pixel. The first sample is never
+ *  at rest; repeated calls within one frame reuse the cached answer. */
+export function createHandSettleTracker(ownerId: PlayerId): () => boolean {
+  let previous: Map<string, HandCardRect> | null = null;
+  let sampledAt = -Infinity;
+  let cached = false;
+  return () => {
+    const now = performance.now();
+    if (now - sampledAt < HAND_SETTLE_SAMPLE_MS) return cached;
+    sampledAt = now;
+    const sample = sampleDrawHandCards(ownerId);
+    if (previous === null) {
+      previous = sample;
+      cached = false;
+      return false;
+    }
+    const before = previous;
+    cached =
+      before.size === sample.size &&
+      [...sample].every(([id, rect]) => {
+        const prior = before.get(id);
+        return prior !== undefined &&
+          Math.abs(prior.left - rect.left) < HAND_SETTLE_PX &&
+          Math.abs(prior.top - rect.top) < HAND_SETTLE_PX &&
+          Math.abs(prior.width - rect.width) < HAND_SETTLE_PX &&
+          Math.abs(prior.height - rect.height) < HAND_SETTLE_PX;
+      });
+    previous = sample;
+    return cached;
+  };
 }
 
 function measureReviewHand(ownerId: PlayerId, ids: readonly ObjectId[], poses: Map<ObjectId, CardPose>): boolean {
@@ -790,11 +873,12 @@ export function resolveDrawAim(
   origin: DOMRectReadOnly,
   committed: boolean,
   to: CardPose,
+  fan?: () => boolean,
 ): Aim {
   const own = committed ? drawHandSurface(id, route.ownerId) : null;
   if (own) {
     const measured = measureDrawHandCard(own, origin);
-    return { kind: "own", el: own, ...measured, faceImagesSettled: faceImagesSettled(own) };
+    return { kind: "own", el: own, ...measured, faceImagesSettled: faceImagesSettled(own), settled: fan?.() };
   }
   return { kind: "provisional", el: null, pose: { ...to, x: to.x - origin.left, y: to.y - origin.top } };
 }

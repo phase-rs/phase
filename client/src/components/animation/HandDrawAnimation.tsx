@@ -1,14 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { drawFaceWithdrawn } from "../../animation/cardDrawFlights.ts";
-import { CLASSIC_DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../animation/cardFlightTiming.ts";
+import { CLASSIC_DRAW_FLIGHT_MS, DRAW_LANDING_MS, FAN_SETTLE_MAX_MS } from "../../animation/cardFlightTiming.ts";
 import type { ActiveHandDraw } from "../../animation/presenters/types.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { OPPONENT_CARD_TURN } from "../hand/handFanPresentation.ts";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
-import { drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { createHandSettleTracker, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -94,6 +94,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     let missingFrames = 0;
     let parked = false;
     let released = false;
+    const fanSettled = createHandSettleTracker(ownerId);
     const paint = (pose: CardPose) => {
       node.style.width = `${pose.w}px`;
       node.style.height = `${pose.h}px`;
@@ -157,13 +158,20 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             paint(between(to, measureDrawHandCard(target).pose, ease(settle)));
             paintPlateClip();
             paintStripClip(1);
+            // Release only once the whole hand fan has stopped: the engine
+            // commit starts a ~150 ms neighbour re-fan that outlasts this landing
+            // leg, and handing over early shows the neighbours' settle as a jump.
             // The card's own placeholder covers a pending or failed image; the
             // card must be usable as soon as the flight lands.
-            released = settle >= 1;
+            released =
+              (settle >= 1 && fanSettled()) ||
+              now - landingAt >= (DRAW_LANDING_MS + FAN_SETTLE_MAX_MS) * pace;
           } else {
             released = ++missingFrames >= 3;
           }
-          if (released) draw.release();
+          if (released) {
+            draw.release();
+          }
         }
       }
       return true;

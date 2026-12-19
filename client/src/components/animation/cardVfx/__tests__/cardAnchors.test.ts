@@ -9,6 +9,7 @@ import { buildGameObject, buildObjectMap } from "../../../../test/factories/game
 import { buildGameState, buildPlayers } from "../../../../test/factories/gameStateFactory.ts";
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
 import {
+  createHandSettleTracker,
   drawAnchors,
   drawHandSurface,
   faceImages,
@@ -707,5 +708,77 @@ describe("surface measurement", () => {
     second.remove();
     mountImg(node, 63, 88, true);
     expect(faceImagesSettled(node)).toBe(true);
+  });
+});
+
+describe("hand settle tracker", () => {
+  it("is at rest only from the second unchanged sample of the same cards", () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fan = mount({ "data-draw-hand": "4" });
+    const target = mount({ "data-draw-hand-card": "32" }, { left: 10, top: 20, width: 60, height: 84 }, fan);
+    const neighbour = mount({ "data-draw-hand-card": "33" }, { left: 70, top: 20, width: 60, height: 84 }, fan);
+    const atRest = createHandSettleTracker(4);
+
+    expect(atRest()).toBe(false);
+    now += 16;
+    expect(atRest()).toBe(true);
+
+    // One pixel of neighbour motion is still motion.
+    layOut(neighbour, { left: 71, top: 20, width: 60, height: 84 });
+    now += 16;
+    expect(atRest()).toBe(false);
+    now += 16;
+    expect(atRest()).toBe(true);
+
+    // Another card joining the fan changes the set of ids.
+    mount({ "data-draw-hand-card": "34" }, { left: 130, top: 20, width: 60, height: 84 }, fan);
+    now += 16;
+    expect(atRest()).toBe(false);
+    now += 16;
+    expect(atRest()).toBe(true);
+
+    // A size change counts as motion too.
+    layOut(target, { left: 10, top: 20, width: 60.5, height: 84 });
+    now += 16;
+    expect(atRest()).toBe(false);
+  });
+
+  it("answers within 4 ms from the last real sample without resampling", () => {
+    let now = 500;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fan = mount({ "data-draw-hand": "4" });
+    const card = mount({ "data-draw-hand-card": "32" }, { left: 10, top: 20, width: 60, height: 84 }, fan);
+    const atRest = createHandSettleTracker(4);
+
+    expect(atRest()).toBe(false);
+    now += 16;
+    expect(atRest()).toBe(true);
+
+    // Same frame: a moved card is not resampled and the cached answer holds.
+    layOut(card, { left: 40, top: 20, width: 60, height: 84 });
+    now += 3;
+    expect(atRest()).toBe(true);
+    // At 4 ms the move is seen.
+    now += 1;
+    expect(atRest()).toBe(false);
+  });
+
+  it("reads the review row, not the fan behind it, while a mulligan prompt is open", () => {
+    let now = 700;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const panel = mount({ "data-mulligan-panel": "open" }, null);
+    const review = mount({ "data-draw-review-hand": "4" }, { left: 100, top: 200, width: 800, height: 280 }, panel);
+    const card = mount({ "data-draw-hand-card": "32" }, { left: 100, top: 200, width: 120, height: 168 }, review);
+    const fan = mount({ "data-draw-hand": "4" });
+    mount({ "data-draw-hand-card": "32" }, { left: 0, top: 700, width: 60, height: 84 }, fan);
+    const atRest = createHandSettleTracker(4);
+
+    expect(atRest()).toBe(false);
+    now += 16;
+    expect(atRest()).toBe(true);
+    layOut(card, { left: 101, top: 200, width: 120, height: 168 });
+    now += 16;
+    expect(atRest()).toBe(false);
   });
 });

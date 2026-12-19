@@ -30,13 +30,20 @@ function drawFixture(overrides: Partial<ActiveHandDraw> = {}): ActiveHandDraw {
 
 function drawFrames() {
   let pending: FrameRequestCallback | undefined;
+  let clock = 0;
   const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
     pending = callback;
     return 1;
   });
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
-  vi.spyOn(performance, "now").mockReturnValue(0);
-  return { request, advance: (now: number) => act(() => { pending?.(now); }) };
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  return {
+    request,
+    advance: (now: number) => {
+      clock = now;
+      return act(() => { pending?.(now); });
+    },
+  };
 }
 
 it("lands on the committed hand slot and releases its tail", () => {
@@ -68,9 +75,12 @@ it("lands on the committed hand slot and releases its tail", () => {
     advance(520);
     advance(680);
     expect(flight).toHaveStyle({ transform: "translate(460px, 60px) rotate(0deg)" });
+    // The first fan sample is never at rest; the next frame confirms it.
+    expect(draw.release).not.toHaveBeenCalled();
+    advance(700);
     expect(draw.release).toHaveBeenCalledTimes(1);
     expect(complete).not.toHaveBeenCalled();
-    advance(700);
+    advance(720);
     expect(complete).toHaveBeenCalledTimes(1);
     expect(cancel).not.toHaveBeenCalled();
   } finally {
@@ -122,6 +132,8 @@ it.each(["review", "board"] as const)("a %s landing releases its card even while
     card.getBoundingClientRect = () => new DOMRect(460, 60, 60, 84);
     advance(500);
     advance(700);
+    expect(draw.release).not.toHaveBeenCalled();
+    advance(716);
     expect(draw.release).toHaveBeenCalledTimes(1);
   } finally {
     unmount();
@@ -272,6 +284,98 @@ it("leaves a flight into the bottom hand alone, whichever seat the viewer is", (
     expect((shell.firstElementChild as HTMLElement).style.transform).toBe("");
   } finally {
     unmount();
+  }
+});
+
+it("holds a Classic landing until the hand fan stops moving, then releases on the next sample", () => {
+  const seq = 995;
+  const previousSeq = useGameStore.getState().lastCommittedSeq;
+  useGameStore.setState({ lastCommittedSeq: seq });
+  const { advance } = drawFrames();
+  const draw = drawFixture({ snapshotSeq: seq });
+  const { unmount, container } = render(<>
+    <div data-draw-hand="4">
+      <div data-draw-hand-card="32" />
+      <div data-draw-hand-card="33" />
+    </div>
+    <HandDrawAnimation draw={draw} />
+  </>);
+  try {
+    const [own, neighbour] = [...container.querySelectorAll<HTMLElement>("[data-draw-hand-card]")];
+    for (const el of [own, neighbour]) {
+      Object.defineProperties(el, {
+        offsetWidth: { configurable: true, value: 60 },
+        offsetHeight: { configurable: true, value: 84 },
+      });
+    }
+    own.getBoundingClientRect = () => new DOMRect(200, 60, 60, 84);
+    let neighbourLeft = 260;
+    const setNeighbour = () => {
+      neighbour.getBoundingClientRect = () => new DOMRect(neighbourLeft, 60, 60, 84);
+    };
+    setNeighbour();
+
+    // Launch at 0, leg ends at 450, landing settle completes at 590.
+    advance(450);
+    advance(594);
+    expect(draw.release).not.toHaveBeenCalled();
+    for (let now = 610; now <= 810; now += 16) {
+      neighbourLeft += 6;
+      setNeighbour();
+      advance(now);
+      expect(draw.release).not.toHaveBeenCalled();
+    }
+    // The neighbours stop: the next sample confirms the fan is at rest.
+    advance(826);
+    expect(draw.release).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    useGameStore.setState({ lastCommittedSeq: previousSeq });
+  }
+});
+
+it("releases a Classic landing at the fan-settle cap while the neighbours keep moving", () => {
+  const seq = 996;
+  const previousSeq = useGameStore.getState().lastCommittedSeq;
+  useGameStore.setState({ lastCommittedSeq: seq });
+  const { advance } = drawFrames();
+  const draw = drawFixture({ snapshotSeq: seq });
+  const { unmount, container } = render(<>
+    <div data-draw-hand="4">
+      <div data-draw-hand-card="32" />
+      <div data-draw-hand-card="33" />
+    </div>
+    <HandDrawAnimation draw={draw} />
+  </>);
+  try {
+    const [own, neighbour] = [...container.querySelectorAll<HTMLElement>("[data-draw-hand-card]")];
+    for (const el of [own, neighbour]) {
+      Object.defineProperties(el, {
+        offsetWidth: { configurable: true, value: 60 },
+        offsetHeight: { configurable: true, value: 84 },
+      });
+    }
+    own.getBoundingClientRect = () => new DOMRect(200, 60, 60, 84);
+    let neighbourLeft = 260;
+    const moveNeighbour = () => {
+      neighbourLeft += 6;
+      neighbour.getBoundingClientRect = () => new DOMRect(neighbourLeft, 60, 60, 84);
+    };
+    moveNeighbour();
+
+    // Landing starts at 450; the cap is 450 + 140 + 300 = 890.
+    advance(450);
+    for (let now = 466; now <= 882; now += 16) {
+      moveNeighbour();
+      advance(now);
+    }
+    expect(draw.release).not.toHaveBeenCalled();
+    moveNeighbour();
+    advance(898);
+    expect(draw.release).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    useGameStore.setState({ lastCommittedSeq: previousSeq });
   }
 });
 

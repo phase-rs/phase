@@ -40,13 +40,19 @@ const CAST: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card
 
 function drawFrames() {
   let pending: FrameRequestCallback | undefined;
+  let clock = 0;
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
     pending = callback;
     return 1;
   });
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
-  vi.spyOn(performance, "now").mockReturnValue(0);
-  return { advance: (now: number) => act(() => { pending?.(now); }) };
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  return {
+    advance: (now: number) => {
+      clock = now;
+      return act(() => { pending?.(now); });
+    },
+  };
 }
 
 function drawFixture(seq: number, release: () => void): ActiveHandDraw {
@@ -151,6 +157,9 @@ describe.each([
       expect(handCard.style.visibility).toBe("hidden");
 
       advance(700);
+      // The first fan sample is never at rest; the next frame confirms it.
+      expect(draw.release).not.toHaveBeenCalled();
+      advance(716);
       expect(draw.release).toHaveBeenCalledTimes(1);
       expect(handCard.style.visibility).toBe("");
 
