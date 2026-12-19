@@ -5195,20 +5195,96 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     return within(screen.getByRole("dialog", { name: label }));
   }
 
-  it("seats a virtual spell on addition and rebuilds its creature stack through the Deck listing", async () => {
-    registerFakeWorkspaceCards({ "Walking Corpse": { core_types: ["Creature"], mana_value: 2 } });
+  function mountedStacks(builderView: BuilderView, initial = createDraftWorkspaceState()) {
     const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake());
     onTestFinished(() => { order.mockRestore(); });
-    const added = vi.fn();
     const defaults = createDefaultDraftWorkspacePreferences();
-    const first = render(<ReviewBuilder view={view} initial={createDraftWorkspaceState()} added={added}
+    const added = vi.fn();
+    const { container, unmount } = render(<ReviewBuilder view={builderView} initial={initial} added={added}
       initialPreferences={{ ...defaults, builderLayout: "stacks", deck: { ...defaults.deck, sort: "cmc", rows: "two", columnCount: 7 } }}
     />);
-    await settleWorkspaceAnalysis();
+    return { container, added, unmount, order, defaults };
+  }
+
+  async function addSpell(name: string) {
     const picker = openPicker("Add Cards");
-    fireEvent.click(picker.getByRole("button", { name: "Add Walking Corpse" }));
+    fireEvent.click(picker.getByRole("button", { name: `Add ${name}` }));
     fireEvent.click(picker.getByRole("button", { name: "Add Cards" }));
     await settleWorkspaceAnalysis();
+  }
+
+  it("keeps the creature destination through a Stacks to List round trip", async () => {
+    registerFakeWorkspaceCards({ "Walking Corpse": { core_types: ["Creature"], mana_value: 2 } });
+    const { container, added } = mountedStacks(view);
+    const choose = async (name: string) => {
+      const control = container.querySelector<HTMLElement>("[data-builder-layout-switch]")!;
+      fireEvent.click(within(control).getByRole("button", { name: "Layout" }));
+      fireEvent.click(screen.getByRole("option", { name }));
+      await settleWorkspaceAnalysis();
+    };
+    await settleWorkspaceAnalysis();
+    await choose("List");
+    expect(container.querySelector('[data-builder-layout="list"]')).toBeInTheDocument();
+    await addSpell("Walking Corpse");
+    await choose("Stacks");
+    const id = added.mock.calls[0][0].virtualBasics[0].instanceId;
+    expect(container.querySelector(`[data-builder-layout="stacks"] [data-zone="deck"] [data-board-column="2"] [data-board-row="0"] [data-instance-id="${id}"]`)).toBeInTheDocument();
+  });
+
+  it("aligns physical and virtual seven-mana spells before and after rebuilding eight columns", async () => {
+    const name = "Sphinx of the Guildpact";
+    registerFakeWorkspaceCards({ [name]: { core_types: ["Artifact", "Creature"], mana_value: 7 } });
+    const physical = { ...view.pool[0], name, cmc: 7, type_line: "Artifact Creature — Sphinx" };
+    const { container, added } = mountedStacks({
+      ...view, pool: [physical], addable_cards: [name],
+      pool_groups: { ...view.pool_groups, workspace_row_classification: {
+        creature_instance_ids: [physical.instance_id], noncreature_instance_ids: [],
+      } },
+    }, { ...createDraftWorkspaceState(), placements: { [physical.instance_id]: deckAt(0) } });
+    await settleWorkspaceAnalysis();
+    const deck = container.querySelector<HTMLElement>('[data-zone="deck"]')!;
+    const resize = async (label: string, size: number) => {
+      if (!screen.queryByRole("dialog", { name: "Sort" })) fireEvent.click(within(deck).getByRole("button", { name: "Sort" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Sort" })).getByRole("button", { name: label }));
+      await waitFor(() => expect(deck.querySelectorAll("[data-card-count]")).toHaveLength(size));
+      await settleWorkspaceAnalysis();
+    };
+    await resize("Add column", 8);
+    fireEvent.keyDown(document, { key: "Escape" });
+    await addSpell(name);
+    const id = added.mock.calls[0][0].virtualBasics[0].instanceId;
+    const expectBoth = () => {
+      for (const copy of [physical.instance_id, id]) {
+        expect(deck.querySelector(`[data-board-column="7"] [data-board-row="0"] [data-instance-id="${copy}"]`)).toBeInTheDocument();
+      }
+    };
+    expectBoth();
+    await resize("Remove final column", 7);
+    await resize("Add column", 8);
+    expectBoth();
+  });
+
+  it("keeps spell headers and mana badges unchanged when adding a rail basic", async () => {
+    const { container } = mountedStacks(view);
+    await settleWorkspaceAnalysis();
+    const headers = () => [...container.querySelectorAll('[data-zone="deck"] header:has([data-card-count])')]
+      .map((header) => [header.getAttribute("aria-label"), header.querySelector("[data-sort-designation]")?.getAttribute("title")]);
+    const before = headers();
+    expect(before).toHaveLength(7);
+    expect(before[0][1]).toBeTruthy();
+    const rail = container.querySelector<HTMLElement>("[data-stacks-lands]")!;
+    fireEvent.click(within(rail).getByRole("button", { name: "Add Island" }));
+    await settleWorkspaceAnalysis();
+    expect(rail).toHaveTextContent("Basic lands (1)");
+    expect(headers()).toEqual(before);
+  });
+
+  it("seats a virtual spell on addition and rebuilds its creature stack through the Deck listing", async () => {
+    registerFakeWorkspaceCards({ "Walking Corpse": { core_types: ["Creature"], mana_value: 2 } });
+    const first = mountedStacks(view);
+    const { added, order, defaults } = first;
+    await settleWorkspaceAnalysis();
+    await addSpell("Walking Corpse");
     const installed: DraftWorkspaceState = added.mock.calls[0][0];
     const id = installed.virtualBasics[0].instanceId;
     const stack = `[data-zone="deck"] [data-board-column="2"] [data-board-row="0"] [data-instance-id="${id}"] > button`;

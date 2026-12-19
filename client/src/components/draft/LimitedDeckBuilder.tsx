@@ -47,6 +47,7 @@ import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState
 import {
   activateWorkspaceInstance,
   clearWorkspaceDeck,
+  manaValueColumn,
   normalizeWorkspaceForBoardGeometry,
   projectWorkspaceRegistration,
   resolveDraftWorkspacePolicy,
@@ -1216,12 +1217,12 @@ function WorkspaceDeckBuilder({
   // The picker and the commander filler controls add through the same
   // store operation. Only board geometry can clamp the engine's destination.
   const addCard = (controller: LocalDeckBuilderController, name: string) => {
-    const stack = builderLayout === "stacks" && preferences.deck.sort === "cmc"
+    const stack = preferences.deck.sort === "cmc"
       ? additionsByName.get(name)?.spell_stack : null;
     if (!stack) return controller.onAddBasicLand(name);
     return controller.onAddBasicLand(name, {
       row: preferences.deck.rows === "one" ? 0 : stack.row,
-      column: Math.min(stack.column, preferences.deck.columnCount - 1),
+      column: manaValueColumn(stack.column, preferences.deck.columnCount),
     });
   };
   const handleAddLands = (close: () => void) => {

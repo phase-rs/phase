@@ -659,7 +659,7 @@ function cardSortGroup(card: DraftCardInstance, sort: DraftBoardSort): DraftPool
   }
 }
 
-function manaValueColumn(cmc: number, columnCount: number): number {
+export function manaValueColumn(cmc: number, columnCount: number): number {
   if (!Number.isFinite(cmc)) return columnCount - 1;
   return Math.min(columnCount - 1, Math.max(0, Math.trunc(cmc)));
 }
@@ -795,13 +795,12 @@ function allocatorCouldShareColumn(
  * order without a secondary key (`project_pool_listing` returns the same), and
  * what a list shows while its requested projection is pending.
  */
-export function deliveredGroupsProjection(sort: DraftBoardSort, poolGroups: DraftPoolGroups): PoolListingProjection {
+export function deliveredGroupsProjection(sort: DraftBoardSort, poolGroups: DraftPoolGroups): Pick<PoolListingProjection, "groups"> {
   const groups = axisGroups(sort, poolGroups).map((group) => ({
     kind: group.kind,
     instance_ids: group.cards.flatMap((entry) => entry.instance_ids),
   }));
-  const total = groups.reduce((count, group) => count + group.instance_ids.length, 0);
-  return { groups, matching: total, total };
+  return { groups };
 }
 
 /** The board grouping a projection request asks the engine for. */
@@ -822,7 +821,7 @@ export function rebuildWorkspaceZone(
   pool: readonly DraftCardInstance[],
   poolGroups: DraftPoolGroups,
   preferences: DraftBoardPreferences,
-  projection: PoolListingProjection,
+  projection: Pick<PoolListingProjection, "groups">,
 ): DraftWorkspaceState {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
@@ -1223,6 +1222,7 @@ export function buildCardPoolBoardModel(
   preferences: DraftBoardPreferences,
   dropState: WorkspaceDropState = { zoneActive: false, column: null, row: null },
   virtualSpells: readonly DraftCardInstance[] = [],
+  stacks?: { landIds: ReadonlySet<string>; counts?: ReadonlyMap<number, number> },
 ): WorkspaceBoardModel {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
   const rowCount = effective.rows === "two" ? 2 : 1;
@@ -1255,8 +1255,9 @@ export function buildCardPoolBoardModel(
     const rows: WorkspaceBoardRowModel[] = [];
     for (let row = 0; row < rowCount; row += 1) {
       const instanceIds = Object.entries(workspace.placements)
-        .filter(([, placement]) => (
+        .filter(([id, placement]) => (
           placement.zone === zone && placement.column === column && placement.row === row
+          && !stacks?.landIds.has(id)
         ))
         .sort(([leftId, left], [rightId, right]) => (
           left.order - right.order || compareInstanceIds(leftId, rightId, ranks)
@@ -1303,6 +1304,7 @@ export function buildCardPoolBoardModel(
     }
 
     const renderedCards = rows.flatMap((row) => row.cards);
+    const count = stacks ? stacks.counts?.get(column) ?? 0 : renderedCards.length;
     const descriptors: WorkspaceHeaderDescriptor[] = [];
     if (effective.sort === "cmc") {
       const manaValues = renderedCards.flatMap(({ instanceId }) => {
@@ -1388,11 +1390,11 @@ export function buildCardPoolBoardModel(
     columns.push({
       key: `${zone}:column:${column}`,
       column,
-      count: renderedCards.length,
+      count,
       header: {
         key: `${zone}:column:${column}:header`,
         descriptors,
-        count: renderedCards.length,
+        count,
       },
       rows,
       drop: dropPresentation(columnActive, "workspace.drop.column"),

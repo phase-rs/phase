@@ -560,6 +560,7 @@ pub struct DraftWorkspaceAddition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftSpellStack {
     pub row: usize,
+    /// Uncapped mana value. The board clamps this to its current width.
     pub column: usize,
 }
 
@@ -696,7 +697,7 @@ impl ResolvedCard {
         };
         Some(DraftSpellStack {
             row,
-            column: self.curve_bucket(),
+            column: self.mana_value as usize,
         })
     }
 
@@ -1725,6 +1726,37 @@ mod tests {
             .iter()
             .find(|row| row.core_type == core_type)
             .map_or(0, |row| row.count)
+    }
+
+    #[test]
+    fn spell_destination_is_uncapped_while_statistics_bucket_six_and_above() {
+        let name = "Sphinx of the Guildpact";
+        let db = fixture_db(&[(
+            "sphinx of the guildpact",
+            face(
+                name,
+                "o-sphinx",
+                cost(&[], 7),
+                &[],
+                &["Artifact", "Creature"],
+                &["Sphinx"],
+            ),
+        )]);
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                authorized_addition_names: names(&[name]),
+                physical_deck: vec![physical("physical", name, "Artifact Creature — Sphinx")],
+                virtual_deck: vec![copy("virtual", name, DraftWorkspaceZone::Deck)],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            analysis.additions[0].spell_stack,
+            Some(DraftSpellStack { row: 0, column: 7 })
+        );
+        assert_eq!(analysis.virtual_spells[0].cmc, 7);
+        assert_eq!(analysis.statistics.unwrap().curve, [0, 0, 0, 0, 0, 0, 2]);
     }
 
     #[test]

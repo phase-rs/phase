@@ -304,9 +304,10 @@ export function CardPoolBoard({
     resolvedPreferences,
     dropState,
     virtualSpells,
+    hiddenInstanceIds && { landIds: hiddenInstanceIds, counts: stackCounts },
   );
   // A filter hides physical copies; placements and column geometry stay as they are.
-  const filteredModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
+  const visibleModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
     ...model,
     columns: model.columns.map((column) => ({
       ...column,
@@ -315,18 +316,6 @@ export function CardPoolBoard({
         cards: row.cards.filter((card) => card.isVirtualBasic || visiblePoolIds.has(card.instanceId)),
       })),
     })),
-  };
-  // Hidden copies leave the counts too: they are shown elsewhere.
-  const visibleModel: WorkspaceBoardModel = hiddenInstanceIds === undefined ? filteredModel : {
-    ...filteredModel,
-    columns: filteredModel.columns.map((column) => {
-      const rows = column.rows.map((row) => {
-        const cards = row.cards.filter((card) => !hiddenInstanceIds.has(card.instanceId));
-        return { ...row, cards };
-      });
-      const count = stackCounts?.get(column.column) ?? 0;
-      return { ...column, rows, count, header: { ...column.header, count } };
-    }),
   };
   const oppositeZone = zone === "deck" ? "sideboard" : "deck";
   const allPreferences = {

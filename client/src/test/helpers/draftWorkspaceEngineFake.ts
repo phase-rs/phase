@@ -269,7 +269,7 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
             basic_land: isBasicLand(card),
             land: isLand(card),
             spell_stack: isLand(card) ? null : {
-              row: sectionKind(card) === "creatures" ? 0 : 1, column: Math.min(6, card.mana_value ?? 0),
+              row: sectionKind(card) === "creatures" ? 0 : 1, column: card.mana_value ?? 0,
             },
             snow: (card.supertypes ?? []).includes("Snow"),
           };

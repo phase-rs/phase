@@ -1020,6 +1020,15 @@ describe("secondary workspace order", () => {
     },
   };
 
+  it("returns only delivered groups when collapsed copies are missing", () => {
+    const partial = { ...poolGroups, cmc_groups: [
+      { kind: "mana_value2" as const, total: 2, cards: [{ card: two, count: 2, instance_ids: ["two"] }] },
+    ] };
+    expect(deliveredGroupsProjection("cmc", partial)).toEqual({
+      groups: [{ kind: "mana_value2", instance_ids: ["two"] }],
+    });
+  });
+
   it("lays a CMC board out in the engine's group order with no secondary order", () => {
     expect(arrange(initial, "deck", pool, poolGroups, {
       sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true,

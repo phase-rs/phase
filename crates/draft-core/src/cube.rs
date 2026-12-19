@@ -537,6 +537,44 @@ mod tests {
     }
 
     #[test]
+    fn cube_devoid_is_colorless_even_with_colored_mana_symbols() {
+        use crate::view::{
+            project_pool_listing, DraftPoolGroupKind, PoolGroupingKey, PoolListingRequest,
+        };
+        let db = CardDatabase::from_json_str(&serde_json::json!({
+            "kozilek's return": {
+                "name": "Kozilek's Return",
+                "mana_cost": { "type": "Cost", "shards": ["Red"], "generic": 2 },
+                "card_type": { "supertypes": [], "core_types": ["Instant"], "subtypes": [] },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": "Devoid", "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "color_override": [], "color_identity": ["Red"], "legalities": {}
+            }
+        }).to_string()).unwrap();
+        let cards =
+            cube_cards_from_entries(&parse_cube_list("1 Kozilek's Return").unwrap(), &db).unwrap();
+        let listing = |color| {
+            project_pool_listing(
+                &cards,
+                &PoolListingRequest {
+                    grouping: PoolGroupingKey::Color,
+                    order: None,
+                    filter: crate::view::PoolFilter {
+                        colors: vec![color],
+                        ..Default::default()
+                    },
+                },
+            )
+        };
+        let colorless = listing(DraftPoolGroupKind::Colorless);
+        assert_eq!(colorless.matching, 1);
+        assert_eq!(colorless.groups[0].kind, DraftPoolGroupKind::Colorless);
+        assert_eq!(colorless.groups[0].instance_ids, ["cube-source-0-0"]);
+        assert_eq!(listing(DraftPoolGroupKind::Red).matching, 0);
+    }
+
+    #[test]
     fn cube_cards_unknown_name_without_oracle_id_still_errors() {
         let db = CardDatabase::from_json_str("{}").unwrap();
         let entries = vec![CubeListEntry {
