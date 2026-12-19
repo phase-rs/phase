@@ -518,10 +518,10 @@ describe("custom Cube submission to real Limited game", () => {
   // CR 712.8a: "While a double-faced card is outside the game or in a zone
   // other than the battlefield or stack, it has only the characteristics of its
   // front face." CR 702.139a: a companion's condition must be "fulfilled by
-  // your starting deck". A Cube records the name it was given, so a copy of Bala
-  // Ged Recovery // Bala Ged Sanctuary (front a {2}{G} sorcery, "Return target
-  // card from your graveyard to your hand."; back a land) may carry either
-  // face's name. Drafted beside Gyruda, Doom of Depths ("Your starting deck
+  // your starting deck". The Cube records Bala Ged Recovery (a {2}{G} sorcery,
+  // "Return target card from your graveyard to your hand.") for a copy imported
+  // as either Bala Ged Recovery or Bala Ged Sanctuary (its land back face).
+  // Drafted beside Gyruda, Doom of Depths ("Your starting deck
   // contains only cards with even mana values."), either spelling plus Forests
   // shows the same Deck statistics -- one mana-value-3 sorcery -- and the public
   // submit action refuses Gyruda for it, while an all-Forest deck (mana value 0,
