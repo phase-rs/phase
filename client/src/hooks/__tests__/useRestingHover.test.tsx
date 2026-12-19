@@ -23,7 +23,7 @@ function setup() {
 }
 
 describe("useRestingHover", () => {
-  function sample(probe: HTMLElement, type: "pointerEnter" | "pointerMove", x: number, time: number) {
+  function sample(probe: HTMLElement, type: "pointerMove", x: number, time: number) {
     const event = createEvent[type](probe, { pointerType: "mouse", buttons: 0, clientX: x, clientY: 0 });
     Object.defineProperty(event, "timeStamp", { value: time });
     fireEvent(probe, event);
@@ -31,7 +31,7 @@ describe("useRestingHover", () => {
 
   it("rests on the second sample of an ordinary approach, without waiting for a stop", () => {
     const { onRest, probe } = setup();
-    sample(probe, "pointerEnter", 0, 100);
+    sample(probe, "pointerMove", 0, 100);
     expect(onRest).not.toHaveBeenCalled();
     sample(probe, "pointerMove", 16, 108); // 2px/ms
     expect(onRest).toHaveBeenCalledTimes(1);
@@ -39,7 +39,7 @@ describe("useRestingHover", () => {
 
   it("waits for a flick to stop", () => {
     const { onRest, probe, wait } = setup();
-    sample(probe, "pointerEnter", 0, 100);
+    sample(probe, "pointerMove", 0, 100);
     sample(probe, "pointerMove", 40, 108); // 5px/ms: passing through
     expect(onRest).not.toHaveBeenCalled();
     wait();
