@@ -2932,7 +2932,6 @@ html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-step
 html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-steps::before { display: none; }
 html[data-strip="1"] [data-density="5"] .two-mains-right:has(button)::before { display: none; }
 html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc(4px * var(--k)); }
-}
 /* Tightest fit: the mana pips and the badges each stack in two rows, so six colours still sit unfolded. */
 html[data-strip="1"] [data-density="5"] [data-mana-pool-summary],
 html[data-strip="1"] [data-density="5"] [data-plate-badges] {
