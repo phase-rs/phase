@@ -384,6 +384,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
       ...quietRemovalSurfaces(from, before, endObject),
       ...(removalBounds && { bounds: removalBounds }),
       signal: context.removalSignal,
+      onLanded: context.onQuietRemovalLanded,
     } }),
     // A swept card leaves when the front reaches it, not in its batch's turn.
     ...(counteredLeave(objectId, routed.route, context) ?? {

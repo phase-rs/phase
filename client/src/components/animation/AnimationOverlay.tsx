@@ -17,7 +17,7 @@ import { cancelPresentationTails, drawCancelled, trackFlight, trackLandedVeil } 
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
-import { cancelReturnedQuietRemoval, releaseQuietRemovalVeil, veilQuietRemoval } from "../../animation/presenters/quietRemovalVeil.ts";
+import { cancelLaterReturnedQuietRemoval, cancelReturnedQuietRemoval, releaseQuietRemovalVeil, veilQuietRemoval } from "../../animation/presenters/quietRemovalVeil.ts";
 import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
 import type {
   ActiveCastArc,
@@ -240,6 +240,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     let cancelWait: (() => void) | undefined;
     let finishLandedVeil: (() => void) | undefined;
     let cancelReturnWait: (() => void) | undefined;
+    let cancelLaterReturnWait: (() => void) | undefined;
     let retired = false;
     let landed = false;
     const retire = () => {
@@ -250,6 +251,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       finishLandedVeil?.();
       cancelReturnWait?.();
       cancelReturnWait = undefined;
+      cancelLaterReturnWait?.();
+      cancelLaterReturnWait = undefined;
     };
     const cancel = () => {
       cancelWait?.();
@@ -279,8 +282,13 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     };
     request.signal?.addEventListener("abort", cancel, { once: true });
     cancelReturnWait = cancelReturnedQuietRemoval(request.snapshotSeq, cancel, request);
+    // A later board update can return the object to the zone it left while
+    // the box is still playing. Release the hold and drop the box now.
+    cancelLaterReturnWait = cancelLaterReturnedQuietRemoval(request.objectId, request.snapshotSeq, cancel, request);
     if (retired) {
       cancelReturnWait?.();
+      cancelLaterReturnWait?.();
+      cancelLaterReturnWait = undefined;
       return;
     }
     setActiveQuietRemovals((previous) => [...previous, { ...request, id, start, complete }]);
@@ -396,18 +404,40 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     const landings = stepLandings(activeStep.effects);
     const cancelLandings = () => landings.cancel();
     presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
-    const capturedContext = {
-      ...context,
-      presentationLifetime: presentationLifetimeRef.current.signal,
-    };
 
     let offered = 0;
     let flew = 0;
     // Only a skipped quiet removal drops out of the wait; every other non-draw
     // effect keeps main's duration regardless of what presentEffect returned.
     let waitMs = 0;
+    let drawWaitMs = 0;
     let nonDrawWaitMs = 0;
+    let withoutQuietMs = 0;
     let skippedRemoval = false;
+    let quietCues = 0;
+    let endedQuietCues = 0;
+    let quietWaitEnded = false;
+    let presenting = true;
+    const endQuietWaitIfDone = () => {
+      if (presenting || quietWaitEnded || quietCues === 0 || endedQuietCues < quietCues) return;
+      quietWaitEnded = true;
+      director.quietCuesEnded(activeStep, withoutQuietMs);
+    };
+    const capturedContext = {
+      ...context,
+      presentationLifetime: presentationLifetimeRef.current.signal,
+      trackQuiet: (_effect: StepEffect) => {
+        quietCues += 1;
+        let ended = false;
+        return () => {
+          if (ended) return;
+          ended = true;
+          endedQuietCues += 1;
+          endQuietWaitIfDone();
+        };
+      },
+    };
+
     for (const effect of activeStep.effects) {
       const shown = presentEffect(effect, capturedContext);
       if (isDrawEffect(effect)) {
@@ -415,17 +445,25 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         if (shown) {
           flew++;
           waitMs = Math.max(waitMs, effect.duration);
+          drawWaitMs = Math.max(drawWaitMs, effect.duration);
         }
-      } else if (effect.quietRemoval == null || shown) {
+      } else if (effect.quietRemoval == null) {
+        waitMs = Math.max(waitMs, effect.duration);
+        nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
+        withoutQuietMs = Math.max(withoutQuietMs, effect.duration);
+      } else if (shown) {
         waitMs = Math.max(waitMs, effect.duration);
         nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
       } else skippedRemoval = true;
     }
+    if (flew > 0) withoutQuietMs = Math.max(withoutQuietMs, drawWaitMs);
     director.presented(activeStep, {
       ...(offered === 0 ? {} : { drawsFlew: flew > 0, drawWaitMs: waitMs }),
       // Main's step length stands unless a quiet removal was skipped.
       ...(skippedRemoval ? { nonDrawWaitMs } : {}),
     });
+    presenting = false;
+    endQuietWaitIfDone();
 
     return () => {
       presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);

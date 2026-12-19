@@ -1,4 +1,5 @@
 import type { GameObject, Zone } from "../../adapter/types.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { holdFlightVeil, releaseFlightVeilOnCommit } from "./flightVeilHold.ts";
 import type { QuietRemovalLook } from "../quietRemoval.ts";
 
@@ -45,6 +46,25 @@ export function cancelReturnedQuietRemoval(
 ): () => void {
   if (!returnedToZone || snapshotSeq <= 0) return () => {};
   return releaseFlightVeilOnCommit(snapshotSeq, cancel, { signal });
+}
+
+/** Cancel a departure when a LATER commit returns the object to the zone it
+ *  left (with a different incarnation, for a battlefield departure). The
+ *  returned function stops watching. */
+export function cancelLaterReturnedQuietRemoval(
+  objectId: number,
+  snapshotSeq: number,
+  cancel: () => void,
+  { departingSurface, departingIncarnation }: Pick<QuietRemovalVeilOptions, "departingSurface" | "departingIncarnation">,
+): () => void {
+  return useGameStore.subscribe(() => {
+    const state = useGameStore.getState();
+    if (state.lastCommittedSeq <= snapshotSeq) return;
+    const object = state.gameState?.objects[objectId];
+    if (object === undefined || object.zone !== departingSurface) return;
+    if (departingIncarnation !== undefined && (object.incarnation ?? 0) === departingIncarnation) return;
+    cancel();
+  });
 }
 
 /** A quiet removal starts veiling when its own presentation starts, not when

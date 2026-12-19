@@ -121,9 +121,26 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
       && quietRemovalPlacement(event, removal.look, context.classic) === null) return false;
   }
   const quietRemoval = removal && { ...removal, pace: removalPace };
-  const onQuietRemovalLanded = removal?.look === "graveyard" ? landings.registerRemoval(effect) : undefined;
+  const quietEnded = removal ? context.trackQuiet?.(effect) : undefined;
+  const quietLanded = removal?.look === "graveyard" ? landings.registerRemoval(effect) : undefined;
+  let quietEndReported = false;
+  const reportQuietEnded = () => {
+    if (quietEndReported) return;
+    quietEndReported = true;
+    quietEnded?.();
+  };
+  const onQuietRemovalLanded = quietLanded || quietEnded
+    ? () => {
+        quietLanded?.();
+        reportQuietEnded();
+      }
+    : undefined;
   const classic = () => {
-    if (context.presentationLifetime?.aborted) return;
+    if (context.presentationLifetime?.aborted) {
+      // The Classic fallback will not run, so the quiet cue has ended here.
+      reportQuietEnded();
+      return;
+    }
     if (draw && (drawCancelled(draw) || skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return;
     if (event.type === "DamageDealt" && !landings.isPending(effect)) return;
     const elapsedMs = performance.now() - offeredAtMs;

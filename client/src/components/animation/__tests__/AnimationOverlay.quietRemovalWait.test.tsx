@@ -250,6 +250,44 @@ describe("AnimationOverlay quiet removal wait", () => {
     }
   });
 
+  it("ends the quiet wait when reduced motion turns on mid-batch and keeps a non-quiet effect's time", async () => {
+    graveyardPile(new DOMRect(-400, 100, 80, 120));
+    hud();
+    const events: GameEvent[] = [
+      ...bogExile(),
+      { type: "LifeChanged", data: { player_id: 0, amount: 3 } },
+    ];
+    const steps = normalizeEvents(events, { quietRemovalPresentation: "classic" });
+    expect(steps).toHaveLength(1);
+    expect(steps[0].duration).toBe(490);
+    const { pre, post } = states();
+    act(() => {
+      useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+    });
+    const { rerender, unmount } = render(<AnimationOverlay containerRef={containerRef} />);
+    try {
+      let run!: Promise<void>;
+      await act(async () => {
+        run = director.play({ steps, snapshotSeq: 1, state: post });
+      });
+      expect(activeBox.boxes).toHaveLength(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(useAnimationStore.getState().activeStep).not.toBeNull();
+
+      motion.reduced = true;
+      rerender(<AnimationOverlay containerRef={containerRef} />);
+
+      // The quiet cues end at once; the 300 ms LifeChanged keeps its own time.
+      await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+      expect(useAnimationStore.getState().activeStep).not.toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+      await act(async () => { await run; });
+    } finally {
+      unmount();
+    }
+  });
+
   it("waits for the shown departure when a visible anchor paints it", async () => {
     graveyardPile(new DOMRect(-400, 100, 80, 120));
     hud();
@@ -267,9 +305,9 @@ describe("AnimationOverlay quiet removal wait", () => {
       });
       expect(container.querySelector("[data-quiet-removal='exile']")).not.toBeNull();
       expect(activeBox.boxes).toHaveLength(2);
-      act(() => { for (const box of activeBox.boxes) box.complete(); });
       await act(async () => { await vi.advanceTimersByTimeAsync(489); });
       expect(useAnimationStore.getState().activeStep).not.toBeNull();
+      act(() => { for (const box of activeBox.boxes) box.complete(); });
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(useAnimationStore.getState().activeStep).toBeNull();
       await act(async () => { await run; });

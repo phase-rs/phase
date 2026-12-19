@@ -305,6 +305,9 @@ export interface ChoreographyContext {
   readonly draw?: DrawPresentation;
   readonly quietRemoval?: { look: QuietRemovalLook; staggerMs: number; pace: number };
   readonly onQuietRemovalLanded?: () => void;
+  /** Per-effect quiet departure hook: returns the once-only callback its
+   *  presenter calls when the cue ends. */
+  readonly trackQuiet?: (effect: StepEffect) => () => void;
   readonly pace: number;
   readonly vfxQuality: VfxQuality;
   /** `null` while the reduced-motion query has no answer yet. */

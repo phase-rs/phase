@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameObject, GameState } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
+import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "../../../animation/quietRemoval.ts";
 import {
   type AnimationEvent,
   type AnimationStep,
@@ -525,6 +526,35 @@ describe("AnimationOverlay quiet removals", () => {
     container.firstElementChild!.getBoundingClientRect = () => new DOMRect(200, 200, 100, 50);
   }
 
+  it("advances when a quiet WebGL flight falls back to the 400 ms Classic box", () => {
+    vi.useFakeTimers();
+    layer.supported = true;
+    layer.present.mockImplementation((_spec, classic) => classic());
+    const before = elves.onBattlefield().build();
+    const after = elves.params({ zone: "Graveyard" }).build();
+    const steps = normalizeEvents(
+      [{ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Graveyard" } }],
+      { quietRemovalPresentation: "webgl" },
+    );
+    expect(steps[0].duration).toBe(QUIET_REMOVAL_FLIGHT_MS);
+    currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
+    act(() => {
+      useGameStore.setState({ gameState: stateWith(before) });
+      useAnimationStore.getState().setAnimationNewState(stateWith(after));
+      useAnimationStore.getState().enqueueSteps(steps, 1);
+    });
+    mountSeat();
+    renderOverlay();
+
+    const box = vi.mocked(QuietRemovalAnimation).mock.lastCall?.[0].box;
+    expect(box).toBeDefined();
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(QUIET_REMOVAL_BOX_MS); });
+    act(() => box!.complete());
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+  });
+
   it("releases a landed Classic veil when dispatch refuses that snapshot", () => {
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
     useGameStore.setState({ lastCommittedSeq: 0 });
@@ -625,5 +655,29 @@ describe("AnimationOverlay quiet removals", () => {
     act(() => useGameStore.setState((state) => ({ lastCommittedSeq: state.lastCommittedSeq + 1 })));
     expect(veiled()).toBe(true);
     expect(container.querySelector("[data-quiet-removal]")).not.toBeNull();
+  });
+
+  it("releases a Classic quiet removal when a later commit returns the permanent before the box completes", () => {
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    const before = elves.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const exiled = elves.params({ zone: "Exile", display_visible_to_viewer: true }).build();
+    const returned = elves.onBattlefield().params({ incarnation: 6, display_visible_to_viewer: true }).build();
+    const returnedState = stateWith(returned);
+    seed(exile, before, exiled);
+    mountSeat();
+    const { container } = renderOverlay();
+    expect(veiled()).toBe(true);
+    expect(container.querySelector("[data-quiet-removal]")).not.toBeNull();
+
+    act(() => useGameStore.setState((state) => ({ lastCommittedSeq: state.lastCommittedSeq + 1 })));
+    expect(veiled()).toBe(true);
+    expect(container.querySelector("[data-quiet-removal]")).not.toBeNull();
+
+    act(() => useGameStore.setState((state) => ({
+      gameState: returnedState,
+      lastCommittedSeq: state.lastCommittedSeq + 1,
+    })));
+    expect(veiled()).toBe(false);
+    expect(container.querySelector("[data-quiet-removal]")).toBeNull();
   });
 });

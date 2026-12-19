@@ -246,7 +246,7 @@ function cardShatterSpecFor(
 // holds it (the engine's linked-exile view) is where its flakes go.
 function exileDissolveSpecFor(
   event: AnimationEvent,
-  { pre, post, pace, owningStepMs, snapshotSeq, stepEvents, quietRemoval, quietRemovalPacing, removalSignal, removalBounds }: CardFlightSpecContext,
+  { pre, post, pace, owningStepMs, snapshotSeq, stepEvents, quietRemoval, quietRemovalPacing, removalSignal, removalBounds, onQuietRemovalLanded }: CardFlightSpecContext,
 ): ExileDissolveSpec | null {
   if (pace <= 0 || event.type !== "ZoneChanged") return null;
   const { object_id: objectId, from, to } = event.data;
@@ -272,6 +272,7 @@ function exileDissolveSpecFor(
       ...(removalBounds && { bounds: removalBounds }),
       signal: removalSignal,
       delayMs: quiet.staggerMs * timeScale,
+      onLanded: onQuietRemovalLanded,
     } }),
   };
 }

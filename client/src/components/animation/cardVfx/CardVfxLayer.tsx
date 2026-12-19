@@ -30,7 +30,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { drawCancelled, trackFlight, trackLandedVeil } from "../../../animation/presentationTail.ts";
 import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
 import { holdFlightVeil, releaseFlightVeilOnCommit } from "../../../animation/presenters/flightVeilHold.ts";
-import { cancelReturnedQuietRemoval, releaseQuietRemovalVeil, type QuietRemovalVeilOptions } from "../../../animation/presenters/quietRemovalVeil.ts";
+import { cancelLaterReturnedQuietRemoval, cancelReturnedQuietRemoval, releaseQuietRemovalVeil, type QuietRemovalVeilOptions } from "../../../animation/presenters/quietRemovalVeil.ts";
 import { hasUnclippedAnchor } from "../../../utils/visibleRect.ts";
 import { drawFaceWithdrawn } from "../../../animation/cardDrawFlights.ts";
 import { type AnimationImageSnapshot, ResolvedAnimationImage } from "../ResolvedAnimationImage.tsx";
@@ -1098,12 +1098,14 @@ class CardVfxController {
     slot: VeilSlot,
     holder: number,
     snapshotSeq: number,
-    { signal, onLanded, returnedToZone }: NonNullable<CardFlightSpec["removal"]>,
+    removal: NonNullable<CardFlightSpec["removal"]>,
   ): QuietFlightWatcher {
+    const { signal, onLanded, returnedToZone, departingSurface, departingIncarnation } = removal;
     let cancelled = false;
     let landed = false;
     let finishLandedVeil: (() => void) | undefined;
     let cancelReturnWait: (() => void) | undefined;
+    let cancelLaterReturnWait: (() => void) | undefined;
     const retire = () => {
       signal?.removeEventListener("abort", cancel);
       this.quietCancels.delete(holder);
@@ -1111,6 +1113,8 @@ class CardVfxController {
       finishLandedVeil?.();
       cancelReturnWait?.();
       cancelReturnWait = undefined;
+      cancelLaterReturnWait?.();
+      cancelLaterReturnWait = undefined;
     };
     const cancel = () => {
       if (cancelled) return;
@@ -1124,9 +1128,22 @@ class CardVfxController {
     this.quietCancels.set(holder, cancel);
     signal?.addEventListener("abort", cancel, { once: true });
     cancelReturnWait = cancelReturnedQuietRemoval(snapshotSeq, cancel, { returnedToZone, signal });
-    if (cancelled) cancelReturnWait?.();
+    // A later board update can return the object to the zone it left while
+    // the effect is still playing. Release the hold and stop the effect now;
+    // waiting for onArrive would keep the returned card hidden for the rest
+    // of the animation.
+    cancelLaterReturnWait = cancelLaterReturnedQuietRemoval(objectId, snapshotSeq, cancel, {
+      departingSurface, departingIncarnation,
+    });
+    if (cancelled) {
+      cancelReturnWait?.();
+      cancelLaterReturnWait?.();
+    }
     return {
-      cancelled: () => cancelled || signal?.aborted === true,
+      cancelled: () => {
+        if (!cancelled && skipsQuietRemoval(removal)) cancel();
+        return cancelled || signal?.aborted === true;
+      },
       retire,
       landed: () => {
         if (landed) return;

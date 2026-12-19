@@ -25,7 +25,7 @@ import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import {
@@ -417,7 +417,13 @@ export const PermanentCard = memo(function PermanentCard({
   // An active animation (the meld forge) or a card flight is presenting this
   // card itself.
   const isVeiledByAnimation = useAnimationStore((s) => s.veiledObjectIds.has(objectId));
-  const flightHidden = useFlightVeil(objectId, "Battlefield");
+  const rawFlightHidden = useFlightVeil(objectId, "Battlefield");
+  // A collapsed group shows one shared tile for all its members. A flight
+  // veiling the representative must not hide the members that never moved.
+  const sharedTileStays = useAnimationStore((s) =>
+    coveredIds !== undefined && coveredIds.length > 1
+    && coveredIds.some((id) => !flightVeilCovers(s, id, "Battlefield")));
+  const flightHidden = rawFlightHidden && !sharedTileStays;
   const isManaPaymentPreviewSource = useGameStore((s) =>
     s.manaPaymentPreviewSourceIds.includes(objectId),
   );

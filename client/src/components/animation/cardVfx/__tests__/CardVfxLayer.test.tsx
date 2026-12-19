@@ -1918,6 +1918,115 @@ describe("CardVfxLayer exile dissolve", () => {
     },
   );
 
+  it("releases a quiet dissolve's veil when a later commit returns the card before it arrives", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    let dissolve: Parameters<CardVfxScene["startDissolve"]>[0] | undefined;
+    const startDissolve = scene.startDissolve.bind(scene);
+    vi.spyOn(scene, "startDissolve").mockImplementation((request) => {
+      dissolve = request;
+      startDissolve(request);
+    });
+
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const seq = queuedSeq();
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: buildGameState({ objects: buildObjectMap(after) }),
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: seq,
+    });
+    expect(removal).toMatchObject({
+      kind: "dissolve",
+      removal: { departingSurface: "Battlefield", departingIncarnation: 4 },
+    });
+
+    const classic = present(removal!);
+    await loadFace("Grizzly Bears");
+    await frames(2);
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(dissolve?.cancelled?.()).toBe(false);
+
+    // The departure's own commit leaves the dissolve running.
+    commitEngine();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(dissolve?.cancelled?.()).toBe(false);
+
+    // A later board update returns the card with a new incarnation while the
+    // dissolve is still playing, before onArrive.
+    const returned: GameObject = { ...before, incarnation: 6, zone: "Battlefield" };
+    act(() => {
+      useGameStore.setState((state) => ({
+        gameState: buildGameState({ objects: buildObjectMap(returned) }),
+        engineCommitEpoch: state.engineCommitEpoch + 1,
+        lastCommittedSeq: state.lastCommittedSeq + 1,
+      }));
+    });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(seq + 1);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(dissolve?.cancelled?.()).toBe(true);
+  });
+
+  it("stops a held quiet dissolve and releases its veil when speed turns zero mid-play", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    let dissolve: Parameters<CardVfxScene["startDissolve"]>[0] | undefined;
+    const startDissolve = scene.startDissolve.bind(scene);
+    vi.spyOn(scene, "startDissolve").mockImplementation((request) => {
+      dissolve = request;
+      startDissolve(request);
+    });
+
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const old = anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400);
+    addFace(old);
+    anchor({ "data-permanent-card": "3" }, 500, 400);
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const unheld = buildGameState({ objects: buildObjectMap(after) });
+    const onQuietRemovalLanded = vi.fn();
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: { ...unheld, derived: { ...unheld.derived, linked_exile_ids: { "3": [X] } } },
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: queuedSeq(),
+      onQuietRemovalLanded,
+    });
+    expect(removal).toMatchObject({ kind: "dissolve", holderId: 3 });
+    expect((removal as ExileDissolveSpec).removal?.onLanded).toBe(onQuietRemovalLanded);
+
+    const classic = present(removal!);
+    await loadFace("Grizzly Bears");
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    await frames(2);
+    expect(dissolve?.cancelled?.()).toBe(false);
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      await frames(1);
+      expect(dissolve?.cancelled?.()).toBe(true);
+      expect(veiled(X)).toBe(false);
+      expect(onQuietRemovalLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  });
+
   it("declines a quiet dissolve when its seat's scrollport clips the card", async () => {
     const { present } = await readyLayer();
     canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);

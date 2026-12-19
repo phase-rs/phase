@@ -48,6 +48,9 @@ export interface Director {
     drawWaitMs?: number;
     nonDrawWaitMs?: number;
   }): void;
+  /** Every quiet departure in `step` has ended. Shorten the armed wait to the
+   *  non-quiet time it still needs; never lengthen an already shorter timer. */
+  quietCuesEnded(step: AnimationStep, withoutQuietMs: number): void;
   /** Session boundary: settle every in-flight `play()` and clear the presentation. */
   abandon(): void;
 }
@@ -285,6 +288,18 @@ function armPresentedStep(step: AnimationStep, delayMs: number): void {
   }, Math.max(0, delayMs));
 }
 
+/** The step's quiet departures have all ended: shorten its wait to the
+ *  non-quiet time it actually needs. Only ever shortens the armed timer. */
+export function quietCuesEnded(step: AnimationStep, withoutQuietMs: number): void {
+  const timing = activeTiming;
+  if (useAnimationStore.getState().activeStep !== step || !timing || !timing.presented) return;
+  const elapsed = performance.now() - timing.startMs;
+  const remaining = withoutQuietMs * timing.pace - elapsed;
+  if (remaining >= timing.durationMs * timing.pace - elapsed) return;
+  timing.durationMs = withoutQuietMs;
+  armPresentedStep(step, Math.max(0, remaining));
+}
+
 /** A hidden tab renders no frames and nobody hears it: settle the presentation at once. */
 function handleVisibilityChange(): void {
   if (!isDocumentHidden()) return;
@@ -388,4 +403,4 @@ function abandon(): void {
   store.clearQueue({ keepFlightVeils: true });
 }
 
-export const director: Director = { play, skip, setPace, attachPresenter, presented, abandon };
+export const director: Director = { play, skip, setPace, attachPresenter, presented, quietCuesEnded, abandon };
