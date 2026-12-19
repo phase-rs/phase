@@ -1,76 +1,25 @@
 //! CR 702.43a + CR 614.1a + CR 603.5 + CR 707.10 + CR 109.5: Zabaz, the Glimmerwasp's parsed modular-gated counter replacement, end to end through production entry points; every card from verbatim Oracle text; no hand-attached definitions.
 
-use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{
-    AbilityTag, ControllerRef, QuantityModification, ReplacementCondition, ReplacementDefinition,
-    TargetFilter, TargetRef, TypedFilter,
-};
 use engine::types::actions::GameAction;
-use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
-use engine::types::PlayerId;
+use engine::types::{PlayerId, TargetRef};
+use serde_json::{json, Value};
 
-const ZABAZ: &str = "Modular 1\nIf a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.\n{R}: Destroy target artifact you control.\n{W}: Zabaz gains flying until end of turn.";
-const ZABAZ_LINE_2: &str = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.";
-const ARCBOUND_HYBRID: &str = "Haste\nModular 2 (This creature enters with two +1/+1 counters on it. When it dies, you may put its +1/+1 counters on target artifact creature.)";
-const ARCBOUND_WORKER: &str = "Modular 1 (This creature enters with a +1/+1 counter on it. When it dies, you may put its +1/+1 counters on target artifact creature.)";
-const ORNITHOPTER: &str = "Flying";
-const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+use crate::support::{
+    arcbound_hybrid, arcbound_worker, assert_complete, assert_parsed_zabaz_line2, bolt,
+    ornithopter, p1p1, pass_until_prompt, zabaz,
+};
+
 const SCAR: &str = "Put a -1/-1 counter on target creature.";
 const STRIONIC_RESONATOR: &str = "{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words \"when,\" \"whenever,\" or \"at.\")";
-
-/// CR 614.1a + CR 702.43a: the replacement Zabaz's second line denotes, derived
-/// from the card text clause by clause — "If a modular triggered ability"
-/// (origin gate), "would put one or more +1/+1 counters" (`AddCounter`,
-/// +1/+1 only), "on a creature you control" (recipient scope), "that many plus
-/// one … instead" (`Plus { value: 1 }`).
-fn expected_line2() -> ReplacementDefinition {
-    ReplacementDefinition::new(ReplacementEvent::AddCounter)
-        .quantity_modification(QuantityModification::Plus { value: 1 })
-        .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
-        .valid_card(TargetFilter::Typed(
-            TypedFilter::creature().controller(ControllerRef::You),
-        ))
-        .condition(ReplacementCondition::PlacementByTaggedAbility {
-            tag: AbilityTag::Modular,
-        })
-}
-
-/// Z-1(i) structural reach-guard: Zabaz built from Oracle text carries exactly
-/// the parsed line-2 replacement and the synthesized Modular 1 entry
-/// replacement (CR 702.43a static half) — nothing hand-attached.
-fn assert_parsed_line2(state: &GameState, zabaz: ObjectId) {
-    let defs: Vec<&ReplacementDefinition> = state.objects[&zabaz]
-        .replacement_definitions
-        .iter_all()
-        .collect();
-    assert_eq!(defs.len(), 2, "line 2 + Modular entry: {defs:?}");
-    let add_counter: Vec<&&ReplacementDefinition> = defs
-        .iter()
-        .filter(|def| def.event == ReplacementEvent::AddCounter)
-        .collect();
-    assert_eq!(
-        add_counter.len(),
-        1,
-        "exactly one parsed AddCounter replacement on Zabaz"
-    );
-    let mut parsed = (**add_counter[0]).clone();
-    assert_eq!(parsed.description.as_deref(), Some(ZABAZ_LINE_2));
-    parsed.description = None;
-    assert_eq!(parsed, expected_line2());
-    assert!(
-        defs.iter().any(|def| def.event == ReplacementEvent::Moved
-            && def.destination_zone == Some(Zone::Battlefield)),
-        "the synthesized Modular entry replacement is present: {defs:?}"
-    );
-}
 
 fn scenario() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -86,69 +35,6 @@ fn scenario() -> GameScenario {
     scenario
 }
 
-/// Zabaz, the Glimmerwasp from verbatim Oracle text, with one +1/+1 counter
-/// (pregame board state for a 0/0 Modular 1 creature).
-fn zabaz(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    let zabaz = scenario
-        .add_creature(player, "Zabaz, the Glimmerwasp", 0, 0)
-        .as_artifact_creature()
-        .as_legendary()
-        .with_subtypes(vec!["Insect"])
-        .with_mana_cost(ManaCost::generic(1))
-        .from_oracle_text_with_keywords(&["Modular"], ZABAZ)
-        .id();
-    scenario.with_counter(zabaz, CounterType::Plus1Plus1, 1);
-    zabaz
-}
-
-fn arcbound_hybrid(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    let hybrid = scenario
-        .add_creature(player, "Arcbound Hybrid", 0, 0)
-        .as_artifact_creature()
-        .with_subtypes(vec!["Beast"])
-        .with_mana_cost(ManaCost::generic(4))
-        .from_oracle_text_with_keywords(&["Haste", "Modular"], ARCBOUND_HYBRID)
-        .id();
-    scenario.with_counter(hybrid, CounterType::Plus1Plus1, 2);
-    hybrid
-}
-
-/// Arcbound Worker from verbatim Oracle text with `counters` pregame +1/+1
-/// counters.
-fn arcbound_worker(scenario: &mut GameScenario, player: PlayerId, counters: u32) -> ObjectId {
-    let worker = scenario
-        .add_creature(player, "Arcbound Worker", 0, 0)
-        .as_artifact_creature()
-        .with_subtypes(vec!["Construct"])
-        .with_mana_cost(ManaCost::generic(1))
-        .from_oracle_text_with_keywords(&["Modular"], ARCBOUND_WORKER)
-        .id();
-    if counters > 0 {
-        scenario.with_counter(worker, CounterType::Plus1Plus1, counters);
-    }
-    worker
-}
-
-fn ornithopter(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    scenario
-        .add_creature(player, "Ornithopter", 0, 2)
-        .as_artifact_creature()
-        .with_subtypes(vec!["Thopter"])
-        .with_mana_cost(ManaCost::generic(0))
-        .from_oracle_text_with_keywords(&["Flying"], ORNITHOPTER)
-        .id()
-}
-
-fn bolt(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    scenario
-        .add_spell_to_hand_from_oracle(player, "Lightning Bolt", true, LIGHTNING_BOLT)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red],
-            generic: 0,
-        })
-        .id()
-}
-
 fn scar(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
         .add_spell_to_hand_from_oracle(player, "Scar", true, SCAR)
@@ -157,44 +43,6 @@ fn scar(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
             generic: 0,
         })
         .id()
-}
-
-fn p1p1(state: &GameState, object: ObjectId) -> u32 {
-    state.objects[&object]
-        .counters(Reader::Outside)
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0)
-}
-
-fn assert_complete(state: &GameState) {
-    assert!(
-        state.stack.is_empty(),
-        "unresolved stack: {:?}",
-        state.stack
-    );
-    assert!(
-        matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "expected Priority, got {:?}",
-        state.waiting_for
-    );
-}
-
-/// Pass priority while the stack is non-empty and a priority window is open,
-/// stopping at the first non-priority prompt or once the stack is empty.
-fn pass_until_prompt(runner: &mut GameRunner) {
-    for _ in 0..16 {
-        if runner.state().stack.is_empty()
-            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
-        {
-            return;
-        }
-        runner.act(GameAction::PassPriority).expect("pass priority");
-    }
-    panic!(
-        "priority passing did not reach a prompt: {:?}",
-        runner.state().waiting_for
-    );
 }
 
 fn zabaz_applications(events: &[GameEvent], zabaz: ObjectId) -> usize {
@@ -300,7 +148,7 @@ fn zabaz_parsed_replacement_adds_one_to_modular_dies_transfer() {
     let hybrid = arcbound_hybrid(&mut scenario, P0);
     let bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     bolt_modular_creature(&mut runner, bolt, hybrid, P0, a, &[b]);
     let events = decide_modular(&mut runner, P0, true);
@@ -335,7 +183,7 @@ fn zabaz_does_not_boost_its_own_modular_trigger() {
     let first_bolt = bolt(&mut scenario, P0);
     let second_bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     // (a) Positive control: the replacement is live while Zabaz is on the
     // battlefield.
@@ -370,7 +218,7 @@ fn zabaz_boosts_modular_count_after_minus_one_counter_death() {
     let worker = arcbound_worker(&mut scenario, P0, 1);
     let scar = scar(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     let mut cast = runner.cast(scar).target_object(worker).commit();
     cast.act(GameAction::PassPriority)
@@ -406,7 +254,7 @@ fn zabaz_boosts_a_copied_modular_trigger() {
         .with_mana_cost(ManaCost::generic(2))
         .id();
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     bolt_modular_creature(&mut runner, bolt, hybrid, P0, a, &[b]);
     let trigger = runner.state().stack.back().expect("Modular trigger").id;
@@ -463,7 +311,7 @@ fn declined_modular_transfer_places_nothing_under_zabaz() {
     let hybrid = arcbound_hybrid(&mut scenario, P0);
     let bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     bolt_modular_creature(&mut runner, bolt, hybrid, P0, a, &[b]);
     let events = decide_modular(&mut runner, P0, false);
@@ -489,7 +337,7 @@ fn zabaz_scopes_recipient_to_its_controller_and_origin_to_any_controller() {
     let first_bolt = bolt(&mut scenario, P0);
     let second_bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     // (a) P0's trigger onto P1's Ornithopter.
     bolt_modular_creature(&mut runner, first_bolt, p0_hybrid, P0, c, &[a, zabaz]);
@@ -527,7 +375,7 @@ fn zabaz_does_not_manufacture_counters_from_a_zero_count_transfer() {
     let a = ornithopter(&mut scenario, P0);
     let worker = arcbound_worker(&mut scenario, P0, 0);
     let mut runner = scenario.build();
-    assert_parsed_line2(runner.state(), zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     // CR 704.3: SBAs are checked before the next player receives priority.
     runner
@@ -541,4 +389,179 @@ fn zabaz_does_not_manufacture_counters_from_a_zero_count_transfer() {
 
     assert_eq!(p1p1(runner.state(), a), 0);
     assert_eq!(zabaz_applications(&events, zabaz), 0);
+}
+
+/// The game as the current writer saves it.
+fn save(runner: &GameRunner) -> Value {
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game serializes");
+    assert!(
+        save.get("state").is_some(),
+        "reach: the save is the trusted envelope"
+    );
+    save
+}
+
+/// `save` as v0.147.1 wrote it: `AbilityTag::Modular` did not exist then, so
+/// no released writer could emit it anywhere. Every `"ability_tag"` key whose
+/// value is `{"type":"Modular"}` is removed from every JSON object — the
+/// `SpellContext` of every resolved ability (journal copies included), the
+/// trigger definitions on objects, and any counter-placement payload. Zabaz's
+/// origin-gated replacement stays: production replaces object definitions in
+/// rehydration, which runs after the refusal point. Returns the stripped copy
+/// and how many keys it removed.
+fn legacy(save: &Value) -> (Value, usize) {
+    fn strip(value: &mut Value) -> usize {
+        match value {
+            Value::Object(object) => {
+                let removed = if object.get("ability_tag") == Some(&json!({ "type": "Modular" })) {
+                    object.remove("ability_tag");
+                    1
+                } else {
+                    0
+                };
+                removed + object.values_mut().map(strip).sum::<usize>()
+            }
+            Value::Array(items) => items.iter_mut().map(strip).sum(),
+            _ => 0,
+        }
+    }
+    let mut legacy = save.clone();
+    let removed = strip(&mut legacy);
+    (legacy, removed)
+}
+
+/// Load a saved game through the production restore authority, before any
+/// card-data rehydration.
+fn restore(json: &Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(json.clone())
+        .expect("the saved game decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|_| Ok(()))
+}
+
+/// The saved `ability_tag` of `entry`'s resolved ability (`Value::Null` when
+/// absent).
+fn entry_ability_tag(entry: &Value) -> &Value {
+    &entry["kind"]["data"]["ability"]["context"]["ability_tag"]
+}
+
+/// The saved stack entry of `source`'s triggered ability.
+fn stacked_trigger(save: &Value, source: ObjectId) -> &Value {
+    let source = serde_json::to_value(source).unwrap();
+    save["state"]["stack"]
+        .as_array()
+        .expect("the saved stack")
+        .iter()
+        .find(|entry| entry["source_id"] == source && entry["kind"]["type"] == "TriggeredAbility")
+        .expect("the Modular dies trigger is on the saved stack")
+}
+
+/// Assert `legacy` refuses with the modular-trigger error naming `hybrid`.
+fn assert_refused(legacy: &Value, hybrid: ObjectId) {
+    let error = restore(legacy).expect_err("a v0.147.1 save with an untagged modular trigger");
+    assert_eq!(
+        error,
+        PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id: hybrid }
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("RESTORE_INCOMPATIBLE_MODULAR_TRIGGER"),
+        "{error}"
+    );
+}
+
+/// F1 — CR 702.43a + CR 614.1a: a v0.147.1-shaped save holding Arcbound
+/// Hybrid's Modular dies trigger on the stack, targeting Ornithopter, with
+/// Zabaz on the battlefield, records no keyword origin on the trigger. Zabaz's
+/// "a modular triggered ability" replacement could not see it, so the save is
+/// refused before play resumes. The same save as the current writer leaves it
+/// restores and plays out to 2 + 1 counters.
+#[test]
+fn legacy_save_with_untagged_modular_trigger_on_the_stack_is_refused() {
+    let mut scenario = scenario();
+    let zabaz = zabaz(&mut scenario, P0);
+    let a = ornithopter(&mut scenario, P0);
+    let b = ornithopter(&mut scenario, P0);
+    let hybrid = arcbound_hybrid(&mut scenario, P0);
+    let bolt = bolt(&mut scenario, P0);
+    let mut runner = scenario.build();
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
+
+    bolt_modular_creature(&mut runner, bolt, hybrid, P0, a, &[b]);
+    let save = save(&runner);
+    assert_eq!(
+        entry_ability_tag(stacked_trigger(&save, hybrid)),
+        &json!({ "type": "Modular" }),
+        "reach: the current writer records the trigger's keyword origin"
+    );
+    let (legacy, removed) = legacy(&save);
+    assert!(removed > 0, "reach: the save carries a modular origin");
+    assert_eq!(
+        entry_ability_tag(stacked_trigger(&legacy, hybrid)),
+        &Value::Null,
+        "reach: the v0.147.1-shaped trigger has no keyword origin"
+    );
+
+    // Positive control: the current save restores and Zabaz applies.
+    let mut current = GameRunner::from_state(restore(&save).expect("a current save restores"));
+    let events = decide_modular(&mut current, P0, true);
+    pass_until_prompt(&mut current);
+    assert_complete(current.state());
+    assert_eq!(p1p1(current.state(), a), 3, "Modular 2 under Zabaz: 2 + 1");
+    assert_eq!(zabaz_applications(&events, zabaz), 1);
+
+    assert_refused(&legacy, hybrid);
+}
+
+/// F1 — CR 702.43a + CR 614.1a + CR 603.5: the same v0.147.1-shaped save taken
+/// at the trigger's "you may" offer, with the trigger resolving, is refused
+/// too. The current save at that prompt restores and the accepted transfer
+/// places 2 + 1 counters.
+#[test]
+fn legacy_save_at_the_modular_you_may_prompt_is_refused() {
+    let mut scenario = scenario();
+    let zabaz = zabaz(&mut scenario, P0);
+    let a = ornithopter(&mut scenario, P0);
+    let b = ornithopter(&mut scenario, P0);
+    let hybrid = arcbound_hybrid(&mut scenario, P0);
+    let bolt = bolt(&mut scenario, P0);
+    let mut runner = scenario.build();
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
+
+    bolt_modular_creature(&mut runner, bolt, hybrid, P0, a, &[b]);
+    pass_until_prompt(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "reach: paused at Modular's \"you may\", got {:?}",
+        runner.state().waiting_for
+    );
+    let save = save(&runner);
+    let resolving = &save["state"]["resolving_stack_entry"];
+    assert_eq!(
+        entry_ability_tag(resolving),
+        &json!({ "type": "Modular" }),
+        "reach: the resolving trigger records its keyword origin"
+    );
+    let (legacy, removed) = legacy(&save);
+    assert!(removed > 0, "reach: the save carries a modular origin");
+    assert_eq!(
+        entry_ability_tag(&legacy["state"]["resolving_stack_entry"]),
+        &Value::Null,
+        "reach: the v0.147.1-shaped resolving trigger has no keyword origin"
+    );
+
+    // Positive control: the current save restores at the prompt.
+    let mut current = GameRunner::from_state(restore(&save).expect("a current save restores"));
+    let events = decide_modular(&mut current, P0, true);
+    pass_until_prompt(&mut current);
+    assert_complete(current.state());
+    assert_eq!(p1p1(current.state(), a), 3, "Modular 2 under Zabaz: 2 + 1");
+    assert_eq!(zabaz_applications(&events, zabaz), 1);
+
+    assert_refused(&legacy, hybrid);
 }

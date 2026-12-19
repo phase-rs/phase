@@ -1,143 +1,38 @@
 //! CR 702.43a + CR 614.1a + CR 616.1 + CR 616.2 + CR 603.5: keyword-origin provenance on counter placements — the building block behind Zabaz, the Glimmerwasp's modular-gated replacement.
 //!
 //! Every card is built from its verbatim Oracle text. The parser produces
-//! Zabaz's second-line replacement; [`assert_parsed_zabaz_line2`] asserts that
+//! Zabaz's second-line replacement; [`crate::support::assert_parsed_zabaz_line2`] asserts that
 //! the parsed definition is the expected origin-gated one, so these rows run
 //! against parser output with nothing attached by hand.
 
 use engine::game::effects::stack_reach::stack_entry_node_reach;
-use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{
-    AbilityTag, ControllerRef, QuantityModification, ReplacementCondition, ReplacementDefinition,
-    TargetFilter, TargetRef, TypedFilter,
-};
+use engine::types::ability::AbilityTag;
 use engine::types::actions::GameAction;
-use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
-use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
-use engine::types::PlayerId;
+use engine::types::{PlayerId, TargetRef};
 
-const ZABAZ: &str = "Modular 1\nIf a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.\n{R}: Destroy target artifact you control.\n{W}: Zabaz gains flying until end of turn.";
-const ZABAZ_LINE_2: &str = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.";
-const ARCBOUND_HYBRID: &str = "Haste\nModular 2 (This creature enters with two +1/+1 counters on it. When it dies, you may put its +1/+1 counters on target artifact creature.)";
-const ARCBOUND_WORKER: &str = "Modular 1 (This creature enters with a +1/+1 counter on it. When it dies, you may put its +1/+1 counters on target artifact creature.)";
-const ORNITHOPTER: &str = "Flying";
+use crate::support::{
+    arcbound_hybrid, assert_complete, assert_parsed_zabaz_line2, bolt, ornithopter, p1p1,
+    pass_until_prompt, zabaz, ARCBOUND_HYBRID, ARCBOUND_WORKER,
+};
+
 const BATTLEGROWTH: &str = "Put a +1/+1 counter on target creature.";
-const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
 const DOUBLING_SEASON: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.";
 const EXPERIMENT_ONE: &str = "Evolve (Whenever a creature you control enters, if that creature has greater power or toughness than this creature, put a +1/+1 counter on this creature.)\nRemove two +1/+1 counters from this creature: Regenerate it. (The next time this creature would be destroyed this turn, instead tap it, remove it from combat, and heal all damage on it.)";
-
-/// CR 614.1a + CR 702.43a: the typed replacement Zabaz's second line denotes —
-/// an `AddCounter` replacement adding one (`Plus { value: 1 }`), restricted to
-/// +1/+1 counters on a creature you control, and gated to placements proposed
-/// by a modular triggered ability. Same shape as the parsed Hardened Scales
-/// line (`oracle_replacement.rs::counter_plus_one_replacement_hardened_scales`)
-/// plus the origin condition.
-fn zabaz_line2_def() -> ReplacementDefinition {
-    ReplacementDefinition::new(ReplacementEvent::AddCounter)
-        .quantity_modification(QuantityModification::Plus { value: 1 })
-        .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
-        .valid_card(TargetFilter::Typed(
-            TypedFilter::creature().controller(ControllerRef::You),
-        ))
-        .condition(ReplacementCondition::PlacementByTaggedAbility {
-            tag: AbilityTag::Modular,
-        })
-        .description(ZABAZ_LINE_2.to_string())
-}
-
-fn without_description(def: &ReplacementDefinition) -> ReplacementDefinition {
-    let mut def = def.clone();
-    def.description = None;
-    def
-}
-
-fn add_counter_defs(state: &GameState, zabaz: ObjectId) -> Vec<ReplacementDefinition> {
-    state.objects[&zabaz]
-        .replacement_definitions
-        .iter_all()
-        .filter(|def| def.event == ReplacementEvent::AddCounter)
-        .cloned()
-        .collect()
-}
-
-/// Zabaz, the Glimmerwasp from verbatim Oracle text, with one +1/+1 counter
-/// (pregame board state for a 0/0 Modular 1 creature).
-fn zabaz(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    let zabaz = scenario
-        .add_creature(player, "Zabaz, the Glimmerwasp", 0, 0)
-        .as_artifact_creature()
-        .as_legendary()
-        .with_subtypes(vec!["Insect"])
-        .with_mana_cost(ManaCost::generic(1))
-        .from_oracle_text_with_keywords(&["Modular"], ZABAZ)
-        .id();
-    scenario.with_counter(zabaz, CounterType::Plus1Plus1, 1);
-    zabaz
-}
-
-/// Assert that the parser produced Zabaz's line-2 replacement: exactly one
-/// `AddCounter` replacement on Zabaz, equal to the expected definition
-/// (ignoring `description`). Nothing is attached by hand.
-fn assert_parsed_zabaz_line2(runner: &GameRunner, zabaz: ObjectId) {
-    let parsed = add_counter_defs(runner.state(), zabaz);
-    assert_eq!(
-        parsed.len(),
-        1,
-        "exactly one parsed AddCounter replacement on Zabaz"
-    );
-    assert_eq!(
-        without_description(&parsed[0]),
-        without_description(&zabaz_line2_def()),
-        "the parsed AddCounter replacement on Zabaz must be the origin-gated line-2 shape"
-    );
-}
-
-fn arcbound_hybrid_on_battlefield(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    let hybrid = scenario
-        .add_creature(player, "Arcbound Hybrid", 0, 0)
-        .as_artifact_creature()
-        .with_subtypes(vec!["Beast"])
-        .with_mana_cost(ManaCost::generic(4))
-        .from_oracle_text_with_keywords(&["Haste", "Modular"], ARCBOUND_HYBRID)
-        .id();
-    scenario.with_counter(hybrid, CounterType::Plus1Plus1, 2);
-    hybrid
-}
-
-fn ornithopter(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    scenario
-        .add_creature(player, "Ornithopter", 0, 2)
-        .as_artifact_creature()
-        .with_subtypes(vec!["Thopter"])
-        .with_mana_cost(ManaCost::generic(0))
-        .from_oracle_text_with_keywords(&["Flying"], ORNITHOPTER)
-        .id()
-}
 
 fn hardened_scales(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
         .add_enchantment_from_oracle(player, "Hardened Scales", HARDENED_SCALES)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Green],
-            generic: 0,
-        })
-        .id()
-}
-
-fn bolt(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
-    scenario
-        .add_spell_to_hand_from_oracle(player, "Lightning Bolt", true, LIGHTNING_BOLT)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red],
             generic: 0,
         })
         .id()
@@ -172,45 +67,6 @@ fn scenario() -> GameScenario {
     ]);
     scenario.with_mana_pool(P0, pool);
     scenario
-}
-
-fn p1p1(state: &GameState, object: ObjectId) -> u32 {
-    state.objects[&object]
-        .counters(Reader::Outside)
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0)
-}
-
-fn assert_complete(state: &GameState) {
-    assert!(
-        state.stack.is_empty(),
-        "unresolved stack: {:?}",
-        state.stack
-    );
-    assert!(
-        matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "expected Priority, got {:?}",
-        state.waiting_for
-    );
-}
-
-/// Pass priority while the stack is non-empty and a priority window is open,
-/// stopping at the first non-priority prompt (target choice, optional choice,
-/// replacement choice) or once the stack is empty.
-fn pass_until_prompt(runner: &mut GameRunner) {
-    for _ in 0..16 {
-        if runner.state().stack.is_empty()
-            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
-        {
-            return;
-        }
-        runner.act(GameAction::PassPriority).expect("pass priority");
-    }
-    panic!(
-        "priority passing did not reach a prompt: {:?}",
-        runner.state().waiting_for
-    );
 }
 
 fn modular_trigger(state: &GameState, source: ObjectId) -> ObjectId {
@@ -301,11 +157,11 @@ fn modular_trigger_placement_gets_one_more_under_zabaz() {
     let mut scenario = scenario();
     let zabaz = zabaz(&mut scenario, P0);
     let thopter = ornithopter(&mut scenario, P0);
-    let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
+    let hybrid = arcbound_hybrid(&mut scenario, P0);
     let growth = battlegrowth(&mut scenario, P0);
     let bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_zabaz_line2(&runner, zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     // (a) Non-modular placement: Battlegrowth's resolving instant has no
     // keyword origin, so Zabaz does not apply.
@@ -353,10 +209,10 @@ fn modular_placement_keeps_origin_through_hardened_scales() {
             (zabaz, hardened_scales(&mut scenario, P0))
         };
         let thopter = ornithopter(&mut scenario, P0);
-        let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
+        let hybrid = arcbound_hybrid(&mut scenario, P0);
         let bolt = bolt(&mut scenario, P0);
         let mut runner = scenario.build();
-        assert_parsed_zabaz_line2(&runner, zabaz);
+        assert_parsed_zabaz_line2(runner.state(), zabaz);
 
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(zabaz));
         let before = p1p1(runner.state(), thopter);
@@ -424,10 +280,10 @@ fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
         let zabaz = zabaz(&mut scenario, P0);
         let season = doubling_season(&mut scenario, P0);
         let thopter = ornithopter(&mut scenario, P0);
-        let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
+        let hybrid = arcbound_hybrid(&mut scenario, P0);
         let bolt = bolt(&mut scenario, P0);
         let mut runner = scenario.build();
-        assert_parsed_zabaz_line2(&runner, zabaz);
+        assert_parsed_zabaz_line2(runner.state(), zabaz);
 
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(zabaz));
         let before = p1p1(runner.state(), thopter);
@@ -521,7 +377,7 @@ fn modular_entry_counters_are_not_boosted_by_zabaz() {
         .from_oracle_text_with_keywords(&["Modular"], ARCBOUND_WORKER)
         .id();
     let mut runner = scenario.build();
-    assert_parsed_zabaz_line2(&runner, zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     let mut cast = runner.cast(worker).commit();
     cast.act(GameAction::PassPriority)
@@ -565,7 +421,7 @@ fn evolve_trigger_placement_is_not_boosted_by_zabaz() {
         .from_oracle_text_with_keywords(&["Haste", "Modular"], ARCBOUND_HYBRID)
         .id();
     let mut runner = scenario.build();
-    assert_parsed_zabaz_line2(&runner, zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     let before = p1p1(runner.state(), experiment);
     let mut cast = runner.cast(hybrid).commit();
@@ -606,11 +462,11 @@ fn stack_reach_sees_zabaz_on_a_pending_modular_trigger() {
         // A second legal artifact creature keeps the target prompt live
         // without Zabaz.
         let spare = ornithopter(&mut scenario, P0);
-        let hybrid = arcbound_hybrid_on_battlefield(&mut scenario, P0);
+        let hybrid = arcbound_hybrid(&mut scenario, P0);
         let bolt = bolt(&mut scenario, P0);
         let mut runner = scenario.build();
         if let Some(zabaz) = zabaz {
-            assert_parsed_zabaz_line2(&runner, zabaz);
+            assert_parsed_zabaz_line2(runner.state(), zabaz);
         }
 
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(spare));
@@ -644,7 +500,7 @@ fn stack_reach_ignores_zabaz_for_an_untagged_counter_spell() {
     let thopter = ornithopter(&mut scenario, P0);
     let growth = battlegrowth(&mut scenario, P0);
     let mut runner = scenario.build();
-    assert_parsed_zabaz_line2(&runner, zabaz);
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
 
     let cast = runner.cast(growth).target_object(thopter).commit();
     let acted_on = reach_of(cast.state(), growth);

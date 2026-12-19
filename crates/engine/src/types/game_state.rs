@@ -26336,6 +26336,63 @@ impl GameState {
         Ok(())
     }
 
+    /// CR 702.43a + CR 614.1a: refuse a save holding a modular dies-transfer
+    /// ability whose keyword origin was never recorded (see
+    /// [`PersistedRestoreError::LegacyModularTriggerNotRestorable`]).
+    /// Read-only: an in-place repair would bypass `stack::edit_stack_entry`'s
+    /// journaled authority, and a placement already proposed from such an
+    /// ability cannot be attributed. Identified by the synthesized shape
+    /// ([`crate::database::synthesis::is_modular_dies_transfer_effect`]), the
+    /// only producer of which stamps `AbilityTag::Modular`. The refusal applies
+    /// whether or not a modular-origin replacement is on the battlefield at
+    /// save time: one can begin to apply before the trigger resolves (a Zabaz
+    /// entering, a copy effect), and this check runs before rehydration.
+    fn refuse_legacy_untagged_modular_trigger(&self) -> Result<(), PersistedRestoreError> {
+        use crate::database::synthesis::is_modular_dies_transfer_effect;
+
+        let untagged = |ability: &ResolvedAbility| {
+            ability.context.ability_tag.is_none()
+                && is_modular_dies_transfer_effect(&ability.effect)
+        };
+        // Root nodes only: the synthesized definition has no sub or else
+        // ability, and a copy of the trigger is its own root carrier.
+        let mut found = None;
+        self.for_each_loop_ability_carrier(&mut |source_id, ability| {
+            if found.is_none() && untagged(ability) {
+                found = Some(source_id);
+            }
+        });
+        let staged = self
+            .persisted_staged_copy_entries()
+            .filter_map(|entry| entry.ability().map(|ability| (entry.source_id, ability)));
+        let optional = self
+            .resolution_stack
+            .iter()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::OptionalEffect(frame) => {
+                    Some((frame.ability.source_id, &*frame.ability))
+                }
+                _ => None,
+            });
+        let continuations = self
+            .resolution_stack
+            .ability_continuations()
+            .map(|pending| (pending.chain.source_id, &*pending.chain));
+        let found = found.or_else(|| {
+            staged
+                .chain(optional)
+                .chain(continuations)
+                .find(|(_, ability)| untagged(ability))
+                .map(|(source_id, _)| source_id)
+        });
+        match found {
+            Some(object_id) => {
+                Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id })
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The stack entries of `RepeatFor` staged copies (CR 707.10), which are
     /// not yet on the stack.
     fn persisted_staged_copy_entries(&self) -> impl Iterator<Item = &StackEntry> + '_ {
@@ -27010,6 +27067,9 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 702.43a + CR 614.1a: a save written before triggered abilities carried their keyword origin holds a modular triggered ability (on the stack, waiting to be put there, or resolving) without it. A replacement that applies only to "a modular triggered ability" (Zabaz, the Glimmerwasp) cannot see it, so loading would place the wrong number of counters.
+    #[error("RESTORE_INCOMPATIBLE_MODULAR_TRIGGER: This saved game contains a modular triggered ability from {object_id:?} made by an earlier version of the game that did not record that it is a modular ability. Effects that change what modular abilities do could not see it, so the game cannot be continued. Load a save from before that permanent died or start a new game.")]
+    LegacyModularTriggerNotRestorable { object_id: ObjectId },
     /// CR 701.61a: an older writer offered a different player's graveyard
     /// cards for a cost that must be paid from the payer's graveyard.
     #[error("RESTORE_INCOMPATIBLE_GRAVEYARD_COST_CHOICE: This saved game was paused while paying a cost with cards from your graveyard, but the choice includes cards outside your graveyard. Load a save from before the card choice or start a new game.")]
@@ -27675,6 +27735,7 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        state.refuse_legacy_untagged_modular_trigger()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
@@ -27684,6 +27745,7 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;
         }
@@ -88995,5 +89057,92 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
             loop_states_equal(&once, &live.normalize_for_loop_sample()),
             "the sample form carries the same eligibility"
         );
+    }
+}
+
+#[cfg(test)]
+mod legacy_modular_trigger_restore_tests {
+    use super::*;
+    use crate::game::triggers::{PendingTrigger, PendingTriggerContext};
+    use crate::types::ability::{
+        AbilityTag, Effect, ObjectScope, QuantityRef, TypeFilter, TypedFilter,
+    };
+
+    const HYBRID: ObjectId = ObjectId(41);
+
+    /// CR 702.43a: the synthesized Modular dies-transfer body.
+    fn modular_transfer() -> Effect {
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(CounterType::Plus1Plus1),
+                },
+            },
+            target: TargetFilter::Typed(TypedFilter::creature().with_type(TypeFilter::Artifact)),
+        }
+    }
+
+    /// A Battlegrowth-shaped "put a +1/+1 counter on target creature" body.
+    fn single_counter() -> Effect {
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Typed(TypedFilter::creature()),
+        }
+    }
+
+    fn pending(effect: Effect, tag: Option<AbilityTag>) -> PendingTrigger {
+        let mut ability = ResolvedAbility::new(effect, Vec::new(), HYBRID, PlayerId(0));
+        ability.context.ability_tag = tag;
+        PendingTrigger::ordinary(HYBRID, PlayerId(0), None, Box::new(ability), 0)
+    }
+
+    fn with_pending_trigger(pending: PendingTrigger) -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.pending_trigger = Some(Box::new(pending));
+        state
+    }
+
+    #[test]
+    fn untagged_modular_trigger_waiting_to_be_put_on_the_stack_is_refused() {
+        let state = with_pending_trigger(pending(modular_transfer(), None));
+        assert_eq!(
+            state.refuse_legacy_untagged_modular_trigger(),
+            Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id: HYBRID })
+        );
+    }
+
+    #[test]
+    fn untagged_modular_trigger_in_an_ordering_group_is_refused() {
+        let mut state = GameState::new_two_player(7);
+        state.pending_trigger_order = Some(PendingTriggerOrder {
+            groups: vec![TriggerOrderGroup {
+                controller: PlayerId(0),
+                triggers: vec![PendingTriggerContext::single(pending(
+                    modular_transfer(),
+                    None,
+                ))],
+                ordered: false,
+            }],
+            resume_after_ordering: None,
+        });
+        assert_eq!(
+            state.refuse_legacy_untagged_modular_trigger(),
+            Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id: HYBRID })
+        );
+    }
+
+    #[test]
+    fn tagged_modular_trigger_is_kept() {
+        let state = with_pending_trigger(pending(modular_transfer(), Some(AbilityTag::Modular)));
+        assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
+    }
+
+    #[test]
+    fn untagged_non_modular_counter_trigger_is_kept() {
+        let state = with_pending_trigger(pending(single_counter(), None));
+        assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
     }
 }

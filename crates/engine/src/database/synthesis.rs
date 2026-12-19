@@ -8172,11 +8172,18 @@ fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
     {
         return false;
     }
-    let Some(execute) = t.execute.as_deref() else {
-        return false;
-    };
+    t.execute
+        .as_deref()
+        .is_some_and(|execute| is_modular_dies_transfer_effect(&execute.effect))
+}
+
+/// CR 702.43a: the synthesized Modular dies-transfer body ("put a +1/+1
+/// counter on target artifact creature for each +1/+1 counter on this
+/// permanent") — the single shape authority shared by synthesis idempotency
+/// and legacy-save refusal.
+pub(crate) fn is_modular_dies_transfer_effect(effect: &Effect) -> bool {
     matches!(
-        &*execute.effect,
+        effect,
         Effect::PutCounter {
             counter_type,
             count: QuantityExpr::Ref {
