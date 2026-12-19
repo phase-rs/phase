@@ -212,14 +212,16 @@ interface HeadComparison {
 /** Every other arrow's visible tip is a protected head footprint for an arrow
  *  (minus heads converging on the same tip). The rounded positions of those
  *  heads are part of the arrow's cache key. The all-pairs comparison is only
- *  redone when some tip moved by a pixel or an arrow came or went. */
+ *  redone when some tip moved at all or an arrow came or went. */
 function compareHeads(
   requests: readonly ArrowRouteRequest[],
   previous: HeadComparison | null,
 ): HeadComparison {
   let signature = "";
   for (const request of requests) {
-    signature += `${request.key}@${Math.round(request.to.x)},${Math.round(request.to.y)},${Math.round(request.strokeWidth)};`;
+    // Exact positions: whether two heads meet at one point is decided by exact
+    // distance, so a sub-pixel move across that distance must redo the comparison.
+    signature += `${request.key}@${request.to.x},${request.to.y},${request.strokeWidth};`;
   }
   if (previous !== null && previous.signature === signature) return previous;
   const allHeads: ArrowHeadMark[] = requests.map((request) => ({

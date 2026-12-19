@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  arrowHeadFootprintSize,
   routeArc,
   routeAttackArrow,
   routeBlockArrow,
@@ -881,6 +882,44 @@ describe("useCachedArrowRoutes", () => {
 
     flushAnimationFrames(GLIDE_FRAMES - HALF_GLIDE_FRAMES);
     expect(result.current.get("a")).toBe(newRoute);
+  });
+
+  it("redoes the head comparison when two tips cross the meeting distance within one rounded pixel", () => {
+    const reach = arrowHeadFootprintSize(4);
+    const nearX = 100 + reach - 0.24;
+    const farX = 100 + reach + 0.24;
+    expect(Math.round(nearX)).toBe(Math.round(farX));
+    // The route records how many other heads it was asked to avoid.
+    const routeArcSpy = vi.fn((from: Point, to: Point, _obstacles: unknown, options?: { otherHeads?: readonly unknown[] }) => (
+      `M ${from.x} ${from.y} Q ${(from.x + to.x) / 2} ${(from.y + to.y) / 2 - 10 * (1 + (options?.otherHeads?.length ?? 0))} ${to.x} ${to.y}`
+    ));
+    const router = {
+      routeArc: routeArcSpy,
+      routeAttackArrow: vi.fn(routeAttackArrow),
+    } as unknown as ArrowRouteRouter;
+    const requestsAt = (tipX: number): ArrowRouteRequest[] => [
+      { key: "a", from: { x: 100, y: 400 }, to: { x: 100, y: 200 }, obstacles: [], excludeIds: [], strokeWidth: 4 },
+      { key: "b", from: { x: 300, y: 400 }, to: { x: tipX, y: 200 }, obstacles: [], excludeIds: [], strokeWidth: 4 },
+    ];
+    let requests = requestsAt(nearX);
+    const warm = renderHook(() => useCachedArrowRoutes(requests, NO_GROWING, router));
+    act(() => { vi.advanceTimersByTime(200); });
+    flushAnimationFrames(4);
+    requests = requestsAt(farX);
+    warm.rerender();
+    for (let pass = 0; pass < 4; pass++) {
+      act(() => { vi.advanceTimersByTime(200); });
+      flushAnimationFrames(4);
+      warm.rerender();
+    }
+    const warmRoute = warm.result.current.get("b");
+
+    resetRouteSearchBudget();
+    const cold = renderHook(() => useCachedArrowRoutes(requestsAt(farX), NO_GROWING, router));
+    act(() => { vi.advanceTimersByTime(200); });
+    flushAnimationFrames(4);
+
+    expect(warmRoute).toBe(cold.result.current.get("b"));
   });
 
   it("shares one search time budget per frame across overlays and routes the rest on later frames", () => {
