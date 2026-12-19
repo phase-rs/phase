@@ -4090,6 +4090,26 @@ fn dellian_capture_refuses_both_legacy_ledgers_independently() {
         .unwrap()
         .into_game_state()
         .unwrap();
+    // Reintroduce one recorded definition at a time on the otherwise loadable board.
+    for name in ["Sand Scout", "Crawling Sensation"] {
+        let (id, object) = original["objects"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, object)| object["name"] == name)
+            .unwrap();
+        let mut legacy = board.clone();
+        let base = legacy["objects"][id]["base_trigger_definitions"]
+            .as_array_mut()
+            .unwrap();
+        assert_eq!(base.len(), 1);
+        base.push(object["base_trigger_definitions"][1].clone());
+        assert_eq!(
+            legacy["objects"][id]["base_trigger_definitions"],
+            object["base_trigger_definitions"]
+        );
+        assert_legacy_graveyard_limit_refused(legacy);
+    }
     board["spells_cast_last_turn"] = original["spells_cast_last_turn"].clone();
     assert_casts_refused(board);
 }

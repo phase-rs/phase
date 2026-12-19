@@ -188,8 +188,9 @@ fn legacy_could_produce_tags_restore_as_any_produceable_by() {
 /// snapshot carries one table-wide total of the previous turn; for a nonzero total the split between
 /// players is unrecoverable, so production restore refuses it. The dumps stay byte-for-byte as
 /// recorded (evidence). Unlike the ignored whole-population walk below, this runs in every build and
-/// retries each dump refused for the total with that field absent. Dellian also carries Sand Scout's
-/// obsolete trigger limit, so its separate loop scenario supplies the positive control.
+/// retries each dump refused for the total with that field absent. Dellian also carries obsolete
+/// graveyard triggers on Sand Scout and Crawling Sensation. Its separate loop scenario omits both
+/// for the positive control.
 #[test]
 fn every_committed_dump_with_a_nonzero_legacy_spells_cast_total_is_refused() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

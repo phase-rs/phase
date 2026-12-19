@@ -35658,7 +35658,8 @@ pub fn with_recovered_payment_board(mut state: GameState) -> GameState {
 }
 
 /// Test scenario for the Dellian emblem loop and its board projections. Only these
-/// tests omit the unrelated graveyard ability. Compatibility tests use the capture.
+/// tests omit the unrelated graveyard triggers of Sand Scout and Crawling Sensation.
+/// Compatibility tests use the original capture.
 #[cfg(any(test, feature = "test-support"))]
 pub fn dellian_loop_test_scenario() -> Value {
     let dump = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
@@ -35666,40 +35667,56 @@ pub fn dellian_loop_test_scenario() -> Value {
         serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
     record_captured_onsets(&mut envelope);
     let board = &mut envelope["gameState"];
-    let mut scouts = board["objects"]
-        .as_object_mut()
-        .unwrap()
-        .values_mut()
-        .filter(|object| object["name"] == "Sand Scout");
-    let scout = scouts.next().expect("Dellian board has Sand Scout");
-    assert!(scouts.next().is_none());
-    assert_eq!(scout["zone"], "Battlefield");
-    let owner = scout["owner"].clone();
-    let base = scout["base_trigger_definitions"].as_array_mut().unwrap();
-    assert_eq!(base.len(), 2);
-    let graveyard = base.pop().unwrap();
-    assert!(contains_legacy_graveyard_trigger_limit(&graveyard));
-    let live = scout["trigger_definitions"].as_array_mut().unwrap();
-    assert_eq!(live.len(), 2);
-    assert_eq!(live.pop().unwrap()["definition"], graveyard);
+    for (name, zone) in [
+        ("Sand Scout", "Battlefield"),
+        ("Crawling Sensation", "Library"),
+    ] {
+        let mut objects = board["objects"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .filter(|object| object["name"] == name);
+        let object = objects.next().unwrap_or_else(|| panic!("missing {name}"));
+        assert!(objects.next().is_none(), "multiple copies of {name}");
+        assert_eq!(object["zone"], zone);
+        let owner = object["owner"].as_u64().unwrap();
+        let base = object["base_trigger_definitions"].as_array_mut().unwrap();
+        assert_eq!(base.len(), 2);
+        let graveyard = base.pop().unwrap();
+        assert_eq!(graveyard["mode"], "ChangesZoneAll");
+        assert_eq!(graveyard["destination"], "Graveyard");
+        assert_eq!(
+            graveyard["valid_card"]["type_filters"],
+            serde_json::json!(["Land"])
+        );
+        assert_eq!(graveyard["valid_card"]["controller"], "You");
+        assert!(contains_legacy_graveyard_trigger_limit(&graveyard));
+        let live = object["trigger_definitions"].as_array_mut().unwrap();
+        assert_eq!(live.len(), 2);
+        assert_eq!(live.pop().unwrap()["definition"], graveyard);
 
-    let pool = board["deck_pools"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|pool| pool["player"] == owner)
-        .expect("Sand Scout's owner has a deck pool");
-    for section in ["current_main", "registered_main"] {
-        let mut entries = pool[section]
+        let mut pools = board["deck_pools"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .filter(|entry| entry["card"]["name"] == "Sand Scout");
-        let entry = entries.next().expect("deck contains Sand Scout");
-        assert!(entries.next().is_none());
-        let slots = entry["card"]["triggers"].as_array_mut().unwrap();
-        assert_eq!(slots.len(), 2);
-        assert_eq!(slots.pop().unwrap(), graveyard);
+            .filter(|pool| pool["player"] == owner);
+        let pool = pools.next().expect("owner has a deck pool");
+        assert!(pools.next().is_none());
+        for section in ["current_main", "registered_main"] {
+            let mut entries = pool[section]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .filter(|entry| entry["card"]["name"] == name);
+            let entry = entries
+                .next()
+                .unwrap_or_else(|| panic!("{section} lacks {name}"));
+            assert!(entries.next().is_none());
+            assert_eq!(entry["count"], 1);
+            let slots = entry["card"]["triggers"].as_array_mut().unwrap();
+            assert_eq!(slots.len(), 2);
+            assert_eq!(slots.pop().unwrap(), graveyard);
+        }
     }
     envelope
 }
